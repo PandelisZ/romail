@@ -150,6 +150,7 @@ which also shows them. The essentials:
 | `e`, `#`, `s`, `shift-u` | Archive, trash, star, mark unread |
 | `l`, `v` | Label as…, move to… |
 | `x` | Select (then act on all selected) |
+| `z` | Undo the last action (archive, trash, label, send within the undo window) |
 | `c`, `r`, `a`, `f` | Compose, reply, reply all, forward |
 | `cmd-enter`, `escape` | Send, close |
 | `/`, `cmd-k` | Search, command palette |
@@ -160,6 +161,53 @@ which also shows them. The essentials:
 | `cmd-j` | AI panel |
 | `cmd-shift-v` | Copy the last one-time code |
 | `cmd-,` | Settings |
+
+## What was verified, and what was not
+
+State at the last full check (Apple silicon, release build, mock Gmail
+server; **no real Google account was ever used**):
+
+- `cargo test --workspace`: 38 test binaries, 798 tests, 0 failed, 0 ignored,
+  three consecutive runs. `cargo clippy --workspace --all-targets` and
+  `cargo fmt --check` are clean.
+- The bundled, ad-hoc signed `Romail.app` was launched in demo mode. Seen
+  working live: three accounts signed in through the mock OAuth flow, the
+  unified inbox, a sign-in code mail arriving, the code on the clipboard with
+  the concealed and transient markers, the notch popup (window level 27,
+  above the menu bar, dismissed by itself), the clipboard cleared on quit,
+  editing a draft made by "another client", the 560 x 400 window, the
+  sidebar cursor, `cmd-k` then `enter` (opens a conversation, does not quit).
+- The widget extension builds, is sandboxed, and registers with PlugInKit
+  (`pluginkit -m` lists `sh.roder.romail.widget`). It was **not** placed on a
+  desktop or seen rendering.
+- **System notifications were not seen.** In the ad-hoc signed bundle the
+  notification centre refused every post ("not authorised"); the permission
+  prompt was not answered during testing. Their content, actions, rules and
+  quiet hours are covered only by tests with a recording notifier.
+- Roder was exercised live (summaries, questions, cancel, and two
+  prompt-injection runs that ran no tool) with Roder 0.7.6.
+
+Measured on a cache of 72,006 conversations / 116,122 messages (131 MB
+database), three accounts, machine under moderate load:
+
+| What | Measured | Target in ARCHITECTURE.md |
+| --- | --- | --- |
+| Start of process to inbox rows on screen | 335 - 450 ms (6 runs) | 300 ms: **missed** |
+| Frame build time while moving through lists and searching (3,036 frames) | median 1.5 ms, p95 2.8, p99 4.3, max 10.1 (one frame over 8.3) | 8.3 ms |
+| Opening a conversation (load, off the UI thread) | median 0.3 ms, max 13 ms | 16 ms |
+| Local search, selective words and filters | 2 - 24 ms | 30 ms |
+| Local search, one or two letters or a very common word | 80 - 130 ms | 30 ms: **missed** |
+| Idle CPU, 60 s | under 0.01 s of CPU (0.08 s in demo mode with its 5 s polling) | about 0 |
+| Memory footprint | 82 MB after start, 231 MB after heavy navigation and search | 250 MB |
+| First sync against the in-process mock | 72,006 conversations in about 20 s | none |
+
+Store micro-benchmarks (`cargo bench -p romail-store`, 100k messages): inbox
+first page 0.25 - 0.33 ms, open database plus first page 1.1 ms, typical
+search word 1.9 ms, worst-case common word 9.5 ms, local archive 0.16 ms.
+
+Opening a very large HTML mail was not re-timed after the reader was
+virtualised; a test asserts that a 20,000-paragraph body builds fewer than
+200 rows per frame.
 
 ## How it is built
 
@@ -212,4 +260,17 @@ the widget, `apple/` holds the Swift sources of the widget.
 - The reply composer opens as an overlay, not inline under the conversation.
 - The widget refreshes when Romail writes a new snapshot; with Romail closed
   it shows the last state.
+- If Romail is killed or crashes (rather than quit) while a one-time code is
+  on the clipboard, the code stays there: the timed clearing dies with the
+  process. The concealed marker is still set.
+- A change that Gmail keeps answering with a server error is given up after
+  15 minutes and 8 attempts and undone locally; there is no retry button yet.
+  Being offline or rate-limited never gives up.
+- Protection against sending a message twice after a lost answer relies on
+  Gmail keeping the Message-ID Romail sets and finding it by
+  `rfc822msgid:` search; this was only checked against the mock server.
+- Mail nested more than 256 HTML elements deep is shown as plain text.
+- Missing compared with Gmail's own client: snooze, send later, mute,
+  filters, vacation responder, unsubscribe and block buttons, printing, a
+  contacts view, customisable shortcuts.
 - macOS only (14+), tested on Apple silicon.

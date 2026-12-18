@@ -393,8 +393,6 @@ fn make_controller(mtm: MainThreadMarker) -> Controller {
             defer: false,
         ]
     };
-    // Above the menu bar (24) and status items (25).
-    panel.setLevel(NSMainMenuWindowLevel + 3);
     panel.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::Stationary
@@ -406,6 +404,9 @@ fn make_controller(mtm: MainThreadMarker) -> Controller {
     panel.setHasShadow(false);
     panel.setHidesOnDeactivate(false);
     panel.setFloatingPanel(true);
+    // Above the menu bar (24) and status items (25). Set after
+    // `setFloatingPanel`, which resets the level to the floating one (3).
+    panel.setLevel(NSMainMenuWindowLevel + 3);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setMovable(false);
     panel.setExcludedFromWindowsMenu(true);
