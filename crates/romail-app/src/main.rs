@@ -13,5 +13,13 @@ fn main() {
         println!("{}", romail_app::app::USAGE);
         return;
     }
+    if options.screenshot.is_some() && !romail_app::app::SCREENSHOT_SUPPORTED {
+        eprintln!(
+            "romail: --screenshot needs a build with `--features screenshot`.\n\
+             Without it, capture the window with `screencapture -l <window id>` \
+             (see crates/romail-app/UI_GUIDE.md)."
+        );
+        std::process::exit(2);
+    }
     romail_app::app::run(options);
 }

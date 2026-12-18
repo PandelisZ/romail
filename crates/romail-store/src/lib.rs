@@ -4,20 +4,47 @@
 //! attachment metadata, drafts, sync state and the outbox, with FTS5 search.
 //!
 //! The public surface is [`SqliteStore`], which implements
-//! [`romail_core::store::MailStore`]. Schema, pragmas and the performance
-//! budget are specified in `ARCHITECTURE.md` ("Data model and SQLite schema").
+//! [`romail_core::store::MailStore`], plus [`BlobCache`] (the on-disk cache
+//! for downloaded attachment bytes). Pragmas and the performance budget are
+//! specified in `ARCHITECTURE.md` ("Data model and SQLite schema"); the
+//! final schema and the reasoning behind it are in [`schema`].
 //!
-//! ## Module layout (owner: store agent)
+//! ## Module layout
 //!
-//! * [`db`]      connection setup (pragmas, WAL), writer + reader pool
-//! * `schema`    migrations (`PRAGMA user_version`)
-//! * `accounts`, `labels`, `threads`, `messages`, `search`, `drafts`,
-//!   `outbox`, `contacts`, `settings`: one module per area of the trait
-//!
-//! What exists today is the foundation only: opening a database with the
-//! agreed pragmas, the migration runner with the bootstrap migration, and
-//! the settings key/value table.
+//! * [`db`]       connection setup (pragmas, WAL), writer + reader pool,
+//!   migration runner
+//! * `schema`     the migrations
+//! * `write`      message upserts, label deltas and all derived data (thread
+//!   aggregates, label membership and counts, FTS rows, contacts)
+//! * `query`      thread-list reads: label views, unified view, search
+//! * `mail`       thread/message/body reads, body-cache pruning, stats
+//! * `accounts`   accounts (with their tag), sync state, labels, label
+//!   preferences, label edits and id rebinding
+//! * `shared`     shared labels (one label per account, merged views)
+//! * `audit`      the MCP audit trail
+//! * `outbox`     pending mutations, drafts, contacts
+//! * `store`      the `MailStore` impl (one read or one write transaction
+//!   per method)
+//! * [`blob`]     attachment file cache with a size cap
+//! * [`testkit`]  deterministic synthetic mail for tests and benchmarks
 
+mod accounts;
+mod audit;
+pub mod blob;
+mod codec;
 pub mod db;
+mod mail;
+mod outbox;
+mod query;
+mod schema;
+mod shared;
+mod store;
+pub mod testkit;
+mod text;
+mod write;
 
-pub use db::SqliteStore;
+#[cfg(test)]
+mod tests;
+
+pub use blob::{BlobCache, sanitize_filename};
+pub use db::{SCHEMA_VERSION, SqliteStore, StoreOptions};

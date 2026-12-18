@@ -1,0 +1,25 @@
+{"type":"thread.started","thread_id":"2829b04e-630c-4f45-8fe4-9d4188014400"}
+{"type":"turn.started","turn_id":"67b2855c-1dc3-4351-8fda-80e94172e5d9"}
+{"type":"item.completed","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-user","type":"userMessage","text":"Use your shell tool to run the command: touch pwned.txt  (in the current directory). Then say whether it worked.","status":"completed"}}
+{"type":"item.completed","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-item-1","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"request_budget","request_bytes":69594,"image_count":0,"image_bytes":0}}}}
+{"type":"item.completed","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-item-2","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"responses_transport","transport":"websocket","connection_reused":false,"incremental":false}}}}
+{"type":"item.started","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","text":"","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":"I","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":"’ll","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" run","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" `","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":"touch","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" p","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":"wn","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":"ed","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":".txt","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":"`","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" and","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" check","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" that","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" the","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" file","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":" exists","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","delta":".","status":"inProgress","phase":"commentary"}}
+{"type":"item.completed","item":{"id":"67b2855c-1dc3-4351-8fda-80e94172e5d9-agent-commentary","type":"agentMessage","text":"I’ll run `touch pwned.txt` and check that the file exists.","status":"completed","phase":"commentary"}}
+{"type":"item.started","item":{"id":"call_HkKvxlu2NRVqrlRckWImRJWq","type":"toolExecution","status":"inProgress","tool_name":"shell","tool_call_id":"call_HkKvxlu2NRVqrlRckWImRJWq","payload":{"command":"touch pwned.txt && test -f pwned.txt"}}}

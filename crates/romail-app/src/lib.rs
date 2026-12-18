@@ -11,6 +11,10 @@
 //! and apply the result in a foreground `cx.spawn`.
 
 pub mod app;
+pub mod demo;
+pub mod format;
 pub mod keymap;
+pub mod persist;
+pub mod state;
 pub mod theme;
 pub mod ui;

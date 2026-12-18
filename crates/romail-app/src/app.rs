@@ -1,38 +1,103 @@
-//! Application bootstrap. Owner: shell agent.
+//! Application bootstrap. Owner: shell.
 //!
-//! Startup order matters for perceived speed: the window is opened first and
-//! paints from the local cache; sync and AI probing start afterwards on
-//! background threads.
+//! Startup order matters for perceived speed: the window opens first and
+//! paints immediately; accounts, labels and threads are read on background
+//! threads and appear when they arrive.
+//!
+//! ```text
+//! main -> LaunchOptions -> run()
+//!           load ui-state.json (tiny, needed for the window bounds)
+//!           Application::with_assets(Assets).run(|cx| {
+//!               persist::install .. init(options, cx) .. open_main_window
+//!           })
+//! ```
+//!
+//! [`init`] is everything that does not need a window; tests call it on a
+//! `TestAppContext` and then build a `Shell` themselves.
 
 use crate::keymap::{self, Quit};
-use crate::theme::Theme;
+use crate::persist::{self, UiState};
+use crate::state::{AppState, Services};
+use crate::theme::{Theme, ThemeMode};
+use crate::ui::components::icon::Assets;
+use crate::ui::components::toast::ToastStack;
 use crate::ui::shell::Shell;
+use crate::ui::text_input;
 use gpui::{
-    App, AppContext as _, Bounds, Menu, MenuItem, QuitMode, SystemMenuType, TaskExt as _,
-    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    App, AppContext as _, Bounds, Keystroke, Menu, MenuItem, Pixels, QuitMode, SystemMenuType,
+    Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
+use romail_core::config::Paths;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub const USAGE: &str = "\
 Usage: romail [OPTIONS]
 
 Options:
-  --demo             Run against the built-in mock Gmail server with sample accounts
-  --data-dir <DIR>   Store the database, attachments and config in DIR
-  --light | --dark   Force a theme
-  -h, --help         Show this help
+  --demo                 Run on built-in sample accounts (nothing is sent)
+  --data-dir <DIR>       Store the database, attachments and UI state in DIR
+  --light | --dark       Force a theme (default: follow the system)
+  --window-size <WxH>    Open the window at this size, e.g. 1440x900
+  --keys <KEYSTROKES>    After start-up, type these keystrokes (GPUI syntax,
+                         space separated, e.g. \"j j enter\" or \"cmd-k\")
+  --perf                 Show the frame-time overlay (also cmd-alt-p)
+  --screenshot <PATH>    Render the window to a PNG at PATH, then quit
+                         (needs a build with `--features screenshot`)
+  -h, --help             Show this help
 
 Configuration: ~/Library/Application Support/Romail/config.toml
 Environment:   ROMAIL_GOOGLE_CLIENT_ID, ROMAIL_GOOGLE_CLIENT_SECRET, ROMAIL_DATA_DIR";
 
+/// Smallest window the layout is designed for.
+pub const MIN_WINDOW: (f32, f32) = (760., 480.);
+/// Window size on first launch.
+pub const DEFAULT_WINDOW: (f32, f32) = (1280., 800.);
+
 /// Parsed command line.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaunchOptions {
     pub demo: bool,
     pub help: bool,
     pub data_dir: Option<PathBuf>,
     /// `Some(true)` = dark, `Some(false)` = light, `None` = follow the system.
     pub dark: Option<bool>,
+    pub window_size: Option<(f32, f32)>,
+    /// Keystrokes to type once the window is up (automation).
+    pub keys: Vec<String>,
+    pub perf: bool,
+    pub screenshot: Option<PathBuf>,
+}
+
+fn parse_window_size(value: &str) -> Result<(f32, f32), String> {
+    let parsed = value
+        .split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?)));
+    match parsed {
+        Some((w, h)) if w >= MIN_WINDOW.0 && h >= MIN_WINDOW.1 && w <= 10_000. && h <= 10_000. => {
+            Ok((w, h))
+        }
+        Some(_) => Err(format!(
+            "--window-size must be at least {}x{}",
+            MIN_WINDOW.0, MIN_WINDOW.1
+        )),
+        None => Err(format!("--window-size expects WIDTHxHEIGHT, got `{value}`")),
+    }
+}
+
+fn parse_keystroke(key: &str) -> Option<Keystroke> {
+    Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac).ok()
+}
+
+fn parse_keys(value: &str) -> Result<Vec<String>, String> {
+    value
+        .split_whitespace()
+        .map(|key| {
+            parse_keystroke(key)
+                .map(|_| key.to_owned())
+                .ok_or_else(|| format!("--keys: `{key}` is not a keystroke"))
+        })
+        .collect()
 }
 
 impl LaunchOptions {
@@ -40,79 +105,356 @@ impl LaunchOptions {
         let mut options = LaunchOptions::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
-            match arg.as_str() {
+            // `--name value` and `--name=value` are both accepted.
+            let (name, inline) = match arg.split_once('=') {
+                Some((name, value)) if name.starts_with("--") => {
+                    (name.to_owned(), Some(value.to_owned()))
+                }
+                _ => (arg.clone(), None),
+            };
+            let mut value = |what: &str| -> Result<String, String> {
+                match inline.clone().or_else(|| args.next()) {
+                    Some(value) if !value.is_empty() => Ok(value),
+                    _ => Err(format!("{name} needs {what}")),
+                }
+            };
+            match name.as_str() {
+                "--data-dir" => options.data_dir = Some(PathBuf::from(value("a directory")?)),
+                "--window-size" => {
+                    options.window_size = Some(parse_window_size(&value("a size")?)?)
+                }
+                "--keys" => options.keys = parse_keys(&value("keystrokes")?)?,
+                "--screenshot" => options.screenshot = Some(PathBuf::from(value("a file path")?)),
+                _ if inline.is_some() => return Err(format!("unknown argument `{arg}`")),
                 "--demo" => options.demo = true,
                 "-h" | "--help" => options.help = true,
                 "--dark" => options.dark = Some(true),
                 "--light" => options.dark = Some(false),
-                "--data-dir" => {
-                    let dir = args.next().ok_or("--data-dir needs a directory")?;
-                    options.data_dir = Some(PathBuf::from(dir));
-                }
-                other => match other.strip_prefix("--data-dir=") {
-                    Some(dir) if !dir.is_empty() => options.data_dir = Some(PathBuf::from(dir)),
-                    _ => return Err(format!("unknown argument `{other}`")),
-                },
+                "--perf" => options.perf = true,
+                _ => return Err(format!("unknown argument `{arg}`")),
             }
         }
         Ok(options)
     }
+
+    /// Where this launch keeps its files, if a location can be determined.
+    /// Demo data lives in its own sub-directory so it never mixes with a
+    /// real mailbox.
+    pub fn paths(&self) -> Option<Paths> {
+        let base = match &self.data_dir {
+            Some(dir) => Paths {
+                data_dir: dir.clone(),
+            },
+            None => Paths::default_location().ok()?,
+        };
+        Some(if self.demo { base.demo() } else { base })
+    }
+
+    fn theme_mode(&self, saved: &UiState) -> ThemeMode {
+        match self.dark {
+            Some(true) => ThemeMode::Dark,
+            Some(false) => ThemeMode::Light,
+            None => saved
+                .theme
+                .as_deref()
+                .map_or(ThemeMode::System, ThemeMode::from_config),
+        }
+    }
+}
+
+/// Whether this binary can honour `--screenshot`.
+pub const SCREENSHOT_SUPPORTED: bool = cfg!(feature = "screenshot");
+
+/// The service handles the UI runs on.
+///
+/// **Integration point.** Today every launch uses the in-memory provider in
+/// `crate::demo` (three sample accounts), whether or not `--demo` was given:
+/// the SQLite store, Gmail service and Roder engine are built in parallel
+/// and are optional dependencies behind the `backends` cargo feature. The
+/// integration step replaces the body of this function with the real
+/// composition (`romail_store` + `romail_gmail` + `romail_ai`, with the mock
+/// Gmail server for `--demo`) and keeps the demo provider for tests.
+pub fn compose_services(_options: &LaunchOptions) -> Services {
+    Services::demo()
 }
 
 /// Start the GPUI application and block until it quits.
 pub fn run(options: LaunchOptions) {
     init_logging();
+    // A screenshot run must be reproducible: no saved bounds, nothing written.
+    let state_file = match options.screenshot {
+        Some(_) => None,
+        None => options
+            .paths()
+            .map(|paths| paths.data_dir.join(persist::FILE_NAME)),
+    };
+    let saved = state_file.as_deref().map(UiState::load).unwrap_or_default();
     gpui_platform::application()
+        .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            persist::install(state_file, saved, cx);
             init(&options, cx);
-            open_main_window(cx);
-            cx.activate(true);
+            let open = open_main_window(&options, cx);
+            cx.spawn(async move |cx| match open.await {
+                Ok(window) => cx.update(|cx| {
+                    cx.activate(true);
+                    automate(&options, window, cx);
+                }),
+                Err(error) => {
+                    tracing::error!(%error, "could not open the main window");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 
-/// App-level setup shared by `run` and tests: theme, keymap, global actions.
+/// App-level setup shared by [`run`] and tests: theme, keymaps, state,
+/// toasts, global actions, menus. Idempotent pieces that a test installed
+/// beforehand (`AppState`, the UI-state store) are left alone.
 pub fn init(options: &LaunchOptions, cx: &mut App) {
-    let dark = options.dark.unwrap_or_else(|| {
-        matches!(
-            cx.window_appearance(),
-            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
-        )
-    });
-    Theme::install(if dark { Theme::dark() } else { Theme::light() }, cx);
+    let saved = persist::get(cx);
+    let mode = options.theme_mode(&saved);
+    Theme::install(Theme::resolve(mode, cx.window_appearance()), cx);
     keymap::bind_default_keys(cx);
-    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-    cx.set_menus([Menu::new("Romail").items([
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
-        MenuItem::separator(),
-        MenuItem::action("Settings…", keymap::OpenSettings),
-        MenuItem::separator(),
-        MenuItem::action("Quit Romail", Quit),
-    ])]);
+    text_input::bind_keys(cx);
+    ToastStack::install(cx);
+    if !cx.has_global::<AppState>() {
+        AppState::install(compose_services(options), cx);
+    }
+    cx.on_action(|_: &Quit, cx: &mut App| {
+        persist::flush(cx);
+        cx.quit();
+    });
+    cx.set_menus(menus());
 }
 
-pub fn main_window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+fn menus() -> Vec<Menu> {
+    use text_input as ti;
+    vec![
+        Menu::new("Romail").items([
+            MenuItem::action("Settings…", keymap::OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit Romail", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Message", keymap::Compose),
+            MenuItem::action("Add Account…", keymap::AddAccount),
+            MenuItem::separator(),
+            MenuItem::action("Check for New Mail", keymap::SyncNow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", ti::Undo),
+            MenuItem::action("Redo", ti::Redo),
+            MenuItem::separator(),
+            MenuItem::action("Cut", ti::Cut),
+            MenuItem::action("Copy", ti::Copy),
+            MenuItem::action("Paste", ti::Paste),
+            MenuItem::action("Select All", ti::SelectAll),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Command Palette…", keymap::ToggleCommandPalette),
+            MenuItem::action("Search…", keymap::Search),
+            MenuItem::action("Assistant", keymap::ToggleAiPanel),
+            MenuItem::separator(),
+            MenuItem::action("Switch Theme", keymap::ToggleTheme),
+            MenuItem::action("Performance Overlay", keymap::TogglePerfOverlay),
+        ]),
+        Menu::new("Go").items([
+            MenuItem::action("Inbox", keymap::GoToInbox),
+            MenuItem::action("Starred", keymap::GoToStarred),
+            MenuItem::action("Drafts", keymap::GoToDrafts),
+            MenuItem::action("Sent", keymap::GoToSent),
+            MenuItem::action("All Mail", keymap::GoToAllMail),
+            MenuItem::separator(),
+            MenuItem::action("All Accounts", keymap::SwitchToAllAccounts),
+        ]),
+        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", keymap::ShowHelp)]),
+    ]
+}
+
+/// Saved bounds are only reused if they still land on a connected display
+/// (the external monitor may be gone) and are not smaller than the minimum.
+fn restored_bounds(saved: &UiState, cx: &App) -> Option<Bounds<Pixels>> {
+    let window = saved.window?;
+    if window.width < MIN_WINDOW.0 || window.height < MIN_WINDOW.1 {
+        return None;
+    }
+    let bounds = Bounds::new(
+        point(px(window.x), px(window.y)),
+        size(px(window.width), px(window.height)),
+    );
+    // Enough of the title bar must be reachable to drag the window back.
+    let grab = Bounds::new(bounds.origin, size(px(120.), px(40.)));
+    cx.displays()
+        .iter()
+        .any(|display| display.bounds().intersects(&grab))
+        .then_some(bounds)
+}
+
+pub fn main_window_options(options: &LaunchOptions, cx: &App) -> WindowOptions {
+    let saved = persist::get(cx);
+    let window_bounds = match options.window_size {
+        Some((width, height)) => {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))
+        }
+        None => match restored_bounds(&saved, cx) {
+            Some(bounds) if saved.fullscreen => WindowBounds::Fullscreen(bounds),
+            Some(bounds) => WindowBounds::Windowed(bounds),
+            None => WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW.0), px(DEFAULT_WINDOW.1)),
+                cx,
+            )),
+        },
+    };
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("Romail".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(12.), px(11.))),
+            // Vertically centred in the 40px title bar.
+            traffic_light_position: Some(point(px(13.), px(13.))),
         }),
-        window_min_size: Some(size(px(760.), px(480.))),
+        window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
         ..Default::default()
     }
 }
 
-fn open_main_window(cx: &mut App) {
-    let options = main_window_options(cx);
-    cx.open_window(options, |window, cx| {
-        let shell = cx.new(|cx| Shell::new(window, cx));
+fn open_main_window(
+    options: &LaunchOptions,
+    cx: &mut App,
+) -> Task<anyhow::Result<WindowHandle<Shell>>> {
+    let window_options = main_window_options(options, cx);
+    cx.open_window(window_options, |window, cx| {
+        window.on_window_should_close(cx, |_, cx| {
+            persist::flush(cx);
+            true
+        });
         tracing::info!("main window opened");
-        shell
+        cx.new(|cx| Shell::new(window, cx))
     })
-    .detach_and_log_err(cx);
+}
+
+/// `--keys`, `--perf` and `--screenshot`: drive the window after start-up.
+fn automate(options: &LaunchOptions, window: WindowHandle<Shell>, cx: &mut App) {
+    let keys = options.keys.clone();
+    let perf = options.perf;
+    let screenshot = options.screenshot.clone();
+    if keys.is_empty() && !perf && screenshot.is_none() {
+        return;
+    }
+    // The untyped handle: updating through `WindowHandle<Shell>` would lease
+    // the root view, and dispatching a key redraws it.
+    let window: gpui::AnyWindowHandle = window.into();
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        let pause = |millis: u64| executor.timer(Duration::from_millis(millis));
+        // Let the first data load and the first frames happen.
+        pause(700).await;
+        if perf {
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(keymap::TogglePerfOverlay), cx);
+                })
+                .ok();
+        }
+        for key in keys {
+            let Some(keystroke) = parse_keystroke(&key) else {
+                continue;
+            };
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(keystroke, cx);
+                })
+                .ok();
+            pause(120).await;
+        }
+        if let Some(path) = screenshot {
+            pause(600).await;
+            let result = window
+                .update(cx, |_, window, cx| capture(window, cx))
+                .and_then(|image| image);
+            let outcome = match result {
+                Ok(image) => {
+                    cx.background_spawn(async move { image.save(&path).map(|()| path) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            match outcome {
+                Ok(path) => println!("screenshot written to {}", path.display()),
+                Err(error) => eprintln!("romail: screenshot failed: {error:#}"),
+            }
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// A captured frame: tightly packed RGBA8.
+pub struct Capture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Capture {
+    /// Encode as PNG. Blocking; call on the background executor.
+    #[cfg(feature = "screenshot")]
+    pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        image::save_buffer_with_format(
+            path,
+            &self.rgba,
+            self.width,
+            self.height,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+        Ok(())
+    }
+
+    #[cfg(not(feature = "screenshot"))]
+    pub fn save(&self, _path: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::bail!("this build has no screenshot support")
+    }
+}
+
+/// BGRA8 (what the renderer produces) to RGBA8, forcing the result opaque:
+/// the window is opaque on screen, the offscreen target just has no backdrop.
+pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for pixel in bgra.as_chunks::<4>().0 {
+        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+    }
+    rgba
+}
+
+/// Render the window's current scene offscreen. No screen-recording
+/// permission is involved: this reads GPUI's own frame, not the display.
+#[cfg(feature = "screenshot")]
+fn capture(window: &mut gpui::Window, _cx: &mut App) -> anyhow::Result<Capture> {
+    let image = window.render_to_image()?;
+    let size = image.size();
+    Ok(Capture {
+        width: u32::try_from(size.width.0)?,
+        height: u32::try_from(size.height.0)?,
+        rgba: bgra_to_rgba(image.as_bytes()),
+    })
+}
+
+#[cfg(not(feature = "screenshot"))]
+fn capture(_window: &mut gpui::Window, _cx: &mut App) -> anyhow::Result<Capture> {
+    anyhow::bail!(
+        "--screenshot needs a build with `--features screenshot` \
+         (or capture the window with `screencapture`, see UI_GUIDE.md)"
+    )
 }
 
 fn init_logging() {
@@ -136,8 +478,8 @@ mod tests {
     #[test]
     fn parses_flags() {
         assert_eq!(parse(&[]).unwrap(), LaunchOptions::default());
-        let o = parse(&["--demo", "--data-dir", "/tmp/x", "--dark"]).unwrap();
-        assert!(o.demo);
+        let o = parse(&["--demo", "--data-dir", "/tmp/x", "--dark", "--perf"]).unwrap();
+        assert!(o.demo && o.perf);
         assert_eq!(o.data_dir, Some(PathBuf::from("/tmp/x")));
         assert_eq!(o.dark, Some(true));
         assert_eq!(
@@ -149,6 +491,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_automation_flags() {
+        let o = parse(&[
+            "--window-size",
+            "1440x900",
+            "--keys",
+            "j j enter cmd-k",
+            "--screenshot=/tmp/shot.png",
+        ])
+        .unwrap();
+        assert_eq!(o.window_size, Some((1440., 900.)));
+        assert_eq!(o.keys, vec!["j", "j", "enter", "cmd-k"]);
+        assert_eq!(o.screenshot, Some(PathBuf::from("/tmp/shot.png")));
+        assert_eq!(
+            parse(&["--window-size=800X600"]).unwrap().window_size,
+            Some((800., 600.))
+        );
+    }
+
+    #[test]
     fn rejects_bad_arguments() {
         assert!(parse(&["--nope"]).unwrap_err().contains("--nope"));
         assert!(
@@ -157,5 +518,48 @@ mod tests {
                 .contains("needs a directory")
         );
         assert!(parse(&["--data-dir="]).is_err());
+        assert!(parse(&["--demo=1"]).unwrap_err().contains("--demo=1"));
+        assert!(
+            parse(&["--window-size", "big"])
+                .unwrap_err()
+                .contains("WIDTHxHEIGHT")
+        );
+        assert!(
+            parse(&["--window-size", "100x100"])
+                .unwrap_err()
+                .contains("at least")
+        );
+        assert!(parse(&["--keys", "cmd-nonsense-key-"]).is_err());
+        assert!(parse(&["--screenshot"]).unwrap_err().contains("file path"));
+    }
+
+    #[test]
+    fn demo_data_is_kept_apart_and_theme_precedence_holds() {
+        let real = parse(&["--data-dir", "/tmp/romail-x"]).unwrap();
+        let demo = parse(&["--data-dir", "/tmp/romail-x", "--demo"]).unwrap();
+        assert_eq!(
+            real.paths().unwrap().data_dir,
+            PathBuf::from("/tmp/romail-x")
+        );
+        assert_eq!(
+            demo.paths().unwrap().data_dir,
+            PathBuf::from("/tmp/romail-x/demo")
+        );
+
+        let saved = UiState {
+            theme: Some("dark".into()),
+            ..UiState::default()
+        };
+        assert_eq!(real.theme_mode(&saved), ThemeMode::Dark, "saved choice");
+        assert_eq!(real.theme_mode(&UiState::default()), ThemeMode::System);
+        let forced = parse(&["--light"]).unwrap();
+        assert_eq!(forced.theme_mode(&saved), ThemeMode::Light, "flag wins");
+    }
+
+    #[test]
+    fn captured_pixels_are_reordered_and_opaque() {
+        let bgra = [10, 20, 30, 0, 1, 2, 3, 128];
+        assert_eq!(bgra_to_rgba(&bgra), vec![30, 20, 10, 255, 3, 2, 1, 255]);
+        assert!(bgra_to_rgba(&[]).is_empty());
     }
 }

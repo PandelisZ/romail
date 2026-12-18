@@ -7,21 +7,69 @@
 
 use parking_lot::Mutex;
 use romail_core::{Error, Result};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Forward-only migrations; index `i` upgrades `user_version` from `i` to
 /// `i + 1`. Never edit a shipped migration: append a new one.
-const MIGRATIONS: &[&str] = &[
-    // v1: bootstrap. Later migrations add the mail tables.
-    "CREATE TABLE settings (
-         key   TEXT PRIMARY KEY NOT NULL,
-         value TEXT NOT NULL
-     ) WITHOUT ROWID;",
+pub(crate) const MIGRATIONS: &[&str] = &[
+    crate::schema::V1_SETTINGS,
+    crate::schema::V2_MAIL,
+    crate::schema::V3_TAGS_SHARED_AUDIT,
 ];
+
+/// Tunables that are not part of the on-disk format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreOptions {
+    /// Upper bound for cached message bodies (plain + HTML bytes). When the
+    /// cache grows past it, [`SqliteStore::optimize`](romail_core::MailStore::optimize)
+    /// drops the bodies of the oldest messages first (they are re-fetched on
+    /// demand). `0` disables the cap.
+    pub body_cache_max_bytes: u64,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        StoreOptions {
+            body_cache_max_bytes: 2 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Internal error: lets `?` work on both SQLite and domain errors and is
+/// converted to [`romail_core::Error`] at the public boundary.
+#[derive(Debug)]
+pub(crate) enum StoreError {
+    Sql(rusqlite::Error),
+    Core(Error),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        StoreError::Sql(e)
+    }
+}
+
+impl From<Error> for StoreError {
+    fn from(e: Error) -> Self {
+        StoreError::Core(e)
+    }
+}
+
+impl From<StoreError> for Error {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::Sql(e) => Error::Storage(e.to_string()),
+            StoreError::Core(e) => e,
+        }
+    }
+}
+
+/// Result type of the crate-internal query functions.
+pub(crate) type R<T> = std::result::Result<T, StoreError>;
 
 /// The SQLite-backed store.
 pub struct SqliteStore {
@@ -29,6 +77,7 @@ pub struct SqliteStore {
     /// Idle read-only connections (empty for in-memory databases).
     readers: Mutex<Vec<Connection>>,
     path: Option<PathBuf>,
+    pub(crate) options: StoreOptions,
 }
 
 fn sql_err(e: rusqlite::Error) -> Error {
@@ -38,6 +87,11 @@ fn sql_err(e: rusqlite::Error) -> Error {
 impl SqliteStore {
     /// Open (creating if necessary) the database at `path` and migrate it.
     pub fn open(path: impl AsRef<Path>) -> Result<SqliteStore> {
+        Self::open_with(path, StoreOptions::default())
+    }
+
+    /// [`SqliteStore::open`] with explicit [`StoreOptions`].
+    pub fn open_with(path: impl AsRef<Path>, options: StoreOptions) -> Result<SqliteStore> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -49,6 +103,7 @@ impl SqliteStore {
             writer: Mutex::new(writer),
             readers: Mutex::new(Vec::new()),
             path: Some(path),
+            options,
         })
     }
 
@@ -61,6 +116,7 @@ impl SqliteStore {
             writer: Mutex::new(writer),
             readers: Mutex::new(Vec::new()),
             path: None,
+            options: StoreOptions::default(),
         })
     }
 
@@ -100,6 +156,23 @@ impl SqliteStore {
             readers.push(conn);
         }
         result
+    }
+
+    /// One read on a pooled read-only connection.
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> R<T>) -> Result<T> {
+        self.with_reader(|conn| f(conn).map_err(Error::from))
+    }
+
+    /// One atomic write: `f` runs inside `BEGIN IMMEDIATE .. COMMIT` on the
+    /// writer connection; an error rolls everything back.
+    pub(crate) fn write<T>(&self, f: impl FnOnce(&Connection) -> R<T>) -> Result<T> {
+        let mut conn = self.writer.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let value = f(&tx).map_err(Error::from)?;
+        tx.commit().map_err(sql_err)?;
+        Ok(value)
     }
 
     /// `PRAGMA user_version`.

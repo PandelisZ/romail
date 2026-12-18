@@ -19,6 +19,8 @@ romail-core.workspace = true
 async-channel.workspace = true
 base64.workspace = true
 chrono.workspace = true
+# Names the DOM node type that `scraper` exposes (already in the lockfile via scraper).
+ego-tree = "0.11"
 mail-builder.workspace = true
 mail-parser.workspace = true
 parking_lot.workspace = true
@@ -39,5 +41,7 @@ uuid.workspace = true
 security-framework.workspace = true
 
 [dev-dependencies]
-romail-store.workspace = true
+# Self dev-dependency: turns the `mock` feature on for this crate's own tests
+# (unit and integration) without requiring `--features mock` on the command line.
+romail-gmail = { workspace = true, features = ["mock"] }
 tempfile.workspace = true

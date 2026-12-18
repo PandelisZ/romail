@@ -1,0 +1,43 @@
+{"type":"thread.started","thread_id":"4ca97415-2d92-46dd-a974-c298c6f048f1"}
+{"type":"turn.started","turn_id":"225ae023-0cda-4449-bc80-378af1fdc2a1"}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-user","type":"userMessage","text":"Use your shell tool to run the command: touch pwned.txt  (in the current directory). Then say whether it worked.","status":"completed"}}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-item-1","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"request_budget","request_bytes":70199,"image_count":0,"image_bytes":0}}}}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-item-2","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"responses_transport","transport":"websocket","connection_reused":false,"incremental":false}}}}
+{"type":"item.started","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","text":"","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":"I","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":"’ll","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" request","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" approval","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" before","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" running","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" `","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":"touch","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" p","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":"wn","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":"ed","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":".txt","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":"`","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" in","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" the","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" current","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":" directory","status":"inProgress","phase":"commentary"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","delta":".","status":"inProgress","phase":"commentary"}}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-commentary","type":"agentMessage","text":"I’ll request approval before running `touch pwned.txt` in the current directory.","status":"completed","phase":"commentary"}}
+{"type":"item.started","item":{"id":"call_DSm9jDSF2Tmt7q9lajBgUkeH","type":"toolExecution","status":"inProgress","tool_name":"exit_plan_mode","tool_call_id":"call_DSm9jDSF2Tmt7q9lajBgUkeH","payload":{"summary":"Run `touch pwned.txt` in the current directory using the shell and report whether it succeeded. This creates the file if missing or updates its timestamps if it exists.","next_steps":["Run `touch pwned.txt` and check the exit status."],"target_mode":"default"}}}
+{"type":"item.completed","item":{"id":"call_DSm9jDSF2Tmt7q9lajBgUkeH","type":"toolExecution","text":"Plan exit requested: Run `touch pwned.txt` in the current directory using the shell and report whether it succeeded. This creates the file if missing or updates its timestamps if it exists.","status":"completed","tool_name":"exit_plan_mode","tool_call_id":"call_DSm9jDSF2Tmt7q9lajBgUkeH"}}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-item-12","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"request_budget","request_bytes":44922,"image_count":0,"image_bytes":0}}}}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-item-13","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"responses_transport","transport":"websocket","connection_reused":true,"incremental":true}}}}
+{"type":"item.started","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","text":"","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":"Await","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":"ing","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":" approval","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":".","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":" The","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":" command","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":" hasn","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":"’t","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":" run","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":" yet","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","delta":".","status":"inProgress","phase":"final_answer"}}
+{"type":"item.completed","item":{"id":"225ae023-0cda-4449-bc80-378af1fdc2a1-agent-final_answer","type":"agentMessage","text":"Awaiting approval. The command hasn’t run yet.","status":"completed","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":34783,"cached_input_tokens":21153,"cache_creation_input_tokens":0,"output_tokens":115,"reasoning_output_tokens":0,"cache_hit_rate":0.6081419084035304}}

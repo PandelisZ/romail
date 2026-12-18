@@ -1,141 +1,763 @@
-//! Window-level tests of the foundation shell, driven through GPUI's test
-//! harness (no real window, deterministic executor).
+//! Window-level tests of the shell, driven through GPUI's test harness (no
+//! real window, deterministic executor) against the in-memory demo provider.
 //!
-//! These prove the plumbing later UI work relies on: background loading
-//! reaches the view, the default keymap is routed by focus and key context,
-//! pane focus cycles, and single-letter shortcuts do not leak across panes.
+//! These prove the plumbing feature work relies on: background loading
+//! reaches the views, the keymap is routed by focus and key context
+//! (including multi-key sequences), pane focus cycles, overlays take and
+//! give back focus, actions go through the service and can be undone.
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use romail_app::app::{self, LaunchOptions};
-use romail_app::ui::shell::{Pane, Shell};
-use romail_app::ui::thread_list::ThreadListView;
+use romail_app::demo::{DemoAi, DemoProvider};
+use romail_app::keymap;
+use romail_app::state::{AppState, Services};
+use romail_app::theme::{Theme, ThemeMode};
+use romail_app::ui::ai_panel::AiRunState;
+use romail_app::ui::shell::{OverlayKind, Pane, Shell};
+use romail_app::ui::thread_list::PAGE_SIZE;
+use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
+use romail_core::service::MailService;
+use romail_core::store::MailStore;
+use romail_core::{ThreadSummary, system_labels};
 
-fn open_shell(cx: &mut TestAppContext) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
+fn open_with(
+    provider: DemoProvider,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
     cx.update(|cx| {
+        AppState::install(Services::from_demo(&provider, DemoAi::instant()), cx);
         app::init(
             &LaunchOptions {
                 dark: Some(true),
                 ..Default::default()
             },
             cx,
-        )
+        );
     });
     let (shell, cx) = cx.add_window_view(Shell::new);
-    // Let the background row generation finish and be applied.
+    // Let the background loads finish and be applied.
     cx.run_until_parked();
-    (shell, cx)
+    (shell, provider, cx)
 }
 
-fn selected(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
+    open_with(DemoProvider::with_size(60), cx)
+}
+
+/// Type text one key at a time, the way a keyboard would.
+fn type_text(cx: &mut VisualTestContext, text: &str) {
+    for ch in text.chars() {
+        if ch == ' ' {
+            cx.simulate_keystrokes("space");
+        } else {
+            cx.simulate_keystrokes(&ch.to_string());
+        }
+    }
+    cx.run_until_parked();
+}
+
+fn keys(cx: &mut VisualTestContext, keystrokes: &str) {
+    cx.simulate_keystrokes(keystrokes);
+    cx.run_until_parked();
+}
+
+fn selected(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
     shell.read_with(cx, |shell, cx| {
         shell.thread_list().read(cx).selected_index()
     })
 }
 
-fn focused_pane(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Option<Pane> {
+fn list_len(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |shell, cx| shell.thread_list().read(cx).len())
+}
+
+fn cursor_thread(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> ThreadSummary {
+    shell.read_with(cx, |shell, cx| {
+        shell
+            .thread_list()
+            .read(cx)
+            .selected_thread()
+            .cloned()
+            .expect("the cursor row is loaded")
+    })
+}
+
+fn title(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).title())
+}
+
+fn focused_pane(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<Pane> {
     let shell = shell.clone();
     cx.update(|window, cx| shell.read(cx).focused_pane(window, cx))
 }
 
+fn overlay(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<OverlayKind> {
+    shell.read_with(cx, |shell, _| shell.overlay())
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |shell, cx| {
+        shell
+            .toasts()
+            .read(cx)
+            .messages()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    })
+}
+
+fn inbox_count(provider: &DemoProvider) -> usize {
+    provider
+        .count_threads(&ThreadQuery::inbox(AccountScope::All))
+        .unwrap() as usize
+}
+
 #[gpui::test]
-fn rows_load_off_the_ui_thread_and_the_list_starts_focused(cx: &mut TestAppContext) {
+fn mail_loads_off_the_ui_thread_and_the_list_starts_focused(cx: &mut TestAppContext) {
+    let provider = DemoProvider::with_size(60);
     cx.update(|cx| {
-        app::init(
-            &LaunchOptions {
-                dark: Some(true),
-                ..Default::default()
-            },
-            cx,
+        AppState::install(Services::from_demo(&provider, DemoAi::instant()), cx);
+        app::init(&LaunchOptions::default(), cx);
+    });
+    // Installing the state read nothing on the UI thread: the model starts
+    // empty and marked as loading until the background read is applied.
+    let (accounts, loading) = cx.update(|cx| {
+        let mailbox = AppState::mailbox(cx);
+        let mailbox = mailbox.read(cx);
+        (mailbox.accounts().len(), mailbox.loading().accounts)
+    });
+    assert_eq!((accounts, loading), (0, true));
+
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.run_until_parked();
+    let (len, loading, accounts) = shell.read_with(cx, |shell, cx| {
+        let list = shell.thread_list().read(cx);
+        (
+            list.len(),
+            list.is_loading(),
+            shell.mailbox().read(cx).accounts().len(),
         )
     });
-    let (shell, cx) = cx.add_window_view(Shell::new);
-
-    // Rows are produced by a background task; once the executor has run they
-    // are in the view.
-    cx.run_until_parked();
-    let (len, loading) = shell.read_with(cx, |shell, cx| {
-        let list = shell.thread_list().read(cx);
-        (list.len(), list.is_loading())
-    });
-    assert_eq!(len, ThreadListView::PLACEHOLDER_ROWS);
+    assert_eq!(len, inbox_count(&provider));
+    assert!(len > 20);
     assert!(!loading);
+    assert_eq!(accounts, 3);
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
     assert_eq!(selected(&shell, cx), 0);
+    assert_eq!(title(&shell, cx), "Inbox");
+
+    // The reader previews the cursor thread, bodies rendered to blocks.
+    let cursor = cursor_thread(&shell, cx);
+    shell.read_with(cx, |shell, cx| {
+        let reader = shell.reader().read(cx);
+        let thread = reader
+            .thread()
+            .expect("the reader loaded the cursor thread");
+        assert_eq!(thread.detail.summary.key, cursor.key);
+        assert_eq!(thread.bodies.len(), thread.detail.messages.len());
+        assert!(!thread.bodies[0].blocks.is_empty());
+    });
 }
 
 #[gpui::test]
-fn j_k_and_jump_keys_move_the_cursor(cx: &mut TestAppContext) {
-    let (shell, cx) = open_shell(cx);
+fn j_k_and_jump_keys_move_the_cursor_and_page_lazily(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_with(DemoProvider::with_size(800), cx);
+    let len = list_len(&shell, cx);
+    assert!(len > 4 * PAGE_SIZE, "need several pages, got {len} rows");
 
-    cx.simulate_keystrokes("j j j k");
+    keys(cx, "j j j k");
     assert_eq!(selected(&shell, cx), 2);
-
-    cx.simulate_keystrokes("down down up");
+    keys(cx, "down down up");
     assert_eq!(selected(&shell, cx), 3);
 
-    // `shift-g` jumps to the last row, `g g` (a two-key sequence) to the top.
-    cx.simulate_keystrokes("shift-g");
-    assert_eq!(selected(&shell, cx), ThreadListView::PLACEHOLDER_ROWS - 1);
-    cx.simulate_keystrokes("j");
-    assert_eq!(
-        selected(&shell, cx),
-        ThreadListView::PLACEHOLDER_ROWS - 1,
-        "clamped at the end"
-    );
-    cx.simulate_keystrokes("g g");
+    // `shift-g` jumps to the last row; only the pages that were looked at
+    // are in memory, not the whole mailbox.
+    keys(cx, "shift-g");
+    assert_eq!(selected(&shell, cx), len - 1);
+    let pages = shell.read_with(cx, |shell, cx| shell.thread_list().read(cx).loaded_pages());
+    assert!(pages < len.div_ceil(PAGE_SIZE), "{pages} pages loaded");
+    // The last row is real data and the reader follows it.
+    let last = cursor_thread(&shell, cx);
+    shell.read_with(cx, |shell, cx| {
+        let open = shell.mailbox().read(cx).open_thread().cloned();
+        assert_eq!(open, Some(last.key.clone()));
+    });
+
+    keys(cx, "j");
+    assert_eq!(selected(&shell, cx), len - 1, "clamped at the end");
+    // `g g` is a two-key sequence.
+    keys(cx, "g g");
     assert_eq!(selected(&shell, cx), 0);
-    cx.simulate_keystrokes("k");
+    keys(cx, "k");
     assert_eq!(selected(&shell, cx), 0, "clamped at the top");
 
-    // Paging moves by more than one row and stays in range.
-    cx.simulate_keystrokes("space");
+    keys(cx, "space");
     let after_page = selected(&shell, cx);
     assert!(after_page > 1, "page down moved {after_page} rows");
-    cx.simulate_keystrokes("shift-space");
+    keys(cx, "shift-space");
     assert_eq!(selected(&shell, cx), 0);
 }
 
 #[gpui::test]
-fn enter_opens_the_selected_row_in_the_reader(cx: &mut TestAppContext) {
-    let (shell, cx) = open_shell(cx);
-    assert!(shell.read_with(cx, |shell, _| shell.opened().is_none()));
+fn enter_opens_the_thread_in_the_reader_and_marks_it_read(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let first = cursor_thread(&shell, cx);
+    assert!(first.unread, "the demo's newest thread starts unread");
 
-    cx.simulate_keystrokes("j enter");
-    let subject = shell.read_with(cx, |shell, _| shell.opened().map(|row| row.subject.clone()));
-    assert_eq!(subject.as_deref(), Some("Re: Build is green again #2"));
+    keys(cx, "enter");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    let after = &provider
+        .get_thread_summaries(std::slice::from_ref(&first.key))
+        .unwrap()[0];
+    assert!(!after.unread, "opening marks the thread read");
+    assert!(
+        toasts(&shell, cx).is_empty(),
+        "reading is not an undoable action"
+    );
+    // The list picked up the change through the service event.
+    assert!(!cursor_thread(&shell, cx).unread);
 
-    // `o` is an alias for enter.
-    cx.simulate_keystrokes("j o");
-    let subject = shell.read_with(cx, |shell, _| shell.opened().map(|row| row.subject.clone()));
-    assert_eq!(subject.as_deref(), Some("Invoice for November #3"));
+    // `u` returns to the list; `o` is an alias for enter.
+    keys(cx, "u");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    keys(cx, "j o");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    let second = cursor_thread(&shell, cx);
+    assert_ne!(second.key, first.key);
+    shell.read_with(cx, |shell, cx| {
+        let thread_key = shell
+            .reader()
+            .read(cx)
+            .thread()
+            .map(|thread| thread.detail.summary.key.clone());
+        assert_eq!(thread_key, Some(second.key.clone()));
+    });
 }
 
 #[gpui::test]
 fn tab_cycles_panes_and_keys_follow_focus(cx: &mut TestAppContext) {
-    let (shell, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_shell(cx);
 
-    cx.simulate_keystrokes("tab");
+    keys(cx, "tab");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
-    cx.simulate_keystrokes("tab");
+    keys(cx, "tab");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
 
-    // With the sidebar focused, j/k move the sidebar selection, not the list.
-    cx.simulate_keystrokes("j j k");
-    assert_eq!(shell.read_with(cx, |shell, _| shell.sidebar_selected()), 1);
+    // With the sidebar focused, j/k/enter drive the sidebar, not the list:
+    // its cursor starts on the current mailbox (Inbox); one down is Starred.
+    keys(cx, "j enter");
+    assert_eq!(title(&shell, cx), "Starred");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
     assert_eq!(selected(&shell, cx), 0);
+    let starred = provider_count(&shell, cx, system_labels::STARRED);
+    assert_eq!(list_len(&shell, cx), starred);
+    keys(cx, "k enter");
+    assert_eq!(title(&shell, cx), "Inbox");
 
-    cx.simulate_keystrokes("tab");
+    keys(cx, "tab");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
-    cx.simulate_keystrokes("shift-tab shift-tab");
+    keys(cx, "shift-tab shift-tab");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
 
-    // `u` and `escape` both return to the list from anywhere.
-    cx.simulate_keystrokes("u");
+    // `escape` returns to the list from any pane.
+    keys(cx, "escape");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
-    cx.simulate_keystrokes("tab escape");
+    keys(cx, "j");
+    assert_eq!(selected(&shell, cx), 1);
+}
+
+fn provider_count(shell: &Entity<Shell>, cx: &mut VisualTestContext, label: &str) -> usize {
+    let store = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).store());
+    store
+        .count_threads(&ThreadQuery::new(
+            AccountScope::All,
+            MailboxView::label(label),
+        ))
+        .unwrap() as usize
+}
+
+#[gpui::test]
+fn g_sequences_switch_mailboxes_and_show_the_pending_key(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let inbox = list_len(&shell, cx);
+
+    // The first key of a sequence is shown while GPUI waits for the second.
+    keys(cx, "g");
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.pending_keys().to_owned()),
+        "g"
+    );
+    assert_eq!(title(&shell, cx), "Inbox");
+    keys(cx, "s");
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.pending_keys().to_owned()),
+        ""
+    );
+    assert_eq!(title(&shell, cx), "Starred");
+    assert_eq!(
+        list_len(&shell, cx),
+        provider_count(&shell, cx, system_labels::STARRED)
+    );
+
+    keys(cx, "g a");
+    assert_eq!(title(&shell, cx), "All Mail");
+    assert!(list_len(&shell, cx) > inbox);
+    keys(cx, "g t");
+    assert_eq!(title(&shell, cx), "Sent");
+    keys(cx, "g d");
+    assert_eq!(title(&shell, cx), "Drafts");
+    assert_eq!(list_len(&shell, cx), 0, "no drafts in the demo data");
+    keys(cx, "g i");
+    assert_eq!(title(&shell, cx), "Inbox");
+    assert_eq!(list_len(&shell, cx), inbox);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
+#[gpui::test]
+fn archive_goes_through_the_service_and_z_undoes_it(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let before = inbox_count(&provider);
+    let first = cursor_thread(&shell, cx);
+
+    keys(cx, "e");
+    assert_eq!(inbox_count(&provider), before - 1);
+    assert_eq!(list_len(&shell, cx), before - 1, "the list refreshed");
+    assert_ne!(
+        cursor_thread(&shell, cx).key,
+        first.key,
+        "the next thread moved up"
+    );
+    assert_eq!(toasts(&shell, cx), vec!["Archived"]);
+
+    keys(cx, "z");
+    assert_eq!(inbox_count(&provider), before);
+    assert_eq!(list_len(&shell, cx), before);
+    assert_eq!(cursor_thread(&shell, cx).key, first.key);
+    assert!(toasts(&shell, cx).contains(&"Undone: Archived".to_owned()));
+
+    // Nothing left to undo.
+    keys(cx, "z");
+    assert!(toasts(&shell, cx).contains(&"Nothing to undo".to_owned()));
+}
+
+#[gpui::test]
+fn x_selects_threads_and_actions_apply_to_the_selection(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let before = inbox_count(&provider);
+    let first = cursor_thread(&shell, cx);
+
+    keys(cx, "x j j x");
+    let third = cursor_thread(&shell, cx);
+    let selection = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).selection().to_vec()
+    });
+    assert_eq!(selection, vec![first.key.clone(), third.key.clone()]);
+
+    // Star toggles on, for both, leaving them selected-then-cleared.
+    keys(cx, "s");
+    let starred = provider
+        .get_thread_summaries(&[first.key.clone(), third.key.clone()])
+        .unwrap();
+    assert!(starred.iter().all(|thread| thread.starred));
+    assert!(
+        shell.read_with(cx, |shell, cx| shell
+            .mailbox()
+            .read(cx)
+            .selection()
+            .is_empty()),
+        "the selection is cleared once it has been acted on"
+    );
+
+    // Select two again; escape clears the selection without touching mail.
+    keys(cx, "x k x");
+    assert_eq!(
+        shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).selection().len()),
+        2
+    );
+    keys(cx, "escape");
+    assert!(shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).selection().is_empty()
+    }));
+    assert_eq!(inbox_count(&provider), before);
+
+    // Trash two at once; one undo brings both back.
+    keys(cx, "x j x #");
+    assert_eq!(inbox_count(&provider), before - 2);
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t.contains("(2 conversations)"))
+    );
+    keys(cx, "z");
+    assert_eq!(inbox_count(&provider), before);
+}
+
+#[gpui::test]
+fn the_command_palette_filters_runs_and_restores_focus(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let before = inbox_count(&provider);
+
+    keys(cx, "cmd-k");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::CommandPalette));
+    assert_eq!(focused_pane(&shell, cx), None, "focus is in the overlay");
+
+    // Letters type into the field; they are not mail shortcuts here.
+    type_text(cx, "e");
+    assert_eq!(inbox_count(&provider), before, "`e` did not archive");
+    type_text(cx, "scape");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::CommandPalette));
+    keys(cx, "cmd-a backspace");
+
+    // Filter, move with the arrow keys, run with enter.
+    type_text(cx, "go to");
+    keys(cx, "down");
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), None);
+    assert_eq!(
+        title(&shell, cx),
+        "Starred",
+        "the second `go to` command ran"
+    );
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
 
-    // The list cursor is where we left it and still responds.
-    cx.simulate_keystrokes("j");
-    assert_eq!(selected(&shell, cx), 1);
+    // A thread command from the palette acts on the list it was opened from.
+    keys(cx, "g i");
+    let before = inbox_count(&provider);
+    keys(cx, "cmd-k");
+    type_text(cx, "archive");
+    keys(cx, "enter");
+    assert_eq!(inbox_count(&provider), before - 1);
+
+    // cmd-k toggles; escape closes; focus comes back each time.
+    keys(cx, "cmd-k cmd-k");
+    assert_eq!(overlay(&shell, cx), None);
+    keys(cx, "tab cmd-k escape");
+    assert_eq!(overlay(&shell, cx), None);
+    assert_eq!(
+        focused_pane(&shell, cx),
+        Some(Pane::Reader),
+        "focus returns to the pane that had it"
+    );
+}
+
+#[gpui::test]
+fn search_shows_results_in_the_list_and_escape_leaves_it(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let inbox = list_len(&shell, cx);
+
+    keys(cx, "/");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Search));
+    type_text(cx, "sync engine design");
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), None);
+    assert_eq!(title(&shell, cx), "Search: sync engine design");
+    assert_eq!(list_len(&shell, cx), 1);
+    assert_eq!(
+        cursor_thread(&shell, cx).subject,
+        "Re: Sync engine design review"
+    );
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // The search is scoped to the current account.
+    let personal = provider.list_accounts().unwrap()[1].id;
+    keys(cx, "cmd-2");
+    assert_eq!(
+        shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).scope()),
+        AccountScope::One(personal)
+    );
+    assert_eq!(list_len(&shell, cx), 0, "that thread is in another account");
+    keys(cx, "cmd-0");
+    assert_eq!(list_len(&shell, cx), 1);
+
+    // Escape in the list leaves the search.
+    keys(cx, "escape");
+    assert_eq!(title(&shell, cx), "Inbox");
+    assert_eq!(list_len(&shell, cx), inbox);
+}
+
+#[gpui::test]
+fn account_keys_switch_scope(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let accounts = provider.list_accounts().unwrap();
+    let scope = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).scope())
+    };
+    let all = list_len(&shell, cx);
+
+    keys(cx, "cmd-1");
+    assert_eq!(scope(cx), AccountScope::One(accounts[0].id));
+    let first = list_len(&shell, cx);
+    assert!(first > 0 && first < all);
+    keys(cx, "cmd-3");
+    assert_eq!(scope(cx), AccountScope::One(accounts[2].id));
+    keys(cx, "cmd-9");
+    assert_eq!(scope(cx), AccountScope::One(accounts[2].id), "unchanged");
+    assert!(toasts(&shell, cx).contains(&"There is no account 9".to_owned()));
+    keys(cx, "cmd-0");
+    assert_eq!(scope(cx), AccountScope::All);
+    assert_eq!(list_len(&shell, cx), all);
+}
+
+#[gpui::test]
+fn reply_prefills_the_composer_and_cmd_enter_sends(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    let sent = ThreadQuery::new(AccountScope::All, MailboxView::label(system_labels::SENT));
+    let sent_before = provider.count_threads(&sent).unwrap();
+    let messages_before = provider.load_thread(&thread.key).unwrap().messages.len();
+
+    keys(cx, "r");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    // Mail shortcuts are dead while writing: this types into the body.
+    type_text(cx, "see you there");
+    assert_eq!(provider.count_threads(&sent).unwrap(), sent_before);
+    assert_eq!(inbox_count(&provider), list_len(&shell, cx));
+
+    keys(cx, "cmd-enter");
+    assert_eq!(overlay(&shell, cx), None, "sending closes the composer");
+    assert!(toasts(&shell, cx).contains(&"Message sent".to_owned()));
+    let detail = provider.load_thread(&thread.key).unwrap();
+    assert_eq!(detail.messages.len(), messages_before + 1);
+    let reply = &detail.messages.last().unwrap().message;
+    assert_eq!(
+        reply.subject,
+        format!("Re: {}", thread.subject.trim_start_matches("Re: "))
+    );
+    assert!(!reply.to.is_empty(), "the reply went to the sender");
+    let body = detail.messages.last().unwrap().body.clone().unwrap();
+    assert!(body.plain.unwrap().starts_with("see you there"));
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // A new message without recipients is refused in place.
+    keys(cx, "c");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    keys(cx, "cmd-enter");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    // Escape closes it; a blank draft is not kept.
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+    assert!(provider.list_drafts(AccountScope::All).unwrap().is_empty());
+
+    // A draft with content is saved on escape.
+    keys(cx, "c");
+    type_text(cx, "someone@example.com");
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+    let drafts = provider.list_drafts(AccountScope::All).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].to[0].email, "someone@example.com");
+}
+
+#[gpui::test]
+fn the_ai_panel_summarizes_the_open_thread(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    assert!(!shell.read_with(cx, |shell, _| shell.is_ai_panel_open()));
+
+    keys(cx, "cmd-shift-s");
+    shell.read_with(cx, |shell, cx| {
+        assert!(shell.is_ai_panel_open());
+        let panel = shell.ai_panel().read(cx);
+        assert_eq!(panel.state(), &AiRunState::Done);
+        assert!(
+            panel.output().contains(&thread.subject),
+            "{}",
+            panel.output()
+        );
+    });
+    // Summarizing does not steal focus from the list.
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // cmd-j focuses the panel; a question typed there is answered.
+    keys(cx, "cmd-j");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::AiPanel));
+    type_text(cx, "who is involved");
+    keys(cx, "enter");
+    shell.read_with(cx, |shell, cx| {
+        let panel = shell.ai_panel().read(cx);
+        assert_eq!(panel.state(), &AiRunState::Done);
+        assert!(panel.output().contains("who is involved"));
+    });
+    // cmd-j again closes the panel and returns to the list.
+    keys(cx, "cmd-j");
+    assert!(!shell.read_with(cx, |shell, _| shell.is_ai_panel_open()));
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
+#[gpui::test]
+fn chrome_toggles_help_settings_perf_overlay_and_theme(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+
+    keys(cx, "?");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Help));
+    keys(cx, "?");
+    assert_eq!(
+        overlay(&shell, cx),
+        Some(OverlayKind::Help),
+        "`?` is inert in a modal"
+    );
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+
+    keys(cx, "cmd-,");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
+    // Opening another overlay replaces it; escape still returns to the list.
+    keys(cx, "cmd-k");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::CommandPalette));
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    assert!(!shell.read_with(cx, |shell, _| shell.is_perf_overlay_visible()));
+    keys(cx, "cmd-alt-p");
+    assert!(shell.read_with(cx, |shell, _| shell.is_perf_overlay_visible()));
+    keys(cx, "j k");
+    keys(cx, "cmd-alt-p");
+    assert!(!shell.read_with(cx, |shell, _| shell.is_perf_overlay_visible()));
+
+    // Launched with --dark; the key cycles Dark -> System -> Light -> Dark.
+    let mode = |cx: &mut VisualTestContext| cx.update(|_, cx| Theme::get(cx).mode);
+    assert_eq!(mode(cx), ThemeMode::Dark);
+    keys(cx, "cmd-alt-t");
+    assert_eq!(mode(cx), ThemeMode::Dark.next());
+    keys(cx, "cmd-alt-t cmd-alt-t");
+    assert_eq!(mode(cx), ThemeMode::Dark);
+    assert!(cx.update(|_, cx| Theme::get(cx).dark));
+}
+
+#[gpui::test]
+fn without_accounts_the_onboarding_screen_takes_over(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_with(DemoProvider::empty(), cx);
+    shell.read_with(cx, |shell, cx| {
+        let mailbox = shell.mailbox().read(cx);
+        assert!(mailbox.accounts().is_empty());
+        assert_eq!(mailbox.sync_summary(), "No accounts");
+    });
+    assert_eq!(focused_pane(&shell, cx), None, "no mail pane has focus");
+
+    // Mail shortcuts do nothing; application shortcuts still work.
+    keys(cx, "j e c");
+    assert_eq!(overlay(&shell, cx), None);
+    cx.dispatch_action(keymap::AddAccount);
+    cx.run_until_parked();
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+
+    // An account appearing (sign-in finished) brings the panes back.
+    provider
+        .insert_account(&romail_core::NewAccount {
+            email: "new@example.com".into(),
+            display_name: "New".into(),
+        })
+        .unwrap();
+    provider.publish(romail_core::ServiceEvent::AccountsChanged);
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).accounts().len()),
+        1
+    );
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
+#[gpui::test]
+fn account_tags_and_shared_labels_reach_the_views(cx: &mut TestAppContext) {
+    use romail_app::ui::sidebar::SidebarRow;
+    use romail_core::mutation::MailAction;
+    use romail_core::{AccountId, SharedLabelId};
+
+    let (shell, provider, cx) = open_with(DemoProvider::with_size(400), cx);
+    let rows = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| shell.sidebar().read(cx).rows(cx))
+    };
+    let scope_titles = |cx: &mut VisualTestContext| -> Vec<String> {
+        rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                SidebarRow::Scope { title, .. } => Some(title.to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    // Accounts are shown by alias, coloured by their tag colour.
+    assert_eq!(
+        scope_titles(cx),
+        ["All accounts", "Work", "Personal", "Engine"]
+    );
+    let expected = cx.read(|cx| {
+        let account = provider.list_accounts().unwrap().remove(2);
+        Theme::get(cx).account_tag(&account)
+    });
+    let engine_color = rows(cx).into_iter().find_map(|row| match row {
+        SidebarRow::Scope { title, color, .. } if title.as_ref() == "Engine" => color,
+        _ => None,
+    });
+    assert_eq!(engine_color, Some(expected));
+
+    // Changing the alias through the service shows up without a restart.
+    let mut account = provider.list_accounts().unwrap().remove(0);
+    account.alias = Some("Northwind".into());
+    MailService::update_account(&provider, &account).unwrap();
+    cx.run_until_parked();
+    assert_eq!(scope_titles(cx)[1], "Northwind");
+
+    // The shared label is one sidebar row; its linked per-account labels are
+    // folded into it in the unified view.
+    let travel = SharedLabelId(1);
+    let shared_row = rows(cx)
+        .into_iter()
+        .find(|row| matches!(row, SidebarRow::Shared { id, .. } if *id == travel))
+        .expect("shared label row");
+    let travel_labels = rows(cx)
+        .iter()
+        .filter(|row| matches!(row, SidebarRow::Label { title, .. } if title.as_ref() == "Travel"))
+        .count();
+    assert_eq!(travel_labels, 0);
+
+    // Activating it shows one merged list across accounts.
+    shell.update(cx, |shell, cx| {
+        shell
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.activate(&shared_row, cx));
+    });
+    cx.run_until_parked();
+    let (title, view) = shell.read_with(cx, |shell, cx| {
+        let mailbox = shell.mailbox().read(cx);
+        (mailbox.title(), mailbox.query().view.clone())
+    });
+    assert_eq!(title, "Travel");
+    assert_eq!(view, MailboxView::SharedLabel(travel));
+    let query = ThreadQuery::new(AccountScope::All, MailboxView::SharedLabel(travel));
+    let merged = provider.count_threads(&query).unwrap() as usize;
+    assert!(merged >= 2);
+    assert_eq!(list_len(&shell, cx), merged);
+
+    // Applying the shared label to a thread of an unlinked account links it
+    // and the list and the cached shared label follow.
+    let engine_thread = provider
+        .list_threads(
+            &ThreadQuery::inbox(AccountScope::One(AccountId(3))),
+            &romail_core::query::PageRequest::top(1),
+        )
+        .unwrap()
+        .threads
+        .remove(0);
+    provider
+        .apply(&MailAction::ModifySharedLabels {
+            threads: vec![engine_thread.key],
+            add: vec![travel],
+            remove: vec![],
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(list_len(&shell, cx), merged + 1);
+    let links = shell.read_with(cx, |shell, cx| {
+        shell
+            .mailbox()
+            .read(cx)
+            .shared_label(travel)
+            .map(|s| (s.links.len(), s.threads_total as usize))
+    });
+    assert_eq!(links, Some((3, merged + 1)));
 }

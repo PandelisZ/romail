@@ -1,0 +1,240 @@
+//! Migrations. Forward-only; never edit a shipped one, append a new one and
+//! bump [`crate::db::SCHEMA_VERSION`].
+
+/// v1: bootstrap.
+pub(crate) const V1_SETTINGS: &str = "CREATE TABLE settings (
+         key   TEXT PRIMARY KEY NOT NULL,
+         value TEXT NOT NULL
+     ) WITHOUT ROWID;";
+
+/// v2: the mail cache.
+///
+/// Design notes (why the tables look the way they do):
+///
+/// * `messages` is the source of truth. `threads`, `thread_labels` and
+///   `label_counts` are derived and rewritten for every touched thread in the
+///   same transaction as the message change.
+/// * `thread_labels` is the only table a list view scans: its primary key is
+///   the per-account display order and `thread_labels_all` is the unified
+///   (all accounts) display order, so a page is one index range scan with no
+///   sort, followed by primary-key lookups in `threads`.
+/// * `threads.membership` remembers exactly which `thread_labels` rows exist
+///   for the thread so they can be deleted by primary key (no secondary
+///   index on `(account_id, thread_id)` is needed).
+/// * `label_counts` makes `count_threads` and the sidebar counts O(1).
+/// * `messages.flags` is a bitmask of the system labels search filters on
+///   (see `codec::flags`) and `messages.thread_date` is the owning thread's
+///   `last_date`, so search can order hits newest-thread-first without
+///   touching `threads`.
+/// * `bodies` is a separate table so metadata reads never page bodies in.
+/// * `messages_fts` is contentless (text is not stored twice) with
+///   `contentless_delete` so rows can be replaced and deleted by rowid.
+///   No stemmer: every bare word is a prefix query, and prefix queries on
+///   stemmed tokens lose matches while the user is still typing.
+pub(crate) const V2_MAIL: &str = "
+CREATE TABLE accounts (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    email         TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL,
+    position      INTEGER NOT NULL,
+    color_index   INTEGER NOT NULL,
+    signature     TEXT NOT NULL DEFAULT '',
+    authenticated INTEGER NOT NULL DEFAULT 1,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE sync_state (
+    account_id             INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    history_id             INTEGER,
+    initial_sync_done      INTEGER NOT NULL DEFAULT 0,
+    initial_page_token     TEXT,
+    initial_threads_synced INTEGER NOT NULL DEFAULT 0,
+    last_synced_at         INTEGER,
+    last_error             TEXT
+);
+
+CREATE TABLE labels (
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id              TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    kind            INTEGER NOT NULL,
+    color_bg        TEXT,
+    color_text      TEXT,
+    show_in_sidebar INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE label_counts (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    label_id   TEXT NOT NULL,
+    total      INTEGER NOT NULL DEFAULT 0,
+    unread     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, label_id)
+) WITHOUT ROWID;
+
+CREATE TABLE threads (
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id              TEXT NOT NULL,
+    subject         TEXT NOT NULL,
+    snippet         TEXT NOT NULL,
+    participants    TEXT NOT NULL,
+    last_date       INTEGER NOT NULL,
+    message_count   INTEGER NOT NULL,
+    unread          INTEGER NOT NULL,
+    starred         INTEGER NOT NULL,
+    important       INTEGER NOT NULL,
+    has_attachments INTEGER NOT NULL,
+    has_draft       INTEGER NOT NULL,
+    label_ids       TEXT NOT NULL,
+    membership      TEXT NOT NULL,
+    PRIMARY KEY (account_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE thread_labels (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    label_id   TEXT NOT NULL,
+    last_date  INTEGER NOT NULL,
+    thread_id  TEXT NOT NULL,
+    PRIMARY KEY (account_id, label_id, last_date DESC, thread_id DESC)
+) WITHOUT ROWID;
+
+CREATE INDEX thread_labels_all
+    ON thread_labels (label_id, last_date DESC, account_id DESC, thread_id DESC);
+
+CREATE TABLE messages (
+    rowid             INTEGER PRIMARY KEY,
+    account_id        INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id                TEXT NOT NULL,
+    thread_id         TEXT NOT NULL,
+    from_name         TEXT,
+    from_email        TEXT NOT NULL,
+    to_json           TEXT NOT NULL,
+    cc_json           TEXT NOT NULL,
+    bcc_json          TEXT NOT NULL,
+    reply_to_json     TEXT NOT NULL,
+    subject           TEXT NOT NULL,
+    snippet           TEXT NOT NULL,
+    date              INTEGER NOT NULL,
+    label_ids         TEXT NOT NULL,
+    size_estimate     INTEGER NOT NULL,
+    rfc822_message_id TEXT,
+    in_reply_to       TEXT,
+    references_json   TEXT NOT NULL,
+    history_id        INTEGER,
+    flags             INTEGER NOT NULL DEFAULT 0,
+    thread_date       INTEGER NOT NULL,
+    has_body          INTEGER NOT NULL DEFAULT 0,
+    body_size         INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, id)
+);
+
+CREATE INDEX messages_thread ON messages (account_id, thread_id, date);
+
+CREATE TABLE bodies (
+    message_rowid INTEGER PRIMARY KEY REFERENCES messages(rowid) ON DELETE CASCADE,
+    plain         TEXT,
+    html          TEXT
+);
+
+CREATE TABLE attachments (
+    message_rowid INTEGER NOT NULL REFERENCES messages(rowid) ON DELETE CASCADE,
+    position      INTEGER NOT NULL,
+    part_id       TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    filename      TEXT NOT NULL,
+    mime_type     TEXT NOT NULL,
+    size          INTEGER NOT NULL,
+    content_id    TEXT,
+    inline        INTEGER NOT NULL,
+    PRIMARY KEY (message_rowid, position)
+) WITHOUT ROWID;
+
+CREATE VIRTUAL TABLE messages_fts USING fts5(
+    subject, sender, recipients, cc, body, filenames,
+    tokenize = 'unicode61 remove_diacritics 2',
+    content = '',
+    contentless_delete = 1
+);
+
+CREATE TABLE drafts (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id         TEXT NOT NULL,
+    json       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE outbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    mutation        TEXT NOT NULL,
+    state           INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    last_error      TEXT
+);
+
+CREATE INDEX outbox_account ON outbox (account_id, state, id);
+
+CREATE TABLE contacts (
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email          TEXT NOT NULL,
+    name           TEXT,
+    sent_count     INTEGER NOT NULL DEFAULT 0,
+    received_count INTEGER NOT NULL DEFAULT 0,
+    last_seen      INTEGER NOT NULL,
+    PRIMARY KEY (account_id, email)
+) WITHOUT ROWID;
+";
+
+/// v3: account tags, label preferences, shared labels and the MCP audit
+/// trail (requirements A-F).
+///
+/// * `accounts.alias` / `accounts.color` are the account tag; `notify` is
+///   the account's `NotifyRule` (see `accounts::notify_code`).
+/// * `labels.override_*` / `labels.notify` are `LabelPrefs`: local-only
+///   columns that the label sync never writes, so they survive it.
+/// * A shared label links at most one label per account
+///   (`PRIMARY KEY (shared_id, account_id)`) and a label belongs to at most
+///   one shared label (`UNIQUE (account_id, label_id)`), which is what lets
+///   a merged list be a k-way merge of `thread_labels` range scans without
+///   de-duplication.
+/// * `mcp_audit` has no foreign key on purpose: entries outlive accounts.
+pub(crate) const V3_TAGS_SHARED_AUDIT: &str = "
+ALTER TABLE accounts ADD COLUMN alias TEXT;
+ALTER TABLE accounts ADD COLUMN color TEXT;
+ALTER TABLE accounts ADD COLUMN notify INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE labels ADD COLUMN override_bg TEXT;
+ALTER TABLE labels ADD COLUMN override_text TEXT;
+ALTER TABLE labels ADD COLUMN notify INTEGER;
+
+CREATE TABLE shared_labels (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    color_bg        TEXT,
+    color_text      TEXT,
+    position        INTEGER NOT NULL,
+    show_in_sidebar INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE shared_label_links (
+    shared_id  INTEGER NOT NULL REFERENCES shared_labels(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    label_id   TEXT NOT NULL,
+    PRIMARY KEY (shared_id, account_id),
+    UNIQUE (account_id, label_id)
+) WITHOUT ROWID;
+
+CREATE TABLE mcp_audit (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    at          INTEGER NOT NULL,
+    tool        TEXT NOT NULL,
+    client      TEXT,
+    account_id  INTEGER,
+    outcome     TEXT NOT NULL,
+    summary     TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL
+);
+";

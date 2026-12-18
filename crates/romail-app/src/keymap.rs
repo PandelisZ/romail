@@ -39,6 +39,10 @@ pub mod context {
     pub const TEXT_INPUT: &str = "TextInput";
     pub const MODAL: &str = "Modal";
     pub const AI_PANEL: &str = "AiPanel";
+    /// The MCP confirmation dialog. `cmd-enter` approves; plain `enter`
+    /// deliberately does not (the dialog must not also set `Modal`'s
+    /// `Confirm` to approve).
+    pub const MCP_CONFIRM: &str = "McpConfirm";
 }
 
 actions!(
@@ -55,6 +59,10 @@ actions!(
         SwitchToAllAccounts,
         NextAccount,
         PrevAccount,
+        /// `cmd-alt-p`: debug overlay with frame build time and fps.
+        TogglePerfOverlay,
+        /// `cmd-alt-t`: cycle System → Light → Dark.
+        ToggleTheme,
         // ---- generic ----
         /// `escape`: close the topmost overlay / leave the reader / clear selection.
         Cancel,
@@ -82,6 +90,29 @@ actions!(
         GoToSent,
         GoToAllMail,
         GoToTrash,
+        /// `g l`: label picker (account label tree + shared labels).
+        GoToLabel,
+        /// `right` / `left` in the sidebar: expand / collapse a nested label
+        /// (on a leaf, `left` jumps to the parent).
+        ExpandItem,
+        CollapseItem,
+        // ---- labels, accounts ----
+        ManageLabels,
+        NewLabel,
+        ManageSharedLabels,
+        NewSharedLabel,
+        EditAccountTag,
+        // ---- MCP server, notifications, one-time codes ----
+        OpenMcpSettings,
+        CopyMcpToken,
+        CopyMcpConfig,
+        /// `cmd-enter` in the MCP confirmation dialog.
+        ApproveConfirmation,
+        OpenNotificationSettings,
+        ToggleQuietHours,
+        /// `cmd-shift-v`: copy the most recent one-time code again (only
+        /// while it is still fresh).
+        CopyLastCode,
         // ---- search ----
         Search,
         // ---- thread actions (apply to the selection, else the cursor row / open thread) ----
@@ -132,6 +163,8 @@ pub enum Section {
     Actions,
     Compose,
     Ai,
+    Labels,
+    Integrations,
 }
 
 impl Section {
@@ -142,6 +175,8 @@ impl Section {
             Section::Actions => "Threads",
             Section::Compose => "Compose",
             Section::Ai => "AI",
+            Section::Labels => "Labels & accounts",
+            Section::Integrations => "Agents & notifications",
         }
     }
 }
@@ -150,6 +185,7 @@ impl Section {
 /// and the command palette's shortcut hints.
 pub struct Shortcut {
     /// GPUI keystroke syntax; space-separated for sequences (`"g i"`).
+    /// Empty for a palette-only command (see [`palette_commands`]).
     pub keys: &'static str,
     /// Key-context predicate; `None` = anywhere.
     pub context: Option<&'static str>,
@@ -171,12 +207,27 @@ impl Shortcut {
     }
     /// Human form of the keys for display: `cmd-enter` -> `⌘↵`, `g i` -> `g i`.
     pub fn display_keys(&self) -> String {
-        self.keys
-            .split(' ')
-            .map(display_keystroke)
-            .collect::<Vec<_>>()
-            .join(" ")
+        display_keys(self.keys)
     }
+}
+
+/// Human form of GPUI keystroke syntax: `"cmd-enter"` -> `⌘↵`,
+/// `"g i"` -> `g i` (keystrokes of a sequence stay space-separated).
+pub fn display_keys(keys: &str) -> String {
+    keys.split(' ')
+        .filter(|k| !k.is_empty())
+        .map(display_keystroke)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The display form of the first non-alias default shortcut bound to an
+/// action with this name (`"romail::Archive"`), for tooltips and menus.
+pub fn display_keys_for(action_name: &str) -> Option<String> {
+    default_shortcuts()
+        .iter()
+        .find(|s| !s.alias && s.action().name() == action_name)
+        .map(Shortcut::display_keys)
 }
 
 fn display_keystroke(keystroke: &str) -> String {
@@ -274,6 +325,20 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             "All accounts",
             Application
         ),
+        shortcut!(
+            "cmd-alt-p",
+            None,
+            TogglePerfOverlay,
+            "Toggle performance overlay",
+            Application
+        ),
+        shortcut!(
+            "cmd-alt-t",
+            None,
+            ToggleTheme,
+            "Switch theme (system / light / dark)",
+            Application
+        ),
         shortcut!("cmd-n", None, Compose, "Compose", Compose),
         shortcut!("cmd-z", ROOT, Undo, "Undo", Actions),
         shortcut!("?", NAV, ShowHelp, "Keyboard shortcuts", Application),
@@ -307,6 +372,21 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("g d", NAV, GoToDrafts, "Go to Drafts", Navigation),
         shortcut!("g t", NAV, GoToSent, "Go to Sent", Navigation),
         shortcut!("g a", NAV, GoToAllMail, "Go to All Mail", Navigation),
+        shortcut!("g l", NAV, GoToLabel, "Go to label…", Navigation),
+        shortcut!(
+            "right",
+            Some(context::SIDEBAR),
+            ExpandItem,
+            "Expand label",
+            Navigation
+        ),
+        shortcut!(
+            "left",
+            Some(context::SIDEBAR),
+            CollapseItem,
+            "Collapse label",
+            Navigation
+        ),
         shortcut!("/", NAV, Search, "Search", Navigation),
         // ---- thread actions ----
         shortcut!("e", LIST_OR_READER, Archive, "Archive", Actions),
@@ -357,7 +437,74 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("cmd-shift-s", ROOT, AiSummarize, "Summarize thread", Ai),
         shortcut!("cmd-shift-r", ROOT, AiDraftReply, "Draft reply with AI", Ai),
         shortcut!("cmd-shift-k", ROOT, AiSearch, "Search with AI", Ai),
+        // ---- labels ----
+        shortcut!("cmd-shift-l", ROOT, ManageLabels, "Manage labels", Labels),
+        shortcut!("cmd-shift-n", ROOT, NewLabel, "New label…", Labels),
+        // ---- MCP, one-time codes ----
+        shortcut!(
+            "cmd-enter",
+            Some(context::MCP_CONFIRM),
+            ApproveConfirmation,
+            "Approve agent request",
+            Integrations
+        ),
+        shortcut!(
+            "cmd-shift-v",
+            ROOT,
+            CopyLastCode,
+            "Copy last one-time code",
+            Integrations
+        ),
     ]
+}
+
+/// Commands without a default key: listed in the command palette only.
+pub fn palette_commands() -> Vec<Shortcut> {
+    vec![
+        shortcut!("", None, ManageSharedLabels, "Manage shared labels", Labels),
+        shortcut!("", None, NewSharedLabel, "New shared label…", Labels),
+        shortcut!("", None, EditAccountTag, "Edit account tag…", Labels),
+        shortcut!("", None, AddAccount, "Add account…", Application),
+        shortcut!(
+            "",
+            None,
+            OpenMcpSettings,
+            "MCP server settings",
+            Integrations
+        ),
+        shortcut!("", None, CopyMcpToken, "Copy MCP token", Integrations),
+        shortcut!(
+            "",
+            None,
+            CopyMcpConfig,
+            "Copy MCP client config",
+            Integrations
+        ),
+        shortcut!(
+            "",
+            None,
+            OpenNotificationSettings,
+            "Notification settings",
+            Integrations
+        ),
+        shortcut!(
+            "",
+            None,
+            ToggleQuietHours,
+            "Toggle quiet hours",
+            Integrations
+        ),
+    ]
+}
+
+/// Everything the command palette lists: the default shortcuts (without
+/// aliases) followed by the palette-only commands.
+pub fn all_commands() -> Vec<Shortcut> {
+    default_shortcuts()
+        .into_iter()
+        .filter(|s| !s.alias)
+        .chain(palette_commands())
+        .collect()
 }
 
 /// Install the default keymap. Call once at startup, before opening windows.
@@ -454,12 +601,55 @@ mod tests {
             ("escape", "romail::Cancel"),
             ("?", "romail::ShowHelp"),
             ("cmd-j", "romail::ToggleAiPanel"),
+            ("g l", "romail::GoToLabel"),
+            ("right", "romail::ExpandItem"),
+            ("left", "romail::CollapseItem"),
+            ("cmd-shift-l", "romail::ManageLabels"),
+            ("cmd-shift-n", "romail::NewLabel"),
+            ("cmd-shift-v", "romail::CopyLastCode"),
         ] {
             assert!(
                 name_of(keys).iter().any(|n| n == action),
                 "{keys} should map to {action}"
             );
         }
+    }
+
+    #[test]
+    fn approving_an_agent_request_needs_cmd_enter_in_its_own_context() {
+        let shortcuts = default_shortcuts();
+        let approve: Vec<&Shortcut> = shortcuts
+            .iter()
+            .filter(|s| s.action().name() == "romail::ApproveConfirmation")
+            .collect();
+        assert_eq!(approve.len(), 1);
+        assert_eq!(approve[0].keys, "cmd-enter");
+        assert_eq!(approve[0].context, Some(context::MCP_CONFIRM));
+    }
+
+    #[test]
+    fn palette_only_commands_have_no_key_and_do_not_repeat_shortcuts() {
+        let bound: HashSet<String> = default_shortcuts()
+            .iter()
+            .map(|s| s.action().name().to_string())
+            .collect();
+        let extra = palette_commands();
+        assert!(extra.len() >= 8);
+        let mut titles = HashSet::new();
+        for command in &extra {
+            assert!(command.keys.is_empty());
+            assert!(command.display_keys().is_empty());
+            assert!(
+                !bound.contains(command.action().name()),
+                "{} already has a key",
+                command.title
+            );
+            assert!(titles.insert(command.title));
+        }
+        assert_eq!(
+            all_commands().len(),
+            default_shortcuts().iter().filter(|s| !s.alias).count() + extra.len()
+        );
     }
 
     #[test]
@@ -479,5 +669,13 @@ mod tests {
         assert_eq!(display("escape"), "esc");
         assert_eq!(display_keystroke("cmd--"), "⌘-");
         assert_eq!(display_keystroke("-"), "-");
+        assert_eq!(display_keys("cmd-k"), "⌘k");
+        assert_eq!(display_keys("g  i"), "g i");
+        assert_eq!(display_keys_for("romail::Archive").as_deref(), Some("e"));
+        assert_eq!(
+            display_keys_for("romail::GoToInbox").as_deref(),
+            Some("g i")
+        );
+        assert_eq!(display_keys_for("romail::NoSuchAction"), None);
     }
 }

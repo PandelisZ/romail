@@ -21,3 +21,11 @@ tracing.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 tempfile.workspace = true
+
+[lib]
+# Benchmarks live in benches/ (criterion); do not run unit tests in bench mode.
+bench = false
+
+[[bench]]
+name = "store"
+harness = false

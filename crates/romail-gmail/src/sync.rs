@@ -1,0 +1,1469 @@
+//! The per-account sync engine and its worker thread.
+//!
+//! [`SyncEngine`] is written against [`MailBackend`] and [`MailStore`] only,
+//! so it runs unchanged against Google, the mock server, SQLite or an
+//! in-memory store. One cycle ([`SyncEngine::sync_once`]) does:
+//!
+//! 1. replay due outbox entries (optimistic local mutations) in order;
+//! 2. re-fetch threads queued for reconciliation (failed/cancelled mutations);
+//! 3. the initial sync (resumable, newest mail first) or, once that is
+//!    done, an incremental sync from `history.list`, falling back to a full
+//!    resync when the history id has expired;
+//! 4. pre-fetch bodies of the newest inbox threads.
+//!
+//! [`SyncWorker`] owns a plain OS thread that runs cycles on a poll interval
+//! or when woken, sleeping on a condvar in between (no busy polling).
+
+use crate::mime::build_rfc822;
+use crate::util::backoff_delay;
+use parking_lot::{Condvar, Mutex};
+use romail_core::backend::{
+    HistoryChange, LabelSpec, ListThreadsRequest, MailBackend, MessageFormat, RemoteMessage,
+};
+use romail_core::config::SyncConfig;
+use romail_core::labels::label_names_match;
+use romail_core::mutation::{LabelDelta, Mutation, MutationState, PendingMutation};
+use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
+use romail_core::store::{ChangeSet, MailStore, RemoteBatch};
+use romail_core::system_labels;
+use romail_core::{
+    AccountId, Address, CancelToken, Draft, DraftId, Error, EventBus, HistoryId, LabelId,
+    LabelKind, MessageId, Result, ServiceEvent, SyncPhase, SyncStatus, ThreadId, ThreadKey,
+    Timestamp,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Settings key holding the user's sidebar visibility for system labels of
+/// one account: a JSON object `{"<label id>": bool}`.
+pub(crate) fn system_visibility_key(account: AccountId) -> String {
+    format!("labels.system_visibility.{}", account.0)
+}
+
+pub(crate) fn load_system_visibility(
+    store: &dyn MailStore,
+    account: AccountId,
+) -> HashMap<String, bool> {
+    store
+        .get_setting(&system_visibility_key(account))
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_system_visibility(
+    store: &dyn MailStore,
+    account: AccountId,
+    overrides: &HashMap<String, bool>,
+) -> Result<()> {
+    let json = serde_json::to_string(overrides).map_err(Error::internal)?;
+    store.set_setting(&system_visibility_key(account), &json)
+}
+
+/// Local draft ids that Gmail has since replaced: `(account, old id) -> new id`.
+/// Shared between the engine (which rebinds) and the service (which resolves
+/// ids still held by an open composer).
+pub type DraftAliases = Arc<Mutex<HashMap<(AccountId, DraftId), DraftId>>>;
+
+/// `local:` label ids that Gmail has since replaced:
+/// `(account, local id) -> id`. Outbox entries read before the rename and
+/// undo receipts held by the UI still carry the old id; the engine and the
+/// service follow this map. (Stored entries are rewritten by
+/// `MailStore::rebind_label`, so nothing depends on it across restarts.)
+pub type LabelAliases = Arc<Mutex<HashMap<(AccountId, LabelId), LabelId>>>;
+
+/// Held while a queued send is checked, sent and removed from the outbox,
+/// and by "undo send" while it cancels: an undo either wins (nothing is
+/// sent) or loses (it reports that the message has gone), never both.
+pub type SendGate = Arc<Mutex<()>>;
+
+/// Labels whose newest threads are fetched before the full backfill, so the
+/// views people open first are usable within seconds.
+const PRIORITY_LABELS: [&str; 4] = [
+    system_labels::INBOX,
+    system_labels::STARRED,
+    system_labels::DRAFT,
+    system_labels::SENT,
+];
+
+/// Draft uploads leave out attachments beyond this total; the local draft
+/// keeps them and the final send includes them.
+const DRAFT_UPLOAD_ATTACHMENT_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Knobs that are constants in production and shortened in tests.
+#[derive(Clone, Debug)]
+pub struct EngineTuning {
+    /// First retry delay for a failed outbox entry (doubles per attempt).
+    pub backoff_base: Duration,
+    pub backoff_max: Duration,
+    /// Attempts before a transiently failing outbox entry is given up.
+    pub max_attempts: u32,
+    /// Newest inbox threads whose bodies are fetched ahead of time.
+    pub prefetch_threads: u32,
+    /// Bodies fetched per cycle at most.
+    pub prefetch_messages_per_cycle: usize,
+    /// Threads per `apply_remote_batch` transaction.
+    pub batch_threads: usize,
+}
+
+impl Default for EngineTuning {
+    fn default() -> Self {
+        EngineTuning {
+            backoff_base: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(300),
+            max_attempts: 8,
+            prefetch_threads: 25,
+            prefetch_messages_per_cycle: 60,
+            batch_threads: 100,
+        }
+    }
+}
+
+/// What one outbox pass did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutboxReport {
+    pub completed: usize,
+    pub failed: usize,
+    /// A transient failure stopped the pass; entries behind it wait.
+    pub deferred: bool,
+}
+
+/// Sync logic for one account. Cheap to share (`Arc`); all methods block.
+pub struct SyncEngine {
+    account_id: AccountId,
+    backend: Arc<dyn MailBackend>,
+    store: Arc<dyn MailStore>,
+    events: Arc<EventBus<ServiceEvent>>,
+    config: SyncConfig,
+    tuning: EngineTuning,
+    status: Mutex<SyncStatus>,
+    cancel: CancelToken,
+    refetch: Mutex<Vec<ThreadId>>,
+    aliases: DraftAliases,
+    label_aliases: LabelAliases,
+    send_gate: SendGate,
+    /// One cycle at a time (worker thread vs. explicit `sync_once` callers).
+    cycle_lock: Mutex<()>,
+}
+
+impl SyncEngine {
+    pub fn new(
+        account_id: AccountId,
+        backend: Arc<dyn MailBackend>,
+        store: Arc<dyn MailStore>,
+        events: Arc<EventBus<ServiceEvent>>,
+        config: SyncConfig,
+    ) -> Self {
+        SyncEngine {
+            account_id,
+            backend,
+            store,
+            events,
+            config,
+            tuning: EngineTuning::default(),
+            status: Mutex::new(SyncStatus::default()),
+            cancel: CancelToken::new(),
+            refetch: Mutex::new(Vec::new()),
+            aliases: DraftAliases::default(),
+            label_aliases: LabelAliases::default(),
+            send_gate: SendGate::default(),
+            cycle_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn with_tuning(mut self, tuning: EngineTuning) -> Self {
+        self.tuning = tuning;
+        self
+    }
+
+    pub fn with_aliases(mut self, aliases: DraftAliases) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    pub fn with_label_aliases(mut self, aliases: LabelAliases) -> Self {
+        self.label_aliases = aliases;
+        self
+    }
+
+    pub fn with_send_gate(mut self, gate: SendGate) -> Self {
+        self.send_gate = gate;
+        self
+    }
+
+    pub fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    pub fn cancel_token(&self) -> &CancelToken {
+        &self.cancel
+    }
+
+    pub fn status(&self) -> SyncStatus {
+        self.status.lock().clone()
+    }
+
+    /// Threads to re-download at the start of the next cycle (the cache may
+    /// hold optimistic state the server never accepted).
+    pub fn queue_refetch(&self, ids: impl IntoIterator<Item = ThreadId>) {
+        let mut queue = self.refetch.lock();
+        for id in ids {
+            if !queue.contains(&id) {
+                queue.push(id);
+            }
+        }
+    }
+
+    // ----- status plumbing ---------------------------------------------------
+
+    fn update_status(&self, update: impl FnOnce(&mut SyncStatus)) {
+        let snapshot = {
+            let mut status = self.status.lock();
+            let before = status.clone();
+            update(&mut status);
+            if *status == before {
+                return;
+            }
+            status.clone()
+        };
+        self.events.publish(ServiceEvent::SyncStatusChanged {
+            account_id: self.account_id,
+            status: snapshot,
+        });
+    }
+
+    fn set_phase(&self, phase: SyncPhase) {
+        self.update_status(|s| s.phase = phase);
+    }
+
+    fn refresh_pending_count(&self) {
+        if let Ok(all) = self
+            .store
+            .list_mutations(AccountScope::One(self.account_id))
+        {
+            let pending = all
+                .iter()
+                .filter(|m| m.state == MutationState::Pending)
+                .count() as u32;
+            self.update_status(|s| s.pending_mutations = pending);
+        }
+    }
+
+    fn publish_changes(&self, changes: ChangeSet) {
+        if changes.is_empty() {
+            return;
+        }
+        let labels = !changes.labels_changed.is_empty();
+        self.events
+            .publish(ServiceEvent::ThreadsChanged { changes });
+        if labels {
+            self.events.publish(ServiceEvent::LabelsChanged {
+                account_id: self.account_id,
+            });
+        }
+    }
+
+    fn record_outcome(&self, result: &Result<()>) {
+        let mut state = match self.store.sync_state(self.account_id) {
+            Ok(state) => state,
+            Err(_) => return,
+        };
+        match result {
+            Ok(()) => {
+                state.last_synced_at = Some(Timestamp::now());
+                state.last_error = None;
+                let _ = self.store.set_sync_state(self.account_id, &state);
+                self.update_status(|s| {
+                    s.phase = SyncPhase::Idle;
+                    s.error = None;
+                });
+            }
+            Err(error) => {
+                let phase = match error {
+                    Error::Cancelled => SyncPhase::Stopped,
+                    Error::AuthRequired { .. } => SyncPhase::AuthRequired,
+                    Error::Network(_) => SyncPhase::Offline,
+                    _ => SyncPhase::Backoff,
+                };
+                if !matches!(error, Error::Cancelled) {
+                    state.last_error = Some(error.to_string());
+                    let _ = self.store.set_sync_state(self.account_id, &state);
+                }
+                let message = (!matches!(error, Error::Cancelled)).then(|| error.to_string());
+                self.update_status(|s| {
+                    s.phase = phase;
+                    s.error = message;
+                });
+            }
+        }
+    }
+
+    // ----- cycles --------------------------------------------------------------
+
+    /// One full cycle: outbox, reconciliation, initial or incremental sync,
+    /// body pre-fetch. Updates `SyncState` and publishes status events.
+    pub fn sync_once(&self) -> Result<()> {
+        let _cycle = self.cycle_lock.lock();
+        let result = self.full_cycle();
+        self.refresh_pending_count();
+        self.record_outcome(&result);
+        result
+    }
+
+    /// Only push local changes (and reconcile); no download. Used when the
+    /// worker is woken by a user action between polls.
+    pub fn outbox_once(&self) -> Result<OutboxReport> {
+        let _cycle = self.cycle_lock.lock();
+        let result = self
+            .drain_outbox()
+            .and_then(|report| self.process_refetch().map(|()| report));
+        self.refresh_pending_count();
+        match &result {
+            Ok(_) => self.update_status(|s| {
+                if s.phase == SyncPhase::Outbox {
+                    s.phase = SyncPhase::Idle;
+                }
+            }),
+            Err(e) => self.record_outcome(&Err(clone_error(e))),
+        }
+        result
+    }
+
+    fn full_cycle(&self) -> Result<()> {
+        self.cancel.check()?;
+        self.drain_outbox()?;
+        self.process_refetch()?;
+        let state = self.store.sync_state(self.account_id)?;
+        if !state.initial_sync_done || state.history_id.is_none() {
+            self.initial_sync()?;
+        } else {
+            match self.incremental_sync() {
+                Err(Error::HistoryExpired) => {
+                    tracing::info!(account = %self.account_id, "history expired; starting a full resync");
+                    self.full_resync()?;
+                }
+                other => other?,
+            }
+        }
+        self.prefetch_bodies()?;
+        Ok(())
+    }
+
+    /// Drop the cached mailbox and download it again.
+    fn full_resync(&self) -> Result<()> {
+        let before = self
+            .store
+            .list_labels(self.account_id)
+            .map(|labels| labels.into_iter().map(|l| l.id).collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.store.clear_mailbox(self.account_id)?;
+        // Every list is now stale.
+        let mut changes = ChangeSet::empty(self.account_id);
+        changes.labels_changed = before;
+        self.publish_changes(changes);
+        self.initial_sync()
+    }
+
+    // ----- initial sync ----------------------------------------------------------
+
+    fn sync_labels(&self) -> Result<()> {
+        let mut labels = self.backend.list_labels()?;
+        // Sidebar visibility the user chose for system labels is local
+        // (Gmail does not let clients edit system labels).
+        let overrides = load_system_visibility(self.store.as_ref(), self.account_id);
+        if !overrides.is_empty() {
+            for label in labels.iter_mut().filter(|l| l.kind == LabelKind::System) {
+                if let Some(show) = overrides.get(label.id.as_str()) {
+                    label.show_in_sidebar = *show;
+                }
+            }
+        }
+        if self.store.replace_labels(self.account_id, &labels)? {
+            self.events.publish(ServiceEvent::LabelsChanged {
+                account_id: self.account_id,
+            });
+            // Links to labels deleted in Gmail went with them.
+            if self
+                .store
+                .list_shared_labels()
+                .is_ok_and(|shared| !shared.is_empty())
+            {
+                self.events
+                    .publish(ServiceEvent::SharedLabelsChanged { id: None });
+            }
+        }
+        Ok(())
+    }
+
+    /// Download `ids` (metadata) and merge them. Ids the server no longer
+    /// has are removed from the cache.
+    fn fetch_threads(&self, ids: &[ThreadId], format: MessageFormat) -> Result<()> {
+        for chunk in ids.chunks(self.tuning.batch_threads.max(1)) {
+            self.cancel.check()?;
+            let threads = self.backend.get_threads(chunk, format)?;
+            let returned: HashSet<&ThreadId> = threads.iter().map(|t| &t.id).collect();
+            let deleted_threads: Vec<ThreadId> = chunk
+                .iter()
+                .filter(|id| !returned.contains(id))
+                .cloned()
+                .collect();
+            let batch = RemoteBatch {
+                threads,
+                deleted_threads,
+                ..Default::default()
+            };
+            let changes = self.store.apply_remote_batch(self.account_id, &batch)?;
+            self.publish_changes(changes);
+        }
+        Ok(())
+    }
+
+    /// The (resumable) first download of the mailbox.
+    pub fn initial_sync(&self) -> Result<()> {
+        self.set_phase(SyncPhase::Initial);
+        let mut state = self.store.sync_state(self.account_id)?;
+        let profile = self.backend.profile()?;
+        if state.history_id.is_none() {
+            // Remember the mailbox version *before* listing: whatever changes
+            // while we download is replayed by the first incremental sync.
+            state.history_id = Some(profile.history_id);
+        }
+        state.initial_sync_done = false;
+        self.store.set_sync_state(self.account_id, &state)?;
+
+        let cap = self.config.initial_sync_max_threads as u64;
+        let total = if cap > 0 {
+            profile.threads_total.min(cap)
+        } else {
+            profile.threads_total
+        };
+        let done_before = state.initial_threads_synced;
+        self.update_status(|s| {
+            s.threads_total = total;
+            s.threads_done = done_before;
+        });
+
+        self.sync_labels()?;
+
+        let page_size = self.config.page_size.clamp(1, 500);
+        let mut seen: HashSet<ThreadId> = HashSet::new();
+        let fresh = state.initial_page_token.is_none() && state.initial_threads_synced == 0;
+        if fresh {
+            // Newest threads of the views people open first.
+            for label in PRIORITY_LABELS {
+                self.cancel.check()?;
+                let page = self.backend.list_thread_ids(&ListThreadsRequest {
+                    label_ids: vec![label.into()],
+                    max_results: page_size,
+                    ..Default::default()
+                })?;
+                let new: Vec<ThreadId> = page
+                    .thread_ids
+                    .into_iter()
+                    .filter(|id| seen.insert(id.clone()))
+                    .collect();
+                self.fetch_threads(&new, MessageFormat::Metadata)?;
+                let done = seen.len() as u64;
+                self.update_status(|s| s.threads_done = done.min(s.threads_total.max(done)));
+            }
+        }
+
+        // Backfill: the whole mailbox, newest first, page by page.
+        loop {
+            self.cancel.check()?;
+            let remaining = if cap > 0 {
+                cap.saturating_sub(state.initial_threads_synced)
+            } else {
+                u64::MAX
+            };
+            if remaining == 0 {
+                break;
+            }
+            let page = self.backend.list_thread_ids(&ListThreadsRequest {
+                label_ids: Vec::new(),
+                query: None,
+                page_token: state.initial_page_token.clone(),
+                max_results: (page_size as u64).min(remaining) as u32,
+                include_spam_trash: true,
+            })?;
+            let listed = page.thread_ids.len() as u64;
+            let new: Vec<ThreadId> = page
+                .thread_ids
+                .into_iter()
+                .filter(|id| !seen.contains(id))
+                .collect();
+            self.fetch_threads(&new, MessageFormat::Metadata)?;
+            state.initial_threads_synced += listed;
+            state.initial_page_token = page.next_page_token;
+            let finished = state.initial_page_token.is_none() || listed == 0;
+            if finished {
+                break;
+            }
+            // Persist the resume point after every page.
+            self.store.set_sync_state(self.account_id, &state)?;
+            let done = state.initial_threads_synced.max(seen.len() as u64);
+            self.update_status(|s| {
+                s.threads_done = done;
+                s.threads_total = s.threads_total.max(done);
+            });
+        }
+
+        // `apply_remote_batch` may have advanced nothing; keep our cursor.
+        let current = self.store.sync_state(self.account_id)?;
+        state.history_id = match (state.history_id, current.history_id) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        state.initial_sync_done = true;
+        state.initial_page_token = None;
+        state.last_synced_at = Some(Timestamp::now());
+        state.last_error = None;
+        self.store.set_sync_state(self.account_id, &state)?;
+        let done = state.initial_threads_synced.max(seen.len() as u64);
+        self.update_status(|s| {
+            s.threads_done = done;
+            s.threads_total = s.threads_total.max(done);
+        });
+        Ok(())
+    }
+
+    // ----- incremental sync --------------------------------------------------------
+
+    /// Apply everything `history.list` reports since the stored history id.
+    /// `Error::HistoryExpired` means the caller must resync from scratch.
+    pub fn incremental_sync(&self) -> Result<()> {
+        self.set_phase(SyncPhase::Incremental);
+        let state = self.store.sync_state(self.account_id)?;
+        let start = state
+            .history_id
+            .ok_or_else(|| Error::Internal("incremental sync without a history id".into()))?;
+
+        let mut changes: Vec<HistoryChange> = Vec::new();
+        let mut latest: HistoryId = start;
+        let mut page_token: Option<String> = None;
+        loop {
+            self.cancel.check()?;
+            let page = self.backend.history(start, page_token.as_deref())?;
+            changes.extend(page.changes);
+            latest = latest.max(page.history_id);
+            page_token = page.next_page_token;
+            if page_token.is_none() {
+                break;
+            }
+        }
+
+        self.sync_labels()?;
+
+        if changes.is_empty() {
+            if latest > start {
+                let batch = RemoteBatch {
+                    history_id: Some(latest),
+                    ..Default::default()
+                };
+                self.store.apply_remote_batch(self.account_id, &batch)?;
+            }
+            return Ok(());
+        }
+
+        // Compact per message, keeping server order.
+        let mut fetch: Vec<MessageId> = Vec::new();
+        let mut fetch_set: HashSet<MessageId> = HashSet::new();
+        let mut deleted: Vec<MessageId> = Vec::new();
+        let mut label_changes: Vec<(MessageId, LabelDelta)> = Vec::new();
+        let mut cached: HashMap<MessageId, bool> = HashMap::new();
+        for change in changes {
+            match change {
+                HistoryChange::MessageAdded { message_id, .. } => {
+                    deleted.retain(|id| id != &message_id);
+                    if fetch_set.insert(message_id.clone()) {
+                        fetch.push(message_id);
+                    }
+                }
+                HistoryChange::MessageDeleted { message_id, .. } => {
+                    if fetch_set.remove(&message_id) {
+                        fetch.retain(|id| id != &message_id);
+                    }
+                    label_changes.retain(|(id, _)| id != &message_id);
+                    if !deleted.contains(&message_id) {
+                        deleted.push(message_id);
+                    }
+                }
+                HistoryChange::LabelsAdded {
+                    message_id,
+                    label_ids,
+                    ..
+                }
+                | HistoryChange::LabelsRemoved {
+                    message_id,
+                    label_ids,
+                    ..
+                } if fetch_set.contains(&message_id) || label_ids.is_empty() => {
+                    // Will be fetched in its final state anyway.
+                    let _ = (message_id, label_ids);
+                }
+                HistoryChange::LabelsAdded {
+                    message_id,
+                    label_ids,
+                    ..
+                } => {
+                    if self.is_cached(&mut cached, &message_id)? {
+                        label_changes.push((
+                            message_id,
+                            LabelDelta {
+                                add: label_ids,
+                                remove: Vec::new(),
+                            },
+                        ));
+                    } else if fetch_set.insert(message_id.clone()) {
+                        fetch.push(message_id);
+                    }
+                }
+                HistoryChange::LabelsRemoved {
+                    message_id,
+                    label_ids,
+                    ..
+                } => {
+                    if self.is_cached(&mut cached, &message_id)? {
+                        label_changes.push((
+                            message_id,
+                            LabelDelta {
+                                add: Vec::new(),
+                                remove: label_ids,
+                            },
+                        ));
+                    } else if fetch_set.insert(message_id.clone()) {
+                        fetch.push(message_id);
+                    }
+                }
+            }
+        }
+        // A message queued for fetching must not also get stale label deltas.
+        label_changes.retain(|(id, _)| !fetch_set.contains(id));
+
+        self.cancel.check()?;
+        // New mail is fetched in full: it is what the user opens next, and
+        // only the full format carries the attachment list.
+        let messages: Vec<RemoteMessage> = if fetch.is_empty() {
+            Vec::new()
+        } else {
+            self.backend.get_messages(&fetch, MessageFormat::Full)?
+        };
+        let candidates: Vec<MessageId> = messages
+            .iter()
+            .filter(|m| {
+                let msg = &m.message;
+                // "Just arrived": unread and not the user's own or junk.
+                // Deliberately not Inbox-only (filters may skip the inbox);
+                // consumers narrow it down with `notify::should_notify`.
+                msg.is_unread()
+                    && !msg.is_sent()
+                    && !msg.is_draft()
+                    && !msg.has_label(system_labels::SPAM)
+                    && !msg.has_label(system_labels::TRASH)
+            })
+            .map(|m| m.message.id.clone())
+            .collect();
+        let batch = RemoteBatch {
+            messages,
+            label_changes,
+            deleted_messages: deleted,
+            history_id: Some(latest),
+            ..Default::default()
+        };
+        let applied = self.store.apply_remote_batch(self.account_id, &batch)?;
+        let new_mail: Vec<MessageId> = candidates
+            .into_iter()
+            .filter(|id| applied.messages_added.contains(id))
+            .collect();
+        self.publish_changes(applied);
+        if !new_mail.is_empty() {
+            self.events.publish(ServiceEvent::NewMail {
+                account_id: self.account_id,
+                message_ids: new_mail,
+            });
+        }
+        Ok(())
+    }
+
+    fn is_cached(&self, memo: &mut HashMap<MessageId, bool>, id: &MessageId) -> Result<bool> {
+        if let Some(known) = memo.get(id) {
+            return Ok(*known);
+        }
+        let known = self.store.get_message(self.account_id, id)?.is_some();
+        memo.insert(id.clone(), known);
+        Ok(known)
+    }
+
+    // ----- reconciliation and prefetch ------------------------------------------------
+
+    fn process_refetch(&self) -> Result<()> {
+        let ids: Vec<ThreadId> = std::mem::take(&mut *self.refetch.lock());
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if let Err(e) = self.fetch_threads(&ids, MessageFormat::Metadata) {
+            // Keep them for the next cycle.
+            self.queue_refetch(ids);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Fetch bodies for the newest inbox threads that lack them.
+    fn prefetch_bodies(&self) -> Result<()> {
+        if self.tuning.prefetch_threads == 0 {
+            return Ok(());
+        }
+        let query = ThreadQuery::new(
+            AccountScope::One(self.account_id),
+            MailboxView::label(system_labels::INBOX),
+        );
+        let page = self
+            .store
+            .list_threads(&query, &PageRequest::top(self.tuning.prefetch_threads))?;
+        let mut wanted: Vec<MessageId> = Vec::new();
+        for summary in &page.threads {
+            for id in self.store.messages_missing_body(&summary.key)? {
+                if !id.is_local() {
+                    wanted.push(id);
+                }
+            }
+            if wanted.len() >= self.tuning.prefetch_messages_per_cycle {
+                break;
+            }
+        }
+        wanted.truncate(self.tuning.prefetch_messages_per_cycle);
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        self.cancel.check()?;
+        let messages = self.backend.get_messages(&wanted, MessageFormat::Full)?;
+        let loaded: Vec<(ThreadId, MessageId)> = messages
+            .iter()
+            .map(|m| (m.message.thread_id.clone(), m.message.id.clone()))
+            .collect();
+        let batch = RemoteBatch {
+            messages,
+            ..Default::default()
+        };
+        let changes = self.store.apply_remote_batch(self.account_id, &batch)?;
+        self.publish_changes(changes);
+        for (thread_id, message_id) in loaded {
+            self.events.publish(ServiceEvent::BodyLoaded {
+                account_id: self.account_id,
+                thread_id,
+                message_id,
+            });
+        }
+        Ok(())
+    }
+
+    // ----- outbox ------------------------------------------------------------------------
+
+    /// When the next outbox entry becomes due, if any is waiting.
+    pub fn next_outbox_due(&self) -> Option<Timestamp> {
+        let all = self
+            .store
+            .list_mutations(AccountScope::One(self.account_id))
+            .ok()?;
+        let pending: Vec<&PendingMutation> = all
+            .iter()
+            .filter(|m| m.state == MutationState::Pending)
+            .collect();
+        // A retried entry blocks everything behind it.
+        if let Some(blocker) = pending.iter().find(|m| m.attempts > 0) {
+            let first_before = pending
+                .iter()
+                .filter(|m| m.id < blocker.id)
+                .map(|m| m.next_attempt_at)
+                .min();
+            return Some(
+                first_before.map_or(blocker.next_attempt_at, |t| t.min(blocker.next_attempt_at)),
+            );
+        }
+        pending.iter().map(|m| m.next_attempt_at).min()
+    }
+
+    /// Replay due outbox entries in id order.
+    ///
+    /// * success: the entry is deleted;
+    /// * transient failure: the entry is rescheduled with exponential backoff
+    ///   (or the server's `Retry-After`) and the pass stops, so later entries
+    ///   never overtake it;
+    /// * the target no longer exists on the server: treated as done;
+    /// * permanent failure: the entry is marked failed, `MutationFailed` is
+    ///   published and the affected threads are re-downloaded so the cache
+    ///   stops showing a change the server refused;
+    /// * `AuthRequired`: returned to the caller, the entry stays queued.
+    pub fn drain_outbox(&self) -> Result<OutboxReport> {
+        let mut report = OutboxReport::default();
+        loop {
+            self.cancel.check()?;
+            let now = Timestamp::now();
+            let all = self
+                .store
+                .list_mutations(AccountScope::One(self.account_id))?;
+            let blocked_from = all
+                .iter()
+                .filter(|m| {
+                    m.state == MutationState::Pending && m.attempts > 0 && m.next_attempt_at > now
+                })
+                .map(|m| m.id)
+                .min();
+            let mut due = self.store.due_mutations(self.account_id, now, 25)?;
+            if let Some(blocker) = blocked_from {
+                due.retain(|m| m.id < blocker);
+                report.deferred = true;
+            }
+            if due.is_empty() {
+                break;
+            }
+            self.set_phase(SyncPhase::Outbox);
+            for entry in due {
+                self.cancel.check()?;
+                // A send and its removal from the outbox are one step as
+                // far as "undo send" is concerned.
+                let sending = matches!(entry.mutation, Mutation::SendDraft { .. })
+                    .then(|| self.send_gate.lock());
+                if sending.is_some()
+                    && !self
+                        .store
+                        .list_mutations(AccountScope::One(self.account_id))?
+                        .iter()
+                        .any(|m| m.id == entry.id)
+                {
+                    continue; // undone a moment ago
+                }
+                match self.replay(&entry.mutation) {
+                    Ok(()) => {
+                        self.store.complete_mutation(entry.id)?;
+                        report.completed += 1;
+                    }
+                    Err(e @ (Error::AuthRequired { .. } | Error::Cancelled)) => return Err(e),
+                    Err(e) if e.is_transient() && entry.attempts + 1 < self.tuning.max_attempts => {
+                        let delay = match &e {
+                            Error::RateLimited {
+                                retry_after: Some(after),
+                            } => *after,
+                            _ => backoff_delay(
+                                entry.attempts,
+                                self.tuning.backoff_base,
+                                self.tuning.backoff_max,
+                            ),
+                        };
+                        tracing::debug!(mutation = %entry.id, ?delay, error = %e, "outbox entry deferred");
+                        self.store.retry_mutation(
+                            entry.id,
+                            &e.to_string(),
+                            Timestamp::now().plus(delay),
+                        )?;
+                        report.deferred = true;
+                        self.refresh_pending_count();
+                        return Ok(report);
+                    }
+                    Err(e) => {
+                        let message = user_message(&entry.mutation, &e);
+                        tracing::warn!(mutation = %entry.id, error = %e, "outbox entry failed permanently");
+                        self.store.fail_mutation(entry.id, &message)?;
+                        report.failed += 1;
+                        self.events.publish(ServiceEvent::MutationFailed {
+                            account_id: self.account_id,
+                            mutation_id: entry.id,
+                            message,
+                        });
+                        self.queue_refetch(self.threads_of(&entry.mutation));
+                        if entry.mutation.is_label_edit() {
+                            self.revert_label_edit(&entry.mutation);
+                        }
+                    }
+                }
+            }
+        }
+        self.refresh_pending_count();
+        Ok(report)
+    }
+
+    /// Thread ids a label mutation touches (for reconciliation).
+    pub fn threads_of(&self, mutation: &Mutation) -> Vec<ThreadId> {
+        let mut out: Vec<ThreadId> = mutation.thread_ids().to_vec();
+        for id in mutation.message_ids() {
+            if let Ok(Some(message)) = self.store.get_message(self.account_id, id)
+                && !out.contains(&message.thread_id)
+            {
+                out.push(message.thread_id);
+            }
+        }
+        out
+    }
+
+    fn replay(&self, mutation: &Mutation) -> Result<()> {
+        let gone_is_fine = |result: Result<()>| match result {
+            Err(Error::NotFound(_)) => Ok(()),
+            other => other,
+        };
+        match mutation {
+            Mutation::ModifyThreads { thread_ids, delta } => {
+                let delta = self.remote_delta(delta);
+                if delta.is_empty() {
+                    return Ok(());
+                }
+                gone_is_fine(self.backend.modify_threads(thread_ids, &delta))
+            }
+            Mutation::ModifyMessages { message_ids, delta } => {
+                let remote: Vec<MessageId> = message_ids
+                    .iter()
+                    .filter(|id| !id.is_local())
+                    .cloned()
+                    .collect();
+                let delta = self.remote_delta(delta);
+                if remote.is_empty() || delta.is_empty() {
+                    return Ok(());
+                }
+                gone_is_fine(self.backend.modify_messages(&remote, &delta))
+            }
+            Mutation::TrashThreads { thread_ids } => {
+                gone_is_fine(self.backend.trash_threads(thread_ids))
+            }
+            Mutation::UntrashThreads { thread_ids } => {
+                gone_is_fine(self.backend.untrash_threads(thread_ids))
+            }
+            // An entry read before an earlier upload renamed its draft still
+            // carries the local id; follow the rename.
+            Mutation::SaveDraft { draft_id } => self.push_draft(&self.current_draft_id(draft_id)),
+            Mutation::DeleteDraft { draft_id } => {
+                let draft_id = self.current_draft_id(draft_id);
+                if draft_id.is_local() {
+                    Ok(()) // never reached the server
+                } else {
+                    self.backend.delete_draft(&draft_id)
+                }
+            }
+            Mutation::SendDraft { draft_id, .. } => {
+                self.send_draft(&self.current_draft_id(draft_id))
+            }
+            Mutation::CreateLabel { label_id, spec } => self.push_new_label(label_id, spec),
+            Mutation::UpdateLabel { label_id, spec } => {
+                let id = self.current_label_id(label_id);
+                if id.is_local() {
+                    return Ok(()); // its creation never reached the server
+                }
+                gone_is_fine(self.backend.update_label(&id, spec).map(|_| ()))
+            }
+            Mutation::DeleteLabel { label_id } => {
+                let id = self.current_label_id(label_id);
+                if id.is_local() {
+                    return Ok(());
+                }
+                gone_is_fine(self.backend.delete_label(&id))
+            }
+        }
+    }
+
+    /// The id a label has now (local ids are replaced once Gmail assigns one).
+    fn current_label_id(&self, id: &LabelId) -> LabelId {
+        self.label_aliases
+            .lock()
+            .get(&(self.account_id, id.clone()))
+            .cloned()
+            .unwrap_or_else(|| id.clone())
+    }
+
+    /// `delta` as the server can take it: renamed local label ids followed,
+    /// and labels that never reached the server left out.
+    fn remote_delta(&self, delta: &LabelDelta) -> LabelDelta {
+        let map = |ids: &[LabelId]| -> Vec<LabelId> {
+            let mut out: Vec<LabelId> = Vec::new();
+            for id in ids {
+                let id = self.current_label_id(id);
+                if !id.is_local() && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            out
+        };
+        LabelDelta {
+            add: map(&delta.add),
+            remove: map(&delta.remove),
+        }
+    }
+
+    /// `labels.create` for a locally created label, then rename the local id
+    /// to the one Gmail assigned everywhere (`MailStore::rebind_label`).
+    fn push_new_label(&self, local_id: &LabelId, spec: &LabelSpec) -> Result<()> {
+        if !local_id.is_local() {
+            return Ok(()); // already created and rebound (replayed after a crash)
+        }
+        if self.store.get_label(self.account_id, local_id)?.is_none() {
+            return Ok(()); // deleted again before it was ever uploaded
+        }
+        let remote = match self.backend.create_label(spec) {
+            Ok(remote) => remote,
+            // The name exists on the server (created elsewhere meanwhile, or
+            // by an earlier attempt whose answer was lost): adopt that label.
+            Err(Error::Http {
+                status: 409,
+                message,
+            }) => self
+                .backend
+                .list_labels()?
+                .into_iter()
+                .find(|l| l.kind == LabelKind::User && label_names_match(&l.name, &spec.name))
+                .ok_or(Error::Http {
+                    status: 409,
+                    message,
+                })?,
+            Err(e) => return Err(e),
+        };
+        let changes = self
+            .store
+            .rebind_label(self.account_id, local_id, &remote.id)?;
+        self.label_aliases
+            .lock()
+            .insert((self.account_id, local_id.clone()), remote.id.clone());
+        self.events.publish(ServiceEvent::LabelIdAssigned {
+            account_id: self.account_id,
+            local_id: local_id.clone(),
+            label_id: remote.id.clone(),
+        });
+        if changes.threads_changed.is_empty() {
+            self.events.publish(ServiceEvent::LabelsChanged {
+                account_id: self.account_id,
+            });
+        } else {
+            self.publish_changes(changes);
+        }
+        // A shared-label link may have been rewritten too.
+        if self.store.list_shared_labels().is_ok_and(|shared| {
+            shared
+                .iter()
+                .any(|s| s.links_label(self.account_id, &remote.id))
+        }) {
+            self.events
+                .publish(ServiceEvent::SharedLabelsChanged { id: None });
+        }
+        Ok(())
+    }
+
+    /// The server refused a label edit for good: make the cache stop showing
+    /// it. A label that was never created is removed; for the rest the
+    /// server's label list is authoritative again (the failed entry is no
+    /// longer overlaid) and threads of a label we wrongly removed are
+    /// downloaded again. Best effort; the next sync finishes the job.
+    fn revert_label_edit(&self, mutation: &Mutation) {
+        match mutation {
+            Mutation::CreateLabel { label_id, .. } => {
+                if let Ok(changes) = self.store.delete_label(self.account_id, label_id) {
+                    self.publish_changes(changes);
+                }
+            }
+            Mutation::DeleteLabel { label_id } => {
+                let id = self.current_label_id(label_id);
+                if !id.is_local()
+                    && let Ok(page) = self.backend.list_thread_ids(&ListThreadsRequest {
+                        label_ids: vec![id],
+                        max_results: 100,
+                        include_spam_trash: true,
+                        ..Default::default()
+                    })
+                {
+                    self.queue_refetch(page.thread_ids);
+                }
+            }
+            _ => {}
+        }
+        if let Err(e) = self.sync_labels() {
+            tracing::debug!(error = %e, "label list not refreshed after a failed label edit");
+        }
+        self.events.publish(ServiceEvent::LabelsChanged {
+            account_id: self.account_id,
+        });
+        self.events
+            .publish(ServiceEvent::SharedLabelsChanged { id: None });
+    }
+
+    /// The id a draft has now (local ids are replaced once Gmail assigns one).
+    fn current_draft_id(&self, id: &DraftId) -> DraftId {
+        let aliases = self.aliases.lock();
+        let mut current = id.clone();
+        for _ in 0..4 {
+            match aliases.get(&(self.account_id, current.clone())) {
+                Some(next) => current = next.clone(),
+                None => break,
+            }
+        }
+        current
+    }
+
+    fn sender_address(&self) -> Result<Address> {
+        let account = self
+            .store
+            .get_account(self.account_id)?
+            .ok_or_else(|| Error::not_found(format!("account {}", self.account_id)))?;
+        Ok(Address::new(account.display_name, account.email))
+    }
+
+    /// Upload the draft's current content (`drafts.create` for a local id,
+    /// `drafts.update` otherwise) and rebind the id Gmail assigned.
+    fn push_draft(&self, draft_id: &DraftId) -> Result<()> {
+        let Some(mut draft) = self.store.get_draft(self.account_id, draft_id)? else {
+            return Ok(()); // discarded or already sent
+        };
+        if draft.is_blank() {
+            return Ok(());
+        }
+        let from = self.sender_address()?;
+        for _ in 0..3 {
+            let mut upload: Draft = draft.clone();
+            let attachment_bytes: u64 = upload.attachments.iter().map(|a| a.size).sum();
+            if attachment_bytes > DRAFT_UPLOAD_ATTACHMENT_LIMIT {
+                upload.attachments.clear();
+            }
+            let raw = match build_rfc822(&upload, &from) {
+                Ok(raw) => raw,
+                // Half-typed recipients, a vanished attachment: nothing to
+                // upload yet. The draft stays local; sending validates again.
+                Err(Error::Invalid(reason)) => {
+                    tracing::debug!(%reason, "draft not uploaded");
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let thread = draft.thread_id.as_ref();
+            let reference = if draft.id.is_local() {
+                self.backend.create_draft(&raw, thread)?
+            } else {
+                match self.backend.update_draft(&draft.id, &raw, thread) {
+                    Err(Error::NotFound(_)) => self.backend.create_draft(&raw, thread)?,
+                    other => other?,
+                }
+            };
+            if reference.id != draft.id {
+                if self.store.get_draft(self.account_id, &draft.id)?.is_none() {
+                    // Discarded while we were uploading: undo the upload.
+                    let _ = self.backend.delete_draft(&reference.id);
+                    return Ok(());
+                }
+                self.store
+                    .rebind_draft(self.account_id, &draft.id, &reference.id)?;
+                self.aliases
+                    .lock()
+                    .insert((self.account_id, draft.id.clone()), reference.id.clone());
+                self.events.publish(ServiceEvent::DraftsChanged {
+                    account_id: self.account_id,
+                });
+            }
+            // Edited while we were uploading? Upload the newer content too.
+            match self.store.get_draft(self.account_id, &reference.id)? {
+                Some(latest) if latest.updated_at != draft.updated_at => draft = latest,
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Build and send the draft, then drop it and pull the sent thread.
+    fn send_draft(&self, draft_id: &DraftId) -> Result<()> {
+        let Some(draft) = self.store.get_draft(self.account_id, draft_id)? else {
+            return Ok(()); // discarded
+        };
+        let from = self.sender_address()?;
+        let raw = build_rfc822(&draft, &from)?;
+        let sent = match self.backend.send_message(&raw, draft.thread_id.as_ref()) {
+            // The conversation was deleted meanwhile: send as a new one.
+            Err(Error::NotFound(_)) if draft.thread_id.is_some() => {
+                self.backend.send_message(&raw, None)?
+            }
+            other => other?,
+        };
+        if !draft.id.is_local()
+            && let Err(e) = self.backend.delete_draft(&draft.id)
+        {
+            tracing::debug!(error = %e, "could not delete the server copy of a sent draft");
+        }
+        self.store.delete_draft(self.account_id, &draft.id)?;
+        self.events.publish(ServiceEvent::MessageSent {
+            account_id: self.account_id,
+            draft_id: draft.id.clone(),
+            message_id: sent.id.clone(),
+        });
+        self.events.publish(ServiceEvent::DraftsChanged {
+            account_id: self.account_id,
+        });
+        // Show it under Sent right away; the next incremental sync would
+        // bring it anyway, so failures here are not errors.
+        if let Ok(threads) = self
+            .backend
+            .get_threads(std::slice::from_ref(&sent.thread_id), MessageFormat::Full)
+        {
+            let batch = RemoteBatch {
+                threads,
+                ..Default::default()
+            };
+            if let Ok(changes) = self.store.apply_remote_batch(self.account_id, &batch) {
+                self.publish_changes(changes);
+            }
+        }
+        Ok(())
+    }
+
+    /// The refresh token is dead: flag the account and tell the UI.
+    pub fn mark_unauthenticated(&self) {
+        if let Ok(Some(mut account)) = self.store.get_account(self.account_id)
+            && account.authenticated
+        {
+            account.authenticated = false;
+            let _ = self.store.update_account(&account);
+            self.events.publish(ServiceEvent::AccountsChanged);
+        }
+        self.set_phase(SyncPhase::AuthRequired);
+    }
+
+    /// The thread key helper for callers that hold only ids.
+    pub fn key(&self, thread_id: &ThreadId) -> ThreadKey {
+        ThreadKey::new(self.account_id, thread_id.clone())
+    }
+}
+
+/// `Error` is not `Clone`; rebuild the variants status reporting cares about.
+fn clone_error(error: &Error) -> Error {
+    match error {
+        Error::Cancelled => Error::Cancelled,
+        Error::Network(m) => Error::Network(m.clone()),
+        Error::AuthRequired {
+            account_id,
+            message,
+        } => Error::AuthRequired {
+            account_id: *account_id,
+            message: message.clone(),
+        },
+        Error::RateLimited { retry_after } => Error::RateLimited {
+            retry_after: *retry_after,
+        },
+        Error::Http { status, message } => Error::Http {
+            status: *status,
+            message: message.clone(),
+        },
+        other => Error::Internal(other.to_string()),
+    }
+}
+
+/// A sentence for the "could not ..." toast.
+fn user_message(mutation: &Mutation, error: &Error) -> String {
+    let what = match mutation {
+        Mutation::ModifyThreads { .. } | Mutation::ModifyMessages { .. } => "update labels",
+        Mutation::TrashThreads { .. } => "move to Trash",
+        Mutation::UntrashThreads { .. } => "restore from Trash",
+        Mutation::SaveDraft { .. } => "save the draft to Gmail",
+        Mutation::DeleteDraft { .. } => "delete the draft on Gmail",
+        Mutation::SendDraft { .. } => "send the message",
+        Mutation::CreateLabel { .. } => "create the label",
+        Mutation::UpdateLabel { .. } => "update the label",
+        Mutation::DeleteLabel { .. } => "delete the label",
+    };
+    let why = match error {
+        Error::Invalid(m) | Error::Config(m) => m.clone(),
+        Error::Http { status, message } => format!("server said {status}: {message}"),
+        other => other.to_string(),
+    };
+    format!("Could not {what}: {why}")
+}
+
+// ---------------------------------------------------------------------------
+// Worker thread
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Wake {
+    sync: bool,
+    outbox: bool,
+    stop: bool,
+    finished: bool,
+}
+
+struct Signal {
+    wake: Mutex<Wake>,
+    cond: Condvar,
+}
+
+/// Owns the sync thread of one account.
+pub struct SyncWorker {
+    engine: Arc<SyncEngine>,
+    signal: Arc<Signal>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SyncWorker {
+    /// Start the thread; the first cycle runs immediately.
+    pub fn spawn(engine: Arc<SyncEngine>, poll_interval: Duration) -> Result<SyncWorker> {
+        let signal = Arc::new(Signal {
+            wake: Mutex::new(Wake::default()),
+            cond: Condvar::new(),
+        });
+        let thread_engine = engine.clone();
+        let thread_signal = signal.clone();
+        let handle = std::thread::Builder::new()
+            .name(format!("romail-sync-{}", engine.account_id()))
+            .spawn(move || {
+                run_worker(&thread_engine, &thread_signal, poll_interval);
+                thread_signal.wake.lock().finished = true;
+                thread_signal.cond.notify_all();
+            })
+            .map_err(|e| Error::Internal(format!("cannot start sync thread: {e}")))?;
+        Ok(SyncWorker {
+            engine,
+            signal,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn engine(&self) -> &Arc<SyncEngine> {
+        &self.engine
+    }
+
+    /// Run a full cycle as soon as possible.
+    pub fn wake_sync(&self) {
+        self.signal.wake.lock().sync = true;
+        self.signal.cond.notify_all();
+    }
+
+    /// Push local changes as soon as possible (no download).
+    pub fn wake_outbox(&self) {
+        self.signal.wake.lock().outbox = true;
+        self.signal.cond.notify_all();
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.signal.wake.lock().finished
+    }
+
+    /// Ask the thread to stop without waiting.
+    pub fn request_stop(&self) {
+        self.engine.cancel_token().cancel();
+        self.signal.wake.lock().stop = true;
+        self.signal.cond.notify_all();
+    }
+
+    /// Stop and wait up to `timeout` for the current step to finish. A
+    /// thread still inside a network call after that is left to exit on its
+    /// own (it holds only `Arc`s).
+    pub fn stop(mut self, timeout: Duration) {
+        self.request_stop();
+        let deadline = Instant::now() + timeout;
+        let finished = {
+            let mut wake = self.signal.wake.lock();
+            while !wake.finished {
+                if self.signal.cond.wait_until(&mut wake, deadline).timed_out() {
+                    break;
+                }
+            }
+            wake.finished
+        };
+        if let Some(handle) = self.handle.take()
+            && finished
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SyncWorker {
+    fn drop(&mut self) {
+        self.request_stop();
+    }
+}
+
+fn run_worker(engine: &SyncEngine, signal: &Signal, poll_interval: Duration) {
+    let poll_interval = poll_interval.max(Duration::from_millis(50));
+    let mut failures: u32 = 0;
+    let mut next_sync = Instant::now();
+    let mut want_sync = true;
+    loop {
+        if signal.wake.lock().stop {
+            break;
+        }
+        let result = if want_sync || Instant::now() >= next_sync {
+            let result = engine.sync_once();
+            if result.is_ok() {
+                failures = 0;
+                next_sync = Instant::now() + poll_interval;
+            }
+            result
+        } else {
+            engine.outbox_once().map(|_| ())
+        };
+        match result {
+            Ok(()) => {}
+            Err(Error::Cancelled) => break,
+            Err(e) if e.needs_reauth() => {
+                tracing::warn!(account = %engine.account_id(), "sync stopped: sign-in required");
+                engine.mark_unauthenticated();
+                return; // phase stays AuthRequired
+            }
+            Err(e) => {
+                failures += 1;
+                let delay = match &e {
+                    Error::RateLimited {
+                        retry_after: Some(after),
+                    } => *after,
+                    _ => backoff_delay(
+                        failures - 1,
+                        engine.tuning.backoff_base,
+                        engine.tuning.backoff_max,
+                    ),
+                };
+                tracing::debug!(account = %engine.account_id(), error = %e, ?delay, "sync cycle failed; backing off");
+                next_sync = Instant::now() + delay;
+            }
+        }
+
+        // Sleep until the next poll, the next due outbox entry, or a wake-up.
+        let mut wake = signal.wake.lock();
+        loop {
+            if wake.stop {
+                drop(wake);
+                engine.set_phase(SyncPhase::Stopped);
+                return;
+            }
+            if wake.sync {
+                wake.sync = false;
+                wake.outbox = false;
+                want_sync = true;
+                break;
+            }
+            if wake.outbox {
+                wake.outbox = false;
+                want_sync = false;
+                break;
+            }
+            let now = Instant::now();
+            if now >= next_sync {
+                want_sync = true;
+                break;
+            }
+            let mut wait = next_sync - now;
+            let outbox_due =
+                parking_lot::MutexGuard::unlocked(&mut wake, || engine.next_outbox_due());
+            if wake.stop || wake.sync || wake.outbox {
+                continue;
+            }
+            if let Some(due) = outbox_due {
+                let until_due = due.since(Timestamp::now());
+                if until_due.is_zero() && failures == 0 {
+                    want_sync = false;
+                    break;
+                }
+                // While backing off, do not spin on an entry that is "due".
+                let floor = if failures > 0 {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_millis(5)
+                };
+                wait = wait.min(until_due.max(floor));
+            }
+            signal.cond.wait_for(&mut wake, wait);
+        }
+    }
+    engine.set_phase(SyncPhase::Stopped);
+}

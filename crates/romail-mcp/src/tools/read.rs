@@ -1,0 +1,867 @@
+//! Read tools. Results are compact JSON: no HTML, bodies as sanitised plain
+//! text (from `MailService::render_body`), truncation always explicit.
+
+use super::{
+    Ctx, Cursor, LabelIndex, Output, Plan, ToolError, ToolResult, account_ref, address, addresses,
+    clamp_limit, find_shared, iso, label_names, parse, put, resolve_account, resolve_scope,
+    shared_labels, single_line, system_label_id,
+};
+use crate::redact::hide;
+use romail_core::cancel::CancelToken;
+use romail_core::ids::{AccountId, MessageId, ThreadId, ThreadKey};
+use romail_core::model::{
+    Account, LabelKind, Message, MessageBody, ThreadDetail, ThreadSummary, system_labels,
+};
+use romail_core::otp::OneTimeCode;
+use romail_core::query::{AccountScope, MailboxView, PageRequest, PageStart, ThreadQuery};
+use romail_core::time::Timestamp;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::io::Read;
+
+const DEFAULT_THREADS: u32 = 20;
+const MAX_THREADS: u32 = 50;
+const DEFAULT_LABELS: u32 = 200;
+const MAX_LABELS: u32 = 500;
+const DEFAULT_MESSAGES: u32 = 10;
+const MAX_MESSAGES: u32 = 25;
+const DEFAULT_BODY_CHARS: u32 = 4000;
+const MAX_BODY_CHARS: u32 = 100_000;
+
+// ---------------------------------------------------------------------------
+// list_accounts
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+pub(super) fn list_accounts(_ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let NoArgs {} = parse(args)?;
+    Ok(Plan {
+        account: None,
+        audit: String::new(),
+        confirm: None,
+        run: Box::new(|ctx| {
+            let mut out = Vec::new();
+            for a in ctx.store.list_accounts()? {
+                let mut m = Map::new();
+                m.insert("id".into(), json!(a.id.0));
+                m.insert("email".into(), json!(a.email));
+                put(&mut m, "alias", json!(a.alias));
+                put(&mut m, "name", json!(a.display_name));
+                m.insert("color".into(), json!(a.tag_color()));
+                m.insert("signed_in".into(), json!(a.authenticated));
+                if let Ok(Some(inbox)) = ctx.store.get_label(a.id, &system_labels::INBOX.into()) {
+                    m.insert("inbox_unread".into(), json!(inbox.threads_unread));
+                }
+                let status = ctx.service.sync_status(a.id);
+                m.insert("sync".into(), json!(status.phase));
+                put(&mut m, "sync_error", json!(status.error));
+                out.push(Value::Object(m));
+            }
+            Ok(Output::trusted(json!({ "accounts": out })))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// list_labels
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListLabelsArgs {
+    account: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+pub(super) fn list_labels(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: ListLabelsArgs = parse(args)?;
+    let (scope, accounts) = resolve_scope(ctx, a.account.as_deref())?;
+    let limit = clamp_limit(a.limit, DEFAULT_LABELS, MAX_LABELS) as usize;
+    let offset = Cursor::offset(a.cursor.as_deref())? as usize;
+    Ok(Plan {
+        account: match scope {
+            AccountScope::One(id) => Some(id),
+            AccountScope::All => None,
+        },
+        audit: format!("limit={limit} offset={offset}"),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let shared = shared_labels(ctx);
+            // A shared label names all its accounts, also when the listing
+            // itself is scoped to one of them.
+            let every_account = ctx.store.list_accounts()?;
+            let mut rows = Vec::new();
+            for account in &accounts {
+                for l in ctx.store.list_labels(account.id)? {
+                    let mut m = Map::new();
+                    m.insert("account".into(), json!(account.email));
+                    m.insert("id".into(), json!(l.id));
+                    m.insert("name".into(), json!(l.display_name()));
+                    m.insert(
+                        "kind".into(),
+                        json!(match l.kind {
+                            LabelKind::System => "system",
+                            LabelKind::User => "user",
+                        }),
+                    );
+                    put(
+                        &mut m,
+                        "color",
+                        json!(l.effective_color().map(|c| c.background.clone())),
+                    );
+                    m.insert("threads".into(), json!(l.threads_total));
+                    m.insert("unread".into(), json!(l.threads_unread));
+                    put(&mut m, "hidden", json!(!l.show_in_sidebar));
+                    put(
+                        &mut m,
+                        "shared_label",
+                        json!(
+                            romail_core::shared::shared_label_of(&shared, account.id, &l.id)
+                                .map(|s| s.name.clone())
+                        ),
+                    );
+                    rows.push(Value::Object(m));
+                }
+            }
+            let total = rows.len();
+            let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+            let mut out = Map::new();
+            let end = offset + page.len();
+            out.insert("labels".into(), Value::Array(page));
+            if end < total {
+                out.insert(
+                    "next_cursor".into(),
+                    json!(Cursor::Offset(end as u64).encode()),
+                );
+            }
+            if offset == 0 {
+                let shared_rows: Vec<Value> = shared
+                    .iter()
+                    .filter(|s| match scope {
+                        AccountScope::All => true,
+                        AccountScope::One(id) => s.includes_account(id),
+                    })
+                    .map(|s| {
+                        let mut m = Map::new();
+                        m.insert("id".into(), json!(s.id.0));
+                        m.insert("name".into(), json!(s.name));
+                        put(
+                            &mut m,
+                            "color",
+                            json!(s.color.as_ref().map(|c| c.background.clone())),
+                        );
+                        m.insert(
+                            "accounts".into(),
+                            Value::Array(
+                                s.accounts()
+                                    .map(|id| account_ref(&every_account, id))
+                                    .collect(),
+                            ),
+                        );
+                        m.insert("threads".into(), json!(s.threads_total));
+                        m.insert("unread".into(), json!(s.threads_unread));
+                        Value::Object(m)
+                    })
+                    .collect();
+                put(&mut out, "shared_labels", Value::Array(shared_rows));
+            }
+            Ok(Output::trusted(Value::Object(out)))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Thread rows
+// ---------------------------------------------------------------------------
+
+fn thread_row(
+    accounts: &[Account],
+    index: &LabelIndex,
+    s: &ThreadSummary,
+    codes: &[OneTimeCode],
+) -> Value {
+    let mut m = Map::new();
+    m.insert("account".into(), account_ref(accounts, s.key.account_id));
+    m.insert("thread_id".into(), json!(s.key.thread_id));
+    m.insert("subject".into(), json!(hide(&s.subject, codes)));
+    put(&mut m, "snippet", json!(hide(&s.snippet, codes)));
+    put(&mut m, "participants", addresses(&s.participants));
+    m.insert("date".into(), json!(iso(s.last_date)));
+    m.insert("messages".into(), json!(s.message_count));
+    put(&mut m, "unread", json!(s.unread));
+    put(&mut m, "starred", json!(s.starred));
+    put(&mut m, "important", json!(s.important));
+    put(&mut m, "has_attachments", json!(s.has_attachments));
+    put(&mut m, "has_draft", json!(s.has_draft));
+    put(
+        &mut m,
+        "labels",
+        label_names(index, s.key.account_id, &s.label_ids),
+    );
+    put(&mut m, "one_time_code_hidden", json!(!codes.is_empty()));
+    Value::Object(m)
+}
+
+fn thread_rows(
+    ctx: &Ctx,
+    accounts: &[Account],
+    index: &LabelIndex,
+    threads: &[ThreadSummary],
+) -> Value {
+    let now = Timestamp::now();
+    Value::Array(
+        threads
+            .iter()
+            .map(|s| {
+                let codes =
+                    ctx.redactor
+                        .scan_summary(ctx.service.as_ref(), ctx.store.as_ref(), s, now);
+                thread_row(accounts, index, s, &codes)
+            })
+            .collect(),
+    )
+}
+
+fn page_start(cursor: Option<&str>) -> ToolResult<PageStart> {
+    Ok(match cursor {
+        None => PageStart::Top,
+        Some(text) => match Cursor::decode(text)? {
+            Cursor::After(c) => PageStart::After(c),
+            Cursor::Offset(n) => PageStart::Offset(n),
+            Cursor::Remote(_) => {
+                return Err(ToolError::invalid(
+                    "this cursor belongs to a remote search (pass remote: true)",
+                ));
+            }
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------
+// list_threads
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListThreadsArgs {
+    account: Option<String>,
+    label: Option<String>,
+    shared_label: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+pub(super) fn list_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: ListThreadsArgs = parse(args)?;
+    if a.label.is_some() && a.shared_label.is_some() {
+        return Err(ToolError::invalid(
+            "pass either \"label\" or \"shared_label\", not both",
+        ));
+    }
+    let (scope, accounts) = resolve_scope(ctx, a.account.as_deref())?;
+    let index = LabelIndex::load(ctx, &accounts)?;
+    let shared = shared_labels(ctx);
+    let (view, shown) = if let Some(spec) = a.shared_label.as_deref() {
+        let s = find_shared(&shared, spec)
+            .ok_or_else(|| ToolError::invalid(format!("unknown shared label \"{spec}\"")))?;
+        (MailboxView::SharedLabel(s.id), format!("shared:{}", s.name))
+    } else {
+        let spec = a.label.as_deref().unwrap_or(system_labels::INBOX).trim();
+        if let Some(id) = system_label_id(spec) {
+            (MailboxView::label(id), id.to_owned())
+        } else if let AccountScope::One(account) = scope
+            && let Some(l) = index.find(account, spec)
+        {
+            (MailboxView::Label(l.id.clone()), l.name.clone())
+        } else if let Some(s) = find_shared(&shared, spec) {
+            (MailboxView::SharedLabel(s.id), format!("shared:{}", s.name))
+        } else if scope == AccountScope::All
+            && let Some(l) = accounts.iter().find_map(|acc| index.find(acc.id, spec))
+        {
+            // A user label by name across accounts: ids differ per account,
+            // so go through the store's `label:` search, which resolves the
+            // name in each account.
+            let term = l.name.replace(' ', "-");
+            (MailboxView::Search(format!("label:{term}")), l.name.clone())
+        } else {
+            return Err(ToolError::invalid(format!(
+                "unknown label \"{spec}\" (see list_labels)"
+            )));
+        }
+    };
+    let limit = clamp_limit(a.limit, DEFAULT_THREADS, MAX_THREADS);
+    let start = page_start(a.cursor.as_deref())?;
+    let first_page = start == PageStart::Top;
+    Ok(Plan {
+        account: match scope {
+            AccountScope::One(id) => Some(id),
+            AccountScope::All => None,
+        },
+        audit: format!("label={shown} limit={limit}"),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let query = ThreadQuery::new(scope, view);
+            let page = ctx
+                .store
+                .list_threads(&query, &PageRequest { start, limit })?;
+            let mut out = Map::new();
+            out.insert(
+                "threads".into(),
+                thread_rows(ctx, &accounts, &index, &page.threads),
+            );
+            if let Some(next) = page.next {
+                out.insert("next_cursor".into(), json!(Cursor::After(next).encode()));
+            }
+            if first_page && let Ok(total) = ctx.store.count_threads(&query) {
+                out.insert("total".into(), json!(total));
+            }
+            Ok(Output::untrusted(Value::Object(out)))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// search_threads
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    query: String,
+    account: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+    #[serde(default)]
+    remote: bool,
+}
+
+pub(super) fn search_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: SearchArgs = parse(args)?;
+    let query = single_line("query", &a.query, 1000)?;
+    if query.is_empty() {
+        return Err(ToolError::invalid("query must not be empty"));
+    }
+    let (scope, accounts) = resolve_scope(ctx, a.account.as_deref())?;
+    let index = LabelIndex::load(ctx, &accounts)?;
+    let limit = clamp_limit(a.limit, DEFAULT_THREADS, MAX_THREADS);
+    let account = match scope {
+        AccountScope::One(id) => Some(id),
+        AccountScope::All => None,
+    };
+    let audit = format!(
+        "query=\"{}\" limit={limit}{}",
+        super::truncate_chars(&query, 120),
+        if a.remote { " remote" } else { "" }
+    );
+    if a.remote {
+        let Some(account_id) = account else {
+            return Err(ToolError::invalid(
+                "a remote search needs \"account\" (it runs on Gmail's servers for one account)",
+            ));
+        };
+        let token = match a.cursor.as_deref().map(Cursor::decode).transpose()? {
+            None => None,
+            Some(Cursor::Remote(t)) => Some(t),
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "this cursor belongs to a local search (omit remote)",
+                ));
+            }
+        };
+        return Ok(Plan {
+            account,
+            audit,
+            confirm: None,
+            run: Box::new(move |ctx| {
+                let (page, next) = ctx.service.search_remote(
+                    account_id,
+                    &query,
+                    &PageRequest::top(limit),
+                    token.as_deref(),
+                )?;
+                let mut out = Map::new();
+                out.insert(
+                    "threads".into(),
+                    thread_rows(ctx, &accounts, &index, &page.threads),
+                );
+                if let Some(next) = next {
+                    out.insert("next_cursor".into(), json!(Cursor::Remote(next).encode()));
+                }
+                Ok(Output::untrusted(Value::Object(out)))
+            }),
+        });
+    }
+    let start = page_start(a.cursor.as_deref())?;
+    Ok(Plan {
+        account,
+        audit,
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let q = ThreadQuery::new(scope, MailboxView::Search(query));
+            let page = ctx.store.list_threads(&q, &PageRequest { start, limit })?;
+            let mut out = Map::new();
+            out.insert(
+                "threads".into(),
+                thread_rows(ctx, &accounts, &index, &page.threads),
+            );
+            if let Some(next) = page.next {
+                out.insert("next_cursor".into(), json!(Cursor::After(next).encode()));
+            }
+            Ok(Output::untrusted(Value::Object(out)))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+/// Display text of a body: sanitised by the service, blank runs collapsed.
+fn body_text(ctx: &Ctx, body: &MessageBody) -> String {
+    let text = ctx.service.render_body(body).to_plain_text();
+    let mut out = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.trim().to_owned()
+}
+
+struct BodyWindow {
+    offset: usize,
+    max_chars: usize,
+}
+
+fn message_json(
+    ctx: &Ctx,
+    index: &LabelIndex,
+    message: &Message,
+    body: Option<&MessageBody>,
+    codes: &[OneTimeCode],
+    window: Option<&BodyWindow>,
+) -> Value {
+    let mut m = Map::new();
+    m.insert("message_id".into(), json!(message.id));
+    m.insert("thread_id".into(), json!(message.thread_id));
+    m.insert("from".into(), json!(address(&message.from)));
+    put(&mut m, "to", addresses(&message.to));
+    put(&mut m, "cc", addresses(&message.cc));
+    put(&mut m, "bcc", addresses(&message.bcc));
+    put(&mut m, "reply_to", addresses(&message.reply_to));
+    m.insert("date".into(), json!(iso(message.date)));
+    m.insert("subject".into(), json!(hide(&message.subject, codes)));
+    put(&mut m, "unread", json!(message.is_unread()));
+    put(&mut m, "starred", json!(message.is_starred()));
+    put(&mut m, "draft", json!(message.is_draft()));
+    put(
+        &mut m,
+        "labels",
+        label_names(index, message.account_id, &message.label_ids),
+    );
+    let attachments: Vec<Value> = message
+        .attachments
+        .iter()
+        .map(|a| {
+            let mut o = Map::new();
+            o.insert("part_id".into(), json!(a.part_id));
+            o.insert("filename".into(), json!(a.filename));
+            o.insert("mime_type".into(), json!(a.mime_type));
+            o.insert("size".into(), json!(a.size));
+            put(&mut o, "inline", json!(a.inline));
+            Value::Object(o)
+        })
+        .collect();
+    put(&mut m, "attachments", Value::Array(attachments));
+    match (window, body) {
+        (Some(window), Some(body)) => {
+            let text = hide(&body_text(ctx, body), codes);
+            let total = text.chars().count();
+            let shown: String = text
+                .chars()
+                .skip(window.offset)
+                .take(window.max_chars)
+                .collect();
+            let end = window.offset + shown.chars().count();
+            m.insert("body".into(), json!(shown));
+            if window.offset > 0 {
+                m.insert("body_offset".into(), json!(window.offset));
+            }
+            if end < total {
+                m.insert("truncated".into(), json!(true));
+                m.insert("body_total_chars".into(), json!(total));
+                m.insert("next_body_offset".into(), json!(end));
+            }
+        }
+        (Some(_), None) => {
+            put(&mut m, "snippet", json!(hide(&message.snippet, codes)));
+            m.insert("body_missing".into(), json!(true));
+        }
+        (None, _) => put(&mut m, "snippet", json!(hide(&message.snippet, codes))),
+    }
+    put(&mut m, "one_time_code_hidden", json!(!codes.is_empty()));
+    Value::Object(m)
+}
+
+// ---------------------------------------------------------------------------
+// get_thread
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetThreadArgs {
+    account: Option<String>,
+    thread_id: String,
+    limit: Option<u32>,
+    cursor: Option<String>,
+    max_body_chars: Option<u32>,
+    include_bodies: Option<bool>,
+}
+
+pub(super) fn get_thread(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: GetThreadArgs = parse(args)?;
+    let account = resolve_account(ctx, a.account.as_deref())?;
+    let thread_id = single_line("thread_id", &a.thread_id, 256)?;
+    if thread_id.is_empty() {
+        return Err(ToolError::invalid("thread_id must not be empty"));
+    }
+    let limit = clamp_limit(a.limit, DEFAULT_MESSAGES, MAX_MESSAGES) as usize;
+    let offset = Cursor::offset(a.cursor.as_deref())? as usize;
+    let window = a.include_bodies.unwrap_or(true).then(|| BodyWindow {
+        offset: 0,
+        max_chars: a
+            .max_body_chars
+            .unwrap_or(DEFAULT_BODY_CHARS)
+            .clamp(1, MAX_BODY_CHARS) as usize,
+    });
+    Ok(Plan {
+        account: Some(account.id),
+        audit: format!("thread={thread_id}"),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let key = ThreadKey::new(account.id, ThreadId::new(thread_id));
+            let detail = load_thread(ctx, &key, window.is_some())?;
+            let accounts = [account];
+            let index = LabelIndex::load(ctx, &accounts)?;
+            let codes = ctx.redactor.scan_thread(ctx.service.as_ref(), &detail);
+            let total = detail.messages.len();
+            let messages: Vec<Value> = detail
+                .messages
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|m| {
+                    message_json(
+                        ctx,
+                        &index,
+                        &m.message,
+                        m.body.as_ref(),
+                        &codes,
+                        window.as_ref(),
+                    )
+                })
+                .collect();
+            let end = offset + messages.len();
+            let mut out = Map::new();
+            out.insert(
+                "thread".into(),
+                thread_row(&accounts, &index, &detail.summary, &codes),
+            );
+            out.insert("messages".into(), Value::Array(messages));
+            if end < total {
+                out.insert(
+                    "next_cursor".into(),
+                    json!(Cursor::Offset(end as u64).encode()),
+                );
+            }
+            Ok(Output::untrusted(Value::Object(out)))
+        }),
+    })
+}
+
+/// With bodies: through the service (fetches missing bodies). Without: the
+/// cache is enough.
+fn load_thread(ctx: &Ctx, key: &ThreadKey, bodies: bool) -> ToolResult<ThreadDetail> {
+    let unknown = || {
+        ToolError::invalid(format!(
+            "unknown thread \"{}\" in this account",
+            key.thread_id
+        ))
+    };
+    if bodies {
+        match ctx.service.load_thread(key) {
+            Ok(detail) => Ok(detail),
+            Err(romail_core::Error::NotFound(_)) => Err(unknown()),
+            Err(e) => Err(e.into()),
+        }
+    } else {
+        ctx.store.get_thread(key)?.ok_or_else(unknown)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// get_message
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetMessageArgs {
+    account: Option<String>,
+    message_id: String,
+    max_body_chars: Option<u32>,
+    body_offset: Option<u32>,
+}
+
+fn find_message(ctx: &Ctx, account: AccountId, id: &str) -> ToolResult<Message> {
+    let id = single_line("message_id", id, 256)?;
+    ctx.store
+        .get_message(account, &MessageId::new(id.clone()))?
+        .ok_or_else(|| ToolError::invalid(format!("unknown message \"{id}\" in this account")))
+}
+
+pub(super) fn get_message(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: GetMessageArgs = parse(args)?;
+    let account = resolve_account(ctx, a.account.as_deref())?;
+    let message = find_message(ctx, account.id, &a.message_id)?;
+    let window = BodyWindow {
+        offset: a.body_offset.unwrap_or(0) as usize,
+        max_chars: a
+            .max_body_chars
+            .unwrap_or(DEFAULT_BODY_CHARS)
+            .clamp(1, MAX_BODY_CHARS) as usize,
+    };
+    Ok(Plan {
+        account: Some(account.id),
+        audit: format!("message={}", message.id),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let key = ThreadKey::new(account.id, message.thread_id.clone());
+            // Loading the thread fetches a missing body; offline we fall
+            // back to whatever the cache has.
+            let detail = match ctx.service.load_thread(&key) {
+                Ok(d) => Some(d),
+                Err(_) => ctx.store.get_thread(&key)?,
+            };
+            let body = match detail
+                .as_ref()
+                .and_then(|d| d.messages.iter().find(|m| m.message.id == message.id))
+                .and_then(|m| m.body.clone())
+            {
+                Some(b) => Some(b),
+                None => ctx.store.get_body(account.id, &message.id)?,
+            };
+            let mut codes = detail
+                .as_ref()
+                .map(|d| ctx.redactor.scan_thread(ctx.service.as_ref(), d))
+                .unwrap_or_default();
+            if detail.is_none() {
+                let rendered = body
+                    .as_ref()
+                    .map(|b| ctx.service.render_body(b).to_plain_text());
+                let plain = body.as_ref().and_then(|b| b.plain.as_deref());
+                codes.extend(
+                    ctx.redactor
+                        .scan_message(&message, plain, rendered.as_deref()),
+                );
+            }
+            let index = LabelIndex::load(ctx, std::slice::from_ref(&account))?;
+            let mut value =
+                message_json(ctx, &index, &message, body.as_ref(), &codes, Some(&window));
+            if let Value::Object(m) = &mut value {
+                m.insert("account".into(), json!(account.email));
+            }
+            Ok(Output::untrusted(json!({ "message": value })))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// get_attachment
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetAttachmentArgs {
+    account: Option<String>,
+    message_id: String,
+    part_id: String,
+    #[serde(default)]
+    include_content: bool,
+    max_bytes: Option<u64>,
+}
+
+fn is_text_mime(mime: &str) -> bool {
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    mime.starts_with("text/")
+        || matches!(
+            mime.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/csv"
+                | "application/x-ndjson"
+                | "application/yaml"
+                | "application/x-yaml"
+                | "application/toml"
+                | "message/rfc822"
+        )
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+}
+
+pub(super) fn get_attachment(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: GetAttachmentArgs = parse(args)?;
+    let account = resolve_account(ctx, a.account.as_deref())?;
+    let message = find_message(ctx, account.id, &a.message_id)?;
+    let part = a.part_id.trim().to_owned();
+    let attachment = message
+        .attachments
+        .iter()
+        .find(|x| x.part_id == part || x.id.as_str() == part)
+        .or_else(|| message.attachments.iter().find(|x| x.filename == part))
+        .cloned()
+        .ok_or_else(|| {
+            ToolError::invalid(format!(
+                "message {} has no attachment \"{}\" (see the attachments list of get_message)",
+                message.id,
+                super::truncate_chars(&part, 80)
+            ))
+        })?;
+    let cap = a
+        .max_bytes
+        .unwrap_or(u64::MAX)
+        .min(ctx.cfg.max_attachment_bytes);
+    Ok(Plan {
+        account: Some(account.id),
+        audit: format!(
+            "message={} part={} content={}",
+            message.id, attachment.part_id, a.include_content
+        ),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let mut m = Map::new();
+            m.insert("message_id".into(), json!(message.id));
+            m.insert("part_id".into(), json!(attachment.part_id));
+            m.insert("filename".into(), json!(attachment.filename));
+            m.insert("mime_type".into(), json!(attachment.mime_type));
+            m.insert("size".into(), json!(attachment.size));
+            put(&mut m, "inline", json!(attachment.inline));
+            if a.include_content {
+                if cap == 0 {
+                    return Err(ToolError::Failed(
+                        "attachment content is disabled (max_attachment_bytes is 0)".into(),
+                    ));
+                }
+                let path = ctx.service.fetch_attachment(
+                    account.id,
+                    &message.id,
+                    &attachment.part_id,
+                    &CancelToken::new(),
+                )?;
+                // Never read more than the cap (+1 byte to notice that there
+                // is more).
+                let mut bytes = Vec::new();
+                std::fs::File::open(&path)
+                    .and_then(|f| f.take(cap.saturating_add(1)).read_to_end(&mut bytes))
+                    .map_err(|e| {
+                        ToolError::Failed(format!("could not read the attachment: {}", e.kind()))
+                    })?;
+                let truncated = bytes.len() as u64 > cap;
+                bytes.truncate(cap as usize);
+                m.insert("returned_bytes".into(), json!(bytes.len()));
+                put(&mut m, "truncated", json!(truncated));
+                if is_text_mime(&attachment.mime_type) {
+                    m.insert("text".into(), json!(String::from_utf8_lossy(&bytes)));
+                } else {
+                    use base64::Engine;
+                    m.insert(
+                        "base64".into(),
+                        json!(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                    );
+                }
+            }
+            Ok(Output::untrusted(json!({ "attachment": m })))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// sync_now
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyncArgs {
+    account: Option<String>,
+}
+
+pub(super) fn sync_now(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: SyncArgs = parse(args)?;
+    let (scope, accounts) = resolve_scope(ctx, a.account.as_deref())?;
+    let account = match scope {
+        AccountScope::One(id) => Some(id),
+        AccountScope::All => None,
+    };
+    Ok(Plan {
+        account,
+        audit: String::new(),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            ctx.service.sync_now(account);
+            let rows: Vec<Value> = accounts
+                .iter()
+                .map(|acc| {
+                    let status = ctx.service.sync_status(acc.id);
+                    let mut m = Map::new();
+                    m.insert("account".into(), json!(acc.email));
+                    m.insert("sync".into(), json!(status.phase));
+                    put(&mut m, "pending_changes", json!(status.pending_mutations));
+                    put(&mut m, "error", json!(status.error));
+                    Value::Object(m)
+                })
+                .collect();
+            Ok(Output::trusted(json!({
+                "status": "sync_requested",
+                "accounts": rows,
+            })))
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_mime_types() {
+        for t in [
+            "text/plain",
+            "TEXT/CSV; charset=utf-8",
+            "application/json",
+            "application/ld+json",
+            "image/svg+xml",
+        ] {
+            assert!(is_text_mime(t), "{t}");
+        }
+        for t in ["application/pdf", "image/png", "application/zip", ""] {
+            assert!(!is_text_mime(t), "{t}");
+        }
+    }
+}

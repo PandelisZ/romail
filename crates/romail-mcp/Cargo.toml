@@ -46,7 +46,7 @@ tracing.workspace = true
 # Test-only: tokio never reaches the app.
 rmcp = { workspace = true }
 tokio = { workspace = true }
-# The mock Gmail stack behind the test `McpHost`.
-romail-store.workspace = true
-romail-gmail = { workspace = true, features = ["mock"] }
+# The tests run against an in-memory fake of `MailService`/`MailStore`
+# (tests/common), so this crate builds and tests without the store, Gmail or
+# app crates.
 tempfile.workspace = true

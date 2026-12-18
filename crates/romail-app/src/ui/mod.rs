@@ -1,11 +1,31 @@
-//! Views. One module per pane/overlay; see `ARCHITECTURE.md` ("romail-app
-//! module ownership") for who owns which file.
+//! Views. See `UI_GUIDE.md` for how the pieces fit together.
 //!
-//! Present today (foundation): [`shell`] (three-pane layout and focus
-//! routing) and [`thread_list`] (virtualised list with keyboard navigation,
-//! running on placeholder data). The remaining modules are added by their
-//! owners: `components/`, `sidebar`, `reader`, `composer`, `text_input`,
-//! `command_palette`, `search`, `settings`, `onboarding`, `ai_panel`, `help`.
+//! | Module            | What                                   | Owner          |
+//! |-------------------|----------------------------------------|----------------|
+//! | `shell`           | root view, layout, focus, overlays     | shell          |
+//! | `components`      | the reusable kit                       | shell          |
+//! | `text_input`      | single- and multi-line text editing    | shell          |
+//! | `sidebar`         | accounts, mailboxes, labels            | accounts       |
+//! | `thread_list`     | virtualised conversation list          | thread list    |
+//! | `reader`          | conversation view                      | reader         |
+//! | `composer`        | writing mail                           | composer       |
+//! | `command_palette` | `cmd-k`                                | palette        |
+//! | `search`          | `/`                                    | search         |
+//! | `ai_panel`        | `cmd-j`                                | AI             |
+//! | `settings`, `onboarding`, `accounts` | settings and sign-in | accounts      |
+//! | `help`            | `?`                                    | keymap         |
 
+pub mod accounts;
+pub mod ai_panel;
+pub mod command_palette;
+pub mod components;
+pub mod composer;
+pub mod help;
+pub mod onboarding;
+pub mod reader;
+pub mod search;
+pub mod settings;
 pub mod shell;
+pub mod sidebar;
+pub mod text_input;
 pub mod thread_list;

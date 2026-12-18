@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"bfd4a0c9-4f0c-4c0c-9a58-0d6a3f9d5f11"}
+{"type":"turn.started","turn_id":"6f3f3590-f642-4422-9dbd-bff93d12be8a"}
+{"type":"item.completed","item":{"id":"6f3f3590-f642-4422-9dbd-bff93d12be8a-user","type":"userMessage","text":"Reply with exactly: pong","status":"completed"}}
+{"type":"turn.failed","error":"{\"message\":\"codex auth is missing; run `roder auth login codex`\"}","usage":{"input_tokens":0,"cached_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0}}

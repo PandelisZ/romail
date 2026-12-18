@@ -30,6 +30,9 @@ objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
 objc2-user-notifications.workspace = true
 objc2-core-foundation.workspace = true
+# CAMediaTimingFunction for the notch animation. Not a workspace dependency;
+# the same version is already in the lock file through GPUI and objc2-app-kit.
+objc2-quartz-core = "0.3"
 block2.workspace = true
 dispatch2.workspace = true
 # Keychain-backed `SecretStore` (MCP bearer token).
@@ -37,3 +40,6 @@ security-framework.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[example]]
+name = "platform_demo"

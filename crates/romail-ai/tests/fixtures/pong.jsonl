@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"c305b632-f0ea-448a-8959-c136922317fd"}
+{"type":"turn.started","turn_id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5"}
+{"type":"item.completed","item":{"id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5-user","type":"userMessage","text":"Reply with exactly the word: pong","status":"completed"}}
+{"type":"item.completed","item":{"id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5-item-1","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"request_budget","request_bytes":69515,"image_count":0,"image_bytes":0}}}}
+{"type":"item.completed","item":{"id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5-item-2","type":"raw","status":"completed","payload":{"ProviderMetadata":{"type":"responses_transport","transport":"websocket","connection_reused":false,"incremental":false}}}}
+{"type":"item.started","item":{"id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5-agent-final_answer","type":"agentMessage","text":"","status":"inProgress","phase":"final_answer"}}
+{"type":"item.updated","item":{"id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5-agent-final_answer","type":"agentMessage","delta":"pong","status":"inProgress","phase":"final_answer"}}
+{"type":"item.completed","item":{"id":"dd4cd729-4ca2-4861-9dca-a888f9e69ad5-agent-final_answer","type":"agentMessage","text":"pong","status":"completed","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":17172,"cached_input_tokens":3840,"cache_creation_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"cache_hit_rate":0.2236198462613557}}

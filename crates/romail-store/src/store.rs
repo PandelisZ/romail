@@ -1,0 +1,335 @@
+//! `impl MailStore for SqliteStore`: thin, each method is one read on a
+//! pooled read-only connection or one write transaction on the writer.
+
+use romail_core::Result;
+use romail_core::backend::RemoteLabel;
+use romail_core::ids::{
+    AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
+};
+use romail_core::mcp::McpAuditEntry;
+use romail_core::model::{
+    Account, Address, Draft, Label, LabelPrefs, Message, MessageBody, NewAccount, SyncState,
+    ThreadDetail, ThreadSummary,
+};
+use romail_core::mutation::{Mutation, PendingMutation};
+use romail_core::query::{AccountScope, PageRequest, ThreadPage, ThreadQuery};
+use romail_core::shared::{SharedLabel, SharedLabelSpec};
+use romail_core::store::{ChangeSet, LocalMutationResult, MailStore, RemoteBatch, StoreStats};
+use romail_core::time::Timestamp;
+
+use crate::db::SqliteStore;
+use crate::{accounts, audit, mail, outbox, query, shared, write};
+
+impl SqliteStore {
+    /// Drop cached bodies, oldest mail first, until at most `max_bytes` of
+    /// body text remain. Returns how many bodies were dropped; they are
+    /// fetched again on demand. [`MailStore::optimize`] calls this with
+    /// [`crate::StoreOptions::body_cache_max_bytes`].
+    pub fn prune_bodies(&self, max_bytes: u64) -> Result<u64> {
+        self.write(|c| mail::prune_bodies(c, max_bytes))
+    }
+
+    /// Total bytes of cached body text.
+    pub fn body_cache_bytes(&self) -> Result<u64> {
+        self.read(|c| {
+            let total: i64 = c.query_row(
+                "SELECT COALESCE(SUM(body_size), 0) FROM messages WHERE has_body = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(total.max(0) as u64)
+        })
+    }
+}
+
+impl MailStore for SqliteStore {
+    // ----- accounts --------------------------------------------------------
+
+    fn list_accounts(&self) -> Result<Vec<Account>> {
+        self.read(accounts::list_accounts)
+    }
+
+    fn get_account(&self, id: AccountId) -> Result<Option<Account>> {
+        self.read(|c| accounts::get_account(c, id))
+    }
+
+    fn find_account_by_email(&self, email: &str) -> Result<Option<Account>> {
+        self.read(|c| accounts::find_account_by_email(c, email))
+    }
+
+    fn insert_account(&self, new: &NewAccount) -> Result<Account> {
+        self.write(|c| accounts::insert_account(c, new))
+    }
+
+    fn update_account(&self, account: &Account) -> Result<()> {
+        self.write(|c| accounts::update_account(c, account))
+    }
+
+    fn delete_account(&self, id: AccountId) -> Result<()> {
+        self.write(|c| accounts::delete_account(c, id))
+    }
+
+    // ----- sync state ------------------------------------------------------
+
+    fn sync_state(&self, account: AccountId) -> Result<SyncState> {
+        self.read(|c| accounts::sync_state(c, account))
+    }
+
+    fn set_sync_state(&self, account: AccountId, state: &SyncState) -> Result<()> {
+        self.write(|c| accounts::set_sync_state(c, account, state))
+    }
+
+    // ----- labels ----------------------------------------------------------
+
+    fn list_labels(&self, account: AccountId) -> Result<Vec<Label>> {
+        self.read(|c| accounts::list_labels(c, account))
+    }
+
+    fn get_label(&self, account: AccountId, id: &LabelId) -> Result<Option<Label>> {
+        self.read(|c| accounts::get_label(c, account, id))
+    }
+
+    fn replace_labels(&self, account: AccountId, labels: &[RemoteLabel]) -> Result<bool> {
+        self.write(|c| accounts::replace_labels(c, account, labels))
+    }
+
+    fn upsert_label(&self, account: AccountId, label: &RemoteLabel) -> Result<()> {
+        self.write(|c| accounts::upsert_label(c, account, label))
+    }
+
+    fn delete_label(&self, account: AccountId, id: &LabelId) -> Result<ChangeSet> {
+        self.write(|c| accounts::delete_label(c, account, id))
+    }
+
+    fn set_label_prefs(&self, account: AccountId, id: &LabelId, prefs: &LabelPrefs) -> Result<()> {
+        self.write(|c| accounts::set_label_prefs(c, account, id, prefs))
+    }
+
+    fn rebind_label(
+        &self,
+        account: AccountId,
+        local_id: &LabelId,
+        remote_id: &LabelId,
+    ) -> Result<ChangeSet> {
+        self.write(|c| accounts::rebind_label(c, account, local_id, remote_id))
+    }
+
+    // ----- shared labels ---------------------------------------------------
+
+    fn list_shared_labels(&self) -> Result<Vec<SharedLabel>> {
+        self.read(shared::list_shared_labels)
+    }
+
+    fn create_shared_label(&self, spec: &SharedLabelSpec) -> Result<SharedLabel> {
+        self.write(|c| shared::create_shared_label(c, spec))
+    }
+
+    fn update_shared_label(&self, label: &SharedLabel) -> Result<()> {
+        self.write(|c| shared::update_shared_label(c, label))
+    }
+
+    fn delete_shared_label(&self, id: SharedLabelId) -> Result<bool> {
+        self.write(|c| shared::delete_shared_label(c, id))
+    }
+
+    fn link_shared_label(
+        &self,
+        id: SharedLabelId,
+        account: AccountId,
+        label: &LabelId,
+    ) -> Result<()> {
+        self.write(|c| shared::link_shared_label(c, id, account, label))
+    }
+
+    fn unlink_shared_label(&self, id: SharedLabelId, account: AccountId) -> Result<bool> {
+        self.write(|c| shared::unlink_shared_label(c, id, account))
+    }
+
+    // ----- MCP audit trail -------------------------------------------------
+
+    fn append_mcp_audit(&self, entry: &McpAuditEntry) -> Result<i64> {
+        self.write(|c| audit::append(c, entry))
+    }
+
+    fn list_mcp_audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<McpAuditEntry>> {
+        self.read(|c| audit::list(c, before, limit))
+    }
+
+    fn prune_mcp_audit(&self, keep: u32) -> Result<u64> {
+        self.write(|c| audit::prune(c, keep))
+    }
+
+    // ----- threads: reads --------------------------------------------------
+
+    fn list_threads(&self, query: &ThreadQuery, page: &PageRequest) -> Result<ThreadPage> {
+        self.read(|c| query::list_threads(c, query, page))
+    }
+
+    fn count_threads(&self, query: &ThreadQuery) -> Result<u64> {
+        self.read(|c| query::count_threads(c, query))
+    }
+
+    fn get_thread_summaries(&self, keys: &[ThreadKey]) -> Result<Vec<ThreadSummary>> {
+        self.read(|c| query::get_thread_summaries(c, keys))
+    }
+
+    fn get_thread(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>> {
+        self.read(|c| mail::get_thread(c, key))
+    }
+
+    fn get_message(&self, account: AccountId, id: &MessageId) -> Result<Option<Message>> {
+        self.read(|c| mail::get_message(c, account, id))
+    }
+
+    fn get_body(&self, account: AccountId, id: &MessageId) -> Result<Option<MessageBody>> {
+        self.read(|c| mail::get_body(c, account, id))
+    }
+
+    fn messages_missing_body(&self, key: &ThreadKey) -> Result<Vec<MessageId>> {
+        self.read(|c| mail::messages_missing_body(c, key))
+    }
+
+    // ----- threads: writes from sync ----------------------------------------
+
+    fn apply_remote_batch(&self, account: AccountId, batch: &RemoteBatch) -> Result<ChangeSet> {
+        self.write(|c| write::apply_remote_batch(c, account, batch))
+    }
+
+    fn put_body(&self, account: AccountId, id: &MessageId, body: &MessageBody) -> Result<()> {
+        self.write(|c| write::put_body(c, account, id, body).map(|_| ()))
+    }
+
+    fn clear_mailbox(&self, account: AccountId) -> Result<()> {
+        self.write(|c| mail::clear_mailbox(c, account))
+    }
+
+    // ----- optimistic local mutations + outbox ------------------------------
+
+    fn apply_local_mutation(
+        &self,
+        account: AccountId,
+        mutation: &Mutation,
+        next_attempt_at: Timestamp,
+    ) -> Result<LocalMutationResult> {
+        self.write(|c| outbox::apply_local_mutation(c, account, mutation, next_attempt_at))
+    }
+
+    fn due_mutations(
+        &self,
+        account: AccountId,
+        now: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<PendingMutation>> {
+        self.read(|c| outbox::due_mutations(c, account, now, limit))
+    }
+
+    fn list_mutations(&self, scope: AccountScope) -> Result<Vec<PendingMutation>> {
+        self.read(|c| outbox::list_mutations(c, scope))
+    }
+
+    fn complete_mutation(&self, id: MutationId) -> Result<()> {
+        self.write(|c| outbox::complete_mutation(c, id).map(|_| ()))
+    }
+
+    fn retry_mutation(
+        &self,
+        id: MutationId,
+        error: &str,
+        next_attempt_at: Timestamp,
+    ) -> Result<()> {
+        self.write(|c| outbox::retry_mutation(c, id, error, next_attempt_at))
+    }
+
+    fn fail_mutation(&self, id: MutationId, error: &str) -> Result<()> {
+        self.write(|c| outbox::fail_mutation(c, id, error))
+    }
+
+    fn cancel_mutation(&self, id: MutationId) -> Result<bool> {
+        self.write(|c| outbox::complete_mutation(c, id))
+    }
+
+    // ----- drafts ----------------------------------------------------------
+
+    fn save_draft(&self, draft: &Draft) -> Result<()> {
+        self.write(|c| outbox::save_draft(c, draft))
+    }
+
+    fn get_draft(&self, account: AccountId, id: &DraftId) -> Result<Option<Draft>> {
+        self.read(|c| outbox::get_draft(c, account, id))
+    }
+
+    fn list_drafts(&self, scope: AccountScope) -> Result<Vec<Draft>> {
+        self.read(|c| outbox::list_drafts(c, scope))
+    }
+
+    fn delete_draft(&self, account: AccountId, id: &DraftId) -> Result<bool> {
+        self.write(|c| outbox::delete_draft(c, account, id))
+    }
+
+    fn rebind_draft(
+        &self,
+        account: AccountId,
+        local_id: &DraftId,
+        remote_id: &DraftId,
+    ) -> Result<()> {
+        self.write(|c| outbox::rebind_draft(c, account, local_id, remote_id))
+    }
+
+    // ----- contacts --------------------------------------------------------
+
+    fn suggest_contacts(
+        &self,
+        scope: AccountScope,
+        prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<Address>> {
+        self.read(|c| outbox::suggest_contacts(c, scope, prefix, limit))
+    }
+
+    // ----- settings --------------------------------------------------------
+
+    fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        SqliteStore::get_setting(self, key)
+    }
+
+    fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        SqliteStore::set_setting(self, key, value)
+    }
+
+    fn delete_setting(&self, key: &str) -> Result<()> {
+        SqliteStore::delete_setting(self, key)
+    }
+
+    // ----- maintenance -----------------------------------------------------
+
+    fn stats(&self) -> Result<StoreStats> {
+        let mut stats = self.read(mail::stats)?;
+        if let Some(path) = self.path() {
+            let size = |suffix: &str| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(suffix);
+                std::fs::metadata(name).map(|m| m.len()).unwrap_or(0)
+            };
+            stats.db_bytes = size("") + size("-wal");
+        }
+        Ok(stats)
+    }
+
+    fn optimize(&self) -> Result<()> {
+        if self.options.body_cache_max_bytes > 0 {
+            self.prune_bodies(self.options.body_cache_max_bytes)?;
+        }
+        // Each step is its own short write so readers and the sync worker
+        // are never held up for long.
+        self.with_writer(|conn| {
+            let run = |sql: &str| conn.execute_batch(sql).map_err(romail_core::Error::storage);
+            // Incremental FTS merge: bounded work per call.
+            run("INSERT INTO messages_fts (messages_fts, rank) VALUES ('merge', 500);")?;
+            run("PRAGMA optimize;")?;
+            // PASSIVE never waits for readers; it checkpoints what it can.
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
+                .map_err(romail_core::Error::storage)?;
+            Ok(())
+        })
+    }
+}

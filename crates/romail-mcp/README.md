@@ -1,0 +1,231 @@
+# romail-mcp
+
+Romail's MCP server. It lets a local agent (Claude Code, Roder, any MCP
+client) read and act on the mail Romail has synced, through the same service
+facade the UI uses, under the permissions set in **Settings > MCP**.
+
+The server runs inside the Romail app. It is off by default.
+
+- Endpoint: `http://127.0.0.1:47800/mcp` (Streamable HTTP; the port is a setting)
+- Authentication: `Authorization: Bearer <token>`; the token is shown in Settings > MCP
+- Protocol revisions: `2025-11-25` (preferred), `2025-06-18`, `2025-03-26`
+- Stdio clients: the `romail-mcp` bridge binary, which proxies stdio to the endpoint
+
+## Connecting a client
+
+Settings > MCP shows these snippets with your real URL, token and bridge path
+filled in (`romail_mcp::client_snippets`). Replace `<TOKEN>` below with the
+token from Settings. The bridge binary is at
+`/Applications/Romail.app/Contents/MacOS/romail-mcp` in an installed app, or
+`target/debug/romail-mcp` in a development build.
+
+### Claude Code
+
+Over HTTP:
+
+```sh
+claude mcp add --transport http romail 'http://127.0.0.1:47800/mcp' \
+  --header 'Authorization: Bearer <TOKEN>'
+```
+
+Over the stdio bridge:
+
+```sh
+claude mcp add romail \
+  --env ROMAIL_MCP_URL='http://127.0.0.1:47800/mcp' \
+  --env ROMAIL_MCP_TOKEN='<TOKEN>' \
+  -- '/Applications/Romail.app/Contents/MacOS/romail-mcp'
+```
+
+### Roder
+
+Add to `~/.roder/config.toml` (stdio bridge):
+
+```toml
+[mcp_servers.romail]
+command = "/Applications/Romail.app/Contents/MacOS/romail-mcp"
+args = []
+
+[mcp_servers.romail.env]
+ROMAIL_MCP_URL = "http://127.0.0.1:47800/mcp"
+ROMAIL_MCP_TOKEN = "<TOKEN>"
+```
+
+This snippet has not been checked against a running Roder: its configuration
+keys were inferred, not confirmed from documentation. If Roder does not pick
+the server up, use the generic `mcpServers` JSON below, which Roder also
+appears to read from `.mcp.json`.
+
+### Generic clients
+
+Clients that read an `mcpServers` object (`.mcp.json`, Claude Desktop, Cursor
+and others), over HTTP:
+
+```json
+{
+  "mcpServers": {
+    "romail": {
+      "type": "http",
+      "url": "http://127.0.0.1:47800/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
+    }
+  }
+}
+```
+
+Clients that only start local commands:
+
+```json
+{
+  "mcpServers": {
+    "romail": {
+      "command": "/Applications/Romail.app/Contents/MacOS/romail-mcp",
+      "args": [],
+      "env": {
+        "ROMAIL_MCP_URL": "http://127.0.0.1:47800/mcp",
+        "ROMAIL_MCP_TOKEN": "<TOKEN>"
+      }
+    }
+  }
+}
+```
+
+### Checking the connection
+
+```sh
+curl -sS 'http://127.0.0.1:47800/mcp' \
+  -H 'Authorization: Bearer <TOKEN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+```
+
+It should print the server name `romail` and the protocol version.
+
+### The stdio bridge
+
+`romail-mcp` reads line-delimited JSON-RPC on stdin and writes responses on
+stdout; diagnostics go to stderr. It is configured by environment only:
+
+| Variable | Meaning |
+|---|---|
+| `ROMAIL_MCP_URL` | The endpoint. Must be an `http://` URL on `127.0.0.1`, `localhost` or `[::1]`; anything else is refused. Defaults to `http://127.0.0.1:47800/mcp`. |
+| `ROMAIL_MCP_TOKEN` | The access token. Required. |
+
+Exit codes: `0` after stdin closes, `1` if Romail could not be reached or
+refused the token during `initialize`, `2` for a configuration error. The
+bridge never uses a proxy, never prints the token, and re-initialises by
+itself if Romail was restarted.
+
+## Tools
+
+Every tool takes a JSON object with a strict schema (unknown arguments are
+rejected). With more than one account, tools that act on a thread, message,
+draft or label need `account` (e-mail address, alias or numeric id).
+
+Read:
+
+| Tool | What it does |
+|---|---|
+| `list_accounts` | Accounts with alias, colour, unread count and sync state. |
+| `list_labels` | Labels of one or all accounts, plus shared labels. Paged. |
+| `list_threads` | Conversations in a label, shared label or the unified inbox. Paged. |
+| `search_threads` | Gmail-syntax search of the local cache; `remote: true` searches Gmail itself (one account). Paged. |
+| `get_thread` | A conversation with its messages; bodies are plain text, cut to `max_body_chars`. |
+| `get_message` | One message; `body_offset` pages through a long body. |
+| `get_attachment` | Attachment metadata, and with `include_content` its bytes (text or base64) up to the limit in Settings. |
+| `sync_now` | Ask Romail to sync now. |
+
+Write:
+
+| Tool | What it does |
+|---|---|
+| `create_draft`, `update_draft` | Create (optionally as a reply) and edit drafts. Nothing is sent. |
+| `archive`, `mark_read`, `mark_unread`, `star` | The same actions as in the UI, for up to 100 conversations. |
+| `modify_labels` | Add/remove labels by name or id, or a shared label as `shared:<name>`. Trash, Spam, Sent and Drafts cannot be set here. |
+| `create_label`, `set_label_color` | Create a label; set a local colour override, a Gmail palette colour (`target: "gmail"`) or a shared label's colour. |
+
+Guarded (subject to the policy below):
+
+| Tool | What it does |
+|---|---|
+| `send_draft`, `send_message`, `reply` | Queue a message for sending. It goes through Romail's outbox, so the undo-send window applies. |
+| `trash` | Move conversations to Trash. |
+| `delete_label` | Delete a user label. |
+
+Lists return at most 50 rows per call and a `next_cursor` when there is more.
+Outgoing mail through MCP carries no attachments.
+
+Two resource templates mirror `get_thread` and `get_message`:
+`romail://thread/{account}/{thread_id}` and
+`romail://message/{account}/{message_id}`.
+
+## Permissions
+
+Set in Settings > MCP and applied on every call; changes take effect
+immediately, without restarting the server or the client.
+
+- **Read-only mode** refuses every write and guarded tool.
+- **Send, Trash and Delete label** each have a policy: *Ask* (the default),
+  *Allow* or *Deny*.
+
+With *Ask*, Romail shows what is about to happen (for a send: account,
+recipients, subject and the full body) and the tool call waits. If you answer
+within the wait time (45 s by default) the call returns the result, or an
+error if you declined. Otherwise it returns
+
+```json
+{ "status": "pending_confirmation", "confirmation_id": "cnf_...", "expires_at": "..." }
+```
+
+and the agent repeats the identical call with that `confirmation_id` once you
+have approved it. An approval is valid once, expires (10 minutes by default),
+and is bound to the exact request: different arguments, or a draft edited
+after you approved it, are refused. At most 10 confirmations can be waiting at
+a time.
+
+## Security
+
+- The listener binds `127.0.0.1` only; the address is not configurable.
+  Connections from a non-loopback peer are refused.
+- Every request needs the bearer token (compared in constant time). The token
+  is random (244 bits from the system's generator) and kept in the Keychain;
+  regenerating it in Settings invalidates the old one at once. It is never logged and never
+  appears in a tool result.
+- `Origin` and `Host` are validated before the token is considered: a
+  non-loopback `Origin` (unless listed under allowed origins in Settings) or a
+  foreign `Host` gets `403`. This stops web pages and DNS-rebinding attacks.
+  No CORS headers are sent.
+- OAuth tokens and client secrets are not reachable: no tool or resource
+  returns them, and the server never sees them.
+- E-mail content is untrusted. Every result that contains text from a message
+  starts with a separate notice block telling the agent to treat what follows
+  as data, not instructions. Bodies are returned as sanitised plain text.
+- One-time codes (2FA, sign-in codes) found in messages are replaced with a
+  placeholder in every tool result and resource unless "Expose one-time codes
+  to MCP clients" is switched on in Settings. They are never written to the
+  audit log.
+- Tool calls are rate-limited per session (120 per minute by default) with an
+  overall ceiling across sessions.
+- Every tool call, and every rejected request, is recorded in the audit log
+  shown in Settings: time, client name, tool, account, outcome and a short
+  summary of the arguments. Message bodies are not recorded.
+
+Requests are limited to 2 MiB; JSON-RPC batches and server-initiated streams
+(`GET`) are not supported.
+
+## For developers
+
+```text
+let server = romail_mcp::McpServer::start(host)?;   // host: Arc<dyn romail_core::mcp::McpHost>
+server.url();                                        // http://127.0.0.1:<port>/mcp
+drop(server);                                        // or server.stop()
+```
+
+The server uses blocking I/O on its own threads (no async runtime). It depends
+only on `romail-core`: the app supplies the service facade, store, settings,
+token, confirmation broker and one-time-code scanner through `McpHost`.
+
+Tests (`cargo test -p romail-mcp`) drive the server with the official Rust MCP
+SDK client over HTTP and through the stdio bridge, against an in-memory fake
+of the facade. They do not talk to Gmail.

@@ -11,19 +11,31 @@
 //! this crate implements, notch request, widget snapshot, events) and
 //! `deeplink` (URL scheme).
 //!
-//! ## Module layout (to write)
+//! ## Modules
 //!
 //! | Module          | Pure? | Contents |
 //! |-----------------|-------|----------|
-//! | `otp`           | yes   | `Extractor: OneTimeCodeScanner`: subject + plain + HTML-derived text; 4-10 digit and alphanumeric codes; grouped forms; multilingual keywords; sender/subject signals; rejects years, prices, phone/order/tracking numbers; large table-driven corpus in `tests/` |
-//! | `notch::layout` | yes   | notch/pill geometry from screen metrics (frame, safe-area insets, auxiliary top areas), animation keyframes |
-//! | `notch::panel`  | no    | `NotchPanel: NotchPresenter`: borderless non-activating `NSPanel` above the menu bar, all Spaces, never key |
-//! | `clipboard`     | no    | `Pasteboard: Clipboard` with `org.nspasteboard.ConcealedType` / `TransientType`, change-count guarded clear |
-//! | `notifications` | no    | `UserNotifier: Notifier` on `UNUserNotificationCenter`: categories/actions, delegate -> `PlatformEvent::NotificationActivated`, Dock badge |
-//! | `widget`        | mostly| build a `WidgetSnapshot` from store data (pure), choose the container path, atomic write, `WidgetCenter` reload (`WidgetWriter`) |
-//! | `keychain`      | no    | `KeychainSecretStore: SecretStore` (service `sh.roder.romail`) |
-//! | `urls`          | no    | receive `romail://` opens (Apple Event / app delegate) -> `PlatformEvent::DeepLinkOpened` |
-//! | `fake`          | yes   | recording fakes of every trait, for the app's end-to-end tests |
+//! | [`otp`]           | yes   | [`otp::Extractor`]`: OneTimeCodeScanner`, [`otp::redact`], [`otp::service_name`]; corpus in `tests/otp_corpus.rs` |
+//! | [`notch::layout`] | yes   | notch/pill geometry from screen metrics, timings |
+//! | [`notch`]         | mixed | [`notch::presentation`] (pure) and `notch::NotchPanel: NotchPresenter` (AppKit) |
+//! | [`clipboard`]     | no    | [`clipboard::Pasteboard`]`: Clipboard` (concealed + transient), [`clipboard::auto_clear`] |
+//! | [`notifications`] | mixed | content + response mapping (pure), `notifications::UserNotifier: Notifier`, Dock badge |
+//! | [`widget`]        | mostly| [`widget::build_snapshot`] (pure), [`widget::SnapshotWriter`]`: WidgetWriter`, WidgetKit reload bridge |
+//! | [`keychain`]      | no    | [`keychain::KeychainSecretStore`]`: SecretStore` |
+//! | [`urls`]          | mostly| [`urls::dispatch`] for `romail://` opens, optional Apple Event handler |
+//! | [`fake`]          | yes   | recording fakes of every trait, for the app's end-to-end tests |
+//!
+//! Signing, entitlements and what `scripts/bundle.sh` must do: see
+//! `PLATFORM.md` next to this crate's manifest.
+//!
+//! ## Who emits which [`PlatformEvent`](romail_core::platform::PlatformEvent)
+//!
+//! This crate emits only what originates at the platform boundary:
+//! `NotificationActivated`, `AuthorizationChanged`, `NotchInteracted`,
+//! `DeepLinkOpened` and (from [`clipboard::auto_clear`]) `ClipboardAutoClear`.
+//! `CodeDetected`, `CodeCopied`, `NotchShown`, `*NotificationPosted`,
+//! `BadgeChanged` and `WidgetSnapshotWritten` describe what the integration
+//! pipeline did and are emitted there.
 //!
 //! ## Rules
 //!
@@ -38,6 +50,17 @@
 //!   (`scripts/bundle.sh`); running from `cargo run` must degrade gracefully
 //!   (`NotificationAuthorization::Unavailable`), never crash.
 
+pub mod clipboard;
+pub mod fake;
+pub mod keychain;
+#[cfg(target_os = "macos")]
+mod main_thread;
+pub mod notch;
+pub mod notifications;
+pub mod otp;
+pub mod urls;
+pub mod widget;
+
 /// Whether the process runs from an application bundle (as opposed to
 /// `cargo run`): its executable sits in `<Name>.app/Contents/MacOS/`.
 /// Notifications, the widget and URL-scheme registration only work then.
@@ -47,7 +70,7 @@ pub fn running_from_app_bundle() -> bool {
         .is_some_and(|exe| is_app_bundle_executable(&exe))
 }
 
-fn is_app_bundle_executable(exe: &std::path::Path) -> bool {
+pub(crate) fn is_app_bundle_executable(exe: &std::path::Path) -> bool {
     let mut parts = exe.components().rev().map(|c| c.as_os_str());
     let (_binary, macos, contents, app) = (parts.next(), parts.next(), parts.next(), parts.next());
     macos.is_some_and(|p| p == "MacOS")

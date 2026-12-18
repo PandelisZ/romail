@@ -1,0 +1,501 @@
+//! The pipeline every `tools/call` goes through, after the HTTP layer has
+//! authenticated the request:
+//!
+//! rate limit → `McpConfig::verdict` (config re-read for this call) →
+//! validate and resolve the arguments → confirmation ("ask in app") → run →
+//! audit.
+//!
+//! There is no other way to reach a tool: `resources/read` is routed through
+//! [`call_tool`] as well.
+
+use crate::protocol::RpcError;
+use crate::redact::Redactor;
+use crate::tools::{self, Ctx, DraftAliases, Output, Plan, ToolError, iso};
+use romail_core::ids::AccountId;
+use romail_core::mcp::{
+    AuditOutcome, ConfirmationState, DenyReason, GuardedAction, McpAuditEntry, McpHost,
+    NewConfirmation, PolicyVerdict, ToolAccess, UNTRUSTED_CONTENT_NOTICE, tools as names,
+};
+use romail_core::time::Timestamp;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Most confirmations that may wait for the user at once. A looping agent
+/// must not be able to bury the user in dialogs.
+pub const MAX_PENDING_CONFIRMATIONS: usize = 10;
+
+/// What goes back to the client for one `tools/call`.
+pub(crate) enum CallReply {
+    /// A `CallToolResult` (possibly with `isError: true`).
+    Result(Value),
+    /// A JSON-RPC error: the request itself was malformed or named a tool
+    /// that does not exist.
+    Protocol(RpcError),
+}
+
+fn text_block(text: impl Into<String>) -> Value {
+    json!({ "type": "text", "text": text.into() })
+}
+
+fn error_result(message: &str) -> Value {
+    json!({ "content": [text_block(message)], "isError": true })
+}
+
+fn ok_result(output: &Output) -> Value {
+    let body = serde_json::to_string(&output.value).unwrap_or_else(|_| "{}".into());
+    let content = if output.untrusted {
+        // The notice is its own block, ahead of and separate from the data.
+        vec![text_block(UNTRUSTED_CONTENT_NOTICE), text_block(body)]
+    } else {
+        vec![text_block(body)]
+    };
+    json!({ "content": content, "isError": false })
+}
+
+/// Serialise with object keys sorted, so the same arguments always hash the
+/// same whatever order the client sent them in.
+fn canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                canonical(&map[key], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// SHA-256 over the tool name, the canonical arguments (without
+/// `confirmation_id`) and the resolved state the approval is bound to.
+pub(crate) fn fingerprint(tool: &str, args: &Value, binding: &Value) -> String {
+    let mut text = String::new();
+    canonical(&json!([tool, args, binding]), &mut text);
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+struct Audit<'a> {
+    host: &'a dyn McpHost,
+    tool: String,
+    client: Option<String>,
+    started: Instant,
+}
+
+impl Audit<'_> {
+    fn write(&self, outcome: AuditOutcome, account: Option<AccountId>, summary: &str) {
+        let mut entry = McpAuditEntry::new(self.tool.clone(), outcome, summary);
+        entry.client = self.client.clone();
+        entry.account_id = account;
+        entry.duration_ms = u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.host.audit(entry);
+    }
+}
+
+fn join_summary(base: &str, extra: &str) -> String {
+    match (base.is_empty(), extra.is_empty()) {
+        (_, true) => base.to_owned(),
+        (true, false) => extra.to_owned(),
+        (false, false) => format!("{base}; {extra}"),
+    }
+}
+
+fn context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
+    let cfg = host.config();
+    let service = host.service();
+    Ctx {
+        store: service.store(),
+        service,
+        redactor: Redactor::new(cfg.expose_one_time_codes, host.code_scanner()),
+        cfg,
+        drafts: drafts.clone(),
+    }
+}
+
+fn denied(reason: DenyReason) -> (AuditOutcome, String) {
+    let outcome = match reason {
+        DenyReason::ReadOnly => AuditOutcome::ReadOnly,
+        DenyReason::ServerDisabled | DenyReason::Policy(_) => AuditOutcome::PolicyDenied,
+    };
+    (outcome, reason.message())
+}
+
+/// Handle one `tools/call`. `rate_ok` is asked once, with the configured
+/// per-minute limit, whether this session may make another call.
+pub(crate) fn call_tool(
+    host: &dyn McpHost,
+    drafts: &Arc<DraftAliases>,
+    client: Option<String>,
+    rate_ok: impl FnOnce(u32) -> bool,
+    params: &Value,
+) -> CallReply {
+    let started = Instant::now();
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return CallReply::Protocol(RpcError::invalid_params("tools/call needs a tool \"name\""));
+    };
+    let mut args: Map<String, Value> = match params.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return CallReply::Protocol(RpcError::invalid_params(
+                "\"arguments\" must be an object",
+            ));
+        }
+    };
+    let Some(access) = names::access(name) else {
+        // Do not echo an arbitrary string into the audit trail's tool column.
+        let audit = Audit {
+            host,
+            tool: "tools/call".into(),
+            client,
+            started,
+        };
+        audit.write(AuditOutcome::InvalidArguments, None, "unknown tool");
+        return CallReply::Protocol(RpcError::invalid_params(format!(
+            "Unknown tool: {}",
+            tools::truncate_chars(name, 64)
+        )));
+    };
+    let audit = Audit {
+        host,
+        tool: name.to_owned(),
+        client: client.clone(),
+        started,
+    };
+    let fail = |outcome: AuditOutcome, account: Option<AccountId>, summary: &str, message: &str| {
+        audit.write(outcome, account, summary);
+        CallReply::Result(error_result(message))
+    };
+
+    let ctx = context(host, drafts);
+    if !rate_ok(ctx.cfg.rate_limit_per_minute) {
+        return fail(
+            AuditOutcome::RateLimited,
+            None,
+            "",
+            "Rate limit exceeded for Romail's MCP server. Wait a little before calling again.",
+        );
+    }
+
+    let verdict = ctx.cfg.verdict(access);
+    if let PolicyVerdict::Deny(reason) = verdict {
+        let (outcome, message) = denied(reason);
+        return fail(outcome, None, "", &message);
+    }
+
+    let guarded = matches!(access, ToolAccess::Guarded(_));
+    let confirmation_id = if guarded {
+        match args.remove("confirmation_id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.trim().is_empty() && id.len() <= 128 => {
+                Some(id.trim().to_owned())
+            }
+            Some(_) => {
+                return fail(
+                    AuditOutcome::InvalidArguments,
+                    None,
+                    "bad confirmation_id",
+                    "invalid arguments: confirmation_id must be the string from a pending_confirmation result",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let args = Value::Object(args);
+
+    let plan = match tools::plan(&ctx, name, args.clone()) {
+        Ok(plan) => plan,
+        Err(e) => return tool_failed(&audit, None, "", &e),
+    };
+
+    match verdict {
+        PolicyVerdict::Allow => run(&audit, &ctx, plan),
+        PolicyVerdict::Ask(action) => confirm_then_run(
+            &audit,
+            host,
+            drafts,
+            ctx,
+            Request {
+                name,
+                access,
+                action,
+                args,
+                confirmation_id,
+                client,
+            },
+            plan,
+        ),
+        PolicyVerdict::Deny(_) => unreachable!("handled above"),
+    }
+}
+
+fn tool_failed(
+    audit: &Audit<'_>,
+    account: Option<AccountId>,
+    summary: &str,
+    e: &ToolError,
+) -> CallReply {
+    let (outcome, kind) = match e {
+        ToolError::Invalid(_) => (AuditOutcome::InvalidArguments, "invalid"),
+        ToolError::Failed(_) => (AuditOutcome::Error, "error"),
+    };
+    let note = format!("{kind}: {}", tools::truncate_chars(e.message(), 120));
+    audit.write(outcome, account, &join_summary(summary, &note));
+    CallReply::Result(error_result(e.message()))
+}
+
+fn run(audit: &Audit<'_>, ctx: &Ctx, plan: Plan) -> CallReply {
+    let Plan {
+        account,
+        audit: summary,
+        run,
+        ..
+    } = plan;
+    match run(ctx) {
+        Ok(output) => {
+            audit.write(AuditOutcome::Ok, account, &summary);
+            CallReply::Result(ok_result(&output))
+        }
+        Err(e) => tool_failed(audit, account, &summary, &e),
+    }
+}
+
+struct Request<'a> {
+    name: &'a str,
+    access: ToolAccess,
+    action: GuardedAction,
+    args: Value,
+    confirmation_id: Option<String>,
+    client: Option<String>,
+}
+
+fn confirm_then_run(
+    audit: &Audit<'_>,
+    host: &dyn McpHost,
+    drafts: &Arc<DraftAliases>,
+    ctx: Ctx,
+    request: Request<'_>,
+    plan: Plan,
+) -> CallReply {
+    let account = plan.account;
+    let summary = plan.audit.clone();
+    let fail = |outcome: AuditOutcome, note: &str, message: &str| {
+        audit.write(outcome, account, &join_summary(&summary, note));
+        CallReply::Result(error_result(message))
+    };
+    let Some(confirm) = plan.confirm else {
+        // A guarded tool without confirmation text is a bug; never run it
+        // unconfirmed.
+        return fail(
+            AuditOutcome::Error,
+            "no confirmation text",
+            "internal error: this action cannot be confirmed",
+        );
+    };
+    let print = fingerprint(request.name, &request.args, &confirm.binding);
+    let broker = host.confirmations();
+    let now = Timestamp::now();
+
+    let id = match request.confirmation_id {
+        Some(id) => {
+            if broker.state(&id, now) == ConfirmationState::Unknown {
+                return fail(
+                    AuditOutcome::InvalidArguments,
+                    "unknown confirmation_id",
+                    "Unknown or expired confirmation_id. Call the tool again without confirmation_id to ask the user again.",
+                );
+            }
+            id
+        }
+        None => {
+            let pending = broker.pending(now);
+            // The same call asked again (a retry without the id): keep the
+            // one dialog instead of opening another.
+            match pending
+                .iter()
+                .find(|r| r.request.fingerprint == print && r.request.tool == request.name)
+            {
+                Some(existing) => existing.id.clone(),
+                None => {
+                    if pending.len() >= MAX_PENDING_CONFIRMATIONS {
+                        return fail(
+                            AuditOutcome::RateLimited,
+                            "too many pending confirmations",
+                            "Too many requests are already waiting for the user's approval in Romail. Wait for the user to answer them.",
+                        );
+                    }
+                    let id = format!("cnf_{}", uuid::Uuid::new_v4().simple());
+                    broker.request(
+                        id.clone(),
+                        NewConfirmation {
+                            action: request.action,
+                            tool: request.name.to_owned(),
+                            summary: confirm.summary,
+                            details: confirm.details,
+                            account_id: account,
+                            client: request.client,
+                            fingerprint: print,
+                        },
+                        now,
+                        Duration::from_secs(ctx.cfg.confirmation_ttl_secs.max(1)),
+                    );
+                    id
+                }
+            }
+        }
+    };
+
+    let state = broker.wait(&id, Duration::from_secs(ctx.cfg.confirmation_wait_secs));
+    match state {
+        ConfirmationState::Pending => {
+            let expires_at = broker
+                .pending(Timestamp::now())
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| iso(r.expires_at));
+            audit.write(AuditOutcome::ConfirmationPending, account, &summary);
+            let mut body = Map::new();
+            body.insert("status".into(), json!("pending_confirmation"));
+            body.insert("confirmation_id".into(), json!(id));
+            if let Some(expires_at) = expires_at {
+                body.insert("expires_at".into(), json!(expires_at));
+            }
+            body.insert(
+                "message".into(),
+                json!("Nothing has been done yet: the user has to approve this in the Romail app. Call this tool again with the same arguments plus this confirmation_id to wait for the answer."),
+            );
+            CallReply::Result(ok_result(&Output::trusted(Value::Object(body))))
+        }
+        ConfirmationState::Approved => {
+            // Settings and data may have changed while the user was
+            // deciding: check the policy again and resolve the call afresh.
+            // What runs is the fresh plan, and the approval only fits it if
+            // it is for the very same request.
+            drop(ctx);
+            let ctx = context(host, drafts);
+            if let PolicyVerdict::Deny(reason) = ctx.cfg.verdict(request.access) {
+                let (outcome, message) = denied(reason);
+                return fail(outcome, "", &message);
+            }
+            let plan = match tools::plan(&ctx, request.name, request.args.clone()) {
+                Ok(plan) => plan,
+                Err(e) => return tool_failed(audit, account, &summary, &e),
+            };
+            let binding = plan
+                .confirm
+                .as_ref()
+                .map_or(Value::Null, |c| c.binding.clone());
+            let print = fingerprint(request.name, &request.args, &binding);
+            match broker.consume(&id, &print, Timestamp::now()) {
+                Ok(_) => run(audit, &ctx, plan),
+                Err(ConfirmationState::Approved) => fail(
+                    AuditOutcome::ConfirmationDenied,
+                    "approval does not match this request",
+                    "This confirmation was given for a different request (the arguments, or the draft's content, changed after the user approved). Nothing was done. Call the tool again without confirmation_id to ask the user again.",
+                ),
+                Err(other) => unusable(&fail, other),
+            }
+        }
+        other => unusable(&fail, other),
+    }
+}
+
+fn unusable(
+    fail: &impl Fn(AuditOutcome, &str, &str) -> CallReply,
+    state: ConfirmationState,
+) -> CallReply {
+    match state {
+        ConfirmationState::Denied => fail(
+            AuditOutcome::ConfirmationDenied,
+            "denied by the user",
+            "The user denied this request in Romail. Nothing was done. Do not retry it.",
+        ),
+        ConfirmationState::Expired => fail(
+            AuditOutcome::ConfirmationDenied,
+            "confirmation expired",
+            "The confirmation expired before the user approved it. Nothing was done. Call the tool again without confirmation_id if it is still wanted.",
+        ),
+        ConfirmationState::Consumed => fail(
+            AuditOutcome::ConfirmationDenied,
+            "confirmation already used",
+            "This confirmation has already been used. Each approval allows one call.",
+        ),
+        ConfirmationState::Unknown | ConfirmationState::Pending | ConfirmationState::Approved => {
+            fail(
+                AuditOutcome::ConfirmationDenied,
+                "confirmation unavailable",
+                "The confirmation is no longer available. Nothing was done.",
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_ignores_key_order_and_binds_everything() {
+        let a = json!({"to": ["a@b.c"], "subject": "Hi", "body": "x"});
+        let b = json!({"body": "x", "subject": "Hi", "to": ["a@b.c"]});
+        let base = fingerprint("send_message", &a, &Value::Null);
+        assert_eq!(base, fingerprint("send_message", &b, &Value::Null));
+        assert_eq!(base.len(), 64);
+        // Any difference in tool, arguments or bound state changes it.
+        assert_ne!(base, fingerprint("reply", &a, &Value::Null));
+        assert_ne!(
+            base,
+            fingerprint(
+                "send_message",
+                &json!({"to": ["a@b.c"], "subject": "Hi", "body": "y"}),
+                &Value::Null
+            )
+        );
+        assert_ne!(base, fingerprint("send_message", &a, &json!({"body": "z"})));
+        // Array order is significant.
+        assert_ne!(
+            fingerprint("t", &json!({"x": [1, 2]}), &Value::Null),
+            fingerprint("t", &json!({"x": [2, 1]}), &Value::Null)
+        );
+        // No ambiguity between structure and string content.
+        assert_ne!(
+            fingerprint("t", &json!({"a": "b\",\"c\":\"d"}), &Value::Null),
+            fingerprint("t", &json!({"a": "b", "c": "d"}), &Value::Null)
+        );
+    }
+
+    #[test]
+    fn untrusted_results_lead_with_the_notice_in_its_own_block() {
+        let r = ok_result(&Output::untrusted(json!({"subject": "hello"})));
+        assert_eq!(r["isError"], false);
+        assert_eq!(r["content"][0]["text"], UNTRUSTED_CONTENT_NOTICE);
+        assert_eq!(r["content"][1]["text"], "{\"subject\":\"hello\"}");
+        let r = ok_result(&Output::trusted(json!({"status": "ok"})));
+        assert_eq!(r["content"].as_array().unwrap().len(), 1);
+        let e = error_result("nope");
+        assert_eq!(e["isError"], true);
+    }
+}
