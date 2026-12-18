@@ -14,11 +14,13 @@
 //! [`SyncWorker`] owns a plain OS thread that runs cycles on a poll interval
 //! or when woken, sleeping on a condvar in between (no busy polling).
 
+use crate::mime::build::new_message_id;
 use crate::mime::build_rfc822;
 use crate::util::backoff_delay;
 use parking_lot::{Condvar, Mutex};
 use romail_core::backend::{
     HistoryChange, LabelSpec, ListThreadsRequest, MailBackend, MessageFormat, RemoteMessage,
+    SentMessage,
 };
 use romail_core::config::SyncConfig;
 use romail_core::labels::label_names_match;
@@ -28,8 +30,8 @@ use romail_core::store::{ChangeSet, MailStore, RemoteBatch};
 use romail_core::system_labels;
 use romail_core::{
     AccountId, Address, CancelToken, Draft, DraftId, Error, EventBus, HistoryId, LabelId,
-    LabelKind, MessageId, Result, ServiceEvent, SyncPhase, SyncStatus, ThreadId, ThreadKey,
-    Timestamp,
+    LabelKind, MessageId, MutationId, Result, ServiceEvent, SyncPhase, SyncStatus, ThreadId,
+    ThreadKey, Timestamp,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -98,8 +100,15 @@ pub struct EngineTuning {
     /// First retry delay for a failed outbox entry (doubles per attempt).
     pub backoff_base: Duration,
     pub backoff_max: Duration,
-    /// Attempts before a transiently failing outbox entry is given up.
+    /// Server errors (5xx answers) an outbox entry may collect before it is
+    /// given up, together with [`Self::give_up_after`]. Being offline or
+    /// rate limited never counts: those entries wait for as long as it
+    /// takes.
     pub max_attempts: u32,
+    /// An entry is not given up before the server has kept failing it for
+    /// this long (a short Gmail outage must not undo the user's changes or
+    /// drop a queued message).
+    pub give_up_after: Duration,
     /// Newest inbox threads whose bodies are fetched ahead of time.
     pub prefetch_threads: u32,
     /// Bodies fetched per cycle at most.
@@ -114,6 +123,7 @@ impl Default for EngineTuning {
             backoff_base: Duration::from_secs(1),
             backoff_max: Duration::from_secs(300),
             max_attempts: 8,
+            give_up_after: Duration::from_secs(15 * 60),
             prefetch_threads: 25,
             prefetch_messages_per_cycle: 60,
             batch_threads: 100,
@@ -146,6 +156,44 @@ pub struct SyncEngine {
     send_gate: SendGate,
     /// One cycle at a time (worker thread vs. explicit `sync_once` callers).
     cycle_lock: Mutex<()>,
+    /// Server errors per outbox entry in this run: `(count, first seen)`.
+    server_errors: Mutex<HashMap<MutationId, (u32, Instant)>>,
+    /// Entries waiting only for the network to come back.
+    offline: Mutex<OfflineQueue>,
+}
+
+/// Outbox entries that failed because the server could not be reached,
+/// with the time of that failure. They are retried as soon as a download
+/// proves the network is back, whatever their backoff schedule says.
+struct OfflineQueue {
+    ids: HashMap<MutationId, Instant>,
+    /// Treat every retried entry as waiting for the network. Set at start:
+    /// what an earlier run left behind was most likely cut off the same way,
+    /// and the user expects it to go out when the app is opened.
+    all_retried: bool,
+}
+
+impl OfflineQueue {
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty() && !self.all_retried
+    }
+
+    /// Whether `entry` gets an early attempt now. A send is the exception
+    /// to "at once": its failed attempt may have reached Gmail, and the
+    /// check for that should not run in the same instant, so it waits at
+    /// least `send_grace` (the first backoff step).
+    fn holds(&self, entry: &PendingMutation, send_grace: Duration) -> bool {
+        if entry.attempts == 0 {
+            return false;
+        }
+        match self.ids.get(&entry.id) {
+            Some(failed_at) => {
+                !matches!(entry.mutation, Mutation::SendDraft { .. })
+                    || failed_at.elapsed() >= send_grace
+            }
+            None => self.all_retried,
+        }
+    }
 }
 
 impl SyncEngine {
@@ -170,6 +218,11 @@ impl SyncEngine {
             label_aliases: LabelAliases::default(),
             send_gate: SendGate::default(),
             cycle_lock: Mutex::new(()),
+            server_errors: Mutex::new(HashMap::new()),
+            offline: Mutex::new(OfflineQueue {
+                ids: HashMap::new(),
+                all_retried: true,
+            }),
         }
     }
 
@@ -346,6 +399,12 @@ impl SyncEngine {
                 }
                 other => other?,
             }
+        }
+        // The download worked, so the network is back: push what was
+        // queued while it was away now rather than at its backoff time.
+        if !self.offline.lock().is_empty() {
+            self.drain(true)?;
+            self.process_refetch()?;
         }
         self.prefetch_bodies()?;
         Ok(())
@@ -573,15 +632,21 @@ impl SyncEngine {
         let mut deleted: Vec<MessageId> = Vec::new();
         let mut label_changes: Vec<(MessageId, LabelDelta)> = Vec::new();
         let mut cached: HashMap<MessageId, bool> = HashMap::new();
+        // Messages the history reports as *added* since the last sync. Only
+        // these can be new mail: an old message that is merely downloaded
+        // now (a label changed on something outside the cache) is not.
+        let mut arrived: HashSet<MessageId> = HashSet::new();
         for change in changes {
             match change {
                 HistoryChange::MessageAdded { message_id, .. } => {
                     deleted.retain(|id| id != &message_id);
+                    arrived.insert(message_id.clone());
                     if fetch_set.insert(message_id.clone()) {
                         fetch.push(message_id);
                     }
                 }
                 HistoryChange::MessageDeleted { message_id, .. } => {
+                    arrived.remove(&message_id);
                     if fetch_set.remove(&message_id) {
                         fetch.retain(|id| id != &message_id);
                     }
@@ -654,10 +719,12 @@ impl SyncEngine {
             .iter()
             .filter(|m| {
                 let msg = &m.message;
-                // "Just arrived": unread and not the user's own or junk.
+                // "Just arrived": added to the mailbox since the last sync,
+                // unread and not the user's own or junk.
                 // Deliberately not Inbox-only (filters may skip the inbox);
                 // consumers narrow it down with `notify::should_notify`.
-                msg.is_unread()
+                arrived.contains(&msg.id)
+                    && msg.is_unread()
                     && !msg.is_sent()
                     && !msg.is_draft()
                     && !msg.has_label(system_labels::SPAM)
@@ -789,30 +856,86 @@ impl SyncEngine {
     /// Replay due outbox entries in id order.
     ///
     /// * success: the entry is deleted;
-    /// * transient failure: the entry is rescheduled with exponential backoff
-    ///   (or the server's `Retry-After`) and the pass stops, so later entries
-    ///   never overtake it;
+    /// * the server could not be reached, or asked us to slow down: the
+    ///   entry is rescheduled with exponential backoff (or the server's
+    ///   `Retry-After`) and the pass stops, so later entries never overtake
+    ///   it. This never turns into a failure, however long it lasts: work
+    ///   queued on a plane is still there after landing. Entries stopped by
+    ///   the network are retried as soon as a download succeeds again;
+    /// * the server answered with an error of its own (5xx): rescheduled
+    ///   the same way, and given up only after `max_attempts` such answers
+    ///   spread over at least `give_up_after`;
     /// * the target no longer exists on the server: treated as done;
-    /// * permanent failure: the entry is marked failed, `MutationFailed` is
-    ///   published and the affected threads are re-downloaded so the cache
-    ///   stops showing a change the server refused;
+    /// * permanent failure (the server refused the change): the entry is
+    ///   marked failed, `MutationFailed` is published and the affected
+    ///   threads are re-downloaded so the cache stops showing a change the
+    ///   server refused. `MailService::retry_mutation` queues it again;
     /// * `AuthRequired`: returned to the caller, the entry stays queued.
     pub fn drain_outbox(&self) -> Result<OutboxReport> {
+        self.drain(false)
+    }
+
+    /// Whether a server error on `entry` has used up its allowance.
+    fn server_gave_up(&self, entry: &PendingMutation) -> bool {
+        let mut errors = self.server_errors.lock();
+        let (count, since) = errors.entry(entry.id).or_insert((0, Instant::now()));
+        *count += 1;
+        *count >= self.tuning.max_attempts && since.elapsed() >= self.tuning.give_up_after
+    }
+
+    /// [`Self::drain_outbox`]; with `network_is_back`, entries that were
+    /// only waiting for the network are due at once.
+    fn drain(&self, network_is_back: bool) -> Result<OutboxReport> {
         let mut report = OutboxReport::default();
+        // Each waiting entry gets one early attempt per reconnect.
+        let mut early = if network_is_back {
+            let mut offline = self.offline.lock();
+            OfflineQueue {
+                ids: std::mem::take(&mut offline.ids),
+                all_retried: std::mem::take(&mut offline.all_retried),
+            }
+        } else {
+            OfflineQueue {
+                ids: HashMap::new(),
+                all_retried: false,
+            }
+        };
+        let result = self.drain_pass(&mut early, &mut report);
+        // Entries that did not get their early attempt (queued behind one
+        // that is not due) keep waiting for the next proof of connectivity.
+        if !early.ids.is_empty() {
+            self.offline.lock().ids.extend(early.ids);
+        }
+        result.map(|()| report)
+    }
+
+    fn drain_pass(&self, early: &mut OfflineQueue, report: &mut OutboxReport) -> Result<()> {
         loop {
             self.cancel.check()?;
             let now = Timestamp::now();
             let all = self
                 .store
                 .list_mutations(AccountScope::One(self.account_id))?;
+            // Cancelled or finished elsewhere meanwhile.
+            early.ids.retain(|id, _| all.iter().any(|m| m.id == *id));
+            let send_grace = self.tuning.backoff_base;
+            let is_due =
+                |m: &PendingMutation| m.next_attempt_at <= now || early.holds(m, send_grace);
             let blocked_from = all
                 .iter()
-                .filter(|m| {
-                    m.state == MutationState::Pending && m.attempts > 0 && m.next_attempt_at > now
-                })
+                .filter(|m| m.state == MutationState::Pending && m.attempts > 0 && !is_due(m))
                 .map(|m| m.id)
                 .min();
-            let mut due = self.store.due_mutations(self.account_id, now, 25)?;
+            let mut due = if early.is_empty() {
+                self.store.due_mutations(self.account_id, now, 25)?
+            } else {
+                // Not yet due by the clock: pick them from the whole queue.
+                all.iter()
+                    .filter(|m| m.state == MutationState::Pending && is_due(m))
+                    .take(25)
+                    .cloned()
+                    .collect()
+            };
             if let Some(blocker) = blocked_from {
                 due.retain(|m| m.id < blocker);
                 report.deferred = true;
@@ -836,13 +959,19 @@ impl SyncEngine {
                 {
                     continue; // undone a moment ago
                 }
+                // Whatever happens next, its early attempt is used up.
+                early.ids.remove(&entry.id);
                 match self.replay(&entry.mutation) {
                     Ok(()) => {
                         self.store.complete_mutation(entry.id)?;
+                        self.server_errors.lock().remove(&entry.id);
                         report.completed += 1;
                     }
                     Err(e @ (Error::AuthRequired { .. } | Error::Cancelled)) => return Err(e),
-                    Err(e) if e.is_transient() && entry.attempts + 1 < self.tuning.max_attempts => {
+                    Err(e)
+                        if matches!(e, Error::Network(_) | Error::RateLimited { .. })
+                            || (e.is_transient() && !self.server_gave_up(&entry)) =>
+                    {
                         let delay = match &e {
                             Error::RateLimited {
                                 retry_after: Some(after),
@@ -859,14 +988,18 @@ impl SyncEngine {
                             &e.to_string(),
                             Timestamp::now().plus(delay),
                         )?;
+                        if matches!(e, Error::Network(_)) {
+                            self.offline.lock().ids.insert(entry.id, Instant::now());
+                        }
                         report.deferred = true;
                         self.refresh_pending_count();
-                        return Ok(report);
+                        return Ok(());
                     }
                     Err(e) => {
                         let message = user_message(&entry.mutation, &e);
                         tracing::warn!(mutation = %entry.id, error = %e, "outbox entry failed permanently");
                         self.store.fail_mutation(entry.id, &message)?;
+                        self.server_errors.lock().remove(&entry.id);
                         report.failed += 1;
                         self.events.publish(ServiceEvent::MutationFailed {
                             account_id: self.account_id,
@@ -880,9 +1013,11 @@ impl SyncEngine {
                     }
                 }
             }
+            // Entries that got their early attempt are back on the clock.
+            early.all_retried = false;
         }
         self.refresh_pending_count();
-        Ok(report)
+        Ok(())
     }
 
     /// Thread ids a label mutation touches (for reconciliation).
@@ -1116,6 +1251,9 @@ impl SyncEngine {
         let from = self.sender_address()?;
         for _ in 0..3 {
             let mut upload: Draft = draft.clone();
+            // The server's draft copy gets an id of its own, so looking a
+            // sent message up by `send_message_id` can never find a draft.
+            upload.send_message_id = None;
             let attachment_bytes: u64 = upload.attachments.iter().map(|a| a.size).sum();
             if attachment_bytes > DRAFT_UPLOAD_ATTACHMENT_LIMIT {
                 upload.attachments.clear();
@@ -1163,19 +1301,95 @@ impl SyncEngine {
         Ok(())
     }
 
+    /// The message sent under `message_id`, if Gmail has it.
+    fn find_sent(&self, message_id: &str) -> Result<Option<SentMessage>> {
+        let page = self.backend.list_thread_ids(&ListThreadsRequest {
+            query: Some(format!("rfc822msgid:{message_id}")),
+            max_results: 10,
+            include_spam_trash: true,
+            ..Default::default()
+        })?;
+        if page.thread_ids.is_empty() {
+            return Ok(None);
+        }
+        let wanted = message_id.trim_start_matches('<').trim_end_matches('>');
+        let threads = self
+            .backend
+            .get_threads(&page.thread_ids, MessageFormat::Metadata)?;
+        Ok(threads
+            .into_iter()
+            .flat_map(|thread| thread.messages)
+            .map(|remote| remote.message)
+            .find(|message| {
+                !message.is_draft()
+                    && message.rfc822_message_id.as_deref().is_some_and(|id| {
+                        id.trim().trim_start_matches('<').trim_end_matches('>') == wanted
+                    })
+            })
+            .map(|message| SentMessage {
+                id: message.id,
+                thread_id: message.thread_id,
+                label_ids: message.label_ids,
+            }))
+    }
+
     /// Build and send the draft, then drop it and pull the sent thread.
+    ///
+    /// Sending is the one outbox step that must not simply be repeated: if
+    /// the answer to `messages.send` is lost (timeout, dropped connection,
+    /// the app quitting) the message may or may not have gone out. So the
+    /// draft is given its `Message-ID` once, stored *before* the request
+    /// leaves; an attempt that finds the id already there first asks Gmail
+    /// whether a message with that id exists and, if so, only finishes the
+    /// bookkeeping.
     fn send_draft(&self, draft_id: &DraftId) -> Result<()> {
-        let Some(draft) = self.store.get_draft(self.account_id, draft_id)? else {
-            return Ok(()); // discarded
-        };
         let from = self.sender_address()?;
-        let raw = build_rfc822(&draft, &from)?;
-        let sent = match self.backend.send_message(&raw, draft.thread_id.as_ref()) {
-            // The conversation was deleted meanwhile: send as a new one.
-            Err(Error::NotFound(_)) if draft.thread_id.is_some() => {
-                self.backend.send_message(&raw, None)?
+        let mut tries = 0;
+        let (draft, raw, already_sent) = loop {
+            let Some(mut draft) = self.store.get_draft(self.account_id, draft_id)? else {
+                return Ok(()); // discarded
+            };
+            let attempted_before = draft.send_message_id.is_some();
+            if !attempted_before {
+                draft.send_message_id = Some(new_message_id(&from));
             }
-            other => other?,
+            // Refuse what cannot be sent before leaving any mark.
+            let raw = build_rfc822(&draft, &from)?;
+            if attempted_before {
+                let found = match draft.send_message_id.as_deref() {
+                    Some(id) => self.find_sent(id)?,
+                    None => None,
+                };
+                break (draft, raw, found);
+            }
+            // Store the id, unless the draft changed under us (then start
+            // over with what is there now).
+            match self.store.get_draft(self.account_id, &draft.id)? {
+                Some(current) if current.updated_at == draft.updated_at => {
+                    self.store.save_draft(&draft)?;
+                    break (draft, raw, None);
+                }
+                Some(_) if tries < 3 => tries += 1,
+                Some(_) => {
+                    return Err(Error::Internal(
+                        "the draft kept changing while it was being sent".into(),
+                    ));
+                }
+                None => return Ok(()), // discarded
+            }
+        };
+        let sent = match already_sent {
+            Some(sent) => {
+                tracing::info!(account = %self.account_id, "message was already sent by an earlier attempt");
+                sent
+            }
+            None => match self.backend.send_message(&raw, draft.thread_id.as_ref()) {
+                // The conversation was deleted meanwhile: send as a new one.
+                Err(Error::NotFound(_)) if draft.thread_id.is_some() => {
+                    self.backend.send_message(&raw, None)?
+                }
+                other => other?,
+            },
         };
         if !draft.id.is_local()
             && let Err(e) = self.backend.delete_draft(&draft.id)

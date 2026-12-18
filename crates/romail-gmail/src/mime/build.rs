@@ -78,13 +78,9 @@ pub fn estimated_encoded_size(draft: &Draft) -> u64 {
     attachments + draft.full_text().len() as u64 * 2 + 4096
 }
 
-/// Build the message for `draft`, sent by `from`.
-///
-/// Attachment files are read from disk here; an unreadable file is
-/// `Error::Invalid` with a user-presentable message. Header values are
-/// stripped of control characters, so nothing a user (or an AI draft) puts
-/// in a subject or name can inject extra headers.
-pub fn build_rfc822(draft: &Draft, from: &Address) -> Result<Vec<u8>> {
+/// A fresh `Message-ID` value (without angle brackets) for mail sent by
+/// `from`.
+pub fn new_message_id(from: &Address) -> String {
     let domain = from
         .email
         .rsplit('@')
@@ -95,11 +91,42 @@ pub fn build_rfc822(draft: &Draft, from: &Address) -> Result<Vec<u8>> {
                     .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         })
         .unwrap_or("romail.invalid");
+    format!("{}@{}", uuid::Uuid::new_v4().simple(), domain)
+}
+
+/// `id` if it can stand in a `Message-ID` header as is.
+fn valid_message_id(id: &str) -> Option<&str> {
+    let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+    let ok = id.len() <= 200
+        && id.split('@').count() == 2
+        && id.split('@').all(|part| !part.is_empty())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '<' | '>' | '"' | ',' | '\\'));
+    ok.then_some(id)
+}
+
+/// Build the message for `draft`, sent by `from`.
+///
+/// The `Message-ID` is `draft.send_message_id` when set (so every attempt
+/// to send one draft produces the same message) and a new one otherwise.
+///
+/// Attachment files are read from disk here; an unreadable file is
+/// `Error::Invalid` with a user-presentable message. Header values are
+/// stripped of control characters, so nothing a user (or an AI draft) puts
+/// in a subject or name can inject extra headers.
+pub fn build_rfc822(draft: &Draft, from: &Address) -> Result<Vec<u8>> {
+    let message_id = draft
+        .send_message_id
+        .as_deref()
+        .and_then(valid_message_id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| new_message_id(from));
     let mut builder = MessageBuilder::new()
         .from(builder_address(from)?)
         .subject(header_safe(&draft.subject))
         .date(Timestamp::now().as_secs())
-        .message_id(format!("{}@{}", uuid::Uuid::new_v4().simple(), domain));
+        .message_id(message_id);
     if !draft.to.is_empty() {
         builder = builder.to(builder_list(&draft.to)?);
     }
@@ -261,6 +288,48 @@ mod tests {
         assert!(!parsed.attachments[0].meta.inline);
         assert_eq!(parsed.attachments[1].meta.filename, "notes.txt");
         assert_eq!(parsed.attachments[1].data, b"plain notes\n");
+    }
+
+    #[test]
+    fn the_send_marker_fixes_the_message_id() {
+        let from = Address::new("Alex", "alex@example.com");
+        let message_id = |d: &Draft| {
+            parse_rfc822(&build_rfc822(d, &from).unwrap())
+                .unwrap()
+                .fields
+                .message_id
+                .unwrap()
+        };
+        let mut d = draft();
+        // Without a marker every build is a new message.
+        assert_ne!(message_id(&d), message_id(&d));
+        d.send_message_id = Some(new_message_id(&from));
+        let expected = format!("<{}>", d.send_message_id.as_deref().unwrap());
+        assert!(expected.ends_with("@example.com>"));
+        assert_eq!(message_id(&d), expected);
+        assert_eq!(message_id(&d), expected);
+        // Brackets are tolerated; anything that is not a plain id is not
+        // put on the wire.
+        d.send_message_id = Some("<abc@example.com>".into());
+        assert_eq!(message_id(&d), "<abc@example.com>");
+        for bad in [
+            "",
+            "no-at-sign",
+            "a@b@c",
+            "a b@c",
+            "x@y>\r\nBcc: evil@example.com",
+            "@x",
+            "x@",
+        ] {
+            d.send_message_id = Some(bad.into());
+            let raw = build_rfc822(&d, &from).unwrap();
+            let id = parse_rfc822(&raw).unwrap().fields.message_id.unwrap();
+            assert!(
+                id.ends_with("@example.com>") && id.len() > 40,
+                "{bad:?} -> {id}"
+            );
+            assert!(!String::from_utf8_lossy(&raw).contains("Bcc: evil"));
+        }
     }
 
     #[test]

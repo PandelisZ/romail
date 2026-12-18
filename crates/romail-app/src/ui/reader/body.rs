@@ -291,7 +291,172 @@ fn find_folds(blocks: &[PreparedBlock]) -> Vec<QuoteFold> {
     folds
 }
 
+/// A block longer than this is cut into several, so that no single piece of
+/// text is so large that shaping it costs a frame. The reader draws blocks
+/// through a virtualised list: only the pieces on screen are laid out.
+pub const MAX_BLOCK_BYTES: usize = 6_000;
+
+/// Where to cut `text` so the first piece is at most about `max` bytes:
+/// after the last newline before the limit, else after the last space, else
+/// at the limit (on a character boundary). `None` when it already fits.
+fn cut_point(text: &str, max: usize) -> Option<usize> {
+    if text.len() <= max {
+        return None;
+    }
+    let mut limit = max;
+    while !text.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    let head = &text[..limit];
+    let cut = head
+        .rfind('\n')
+        .or_else(|| head.rfind(' '))
+        .map(|at| at + 1)
+        .filter(|at| *at > max / 4)
+        .unwrap_or(limit);
+    Some(cut.max(1))
+}
+
+impl PreparedText {
+    /// Cut into pieces of at most about `max` bytes. Style runs are split
+    /// with the text; a link is never cut in two (the cut moves behind it).
+    pub fn split(self, max: usize) -> Vec<PreparedText> {
+        if self.text.len() <= max {
+            return vec![self];
+        }
+        let mut pieces = Vec::new();
+        let full = self.text.as_ref();
+        let mut start = 0;
+        while start < full.len() {
+            let mut end = match cut_point(&full[start..], max) {
+                Some(cut) => start + cut,
+                None => full.len(),
+            };
+            if let Some(link) = self
+                .links
+                .iter()
+                .find(|link| link.range.start < end && end < link.range.end)
+            {
+                end = link.range.end;
+            }
+            let piece = &full[start..end];
+            let trimmed = piece.trim_end().len();
+            let clip = |range: &Range<usize>| -> Option<Range<usize>> {
+                let from = range.start.max(start);
+                let to = range.end.min(start + trimmed);
+                (from < to).then(|| from - start..to - start)
+            };
+            let text = PreparedText {
+                text: piece[..trimmed].to_owned().into(),
+                runs: self
+                    .runs
+                    .iter()
+                    .filter_map(|(range, style)| clip(range).map(|range| (range, *style)))
+                    .collect(),
+                links: self
+                    .links
+                    .iter()
+                    .filter_map(|link| {
+                        clip(&link.range).map(|range| PreparedLink {
+                            range,
+                            ..link.clone()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            };
+            if !text.is_blank() {
+                pieces.push(text);
+            }
+            start = end;
+        }
+        pieces
+    }
+}
+
+/// Push `block`, cut into several blocks of the same kind when its text is
+/// longer than [`MAX_BLOCK_BYTES`].
+fn split_long_block(block: PreparedBlock, out: &mut Vec<PreparedBlock>) {
+    match block {
+        PreparedBlock::Paragraph(text) if text.text.len() > MAX_BLOCK_BYTES => {
+            out.extend(
+                text.split(MAX_BLOCK_BYTES)
+                    .into_iter()
+                    .map(PreparedBlock::Paragraph),
+            );
+        }
+        PreparedBlock::Quote { depth, text } if text.text.len() > MAX_BLOCK_BYTES => {
+            out.extend(
+                text.split(MAX_BLOCK_BYTES)
+                    .into_iter()
+                    .map(|text| PreparedBlock::Quote { depth, text }),
+            );
+        }
+        PreparedBlock::ListItem {
+            depth,
+            marker,
+            text,
+        } if text.text.len() > MAX_BLOCK_BYTES => {
+            // Only the first piece carries the marker.
+            for (n, text) in text.split(MAX_BLOCK_BYTES).into_iter().enumerate() {
+                out.push(PreparedBlock::ListItem {
+                    depth,
+                    marker: if n == 0 { marker.clone() } else { "".into() },
+                    text,
+                });
+            }
+        }
+        PreparedBlock::Preformatted(text) if text.len() > MAX_BLOCK_BYTES => {
+            let mut rest = text.as_ref();
+            while let Some(cut) = cut_point(rest, MAX_BLOCK_BYTES) {
+                let piece = rest[..cut].trim_end_matches('\n');
+                if !piece.trim().is_empty() {
+                    out.push(PreparedBlock::Preformatted(piece.to_owned().into()));
+                }
+                rest = &rest[cut..];
+            }
+            if !rest.trim().is_empty() {
+                out.push(PreparedBlock::Preformatted(rest.to_owned().into()));
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+/// One drawable row of a body: a block, or the toggle that stands in for
+/// (or precedes) a folded run of quoted text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BodyRow {
+    /// Index into [`PreparedBody::blocks`].
+    Block(usize),
+    /// Index into [`PreparedBody::folds`].
+    Fold(usize),
+}
+
 impl PreparedBody {
+    /// The rows to draw, top to bottom. Folded quote runs are replaced by
+    /// their toggle unless `show_quotes`.
+    pub fn rows(&self, show_quotes: bool) -> Vec<BodyRow> {
+        let mut rows = Vec::with_capacity(self.blocks.len() + self.folds.len());
+        let mut folds = self.folds.iter().enumerate().peekable();
+        let mut index = 0;
+        while index < self.blocks.len() {
+            if let Some((fold_ix, fold)) = folds.peek().copied()
+                && fold.blocks.start == index
+            {
+                folds.next();
+                rows.push(BodyRow::Fold(fold_ix));
+                if !show_quotes {
+                    index = fold.blocks.end;
+                    continue;
+                }
+            }
+            rows.push(BodyRow::Block(index));
+            index += 1;
+        }
+        rows
+    }
+
     pub fn new(body: &RenderedBody) -> Self {
         let mut blocks = Vec::with_capacity(body.blocks.len());
         for block in &body.blocks {
@@ -341,7 +506,7 @@ impl PreparedBody {
                 _ => false,
             };
             if !blank {
-                blocks.push(prepared);
+                split_long_block(prepared, &mut blocks);
             }
         }
         let folds = find_folds(&blocks);
@@ -549,35 +714,35 @@ fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
 }
 
 /// The click handler of a "show quoted text" toggle.
-type ToggleQuotes = dyn Fn(&ClickEvent, &mut Window, &mut App);
+pub type ToggleQuotes = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
-/// Draw a prepared body. Folded quote runs are replaced by a toggle unless
-/// `show_quotes`; `on_toggle_quotes` is called when one is clicked.
+/// Text styling shared by every body row.
+pub fn body_text_style(el: gpui::Div, theme: &Theme) -> gpui::Div {
+    el.text_size(text::BODY)
+        .line_height(px(21.))
+        .text_color(theme.text)
+}
+
+/// Draw one row of a prepared body (see [`PreparedBody::rows`]).
 /// `message_index` only makes element ids unique.
-pub fn render_prepared(
+pub fn render_body_row(
     body: &PreparedBody,
+    row: BodyRow,
     message_index: usize,
     show_quotes: bool,
-    on_toggle_quotes: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_toggle: &Rc<ToggleQuotes>,
     cx: &App,
 ) -> AnyElement {
     let theme = Theme::get(cx);
-    let on_toggle: Rc<ToggleQuotes> = Rc::new(on_toggle_quotes);
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .gap(space::S2)
-        .text_size(text::BODY)
-        .line_height(px(21.))
-        .text_color(theme.text);
-    let mut folds = body.folds.iter().enumerate().peekable();
-    let mut index = 0;
-    while index < body.blocks.len() {
-        let id = message_index * 100_000 + index;
-        if let Some((fold_ix, fold)) = folds.peek().copied()
-            && fold.blocks.start == index
-        {
-            folds.next();
+    match row {
+        BodyRow::Block(index) => match body.blocks.get(index) {
+            Some(block) => render_block(block, message_index * 100_000 + index, cx),
+            None => div().into_any_element(),
+        },
+        BodyRow::Fold(fold_ix) => {
+            let Some(fold) = body.folds.get(fold_ix) else {
+                return div().into_any_element();
+            };
             let on_toggle = on_toggle.clone();
             let label: SharedString = if show_quotes {
                 "Hide quoted text".into()
@@ -587,8 +752,9 @@ pub fn render_prepared(
                 format!("Show quoted text ({} lines)", fold.lines).into()
             };
             let hover = theme.surface_active;
-            column = column.child(
-                div().flex().child(
+            div()
+                .flex()
+                .child(
                     div()
                         .id(("quote-toggle", message_index * 1_000 + fold_ix))
                         .flex()
@@ -609,17 +775,32 @@ pub fn render_prepared(
                                 .color(theme.text_faint),
                         )
                         .child(label),
-                ),
-            );
-            if !show_quotes {
-                index = fold.blocks.end;
-                continue;
-            }
+                )
+                .into_any_element()
         }
-        column = column.child(render_block(&body.blocks[index], id, cx));
-        index += 1;
     }
-    column.into_any_element()
+}
+
+/// Draw a whole prepared body in one column (small bodies and previews; the
+/// reader draws row by row through a virtualised list instead). Folded
+/// quote runs are replaced by a toggle unless `show_quotes`;
+/// `on_toggle_quotes` is called when one is clicked.
+pub fn render_prepared(
+    body: &PreparedBody,
+    message_index: usize,
+    show_quotes: bool,
+    on_toggle_quotes: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    let on_toggle: Rc<ToggleQuotes> = Rc::new(on_toggle_quotes);
+    body_text_style(div().flex().flex_col().gap(space::S2), theme)
+        .children(
+            body.rows(show_quotes)
+                .into_iter()
+                .map(|row| render_body_row(body, row, message_index, show_quotes, &on_toggle, cx)),
+        )
+        .into_any_element()
 }
 
 /// Draw a sanitised body in one go, quotes shown (previews in other panes).
@@ -892,5 +1073,110 @@ mod tests {
             "https://example.com/notes"
         );
         assert!(!prepared.links[0].1.mismatch);
+    }
+
+    #[test]
+    fn rows_stand_for_blocks_and_fold_toggles() {
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![
+                para("Thanks."),
+                para("On Tue, 3 Mar 2026, Maya wrote:"),
+                quote(1, "one"),
+                quote(1, "two"),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(body.folds.len(), 1);
+        assert_eq!(
+            body.rows(false),
+            [BodyRow::Block(0), BodyRow::Fold(0)],
+            "a folded run is just its toggle"
+        );
+        assert_eq!(
+            body.rows(true),
+            [
+                BodyRow::Block(0),
+                BodyRow::Fold(0),
+                BodyRow::Block(1),
+                BodyRow::Block(2),
+                BodyRow::Block(3)
+            ]
+        );
+    }
+
+    #[test]
+    fn very_long_blocks_are_cut_into_pieces_without_losing_text_or_links() {
+        // One paragraph of ~60 KB with a link straddling a cut point.
+        let sentence = "The quick brown fox jumps over the lazy dog. ";
+        let before = sentence.repeat((MAX_BLOCK_BYTES - 20) / sentence.len());
+        let spans = vec![
+            span(&before),
+            TextSpan {
+                text: "a link whose text is long enough to straddle the limit".into(),
+                link: Some("https://example.com/x".into()),
+                bold: true,
+                ..Default::default()
+            },
+            span(&format!(" {}", sentence.repeat(1_200))),
+        ];
+        let whole = PreparedText::new(&spans);
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![BodyBlock::Paragraph { spans }],
+            ..Default::default()
+        });
+        assert!(body.blocks.len() >= 9, "{} pieces", body.blocks.len());
+        let mut joined = String::new();
+        let mut links = 0;
+        for block in &body.blocks {
+            let PreparedBlock::Paragraph(text) = block else {
+                panic!("pieces keep the block kind");
+            };
+            assert!(
+                text.text.len() <= MAX_BLOCK_BYTES + 64,
+                "{}",
+                text.text.len()
+            );
+            for (range, _) in &text.runs {
+                assert!(text.text.is_char_boundary(range.start));
+                assert!(range.end <= text.text.len());
+            }
+            for link in text.links.iter() {
+                links += 1;
+                assert_eq!(
+                    &text.text[link.range.clone()],
+                    "a link whose text is long enough to straddle the limit"
+                );
+                assert_eq!(link.url.as_ref(), "https://example.com/x");
+            }
+            joined.push_str(&text.text);
+            joined.push(' ');
+        }
+        assert_eq!(links, 1, "the link is in exactly one piece, whole");
+        assert_eq!(body.links.len(), 1);
+        let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(squash(&joined), squash(&whole.text), "no text is lost");
+
+        // Text without any break still gets cut, on character boundaries.
+        let solid = PreparedBody::new(&RenderedBody {
+            blocks: vec![
+                para(&"é".repeat(MAX_BLOCK_BYTES)),
+                BodyBlock::Preformatted {
+                    text: "line of log output\n".repeat(2_000),
+                },
+            ],
+            ..Default::default()
+        });
+        assert!(solid.blocks.len() >= 8);
+        assert!(solid.blocks.iter().all(|block| match block {
+            PreparedBlock::Paragraph(text) => text.text.len() <= MAX_BLOCK_BYTES,
+            PreparedBlock::Preformatted(text) => text.len() <= MAX_BLOCK_BYTES,
+            _ => false,
+        }));
+        // A short body is left alone.
+        let short = PreparedBody::new(&RenderedBody {
+            blocks: vec![para("Hello")],
+            ..Default::default()
+        });
+        assert_eq!(short.blocks.len(), 1);
     }
 }

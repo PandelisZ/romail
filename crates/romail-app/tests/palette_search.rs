@@ -125,6 +125,76 @@ fn the_palette_lists_commands_with_keys_labels_accounts_and_recent_threads(
     );
 }
 
+/// `cmd-k` then `enter` must not quit: the highlight starts on the first row
+/// (a recent conversation) and stays there when those rows arrive late, and
+/// "Quit Romail" is the last command, never the first.
+#[gpui::test]
+fn cmd_k_enter_opens_the_first_conversation_and_never_quits(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let newest = cursor_thread(&shell, cx);
+    let palette = open_palette(&shell, cx);
+    let (titles, selected, target) = palette.read_with(cx, |palette, _| {
+        (
+            palette.visible_titles(),
+            palette.selected_title(),
+            palette.selected_target().cloned(),
+        )
+    });
+    assert_eq!(selected.as_deref(), titles.first().map(String::as_str));
+    assert_eq!(selected.as_deref(), Some(newest.subject.as_str()));
+    assert!(
+        matches!(target, Some(PaletteTarget::Thread(_))),
+        "{target:?}"
+    );
+
+    // Quit is listed, after every other registered command.
+    let commands: Vec<&String> = titles
+        .iter()
+        .filter(|title| {
+            romail_app::keymap::all_commands()
+                .iter()
+                .any(|command| command.title == title.as_str())
+        })
+        .collect();
+    assert_eq!(commands.last().map(|t| t.as_str()), Some("Quit Romail"));
+    assert_ne!(commands.first().map(|t| t.as_str()), Some("Quit Romail"));
+
+    // Even after it was used, it does not lead the list as "recent".
+    palette.update(cx, |_, cx| {
+        romail_app::ui::command_palette::recent::init(cx).update(cx, |recents, _| {
+            recents.note_command(gpui::Action::name(&romail_app::keymap::Quit))
+        });
+    });
+    let again = open_palette(&shell, cx);
+    let titles = again.read_with(cx, |palette, _| palette.visible_titles());
+    let first_command = titles
+        .iter()
+        .find(|title| {
+            romail_app::keymap::all_commands()
+                .iter()
+                .any(|command| command.title == title.as_str())
+        })
+        .unwrap();
+    assert_ne!(first_command, "Quit Romail");
+
+    // `enter` straight away opens that conversation.
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), None);
+    let open = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
+    assert_eq!(open, Some(newest.key));
+
+    // Moving the highlight is respected when rows change under it.
+    let palette = open_palette(&shell, cx);
+    keys(cx, "down down");
+    let moved_to = palette.read_with(cx, |palette, _| palette.selected_title());
+    assert_eq!(
+        moved_to,
+        palette.read_with(cx, |palette, _| palette.visible_titles().get(2).cloned())
+    );
+}
+
 #[gpui::test]
 fn fuzzy_typing_ranks_and_enter_runs_the_command(cx: &mut TestAppContext) {
     let (shell, _provider, cx) = open_shell(cx);
@@ -671,4 +741,30 @@ fn the_help_overlay_lists_the_keymap_and_filters_as_you_type(cx: &mut TestAppCon
     keys(cx, "escape");
     assert_eq!(overlay(&shell, cx), None);
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
+/// In the smallest window the result rows end above the footer and inside
+/// the window; they used to run on underneath the footer.
+#[gpui::test]
+fn results_fit_above_the_footer_in_a_small_window(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let (width, height) = romail_app::app::MIN_WINDOW;
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+    cx.run_until_parked();
+    let bar = open_search(&shell, cx);
+    cx.simulate_input("the");
+    cx.run_until_parked();
+    assert!(
+        bar.read_with(cx, |bar, _| bar.results().len()) > 6,
+        "more rows than fit"
+    );
+    let rows = bar.read_with(cx, |bar, _| bar.rows_bounds());
+    eprintln!("rows {rows:?}");
+    assert!(rows.size.height > gpui::px(80.), "rows are shown: {rows:?}");
+    // 40 px of footer and the margin below the panel.
+    assert!(
+        rows.bottom() <= gpui::px(height - 40. - 12.),
+        "rows end above the footer: {rows:?}"
+    );
+    assert!(rows.right() <= gpui::px(width) && rows.left() >= gpui::px(0.));
 }

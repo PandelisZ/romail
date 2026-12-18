@@ -9,8 +9,10 @@
 //! `http:`, `https:` or `mailto:` target, to be opened solely when the user
 //! asks.
 
+use html5ever::tendril::{StrTendril, TendrilSink};
 use romail_core::{BodyBlock, MessageBody, RenderedBody, TextSpan};
-use scraper::{Html, Node};
+use scraper::{Html, HtmlTreeSink, Node};
+use std::time::{Duration, Instant};
 
 type NodeRef<'a> = ego_tree::NodeRef<'a, Node>;
 
@@ -19,6 +21,23 @@ type NodeRef<'a> = ego_tree::NodeRef<'a, Node>;
 const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
 /// DOM depth beyond which a subtree is flattened to its text.
 const MAX_DEPTH: usize = 150;
+/// The HTML parser does work proportional to the number of open elements
+/// for every tag, so nesting has to be bounded *while parsing*: the input
+/// is fed in pieces of this size and the tree is checked after each one.
+const PARSE_CHUNK_BYTES: usize = 1024;
+/// A document nested deeper than this is not parsed any further; it is
+/// shown as plain text instead (see [`html_to_text_fallback`]). Real mail
+/// stays far below (nested layout tables reach a few dozen levels).
+const MAX_PARSE_DEPTH: usize = 256;
+/// Last line of defence for inputs the structural checks do not catch: a
+/// parse that runs longer than this is abandoned for the text fallback.
+/// Generous, because ordinary 2 MiB documents parse in well under 100 ms
+/// (release) and the outcome should not depend on machine load.
+const PARSE_TIME_BUDGET: Duration = if cfg!(debug_assertions) {
+    Duration::from_secs(6)
+} else {
+    Duration::from_millis(1500)
+};
 const MAX_URL_LEN: usize = 2048;
 const MAX_QUOTE_DEPTH: u8 = 8;
 
@@ -56,9 +75,41 @@ pub fn sanitize_url(raw: &str) -> Option<String> {
             url.host_str().filter(|h| !h.is_empty())?;
             Some(url.into())
         }
-        "mailto" => Some(url.into()),
+        "mailto" => sanitize_mailto(&url),
         _ => None,
     }
+}
+
+/// `mailto:` targets are handed to another program (the composer here, or
+/// the system mail handler), so only the fields a link legitimately sets
+/// survive: the recipients plus `to`, `cc`, `subject` and `body`. Anything
+/// else (`bcc`, `attach`, `from`, arbitrary headers) is dropped.
+fn sanitize_mailto(url: &url::Url) -> Option<String> {
+    use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+    let mut out = format!("mailto:{}", url.path());
+    let mut first = true;
+    // Not `query_pairs`: in a mailto URL "+" is a plus sign (RFC 6068).
+    for pair in url.query().unwrap_or("").split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode_str(key)
+            .decode_utf8_lossy()
+            .to_ascii_lowercase();
+        if !matches!(key.as_str(), "to" | "cc" | "subject" | "body") {
+            continue;
+        }
+        let value = percent_decode_str(value).decode_utf8_lossy();
+        // A decoded line break in an address or subject would be a header
+        // injection in whatever consumes the link.
+        if key != "body" && value.chars().any(char::is_control) {
+            continue;
+        }
+        out.push(if first { '?' } else { '&' });
+        first = false;
+        out.push_str(&key);
+        out.push('=');
+        out.extend(utf8_percent_encode(&value, NON_ALPHANUMERIC));
+    }
+    (out.len() <= MAX_URL_LEN).then_some(out)
 }
 
 fn clip(input: &str) -> &str {
@@ -759,10 +810,158 @@ fn walk(node: NodeRef<'_>, style: &Style, depth: usize, b: &mut Builder) {
     }
 }
 
+/// Parse `html` with bounded work, or `None` when the document is built to
+/// be expensive.
+///
+/// html5ever (like every spec-following HTML parser) walks its stack of open
+/// elements for most tags, so its cost is *input size x nesting depth*:
+/// 100,000 nested `<div>`s (1 MiB) take tens of seconds, and misnested
+/// formatting tags are re-opened in every following block, which multiplies
+/// the node count as well. Nothing in the size of the input bounds that, so
+/// the parser is fed small pieces and the tree is inspected after each:
+///
+/// * the node created last sits deeper than [`MAX_PARSE_DEPTH`] (it is the
+///   insertion point or next to it, so this tracks the open-element stack);
+/// * more nodes exist than the bytes consumed could spell out (re-opened
+///   formatting elements);
+/// * [`PARSE_TIME_BUDGET`] ran out.
+///
+/// With the depth bounded, each piece costs at most
+/// `PARSE_CHUNK_BYTES x (MAX_PARSE_DEPTH + PARSE_CHUNK_BYTES / 3)` steps, so
+/// the whole parse is linear in the input.
+fn parse_bounded(html: &str) -> Option<Html> {
+    let mut parser = html5ever::driver::parse_document(
+        HtmlTreeSink::new(Html::new_document()),
+        Default::default(),
+    );
+    let started = Instant::now();
+    let mut consumed = 0usize;
+    while consumed < html.len() {
+        let mut end = (consumed + PARSE_CHUNK_BYTES).min(html.len());
+        while !html.is_char_boundary(end) {
+            end += 1;
+        }
+        parser.process(StrTendril::from_slice(&html[consumed..end]));
+        consumed = end;
+        let overgrown = {
+            let document = parser.tokenizer.sink.sink.0.borrow();
+            let nodes = document.tree.nodes();
+            // An element takes three bytes to write and a text node one,
+            // and no two text nodes are adjacent: a document cannot name
+            // more nodes than this itself.
+            let too_many = nodes.len() > consumed + 64;
+            let too_deep = nodes.clone().next_back().is_some_and(|node| {
+                node.ancestors().take(MAX_PARSE_DEPTH + 1).count() > MAX_PARSE_DEPTH
+            });
+            too_many || too_deep
+        };
+        if overgrown || started.elapsed() > PARSE_TIME_BUDGET {
+            return None;
+        }
+    }
+    Some(parser.finish())
+}
+
+/// Elements whose content is not text to show (for the fallback below).
+const FALLBACK_SKIPPED: [&str; 12] = [
+    "script", "style", "head", "title", "textarea", "select", "svg", "math", "noscript",
+    "template", "iframe", "object",
+];
+
+/// Index of the first `</name` in `haystack` (ASCII case-insensitive).
+fn find_closing(haystack: &str, name: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let mut from = 0;
+    while let Some(at) = haystack[from..].find("</").map(|i| i + from) {
+        let tail = &bytes[at + 2..];
+        if tail.len() >= name.len() && tail[..name.len()].eq_ignore_ascii_case(name.as_bytes()) {
+            return Some(at);
+        }
+        from = at + 2;
+    }
+    None
+}
+
+/// The text of an HTML document without building a tree: tags are removed
+/// in one pass (block-level ones become line breaks, scripts, styles and
+/// form controls vanish with their content) and character references are
+/// decoded. Strictly linear and independent of nesting; used when
+/// [`parse_bounded`] gives up. Formatting, link targets hidden in
+/// attributes and image placeholders are lost, which is the safe direction.
+fn html_to_text_fallback(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let tag = &rest[lt + 1..];
+        if let Some(comment) = tag.strip_prefix("!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        let closing = tag.starts_with('/');
+        let name_start = usize::from(closing);
+        if !tag[name_start..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '!' || c == '?')
+        {
+            // "a < b": not a tag.
+            out.push('<');
+            rest = tag;
+            continue;
+        }
+        let name_len = tag[name_start..]
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(tag.len() - name_start);
+        let name = tag[name_start..name_start + name_len].to_ascii_lowercase();
+        let after = tag.find('>').map_or("", |end| &tag[end + 1..]);
+        if !closing && FALLBACK_SKIPPED.contains(&name.as_str()) {
+            rest = match find_closing(after, &name) {
+                Some(at) => after[at..]
+                    .find('>')
+                    .map_or("", |end| &after[at + end + 1..]),
+                None => "",
+            };
+            continue;
+        }
+        if name == "br" || is_block(&name) || matches!(name.as_str(), "td" | "th") {
+            out.push('\n');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    let decoded = super::parse::decode_entities(&out);
+    // Collapse the whitespace HTML would collapse; keep paragraph breaks.
+    let mut text = String::with_capacity(decoded.len());
+    let mut blank_lines = 0;
+    for line in decoded.split('\n') {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            blank_lines += 1;
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(if blank_lines > 0 { "\n\n" } else { "\n" });
+        }
+        blank_lines = 0;
+        text.extend(
+            line.chars()
+                .filter(|c| !is_invisible(*c) && !c.is_control()),
+        );
+    }
+    text
+}
+
 /// Sanitise an HTML body into display blocks. See the module docs for what
-/// is dropped; nothing in the input can cause I/O.
+/// is dropped; nothing in the input can cause I/O, and the work is linear
+/// in the size of the input: a document built to make the parser slow
+/// (extreme nesting, see [`parse_bounded`]) is shown as its plain text.
 pub fn html_to_blocks(html: &str) -> RenderedBody {
-    let document = Html::parse_document(clip(html));
+    let html = clip(html);
+    let Some(document) = parse_bounded(html) else {
+        tracing::debug!(
+            bytes = html.len(),
+            "HTML body too deeply nested; shown as text"
+        );
+        return plain_to_blocks(&html_to_text_fallback(html));
+    };
     let mut builder = Builder::new();
     walk(document.tree.root(), &Style::default(), 0, &mut builder);
     builder.finish()
@@ -810,6 +1009,33 @@ mod tests {
         assert_eq!(
             sanitize_url("//cdn.example.com/x").as_deref(),
             Some("https://cdn.example.com/x")
+        );
+        // mailto links keep the recipient and the four harmless fields only.
+        assert_eq!(
+            sanitize_url("mailto:a@b.example?attach=/etc/passwd").as_deref(),
+            Some("mailto:a@b.example")
+        );
+        assert_eq!(
+            sanitize_url(
+                "mailto:a@b.example?Subject=Hello%20there+1&bcc=spy@evil.example&body=line1%0Aline2\
+                 &attachment=~/.ssh/id_rsa&cc=c@d.example&X-Header=1&from=ceo@corp.example"
+            )
+            .as_deref(),
+            Some(
+                "mailto:a@b.example?subject=Hello%20there%2B1&body=line1%0Aline2&cc=c%40d%2Eexample"
+            )
+        );
+        // A line break smuggled into a header field drops that field.
+        assert_eq!(
+            sanitize_url(
+                "mailto:a@b.example?subject=Hi%0D%0ABcc:%20spy@evil.example&cc=x@y.example"
+            )
+            .as_deref(),
+            Some("mailto:a@b.example?cc=x%40y%2Eexample")
+        );
+        assert_eq!(
+            sanitize_url("mailto:a@b.example,c@d.example").as_deref(),
+            Some("mailto:a@b.example,c@d.example")
         );
         for bad in [
             "javascript:alert(1)",
@@ -1175,5 +1401,173 @@ mod tests {
             "<p>  a\u{200B}b \n\t c&nbsp;&nbsp;d\u{FEFF}  </p><p>\u{200C}&nbsp;</p>",
         );
         assert_eq!(body.blocks, vec![para("ab c d")]);
+    }
+
+    fn plain_text(body: &RenderedBody) -> String {
+        body.to_plain_text()
+    }
+
+    /// Hostile nesting must cost time proportional to the input. Before the
+    /// bounded parse these took 22 s (release) for one megabyte and did not
+    /// finish in ten minutes in a debug build.
+    #[test]
+    fn deeply_nested_html_is_rendered_in_linear_time() {
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "nested divs",
+                format!(
+                    "{}one-time code 482913{}",
+                    "<div>".repeat(200_000),
+                    "</div>".repeat(200_000)
+                ),
+            ),
+            (
+                "unclosed formatting",
+                format!(
+                    "{}still readable",
+                    "<b><i><u><a href=\"https://x.example/\">".repeat(40_000)
+                ),
+            ),
+            (
+                "nested tables",
+                format!("{}cell text", "<table><tr><td>".repeat(100_000)),
+            ),
+            (
+                "misnested formatting reopened in every paragraph",
+                (0..40_000)
+                    .map(|i| format!("<p><b id=x{i}><i id=y{i}>word{i} "))
+                    .collect::<String>(),
+            ),
+            (
+                "unclosed spans around blocks",
+                format!("{}tail text", "<span><div>".repeat(150_000)),
+            ),
+            (
+                "nested lists",
+                format!("{}item", "<ul><li>".repeat(150_000)),
+            ),
+            (
+                "nested blockquotes and fonts",
+                format!("{}quoted", "<blockquote><font color=red>".repeat(60_000)),
+            ),
+        ];
+        for (name, html) in cases {
+            let started = std::time::Instant::now();
+            let body = html_to_blocks(&html);
+            let elapsed = started.elapsed();
+            // Generous for a loaded debug build; the unbounded parser
+            // needed minutes for each of these.
+            assert!(
+                elapsed < Duration::from_secs(4),
+                "{name}: {} bytes took {elapsed:?}",
+                html.len()
+            );
+            let text = plain_text(&body);
+            let expected = match name {
+                "nested divs" => "one-time code 482913",
+                "unclosed formatting" => "still readable",
+                "nested tables" => "cell text",
+                "misnested formatting reopened in every paragraph" => "word7 ",
+                "unclosed spans around blocks" => "tail text",
+                "nested lists" => "item",
+                _ => "quoted",
+            };
+            assert!(
+                text.contains(expected.trim()),
+                "{name}: text lost: {:?}",
+                &text[..text.len().min(80)]
+            );
+            // The fallback yields text only: nothing clickable or stylable
+            // that the tree walk did not vet.
+            for link in all_links(&body) {
+                assert!(
+                    link.starts_with("https://") || link.starts_with("mailto:"),
+                    "{link}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_text_fallback_drops_markup_scripts_and_attribute_urls() {
+        let deep = "<div>".repeat(2_000);
+        let html = format!(
+            "<html><head><title>T</title><style>p{{color:red}}</style></head><body>\
+             <!-- a <b>comment</b> -->{deep}\
+             <p>Hello&nbsp;&amp; welcome</p><script>alert('x < y')</script>\
+             <SCRIPT>second()</ScRiPt>\
+             <a href=\"javascript:alert(1)\">click</a> <a href=\"https://evil.example/login\">your bank</a>\
+             <img src=\"https://track.example/p.gif\" alt=\"pixel\"><br>Visit https://ok.example/page now\
+             <textarea>typed</textarea><td>cell one</td><td>cell two</td> 1 < 2\
+             </body></html>"
+        );
+        let body = html_to_blocks(&html);
+        let text = plain_text(&body);
+        assert!(text.contains("Hello & welcome"), "{text}");
+        assert!(text.contains("click") && text.contains("your bank"));
+        assert!(text.contains("cell one") && text.contains("cell two"));
+        assert!(text.contains("1 < 2"));
+        for gone in [
+            "alert",
+            "second()",
+            "color:red",
+            "comment",
+            "javascript",
+            "evil.example",
+            "track.example",
+            "typed",
+            "<",
+            "href",
+        ] {
+            if gone == "<" {
+                assert_eq!(text.matches('<').count(), 1, "{text}");
+            } else {
+                assert!(!text.contains(gone), "{gone} survived in {text}");
+            }
+        }
+        // Only a URL written out in the text becomes a link.
+        assert_eq!(all_links(&body), vec!["https://ok.example/page".to_owned()]);
+        assert_eq!(body.blocked_remote_images, 0);
+    }
+
+    /// Ordinary mail must not be diverted to the fallback: a deep but
+    /// realistic layout and a long flat document keep their structure.
+    #[test]
+    fn realistic_documents_still_get_the_full_renderer() {
+        // 30 nested layout tables (120 elements deep) around a link.
+        let nested = format!(
+            "{}<a href=\"https://example.com/x\"><b>Open</b></a>{}",
+            "<table><tbody><tr><td>".repeat(30),
+            "</td></tr></tbody></table>".repeat(30)
+        );
+        let body = html_to_blocks(&nested);
+        assert_eq!(all_links(&body), vec!["https://example.com/x".to_owned()]);
+
+        // A long newsletter: many rows, unclosed <p> and <li>, sloppy <font>.
+        let mut long = String::from("<html><body>");
+        for i in 0..20_000 {
+            long.push_str(&format!(
+                "<p>Paragraph {i} with <a href=\"https://example.com/{i}\">link</a><ul><li>one<li><font size=2>two</ul>"
+            ));
+        }
+        assert!(long.len() > 1_500_000);
+        let body = html_to_blocks(&long);
+        let links = all_links(&body);
+        assert!(
+            links.len() > 15_000,
+            "structure kept: {} links",
+            links.len()
+        );
+        assert!(
+            body.blocks
+                .iter()
+                .any(|b| matches!(b, BodyBlock::ListItem { .. }))
+        );
+
+        // Multi-byte text across chunk boundaries is not corrupted.
+        let unicode = format!("<p>{}</p>", "héllo wörld — 日本語 ".repeat(2_000));
+        let text = plain_text(&html_to_blocks(&unicode));
+        assert_eq!(text.matches("héllo wörld — 日本語").count(), 2_000);
+        assert!(!text.contains('\u{FFFD}'));
     }
 }

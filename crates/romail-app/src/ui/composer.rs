@@ -1357,6 +1357,8 @@ impl Render for Composer {
                 ModalFrame::new()
                     .title(title)
                     .width(px(700.))
+                    // Room for the assistant strip the shell stacks above.
+                    .reserve(px(48.))
                     .flush()
                     .child(form)
                     .footer(footer),

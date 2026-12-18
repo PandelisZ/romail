@@ -749,3 +749,50 @@ fn empty_views_say_so(cx: &mut TestAppContext) {
         assert!(list.selected_thread().is_some());
     });
 }
+
+/// A mailbox with nothing in it, counting how often it is read.
+#[derive(Default)]
+struct EmptySource {
+    counts: AtomicUsize,
+    page_reads: AtomicUsize,
+}
+
+impl ThreadSource for EmptySource {
+    fn count(&self, _: &ThreadQuery) -> romail_core::Result<u64> {
+        self.counts.fetch_add(1, Ordering::SeqCst);
+        Ok(0)
+    }
+    fn page(&self, _: &ThreadQuery, _: &PageRequest) -> romail_core::Result<ThreadPage> {
+        self.page_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(ThreadPage {
+            threads: Vec::new(),
+            next: None,
+        })
+    }
+}
+
+/// At start-up the accounts are loaded while the first page is being read.
+/// That used to throw the read away and start over (the list was read twice
+/// before anything was shown).
+#[gpui::test]
+fn accounts_arriving_during_the_first_read_do_not_restart_it(cx: &mut TestAppContext) {
+    use romail_app::state::MailboxEvent;
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let mailbox = cx.update(|_, cx| AppState::mailbox(cx));
+    let source = Arc::new(EmptySource::default());
+
+    list.update(cx, |list, cx| list.set_source(source.clone(), cx));
+    // The read is in flight; the accounts arrive.
+    mailbox.update(cx, |_, cx| cx.emit(MailboxEvent::AccountsChanged));
+    cx.run_until_parked();
+    assert_eq!(source.counts.load(Ordering::SeqCst), 1, "counted once");
+    assert_eq!(source.page_reads.load(Ordering::SeqCst), 1, "read once");
+    assert_eq!(list.read_with(cx, |list, _| list.state()), ListState::Empty);
+
+    // Once the list is known to be empty, new accounts do reload it (the
+    // first account is added from the empty onboarding state).
+    mailbox.update(cx, |_, cx| cx.emit(MailboxEvent::AccountsChanged));
+    cx.run_until_parked();
+    assert_eq!(source.page_reads.load(Ordering::SeqCst), 2);
+}

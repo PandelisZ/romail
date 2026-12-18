@@ -94,6 +94,9 @@ pub enum SidebarRow {
         depth: usize,
         expanded: bool,
         unread: u32,
+        /// Like [`SidebarRow::Label::account_tag`]: set in the unified view
+        /// when another account has a top-level row of the same name.
+        account_tag: Option<SharedString>,
     },
 }
 
@@ -101,6 +104,31 @@ impl SidebarRow {
     pub fn is_selectable(&self) -> bool {
         !matches!(self, SidebarRow::Header(_))
     }
+
+    /// What the row stands for, whatever its counts and position are.
+    fn identity(&self) -> Option<RowId> {
+        Some(match self {
+            SidebarRow::Header(_) => return None,
+            SidebarRow::Scope { scope, .. } => RowId::Scope(*scope),
+            SidebarRow::Mailbox { id, .. } => RowId::Mailbox(id),
+            SidebarRow::Shared { id, .. } => RowId::Shared(*id),
+            SidebarRow::Label { account, id, .. } => RowId::Label(*account, id.clone()),
+            SidebarRow::Folder { account, path, .. } => {
+                RowId::Folder(*account, path.to_lowercase())
+            }
+        })
+    }
+}
+
+/// Identity of a selectable row: the keyboard cursor follows it when rows
+/// are added, removed or recounted around it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowId {
+    Scope(AccountScope),
+    Mailbox(&'static str),
+    Shared(romail_core::SharedLabelId),
+    Label(AccountId, romail_core::LabelId),
+    Folder(AccountId, String),
 }
 
 pub use crate::theme::hex_color as parse_hex_color;
@@ -111,6 +139,11 @@ pub struct Sidebar {
     scroll: ScrollHandle,
     /// Index into the selectable rows.
     cursor: usize,
+    /// The row the cursor is on, so it stays there when rows shift.
+    cursor_row: Option<RowId>,
+    /// The view the cursor last followed: it follows again only when the
+    /// list shows something else, not on every mailbox notification.
+    followed: Option<romail_core::query::ThreadQuery>,
     /// Collapsed parents: (account, lower-cased full label name).
     collapsed: HashSet<(AccountId, String)>,
     _subscriptions: Vec<Subscription>,
@@ -126,7 +159,7 @@ impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mailbox = AppState::mailbox(cx);
         let subscription = cx.observe(&mailbox, |this, _, cx| {
-            this.follow_current_view(cx);
+            this.mailbox_changed(cx);
             cx.notify();
         });
         Self {
@@ -134,6 +167,8 @@ impl Sidebar {
             mailbox,
             scroll: ScrollHandle::new(),
             cursor: 0,
+            cursor_row: None,
+            followed: None,
             collapsed: HashSet::new(),
             _subscriptions: vec![subscription],
         }
@@ -244,6 +279,7 @@ impl Sidebar {
                         depth: node.depth,
                         expanded,
                         unread: if expanded { 0 } else { node.subtree_unread },
+                        account_tag: None,
                     },
                 });
             }
@@ -261,6 +297,13 @@ impl Sidebar {
                 .collect();
             for row in &mut labels {
                 if let SidebarRow::Label {
+                    account,
+                    path,
+                    account_tag,
+                    depth: 0,
+                    ..
+                }
+                | SidebarRow::Folder {
                     account,
                     path,
                     account_tag,
@@ -310,26 +353,76 @@ impl Sidebar {
         }
     }
 
-    /// While the sidebar is not being navigated, keep its cursor on the view
-    /// the list shows (so `tab` into the sidebar starts in a sensible place).
-    fn follow_current_view(&mut self, cx: &mut Context<Self>) {
+    /// The mailbox notified (sync progress, counts, labels, a new view...).
+    /// The cursor jumps to the view the list shows only when that view
+    /// changed (so `tab` into the sidebar starts in a sensible place);
+    /// otherwise it stays on the row the user put it on, also when rows
+    /// were added or removed around it.
+    fn mailbox_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.mailbox.read(cx).query().clone();
         let rows = self.selectable(cx);
-        let current = rows
-            .iter()
-            .position(|row| !matches!(row, SidebarRow::Scope { .. }) && self.is_current(row, cx));
-        match current {
+        if self.followed.as_ref() != Some(&query) || self.cursor_row.is_none() {
+            let current = rows.iter().position(|row| {
+                !matches!(row, SidebarRow::Scope { .. }) && self.is_current(row, cx)
+            });
+            if let Some(ix) = current {
+                // The row may not exist yet (labels still loading): try
+                // again at the next notification.
+                self.followed = Some(query);
+                self.set_cursor(ix, &rows);
+                return;
+            }
+        }
+        let kept = self.cursor_row.as_ref().and_then(|id| {
+            rows.iter()
+                .position(|row| row.identity().as_ref() == Some(id))
+        });
+        match kept {
             Some(ix) => self.cursor = ix,
-            None => self.cursor = self.cursor.min(rows.len().saturating_sub(1)),
+            // The row went away (label deleted, parent collapsed).
+            None => self.set_cursor(self.cursor.min(rows.len().saturating_sub(1)), &rows),
         }
     }
 
+    fn set_cursor(&mut self, to: usize, rows: &[SidebarRow]) {
+        self.cursor = to;
+        self.cursor_row = rows.get(to).and_then(SidebarRow::identity);
+    }
+
     fn move_cursor(&mut self, to: usize, cx: &mut Context<Self>) {
-        let count = self.selectable(cx).len();
-        if count == 0 {
+        let rows = self.selectable(cx);
+        if rows.is_empty() {
             return;
         }
-        self.cursor = to.min(count - 1);
+        self.set_cursor(to.min(rows.len() - 1), &rows);
+        self.reveal_cursor(cx);
         cx.notify();
+    }
+
+    /// Scroll just enough for the cursor row to be on screen.
+    fn reveal_cursor(&self, cx: &App) {
+        if self.cursor == 0 {
+            // All the way up, padding included.
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            return;
+        }
+        let Some(id) = &self.cursor_row else {
+            return;
+        };
+        let child = self
+            .rows(cx)
+            .iter()
+            .position(|row| row.identity().as_ref() == Some(id));
+        if let Some(child) = child {
+            // Child 0 of the scroll area is the top padding.
+            self.scroll.scroll_to_item(child + 1);
+        }
+    }
+
+    /// The scroll child (see [`Self::reveal_cursor`]) the cursor was last
+    /// revealed at, in pixels from the top of the content.
+    pub fn scroll_top(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
     }
 
     /// Show what the row stands for.
@@ -469,6 +562,7 @@ impl Sidebar {
                 let row = row.clone();
                 move |this, _, window, cx| {
                     this.cursor = selectable_ix;
+                    this.cursor_row = row.identity();
                     window.focus(&this.focus_handle, cx);
                     this.activate(&row, cx);
                 }
@@ -604,6 +698,7 @@ impl Sidebar {
                 depth,
                 expanded,
                 unread,
+                account_tag,
                 ..
             } => base
                 .leading(
@@ -621,6 +716,15 @@ impl Sidebar {
                         .text_color(theme.text_muted)
                         .child(title),
                 )
+                .when_some(account_tag, |row, tag| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child(tag),
+                    )
+                })
                 .when(unread > 0, |row| row.trailing(Badge::count(unread)))
                 .into_any_element(),
         }
@@ -638,16 +742,29 @@ impl Sidebar {
         let theme = Theme::get(cx).clone();
         let slot = div()
             .id(("sidebar-chevron", ix))
-            .w(px(12.))
+            .w(px(14.))
+            .h(px(16.))
+            .flex()
             .flex_none()
-            .text_size(text::XS)
-            .text_color(theme.text_faint);
+            .items_center()
+            .justify_center()
+            .rounded(crate::theme::radius::SM);
         match expanded {
             None => slot.into_any_element(),
             Some(expanded) => {
                 let row = row.clone();
+                let hover = theme.surface_active;
                 slot.cursor_pointer()
-                    .child(if expanded { "\u{25be}" } else { "\u{25b8}" })
+                    .hover(move |style| style.bg(hover))
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(11.))
+                        .color(theme.text_muted),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_expanded(&row, !expanded, cx);
@@ -668,7 +785,8 @@ impl Render for Sidebar {
             if let SidebarRow::Header(title) = &row {
                 children.push(
                     div()
-                        .px(space::S3)
+                        .flex_none()
+                        .px(space::S5)
                         .pt(space::S4)
                         .pb(space::S1)
                         .text_size(text::XS)
@@ -678,7 +796,13 @@ impl Render for Sidebar {
                         .into_any_element(),
                 );
             } else {
-                children.push(self.render_row(row, selectable_ix, focused, cx));
+                children.push(
+                    div()
+                        .flex_none()
+                        .px(space::S2)
+                        .child(self.render_row(row, selectable_ix, focused, cx))
+                        .into_any_element(),
+                );
                 selectable_ix += 1;
             }
         }
@@ -698,15 +822,13 @@ impl Render for Sidebar {
             .flex_col()
             .bg(theme.sidebar)
             .text_size(text::BASE)
+            // The rows are direct children of the scroll area, so the cursor
+            // row can be scrolled into view by its index (plus the padding).
             .child(
-                ScrollArea::new("sidebar-scroll", &self.scroll).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .px(space::S2)
-                        .py(space::S2)
-                        .children(children),
-                ),
+                ScrollArea::new("sidebar-scroll", &self.scroll)
+                    .child(div().flex_none().h(space::S2))
+                    .children(children)
+                    .child(div().flex_none().h(space::S2)),
             )
     }
 }

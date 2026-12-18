@@ -40,6 +40,9 @@ pub struct Summaries {
     entries: HashMap<ThreadKey, SummaryEntry>,
     running: Option<(ThreadKey, RunHandle)>,
     serial: u64,
+    /// The assistant panel is on screen and shows the summary, so the
+    /// reader does not show it a second time.
+    shown_in_panel: bool,
 }
 
 struct GlobalSummaries(Entity<Summaries>);
@@ -57,9 +60,23 @@ impl Summaries {
             entries: HashMap::new(),
             running: None,
             serial: 0,
+            shown_in_panel: false,
         });
         cx.set_global(GlobalSummaries(summaries.clone()));
         summaries
+    }
+
+    /// Whether the assistant panel is on screen (it shows the summary).
+    pub fn shown_in_panel(&self) -> bool {
+        self.shown_in_panel
+    }
+
+    /// The shell says whether the assistant panel is on screen.
+    pub fn set_shown_in_panel(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown_in_panel != shown {
+            self.shown_in_panel = shown;
+            cx.notify();
+        }
     }
 
     pub fn get(&self, key: &ThreadKey) -> Option<&SummaryEntry> {
@@ -188,10 +205,22 @@ impl Summaries {
 pub struct SummaryBanner {
     summaries: Entity<Summaries>,
     mailbox: Entity<Mailbox>,
+    /// The reader's copy: draws nothing while the assistant panel is on
+    /// screen with the same summary.
+    yields_to_panel: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SummaryBanner {
+    /// The banner above the conversation in the reader. The summary is
+    /// shown once: there while the assistant panel is closed (or does not
+    /// fit the window), in the panel otherwise.
+    pub fn in_reader(cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(cx);
+        this.yields_to_panel = true;
+        this
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         let summaries = Summaries::global(cx);
         let mailbox = AppState::mailbox(cx);
@@ -206,6 +235,7 @@ impl SummaryBanner {
         Self {
             summaries,
             mailbox,
+            yields_to_panel: false,
             _subscriptions: subscriptions,
         }
     }
@@ -218,6 +248,9 @@ impl SummaryBanner {
 
     /// Whether anything is drawn right now.
     pub fn is_visible(&self, cx: &App) -> bool {
+        if self.yields_to_panel && self.summaries.read(cx).shown_in_panel() {
+            return false;
+        }
         self.thread(cx)
             .is_some_and(|key| self.summaries.read(cx).get(&key).is_some())
     }
@@ -226,6 +259,9 @@ impl SummaryBanner {
 impl Render for SummaryBanner {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        if !self.is_visible(cx) {
+            return div();
+        }
         let Some(key) = self.thread(cx) else {
             return div();
         };
@@ -319,7 +355,7 @@ impl Render for SummaryBanner {
                             .text_size(text::BASE)
                             .line_height(px(20.))
                             .text_color(theme.text)
-                            .child(entry.text.clone()),
+                            .child(super::markdown::render(&entry.text, cx)),
                     )
                 })
                 .when_some(note, |el, note| {

@@ -63,6 +63,10 @@ pub const MAX_RESULTS: usize = 14;
 pub const REMOTE_DEBOUNCE: Duration = Duration::from_millis(350);
 /// The server is not asked about a single character.
 const REMOTE_MIN_CHARS: usize = 2;
+/// Queries shorter than this wait [`SHORT_QUERY_PAUSE`] before the cache is
+/// asked (the next letter usually arrives first).
+const QUICK_MIN_CHARS: usize = 3;
+pub const SHORT_QUERY_PAUSE: Duration = Duration::from_millis(70);
 const HISTORY_ROWS: usize = 8;
 
 const ROW_PLAIN: f32 = 32.;
@@ -346,6 +350,11 @@ impl SearchBar {
 
     // ---- reading (tests, shell) ----
 
+    /// Where the result rows were last drawn (window coordinates).
+    pub fn rows_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.scroll.bounds()
+    }
+
     pub fn input(&self) -> &Entity<TextInput> {
         &self.input
     }
@@ -446,7 +455,8 @@ impl SearchBar {
             cx.notify();
             return;
         }
-        self.remote = if query.chars().count() >= REMOTE_MIN_CHARS {
+        let query_chars = query.chars().count();
+        self.remote = if query_chars >= REMOTE_MIN_CHARS {
             RemoteState::Pending
         } else {
             RemoteState::Idle
@@ -454,20 +464,34 @@ impl SearchBar {
         let store = AppState::store(cx);
         let generation = self.generation;
         let thread_query = ThreadQuery::new(self.scope, MailboxView::Search(query));
+        // One or two letters match a large part of the mailbox and are
+        // nearly always followed by a third: wait a moment before asking.
+        let pause = (query_chars < QUICK_MIN_CHARS).then_some(SHORT_QUERY_PAUSE);
+        // A keystroke replaces this task, which drops whatever of it has
+        // not started yet. The rows come first; the exact number of matches
+        // (a second, slower query) follows and only when there are more
+        // matches than rows.
         self.local_task = cx.spawn(async move |this, cx| {
-            let found: romail_core::Result<(Vec<ThreadSummary>, u64)> = cx
+            if let Some(pause) = pause {
+                cx.background_executor().timer(pause).await;
+            }
+            let page_store = store.clone();
+            let page_query = thread_query.clone();
+            let found: romail_core::Result<Vec<ThreadSummary>> = cx
                 .background_spawn(async move {
-                    let page = store.list_threads(&thread_query, &PageRequest::top(LOCAL_LIMIT))?;
-                    let total = store.count_threads(&thread_query)?;
-                    Ok((page.threads, total))
+                    Ok(page_store
+                        .list_threads(&page_query, &PageRequest::top(LOCAL_LIMIT))?
+                        .threads)
                 })
                 .await;
+            let mut count_needed = false;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 match found {
-                    Ok((threads, total)) => {
+                    Ok(threads) => {
+                        let shown = threads.len();
                         this.results = threads
                             .into_iter()
                             .map(|summary| SearchResult {
@@ -475,7 +499,12 @@ impl SearchBar {
                                 source: ResultSource::Local,
                             })
                             .collect();
-                        this.total = Some(total);
+                        if shown < LOCAL_LIMIT as usize {
+                            this.total = Some(shown as u64);
+                        } else {
+                            this.total = None;
+                            count_needed = true;
+                        }
                     }
                     Err(_) => {
                         this.results.clear();
@@ -486,6 +515,21 @@ impl SearchBar {
                     this.search_server(REMOTE_DEBOUNCE, cx);
                 }
                 cx.notify();
+            })
+            .ok();
+            if !count_needed {
+                return;
+            }
+            let total = cx
+                .background_spawn(async move { store.count_threads(&thread_query) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation == generation
+                    && let Ok(total) = total
+                {
+                    this.total = Some(total);
+                    cx.notify();
+                }
             })
             .ok();
         });

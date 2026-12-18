@@ -22,6 +22,7 @@ pub fn fast_tuning() -> EngineTuning {
         backoff_base: Duration::from_millis(40),
         backoff_max: Duration::from_millis(400),
         max_attempts: 4,
+        give_up_after: Duration::ZERO,
         ..EngineTuning::default()
     }
 }

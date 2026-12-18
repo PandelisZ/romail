@@ -28,6 +28,25 @@ pub enum ModalPlacement {
     Top,
 }
 
+/// Space kept between a modal and the window edge.
+pub const MODAL_MARGIN: Pixels = px(12.);
+
+/// How far below the top of the window a `Top`-placed modal starts: 96 px
+/// in a roomy window, less in a short one so the modal still fits.
+pub fn modal_top_inset(viewport_height: Pixels) -> Pixels {
+    px((f32::from(viewport_height) * 0.12).clamp(44., 96.))
+}
+
+/// The largest a modal panel may be in a window of this size: it always
+/// fits, with its own content scrolling or shrinking inside.
+/// `reserve` is height taken by something stacked with the panel.
+pub fn modal_max_size(viewport: gpui::Size<Pixels>, reserve: Pixels) -> gpui::Size<Pixels> {
+    let width = (viewport.width - MODAL_MARGIN * 2.).max(px(240.));
+    let height =
+        (viewport.height - modal_top_inset(viewport.height) - MODAL_MARGIN - reserve).max(px(160.));
+    gpui::size(width, height)
+}
+
 /// Full-window scrim with `content` on top. Clicking the scrim calls
 /// `on_dismiss`; clicks inside the content never reach it. Everything under
 /// the layer is blocked from the mouse.
@@ -37,9 +56,11 @@ pub fn modal_layer(
     placement: ModalPlacement,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     content: impl IntoElement,
+    window: &Window,
     cx: &App,
 ) -> Deferred {
     let theme = Theme::get(cx);
+    let viewport = window.viewport_size();
     deferred(
         div()
             .absolute()
@@ -49,9 +70,12 @@ pub fn modal_layer(
             .flex()
             .flex_col()
             .items_center()
+            .overflow_hidden()
+            .px(MODAL_MARGIN)
+            .pb(MODAL_MARGIN)
             .map(|el| match placement {
-                ModalPlacement::Center => el.justify_center(),
-                ModalPlacement::Top => el.pt(px(96.)),
+                ModalPlacement::Center => el.pt(MODAL_MARGIN).justify_center(),
+                ModalPlacement::Top => el.pt(modal_top_inset(viewport.height)),
             })
             .bg(theme.scrim)
             .occlude()
@@ -63,7 +87,9 @@ pub fn modal_layer(
                     .flex()
                     .flex_col()
                     .max_h_full()
+                    .max_w_full()
                     .min_h_0()
+                    .min_w_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(content),
             ),
@@ -78,6 +104,7 @@ pub struct ModalFrame {
     title: Option<SharedString>,
     width: Pixels,
     max_height: Option<Pixels>,
+    reserve: Pixels,
     padded: bool,
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
@@ -90,6 +117,7 @@ impl ModalFrame {
             title: None,
             width: px(560.),
             max_height: None,
+            reserve: px(0.),
             padded: true,
             header: None,
             footer: None,
@@ -106,6 +134,12 @@ impl ModalFrame {
     }
     pub fn max_height(mut self, height: Pixels) -> Self {
         self.max_height = Some(height);
+        self
+    }
+    /// Height taken by something the view stacks with the panel (the
+    /// composer's assistant strip): the panel leaves that much room.
+    pub fn reserve(mut self, height: Pixels) -> Self {
+        self.reserve = height;
         self
     }
     /// No body padding (lists that run edge to edge).
@@ -138,16 +172,21 @@ impl ParentElement for ModalFrame {
 }
 
 impl RenderOnce for ModalFrame {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
+        // Never larger than the window, whatever size was asked for: the
+        // limits are in pixels so they hold wherever the panel is nested.
+        let limit = modal_max_size(window.viewport_size(), self.reserve);
         div()
             .key_context(context::MODAL)
             .flex()
             .flex_col()
-            .w(self.width)
-            .max_w_full()
+            .w(self.width.min(limit.width))
             .min_h_0()
-            .when_some(self.max_height, |el, h| el.max_h(h))
+            .max_h(
+                self.max_height
+                    .map_or(limit.height, |h| h.min(limit.height)),
+            )
             .overflow_hidden()
             .rounded(radius::XL)
             .border_1()
@@ -241,4 +280,31 @@ pub fn popover(anchor: Anchor, content: impl IntoElement) -> Deferred {
             .child(content),
     )
     .priority(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn modals_are_limited_to_the_window() {
+        // A roomy window: the usual Spotlight offset, generous limits.
+        let big = modal_max_size(size(px(1280.), px(800.)), px(0.));
+        assert_eq!(modal_top_inset(px(800.)), px(96.));
+        assert_eq!(big.width, px(1256.));
+        assert_eq!(big.height, px(800. - 96. - 12.));
+        // The smallest window: everything still fits inside it.
+        let (w, h) = crate::app::MIN_WINDOW;
+        let small = modal_max_size(size(px(w), px(h)), px(0.));
+        assert!(small.width <= px(w) - MODAL_MARGIN * 2.);
+        assert!(modal_top_inset(px(h)) + small.height + MODAL_MARGIN <= px(h));
+        assert!(small.height >= px(280.), "still usable: {:?}", small.height);
+        // Room reserved for a strip above the panel.
+        let reserved = modal_max_size(size(px(w), px(h)), px(44.));
+        assert_eq!(reserved.height, small.height - px(44.));
+        // Degenerate sizes never go negative.
+        let tiny = modal_max_size(size(px(100.), px(100.)), px(0.));
+        assert!(tiny.width >= px(240.) && tiny.height >= px(160.));
+    }
 }

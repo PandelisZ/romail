@@ -52,6 +52,7 @@ use crate::ui::onboarding::Onboarding;
 use crate::ui::reader::Reader;
 use crate::ui::search::SearchBar;
 use crate::ui::settings::mcp_confirm::McpConfirm;
+use crate::ui::settings::rows::RowId as SettingsRow;
 use crate::ui::settings::{Page as SettingsPage, Settings, set_theme_mode};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
@@ -92,6 +93,61 @@ impl Pane {
     }
 }
 
+/// Narrowest the reader is shown at; below that it gives way to the panes
+/// with more claim to the space (see [`visible_panes`]).
+pub const READER_MIN_WIDTH: f32 = 340.;
+
+/// Widths of the fixed-size panes (the reader takes what is left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneWidths {
+    pub sidebar: f32,
+    pub list: f32,
+    pub ai: f32,
+}
+
+/// The panes a window `width` wide has room for, in layout order. A wide
+/// window shows them all. A narrower one drops panes, keeping the one with
+/// keyboard focus and then those it is used with: from the list that is the
+/// reader and then the sidebar, from the sidebar the list, from the
+/// assistant the reader. The narrowest window shows the focused pane alone,
+/// so `tab`, `enter`, `u` and `escape` walk between full-width panes.
+pub fn visible_panes(width: f32, focus: Pane, ai_open: bool, widths: PaneWidths) -> Vec<Pane> {
+    let priority = match focus {
+        Pane::Sidebar => [Pane::Sidebar, Pane::ThreadList, Pane::Reader, Pane::AiPanel],
+        Pane::ThreadList => [Pane::ThreadList, Pane::Reader, Pane::Sidebar, Pane::AiPanel],
+        Pane::Reader => [Pane::Reader, Pane::ThreadList, Pane::Sidebar, Pane::AiPanel],
+        Pane::AiPanel => [Pane::AiPanel, Pane::Reader, Pane::ThreadList, Pane::Sidebar],
+    };
+    let mut shown: Vec<Pane> = Vec::new();
+    let mut used = 0.;
+    for pane in priority {
+        if pane == Pane::AiPanel && !ai_open {
+            continue;
+        }
+        // One more pixel for the divider.
+        let needs = 1.
+            + match pane {
+                Pane::Sidebar => widths.sidebar,
+                Pane::ThreadList => widths.list,
+                Pane::Reader => READER_MIN_WIDTH,
+                Pane::AiPanel => widths.ai,
+            };
+        if !shown.is_empty() && used + needs > width {
+            break;
+        }
+        used += needs;
+        shown.push(pane);
+    }
+    let order = |pane: &Pane| match pane {
+        Pane::Sidebar => 0,
+        Pane::ThreadList => 1,
+        Pane::Reader => 2,
+        Pane::AiPanel => 3,
+    };
+    shown.sort_by_key(order);
+    shown
+}
+
 /// Which overlay is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayKind {
@@ -126,6 +182,11 @@ pub struct Shell {
     list_split: Entity<SplitState>,
     ai_split: Entity<SplitState>,
     ai_open: bool,
+    /// The pane that had focus last (while an overlay has it, or nothing):
+    /// a narrow window keeps showing that pane.
+    last_pane: Pane,
+    /// Whether the assistant panel was on screen at the last draw.
+    ai_shown: bool,
     overlay: Option<ActiveOverlay>,
     toasts: Entity<ToastStack>,
     perf: PerfMonitor,
@@ -208,6 +269,8 @@ impl Shell {
             list_split,
             ai_split,
             ai_open: saved.ai_panel_open,
+            last_pane: Pane::ThreadList,
+            ai_shown: false,
             overlay: None,
             toasts,
             perf: PerfMonitor::new(),
@@ -284,8 +347,27 @@ impl Shell {
                 self.ai_panel.focus_handle(cx)
             }
         };
+        // Remembered here as well: in a narrow window the pane may not be
+        // on screen yet, and it is shown because it is the one asked for.
+        self.last_pane = pane;
         window.focus(&handle, cx);
         cx.notify();
+    }
+
+    /// The panes on screen for this window width (all of them when it is
+    /// wide enough): see [`visible_panes`].
+    pub fn panes_shown(&self, window: &Window, cx: &App) -> Vec<Pane> {
+        let focus = self.focused_pane(window, cx).unwrap_or(self.last_pane);
+        visible_panes(
+            f32::from(window.viewport_size().width),
+            focus,
+            self.ai_open,
+            PaneWidths {
+                sidebar: f32::from(self.sidebar_split.read(cx).size()),
+                list: f32::from(self.list_split.read(cx).size()),
+                ai: f32::from(self.ai_split.read(cx).size()),
+            },
+        )
     }
 
     fn has_accounts(&self, cx: &App) -> bool {
@@ -400,6 +482,33 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         crate::ui::settings::request_page(page, cx);
+        self.open_settings(window, cx);
+    }
+
+    /// Open Settings on one row of a page, optionally activating it (a text
+    /// row starts being edited): "New label…" lands in the name field.
+    pub fn open_settings_at(
+        &mut self,
+        page: SettingsPage,
+        expand: Option<SettingsRow>,
+        row: SettingsRow,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::ui::settings::request_start(
+            crate::ui::settings::StartAt {
+                page,
+                expand,
+                row,
+                activate,
+            },
+            cx,
+        );
+        // Asked for while Settings is open: reopen at the new place.
+        if self.overlay() == Some(OverlayKind::Settings) {
+            self.close_overlay(window, cx);
+        }
         self.open_settings(window, cx);
     }
 
@@ -590,46 +699,90 @@ impl Shell {
         );
     }
 
-    /// Opening a conversation in Drafts continues writing its draft, when
-    /// this Mac holds one for it. The lookup runs off the UI thread.
+    /// Opening a conversation in Drafts continues writing its draft: the
+    /// local one, or the Gmail draft written in another client, which is
+    /// fetched and adopted first (`integration::drafts`). The lookup runs
+    /// off the UI thread; `announce` says so when there is nothing to edit.
     fn edit_draft_of(
         &mut self,
         key: romail_core::ThreadKey,
+        announce: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let store = AppState::store(cx);
+        let backend = crate::integration::ui::backend(cx);
         let lookup = key.clone();
         let find = cx.background_spawn(async move {
-            let drafts = store
-                .list_drafts(AccountScope::One(lookup.account_id))
-                .unwrap_or_default();
-            drafts
-                .into_iter()
-                .filter(|draft| draft.thread_id.as_ref() == Some(&lookup.thread_id))
-                .max_by_key(|draft| draft.updated_at)
-                .map(|draft| draft.id)
+            match backend {
+                Some(backend) => backend
+                    .adopt_server_draft(&lookup)
+                    .map(|draft| draft.map(|draft| draft.id)),
+                // No Gmail stack (the in-memory sample provider): local only.
+                None => Ok(store
+                    .list_drafts(AccountScope::One(lookup.account_id))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|draft| draft.thread_id.as_ref() == Some(&lookup.thread_id))
+                    .max_by_key(|draft| draft.updated_at)
+                    .map(|draft| draft.id)),
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Some(draft) = find.await else {
-                return;
-            };
+            let found = find.await;
             this.update_in(cx, |this, window, cx| {
                 // Only if the user is still on that conversation.
-                if this.mailbox.read(cx).open_thread() == Some(&key) && this.overlay.is_none() {
-                    this.open_composer(
+                if this.mailbox.read(cx).open_thread() != Some(&key) || this.overlay.is_some() {
+                    return;
+                }
+                match found {
+                    Ok(Some(draft)) => this.open_composer(
                         ComposeIntent::Edit {
                             account: key.account_id,
                             draft,
                         },
                         window,
                         cx,
-                    );
+                    ),
+                    Ok(None) if announce => {
+                        toast::show(Toast::new("This conversation has no draft to edit"), cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "could not open the draft for editing");
+                        toast::show(
+                            Toast::error(format!("Could not open this draft for editing: {error}")),
+                            cx,
+                        );
+                    }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// `Edit draft` (reader button, palette): the open conversation, else
+    /// the one under the cursor.
+    fn edit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let mailbox = self.mailbox.read(cx);
+            mailbox
+                .open_thread()
+                .cloned()
+                .or_else(|| mailbox.cursor().cloned())
+        };
+        match target {
+            Some(key) => {
+                self.mailbox.update(cx, |mailbox, cx| {
+                    mailbox.set_open_thread(Some(key.clone()), cx)
+                });
+                self.edit_draft_of(key, true, window, cx);
+            }
+            None => {
+                toast::show(Toast::new("Select a conversation first"), cx);
+            }
+        }
     }
 
     fn compose_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -700,7 +853,7 @@ impl Shell {
             });
             self.focus_pane(Pane::Reader, window, cx);
             if self.mailbox.read(cx).current_label_id() == Some(system_labels::DRAFT) {
-                self.edit_draft_of(draft_key, window, cx);
+                self.edit_draft_of(draft_key, false, window, cx);
             }
         }
     }
@@ -817,7 +970,14 @@ impl Shell {
                 .unwrap_or_default()
                 .into(),
         };
-        let title: SharedString = mailbox.title().into();
+        let searched: Option<SharedString> = match &mailbox.query().view {
+            MailboxView::Search(text) => Some(text.clone().into()),
+            _ => None,
+        };
+        let title: SharedString = match &searched {
+            Some(_) => "Search".into(),
+            None => mailbox.title().into(),
+        };
         let syncing = mailbox.accounts_in_scope().any(|account| {
             mailbox.sync_status(account.id).is_some_and(|status| {
                 matches!(
@@ -849,14 +1009,17 @@ impl Shell {
             })
             .child(
                 div()
+                    // No `min_w_0`: the group keeps room for the title and
+                    // the search field gives way first.
                     .flex()
                     .flex_1()
-                    .min_w_0()
                     .items_baseline()
                     .gap(space::S2)
                     .child(
                         div()
                             .flex_none()
+                            .max_w(px(200.))
+                            .truncate()
                             .text_size(text::BASE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
@@ -876,7 +1039,9 @@ impl Shell {
                 div()
                     .id("titlebar-search")
                     .flex()
-                    .flex_none()
+                    .flex_shrink_1()
+                    .min_w(px(96.))
+                    .overflow_hidden()
                     .items_center()
                     .gap(space::S2)
                     .w(px(300.))
@@ -897,7 +1062,17 @@ impl Shell {
                             .size(px(13.))
                             .color(theme.text_faint),
                     )
-                    .child(div().flex_1().child("Search mail"))
+                    // While results are listed, the field shows what was
+                    // searched for, as a search field would.
+                    .child(match &searched {
+                        Some(text) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(text.clone()),
+                        None => div().flex_1().min_w_0().truncate().child("Search mail"),
+                    })
                     .child(KeyHint::new("/").subtle()),
             )
             .child(
@@ -1031,36 +1206,58 @@ impl Shell {
             )
     }
 
-    fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.has_accounts(cx) {
             return self.onboarding.clone().into_any_element();
         }
-        let reader: AnyElement = if self.ai_open {
-            SplitPane::new(
-                "ai-split",
-                &self.ai_split,
-                FixedSide::End,
-                self.reader.clone(),
-                self.ai_panel.clone(),
-            )
-            .into_any_element()
-        } else {
-            self.reader.clone().into_any_element()
-        };
-        SplitPane::new(
-            "sidebar-split",
-            &self.sidebar_split,
-            FixedSide::Start,
-            self.sidebar.clone(),
-            SplitPane::new(
-                "list-split",
-                &self.list_split,
-                FixedSide::Start,
-                self.thread_list.clone(),
-                reader,
-            ),
-        )
-        .into_any_element()
+        let shown = self.panes_shown(window, cx);
+        let has = |pane: Pane| shown.contains(&pane);
+        // Built right to left: each fixed-width pane splits off what is
+        // left, and the reader (or, without it, the last pane) flexes.
+        let mut rest: Option<AnyElement> = None;
+        if has(Pane::AiPanel) {
+            rest = Some(self.ai_panel.clone().into_any_element());
+        }
+        if has(Pane::Reader) {
+            rest = Some(match rest {
+                Some(ai) => SplitPane::new(
+                    "ai-split",
+                    &self.ai_split,
+                    FixedSide::End,
+                    self.reader.clone(),
+                    ai,
+                )
+                .into_any_element(),
+                None => self.reader.clone().into_any_element(),
+            });
+        }
+        if has(Pane::ThreadList) {
+            rest = Some(match rest {
+                Some(right) => SplitPane::new(
+                    "list-split",
+                    &self.list_split,
+                    FixedSide::Start,
+                    self.thread_list.clone(),
+                    right,
+                )
+                .into_any_element(),
+                None => self.thread_list.clone().into_any_element(),
+            });
+        }
+        if has(Pane::Sidebar) {
+            rest = Some(match rest {
+                Some(right) => SplitPane::new(
+                    "sidebar-split",
+                    &self.sidebar_split,
+                    FixedSide::Start,
+                    self.sidebar.clone(),
+                    right,
+                )
+                .into_any_element(),
+                None => self.sidebar.clone().into_any_element(),
+            });
+        }
+        rest.unwrap_or_else(|| self.thread_list.clone().into_any_element())
     }
 }
 
@@ -1083,6 +1280,21 @@ fn save_window_bounds(window: &Window, cx: &mut App) {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.perf.begin_frame();
+        if let Some(pane) = self.focused_pane(window, cx) {
+            self.last_pane = pane;
+        }
+        // The summary is shown once: in the assistant panel while that is
+        // on screen, above the conversation otherwise.
+        let ai_shown =
+            self.has_accounts(cx) && self.panes_shown(window, cx).contains(&Pane::AiPanel);
+        if ai_shown != self.ai_shown {
+            self.ai_shown = ai_shown;
+            cx.defer(move |cx| {
+                crate::ui::ai_panel::summary::Summaries::global(cx).update(cx, |summaries, cx| {
+                    summaries.set_shown_in_panel(ai_shown, cx)
+                });
+            });
+        }
         let theme = Theme::get(cx).clone();
         let overlay = self.overlay.as_ref().map(|overlay| {
             let shell = cx.weak_entity();
@@ -1096,6 +1308,7 @@ impl Render for Shell {
                         .ok();
                 },
                 overlay.view.clone(),
+                window,
                 cx,
             )
         });
@@ -1145,6 +1358,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &km::Forward, window, cx| {
                 this.respond(ComposeMode::Forward, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &km::EditDraft, window, cx| {
+                this.edit_draft(window, cx);
             }))
             // ---- panes and focus ----
             .on_action(cx.listener(|this, _: &km::FocusNextPane, window, cx| {
@@ -1255,17 +1471,51 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &km::ManageLabels, window, cx| {
                 this.open_settings_page(SettingsPage::Labels, window, cx);
             }))
+            // Each of these lands on its own field, ready to type.
             .on_action(cx.listener(|this, _: &km::NewLabel, window, cx| {
-                this.open_settings_page(SettingsPage::Labels, window, cx);
+                this.open_settings_at(
+                    SettingsPage::Labels,
+                    None,
+                    SettingsRow::NewLabel,
+                    true,
+                    window,
+                    cx,
+                );
             }))
             .on_action(cx.listener(|this, _: &km::ManageSharedLabels, window, cx| {
-                this.open_settings_page(SettingsPage::Labels, window, cx);
+                this.open_settings_at(
+                    SettingsPage::Labels,
+                    None,
+                    SettingsRow::NewSharedLabel,
+                    false,
+                    window,
+                    cx,
+                );
             }))
             .on_action(cx.listener(|this, _: &km::NewSharedLabel, window, cx| {
-                this.open_settings_page(SettingsPage::Labels, window, cx);
+                this.open_settings_at(
+                    SettingsPage::Labels,
+                    None,
+                    SettingsRow::NewSharedLabel,
+                    true,
+                    window,
+                    cx,
+                );
             }))
             .on_action(cx.listener(|this, _: &km::EditAccountTag, window, cx| {
-                this.open_settings_page(SettingsPage::Accounts, window, cx);
+                // The account in view (else the one mail is written from).
+                let account = this.mailbox.read(cx).default_account().map(|a| a.id);
+                match account {
+                    Some(id) => this.open_settings_at(
+                        SettingsPage::Accounts,
+                        Some(SettingsRow::Account(id)),
+                        SettingsRow::AccountAlias(id),
+                        true,
+                        window,
+                        cx,
+                    ),
+                    None => this.open_settings_page(SettingsPage::Accounts, window, cx),
+                }
             }))
             .on_action(cx.listener(|this, _: &km::OpenMcpSettings, window, cx| {
                 this.open_settings_page(SettingsPage::Agents, window, cx);
@@ -1317,7 +1567,13 @@ impl Render for Shell {
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
             .child(self.render_titlebar(window, cx))
-            .child(div().flex_1().min_h_0().flex().child(self.render_panes(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_panes(window, cx)),
+            )
             .child(self.render_statusbar(window, cx))
             .children(overlay)
             // Toasts float above everything, centred over the status bar.
@@ -1335,5 +1591,84 @@ impl Render for Shell {
                 .priority(2),
             )
             .when(self.perf_visible, |el| el.child(self.perf.overlay(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDTHS: PaneWidths = PaneWidths {
+        sidebar: 220.,
+        list: 380.,
+        ai: 320.,
+    };
+
+    #[test]
+    fn a_wide_window_shows_every_pane() {
+        use Pane::*;
+        for focus in [Sidebar, ThreadList, Reader] {
+            assert_eq!(
+                visible_panes(1280., focus, false, WIDTHS),
+                [Sidebar, ThreadList, Reader]
+            );
+            assert_eq!(
+                visible_panes(1280., focus, true, WIDTHS),
+                [Sidebar, ThreadList, Reader, AiPanel]
+            );
+        }
+        // The assistant is only a pane while it is open.
+        assert!(!visible_panes(4000., AiPanel, false, WIDTHS).contains(&AiPanel));
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_focused_pane_and_its_companions() {
+        use Pane::*;
+        // Two panes: reading keeps list + reader, navigating sidebar + list.
+        assert_eq!(
+            visible_panes(800., ThreadList, false, WIDTHS),
+            [ThreadList, Reader]
+        );
+        assert_eq!(
+            visible_panes(800., Reader, false, WIDTHS),
+            [ThreadList, Reader]
+        );
+        assert_eq!(
+            visible_panes(800., Sidebar, false, WIDTHS),
+            [Sidebar, ThreadList]
+        );
+        // The assistant comes with the reader and pushes the sidebar out.
+        assert_eq!(
+            visible_panes(1100., AiPanel, true, WIDTHS),
+            [ThreadList, Reader, AiPanel]
+        );
+        assert_eq!(
+            visible_panes(1100., ThreadList, true, WIDTHS),
+            [Sidebar, ThreadList, Reader]
+        );
+        // The minimum window: one or two panes, never a squeezed reader.
+        let (min, _) = crate::app::MIN_WINDOW;
+        for focus in [Sidebar, ThreadList, Reader, AiPanel] {
+            let shown = visible_panes(min, focus, true, WIDTHS);
+            assert!(
+                shown.contains(&focus),
+                "{focus:?} has focus, so it is shown"
+            );
+            let fixed: f32 = shown
+                .iter()
+                .map(|pane| match pane {
+                    Sidebar => WIDTHS.sidebar,
+                    ThreadList => WIDTHS.list,
+                    AiPanel => WIDTHS.ai,
+                    Reader => 0.,
+                })
+                .sum();
+            if shown.contains(&Reader) {
+                assert!(min - fixed >= READER_MIN_WIDTH, "{focus:?}: {shown:?}");
+            }
+        }
+        assert_eq!(visible_panes(min, Reader, false, WIDTHS), [Reader]);
+        // Whatever the size, something is shown.
+        assert_eq!(visible_panes(10., Sidebar, false, WIDTHS), [Sidebar]);
     }
 }

@@ -17,8 +17,8 @@
 
 use crate::theme::Theme;
 use gpui::{
-    AnyElement, App, Bounds, ElementId, IntoElement, Pixels, RenderOnce, ScrollHandle, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ElementId, IntoElement, ListState, Pixels, RenderOnce, ScrollHandle,
+    Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use smallvec::SmallVec;
 
@@ -43,30 +43,62 @@ pub fn thumb_geometry(track: f32, scrolled: f32, max_scroll: f32) -> Option<(f32
 /// of the nearest `relative()` ancestor; draws nothing when the content fits.
 pub fn scrollbar(handle: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
     let handle = handle.clone();
-    let color = Theme::get(cx).text_faint.opacity(0.45);
-    canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let track = f32::from(bounds.size.height);
-            let scrolled = -f32::from(handle.offset().y);
-            let max_scroll = f32::from(handle.max_offset().y);
-            if let Some((top, height)) = thumb_geometry(track - 4., scrolled, max_scroll) {
-                let thumb = Bounds::new(
-                    point(
-                        bounds.right() - px(THUMB_WIDTH + 2.),
-                        bounds.top() + px(2. + top),
-                    ),
-                    size(px(THUMB_WIDTH), px(height)),
-                );
-                window.paint_quad(fill(thumb, color).corner_radii(px(THUMB_WIDTH / 2.)));
-            }
+    scrollbar_for(
+        move || {
+            (
+                -f32::from(handle.offset().y),
+                f32::from(handle.max_offset().y),
+            )
         },
+        cx,
     )
-    .absolute()
-    .top_0()
-    .right_0()
-    .bottom_0()
-    .w(px(TRACK_WIDTH))
+}
+
+/// The same indicator for a virtualised variable-height `gpui::list`. Its
+/// extent is the list's estimate (measured rows plus the height hint of the
+/// rows not drawn yet), so it settles as the list is scrolled.
+pub fn list_scrollbar(state: &ListState, cx: &App) -> impl IntoElement + use<> {
+    let state = state.clone();
+    scrollbar_for(
+        move || {
+            (
+                -f32::from(state.scroll_px_offset_for_scrollbar().y),
+                f32::from(state.max_offset_for_scrollbar().y),
+            )
+        },
+        cx,
+    )
+}
+
+/// `metrics` returns `(scrolled, max_scroll)` in pixels at paint time.
+fn scrollbar_for(metrics: impl Fn() -> (f32, f32) + 'static, cx: &App) -> gpui::Div {
+    let color = Theme::get(cx).text_faint.opacity(0.45);
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .w(px(TRACK_WIDTH))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds: Bounds<Pixels>, _, window, _| {
+                    let track = f32::from(bounds.size.height);
+                    let (scrolled, max_scroll) = metrics();
+                    if let Some((top, height)) = thumb_geometry(track - 4., scrolled, max_scroll) {
+                        let thumb = Bounds::new(
+                            point(
+                                bounds.right() - px(THUMB_WIDTH + 2.),
+                                bounds.top() + px(2. + top),
+                            ),
+                            size(px(THUMB_WIDTH), px(height)),
+                        );
+                        window.paint_quad(fill(thumb, color).corner_radii(px(THUMB_WIDTH / 2.)));
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 /// Scroll `handle` vertically by `delta` pixels (positive = down), clamped to
@@ -105,14 +137,22 @@ impl ParentElement for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The scrolling element is a flex item of the frame, not a
+        // percentage of it: a percentage height does not resolve when the
+        // frame's own height comes from a `max_h` or from being shrunk by
+        // its parent, and the rows then ran on past the frame's end.
         div()
             .relative()
+            .flex()
+            .flex_col()
             .size_full()
             .min_h_0()
             .child(
                 div()
                     .id(self.id)
-                    .size_full()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()

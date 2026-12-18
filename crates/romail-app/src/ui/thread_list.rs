@@ -645,7 +645,14 @@ impl ThreadList {
                     self.rebuild_displays(cx);
                 }
                 // The first load can race account creation (onboarding).
-                if matches!(event, MailboxEvent::AccountsChanged) && self.total == 0 {
+                // Not while the first read is still running: at start-up
+                // the accounts arrive in the middle of it, and asking again
+                // threw the first page away and doubled the cold start.
+                if matches!(event, MailboxEvent::AccountsChanged)
+                    && self.total == 0
+                    && !self.loading
+                    && self.in_flight.is_empty()
+                {
                     self.refresh(cx);
                 }
             }
@@ -1477,6 +1484,11 @@ impl ThreadList {
                 .into_any_element();
         }
         let mailbox = self.mailbox.read(cx);
+        let first_sync = first_sync_note(
+            mailbox
+                .accounts_in_scope()
+                .filter_map(|account| mailbox.sync_status(account.id)),
+        );
         let (icon, title, hint): (IconName, String, String) = match state {
             ListState::Error(error) => (
                 IconName::Warning,
@@ -1488,6 +1500,13 @@ impl ThreadList {
                     IconName::Search,
                     format!("No conversations match “{query}”"),
                     "Press esc to go back to the Inbox".to_owned(),
+                ),
+                // An empty list during the first download is not an
+                // empty mailbox.
+                _ if first_sync.is_some() => (
+                    IconName::Refresh,
+                    "Downloading your mail…".to_owned(),
+                    first_sync.clone().unwrap_or_default(),
                 ),
                 MailboxView::Label(id) if id.as_str() == romail_core::system_labels::INBOX => (
                     IconName::Check,
@@ -1538,6 +1557,35 @@ impl ThreadList {
             })
             .into_any_element()
     }
+}
+
+/// What to say under "Downloading your mail…" while an account in view is
+/// in its first sync: `None` when none is.
+pub fn first_sync_note<'a>(
+    statuses: impl Iterator<Item = &'a romail_core::SyncStatus>,
+) -> Option<String> {
+    let (mut syncing, mut done, mut total) = (false, 0u64, 0u64);
+    for status in statuses {
+        if status.phase == romail_core::SyncPhase::Initial {
+            syncing = true;
+            done += status.threads_done;
+            total += status.threads_total;
+        }
+    }
+    if !syncing {
+        return None;
+    }
+    Some(if total > 0 {
+        format!(
+            "{} of about {} conversations so far",
+            done.min(total),
+            total
+        )
+    } else if done > 0 {
+        format!("{done} conversations so far")
+    } else {
+        "Conversations appear here as they arrive".to_owned()
+    })
 }
 
 impl Render for ThreadList {
@@ -1627,5 +1675,51 @@ impl Render for ThreadList {
                     .child(body),
             )
             .children(picker)
+    }
+}
+
+#[cfg(test)]
+mod first_sync_tests {
+    use super::first_sync_note;
+    use romail_core::{SyncPhase, SyncStatus};
+
+    fn status(phase: SyncPhase, done: u64, total: u64) -> SyncStatus {
+        SyncStatus {
+            phase,
+            threads_done: done,
+            threads_total: total,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_empty_list_during_the_first_sync_says_so() {
+        // Nothing is downloading: the ordinary empty state.
+        let idle = [
+            status(SyncPhase::Idle, 0, 0),
+            status(SyncPhase::Incremental, 3, 9),
+        ];
+        assert_eq!(first_sync_note(idle.iter()), None);
+        assert_eq!(first_sync_note([].iter()), None);
+        // One account of two is in its first sync.
+        let mixed = [
+            status(SyncPhase::Idle, 0, 0),
+            status(SyncPhase::Initial, 120, 4000),
+        ];
+        assert_eq!(
+            first_sync_note(mixed.iter()).as_deref(),
+            Some("120 of about 4000 conversations so far")
+        );
+        // The estimate is not known yet, or wrong.
+        let unknown = [status(SyncPhase::Initial, 0, 0)];
+        assert_eq!(
+            first_sync_note(unknown.iter()).as_deref(),
+            Some("Conversations appear here as they arrive")
+        );
+        let over = [status(SyncPhase::Initial, 50, 40)];
+        assert_eq!(
+            first_sync_note(over.iter()).as_deref(),
+            Some("40 of about 40 conversations so far")
+        );
     }
 }

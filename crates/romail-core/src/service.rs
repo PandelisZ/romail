@@ -173,6 +173,22 @@ pub trait MailService: Send + Sync + 'static {
     /// Dismiss a failed outbox entry or cancel a pending one.
     fn cancel_mutation(&self, id: MutationId) -> Result<bool>;
 
+    /// Queue a failed outbox entry again ("Retry" next to a failure): its
+    /// change is re-applied to the cache and replayed like a new one (a
+    /// failed send goes out again without an undo window). Returns `false`
+    /// if `id` is not a failed entry (already retried or dismissed). The new
+    /// entry has a new id; `MutationFailed` is published again if it fails
+    /// again.
+    ///
+    /// Entries only fail when the server *refuses* them; being offline never
+    /// fails an entry, so there is nothing to retry after an outage.
+    fn retry_mutation(&self, id: MutationId) -> Result<bool> {
+        let _ = id;
+        Err(Error::Invalid(
+            "retrying a failed change is not supported here".into(),
+        ))
+    }
+
     // ----- labels ----------------------------------------------------------
 
     //

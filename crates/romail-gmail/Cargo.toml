@@ -21,6 +21,9 @@ base64.workspace = true
 chrono.workspace = true
 # Names the DOM node type that `scraper` exposes (already in the lockfile via scraper).
 ego-tree = "0.11"
+# The parser behind `scraper` (same version, already in the lockfile): driven
+# directly so hostile HTML can be fed in chunks and abandoned (mime/render.rs).
+html5ever = "0.40"
 mail-builder.workspace = true
 mail-parser.workspace = true
 parking_lot.workspace = true

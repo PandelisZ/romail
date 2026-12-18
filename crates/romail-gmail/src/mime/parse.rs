@@ -72,11 +72,16 @@ fn addresses(list: Option<mail_parser::AddressList<'_>>) -> Vec<Address> {
 }
 
 /// Header text for display: control characters (including stray line breaks
-/// from folding) become spaces, runs of whitespace collapse.
+/// from folding) become spaces, runs of whitespace collapse, and
+/// bidirectional embedding/override/isolate characters are removed (they
+/// let a subject or sender name display reordered, e.g. to disguise text).
 fn clean_header_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last_space = true;
     for c in text.chars() {
+        if matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            continue;
+        }
         let c = if c.is_control() { ' ' } else { c };
         if c == ' ' {
             if !last_space {
@@ -763,6 +768,19 @@ mod tests {
         assert_eq!(parsed.message.from, Address::default());
         assert_eq!(parsed.body, Some(MessageBody::default()));
         assert_eq!(parsed.message.date, Timestamp::ZERO);
+    }
+
+    #[test]
+    fn bidi_controls_are_removed_from_header_text() {
+        let fields = parse_header_list(&json!([
+            { "name": "Subject", "value": "Hi \u{202E}evil\u{202C} \u{2066}x\u{2069} \u{202A}y\u{202B}z\u{202D}" },
+            { "name": "From", "value": "\"Pay\u{202E}lap\" <a@b.example>" },
+        ]));
+        assert_eq!(fields.subject, "Hi evil x yz");
+        assert_eq!(fields.from.name.as_deref(), Some("Paylap"));
+        // Ordinary right-to-left text is untouched.
+        let fields = parse_header_list(&json!([{ "name": "Subject", "value": "שלום עולם" }]));
+        assert_eq!(fields.subject, "שלום עולם");
     }
 
     #[test]

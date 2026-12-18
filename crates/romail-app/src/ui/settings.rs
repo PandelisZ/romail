@@ -137,6 +137,26 @@ pub fn request_page(page: Page, cx: &mut App) {
     cx.set_global(RequestedPage(page));
 }
 
+/// Where Settings should open: a page, a row on it and whether that row is
+/// activated at once (a text row starts being edited). For commands that
+/// lead to one field: "New label…", "New shared label…", "Edit account tag…".
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartAt {
+    pub page: Page,
+    /// A disclosure row to open first (the account the row belongs to).
+    pub expand: Option<RowId>,
+    pub row: RowId,
+    pub activate: bool,
+}
+
+struct RequestedStart(StartAt);
+impl Global for RequestedStart {}
+
+/// Make the next [`Settings::new`] open at `start`.
+pub fn request_start(start: StartAt, cx: &mut App) {
+    cx.set_global(RequestedStart(start));
+}
+
 pub struct Settings {
     focus_handle: FocusHandle,
     mailbox: Entity<Mailbox>,
@@ -190,6 +210,22 @@ fn directory_bytes(dir: &Path) -> u64 {
 impl Settings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         prefs::install(cx);
+        if cx.has_global::<RequestedStart>() {
+            let start = cx.remove_global::<RequestedStart>().0;
+            let mut this = Self::on_page(start.page, window, cx);
+            if let Some(parent) = start.expand.clone() {
+                this.expanded.insert(parent);
+            }
+            // After the overlay has been given focus: starting to edit
+            // moves focus into the field.
+            cx.defer_in(window, move |this, window, cx| {
+                this.select(start.row.clone(), cx);
+                if start.activate && this.cursor.as_ref() == Some(&start.row) {
+                    this.activate(window, cx);
+                }
+            });
+            return this;
+        }
         let page = if cx.has_global::<RequestedPage>() {
             cx.remove_global::<RequestedPage>().0
         } else {
@@ -1573,15 +1609,21 @@ impl Render for Settings {
                     .width(px(820.))
                     .flush()
                     .child(
+                        // 500 px when there is room; shrinks with the window
+                        // (the rows scroll, the page list is clipped last).
                         div()
                             .flex()
                             .h(px(500.))
+                            .min_h_0()
+                            .flex_shrink_1()
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .flex_none()
                                     .w(px(176.))
+                                    .min_h_0()
+                                    .overflow_hidden()
                                     .p(space::S2)
                                     .gap(px(1.))
                                     .border_r_1()

@@ -46,6 +46,8 @@ struct TestService {
     inner: DemoProvider,
     /// Serve [`sample::rich_body`] for every message.
     rich_bodies: bool,
+    /// Serve a body of this many paragraphs for every message.
+    huge_bodies: Option<usize>,
     /// Add a file that would run code to every message with attachments.
     add_risky_attachment: bool,
     /// Where `fetch_attachment` writes files (`None`: fail like the demo).
@@ -59,6 +61,7 @@ impl TestService {
         Self {
             inner: inner.clone(),
             rich_bodies: false,
+            huge_bodies: None,
             add_risky_attachment: false,
             attachments_dir: None,
             fail_loads: AtomicBool::new(false),
@@ -121,7 +124,19 @@ impl MailService for TestService {
         Ok(detail)
     }
     fn render_body(&self, body: &MessageBody) -> RenderedBody {
-        if self.rich_bodies {
+        if let Some(paragraphs) = self.huge_bodies {
+            RenderedBody {
+                blocks: (0..paragraphs)
+                    .map(|n| romail_core::BodyBlock::Paragraph {
+                        spans: vec![romail_core::TextSpan::plain(format!(
+                            "Section {n}. The quarterly figures are attached, with the notes \
+                             from finance and the open questions for the next review."
+                        ))],
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        } else if self.rich_bodies {
             sample::rich_body()
         } else {
             self.inner.render_body(body)
@@ -354,7 +369,7 @@ fn read_messages_start_collapsed_and_n_p_walk_the_conversation(cx: &mut TestAppC
     reader.read_with(cx, |reader, _| {
         let thread = reader.thread().unwrap();
         assert_eq!(thread.messages.len(), count);
-        assert_eq!(thread.bodies.len(), count);
+        assert_eq!(thread.messages.len(), count);
         assert_eq!(reader.expanded(), default_expanded(&detail).as_slice());
         // Only the newest is open, and that is where the cursor starts.
         assert_eq!(reader.expanded().iter().filter(|open| **open).count(), 1);
@@ -974,4 +989,65 @@ fn a_view_without_conversations_empties_the_reader(cx: &mut TestAppContext) {
     assert!(fixture.reader.read_with(cx, |reader, _| {
         reader.label_picker().is_none() && reader.link_picker().is_none()
     }));
+}
+
+/// A very long body costs what is on screen, not what is in the message:
+/// the conversation is a virtualised list of rows.
+#[gpui::test]
+fn a_huge_body_only_builds_the_rows_on_screen(cx: &mut TestAppContext) {
+    const PARAGRAPHS: usize = 20_000;
+    let (fixture, cx) = open_with(|service| service.huge_bodies = Some(PARAGRAPHS), cx);
+    cx.simulate_resize(size(px(1100.), px(700.)));
+    let detail = inbox_details(&fixture.provider)
+        .into_iter()
+        .next()
+        .expect("a conversation");
+    read_thread(&fixture, &detail.summary.key, cx);
+    let reader = &fixture.reader;
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        reader.read_with(cx, |reader, _| (reader.rows().len(), reader.rows_drawn()))
+    };
+
+    let (rows, built) = drawn(cx);
+    assert!(rows > PARAGRAPHS, "one row per block, got {rows}");
+    assert!(
+        (1..200).contains(&built),
+        "the first frame builds a screenful, not {built} rows"
+    );
+    // The raw text is not kept next to the prepared one.
+    reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        assert!(thread.detail.messages.iter().all(|m| m.body.is_none()));
+        assert!(
+            thread
+                .messages
+                .iter()
+                .any(|m| m.body.blocks.len() >= PARAGRAPHS)
+        );
+    });
+
+    // Scrolling, jumping to the end and back: still a screenful per frame.
+    for keystrokes in ["space", "space", "j", "shift-g", "shift-space", "g g"] {
+        keys(cx, keystrokes);
+        let (_, built) = drawn(cx);
+        assert!(
+            (1..200).contains(&built),
+            "{keystrokes}: built {built} rows for one frame"
+        );
+    }
+    assert_eq!(reader.read_with(cx, |reader, _| reader.scroll_top()), 0.);
+
+    // The end really is the end: the reply buttons are among the rows drawn.
+    keys(cx, "shift-g");
+    let top = reader.read_with(cx, |reader, _| reader.scroll_top());
+    assert!(top > 1_000., "jumped far down, got {top}");
+
+    // Collapsing the message removes its rows; expanding brings them back.
+    keys(cx, "enter");
+    let (rows, _) = drawn(cx);
+    assert!(rows < 20, "a collapsed message is one row, got {rows} rows");
+    keys(cx, "enter");
+    let (rows, built) = drawn(cx);
+    assert!(rows > PARAGRAPHS && built < 200);
 }

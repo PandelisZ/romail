@@ -509,7 +509,26 @@ impl Mailbox {
         query: Option<&str>,
         include_spam_trash: bool,
     ) -> Vec<String> {
-        let parsed = query.map(SearchQuery::parse);
+        // `rfc822msgid:<id>` (exact Message-ID lookup) is evaluated here;
+        // the rest of the query goes through the shared evaluator.
+        let mut wanted_ids: Vec<String> = Vec::new();
+        let remaining = query.map(|q| {
+            q.split_whitespace()
+                .filter(|word| match word.strip_prefix("rfc822msgid:") {
+                    Some(id) => {
+                        wanted_ids
+                            .push(id.trim_start_matches('<').trim_end_matches('>').to_owned());
+                        false
+                    }
+                    None => true,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let parsed = remaining
+            .as_deref()
+            .filter(|q| !q.is_empty())
+            .map(SearchQuery::parse);
         let names_hidden = label_ids
             .iter()
             .any(|l| l == system_labels::TRASH || l == system_labels::SPAM);
@@ -533,6 +552,13 @@ impl Mailbox {
                     .iter()
                     .all(|label| visible.iter().any(|m| m.has(label)))
                 {
+                    return false;
+                }
+                if !wanted_ids.iter().all(|wanted| {
+                    visible.iter().any(|m| {
+                        m.message_id.trim_start_matches('<').trim_end_matches('>') == wanted
+                    })
+                }) {
                     return false;
                 }
                 match &parsed {

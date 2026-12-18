@@ -5096,6 +5096,7 @@ dependencies = [
  "base64",
  "chrono",
  "ego-tree",
+ "html5ever",
  "mail-builder",
  "mail-parser",
  "parking_lot 0.13.0",

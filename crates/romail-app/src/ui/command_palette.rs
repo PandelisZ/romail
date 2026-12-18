@@ -260,6 +260,10 @@ pub struct CommandPalette {
     items: Vec<PaletteItem>,
     rows: Vec<Row>,
     selected: usize,
+    /// The user moved the highlight (arrow keys). Until then it stays on the
+    /// first row, also when rows arrive late: `cmd-k enter` must never run
+    /// whatever happened to be first before the recent conversations loaded.
+    moved: bool,
     scroll: ScrollHandle,
     _load_threads: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -308,6 +312,10 @@ impl CommandPalette {
                 commands.push(command);
             }
         }
+        // Quitting is one keystroke away from the top of the list otherwise;
+        // it is found by typing, or at the very end of the commands.
+        let quit = keymap::Quit.name();
+        commands.sort_by_key(|command| command.action().name() == quit);
 
         let recent_commands: Vec<&'static str> = recents.read(cx).commands().collect();
         let recent_threads: Vec<ThreadKey> = recents
@@ -325,6 +333,7 @@ impl CommandPalette {
             items: Vec::new(),
             rows: Vec::new(),
             selected: 0,
+            moved: false,
             scroll: ScrollHandle::new(),
             _load_threads: Task::ready(()),
             _subscriptions: subscriptions,
@@ -353,7 +362,8 @@ impl CommandPalette {
                 kind: Kind::Command,
                 icon: IconName::Command,
                 color: None,
-                recent: recent_commands.contains(&name),
+                // Quit never leads the list as "recently used".
+                recent: recent_commands.contains(&name) && name != keymap::Quit.name(),
             });
         }
         for (ix, (title, make)) in EXTRA_COMMANDS.iter().enumerate() {
@@ -372,7 +382,10 @@ impl CommandPalette {
         let order = |item: &PaletteItem| match &item.target {
             PaletteTarget::Command(ix) => {
                 let name = self.commands[*ix].action().name();
-                recent_commands.iter().position(|recent| *recent == name)
+                recent_commands
+                    .iter()
+                    .position(|recent| *recent == name)
+                    .filter(|_| name != keymap::Quit.name())
             }
             PaletteTarget::Extra(ix) => {
                 let name = EXTRA_COMMANDS[*ix].1().name();
@@ -528,8 +541,9 @@ impl CommandPalette {
             .position(|item| item.kind != Kind::Command)
             .unwrap_or(self.items.len());
         self.items.splice(at..at, new_items);
-        // Keep the row the user is on.
-        let selected = self.selected_target().cloned();
+        // Keep the row the user moved to; an untouched highlight stays on
+        // the first row, which is now a recent conversation.
+        let selected = self.selected_target().cloned().filter(|_| self.moved);
         self.refilter(cx);
         if let Some(target) = selected
             && let Some(row) = self
@@ -545,6 +559,7 @@ impl CommandPalette {
     fn refilter(&mut self, cx: &App) {
         self.rows = rank(&self.items, self.scope, self.input.read(cx).text());
         self.selected = 0;
+        self.moved = false;
     }
 
     // ---- reading (tests, shell) ----
@@ -630,6 +645,7 @@ impl CommandPalette {
         }
         let count = self.rows.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
+        self.moved = true;
         self.reveal_selected();
         cx.notify();
     }

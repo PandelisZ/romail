@@ -56,6 +56,38 @@ pub struct RowContext<'a> {
 
 /// Collapse whitespace runs (snippets and subjects arrive with newlines and
 /// would otherwise break the single-line layout).
+/// A snippet without the quoted mail of a reply: the text before the
+/// "On … wrote:" line, or, when the snippet starts with that line, what
+/// follows it. A sent reply otherwise shows the header of the mail it
+/// answers instead of what was written.
+pub fn without_quote_header(snippet: &str) -> &str {
+    const MAX_HEADER: usize = 160;
+    const WROTE: &str = " wrote:";
+    let Some(end) = snippet.find(WROTE) else {
+        return snippet;
+    };
+    // The "On " that starts the attribution: the last one before "wrote:"
+    // at the start of the text or after white space.
+    let head = &snippet[..end];
+    let start = head
+        .rmatch_indices("On ")
+        .map(|(at, _)| at)
+        .find(|at| *at == 0 || head[..*at].ends_with(char::is_whitespace));
+    let Some(start) = start else {
+        return snippet;
+    };
+    if end - start > MAX_HEADER {
+        return snippet;
+    }
+    let before = snippet[..start].trim_end();
+    if !before.is_empty() {
+        return before;
+    }
+    let after =
+        snippet[end + WROTE.len()..].trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+    if after.is_empty() { snippet } else { after }
+}
+
 pub fn one_line(text: &str) -> SharedString {
     if !text.contains(['\n', '\r', '\t']) && !text.contains("  ") {
         return SharedString::from(text.to_owned());
@@ -162,7 +194,7 @@ impl RowDisplay {
             who: who.into(),
             count: count.into(),
             subject,
-            snippet: one_line(&thread.snippet),
+            snippet: one_line(without_quote_header(&thread.snippet)),
             date: format::list_date(thread.last_date, cx.now).into(),
             account: match (cx.show_account, account, account_color) {
                 (true, Some(account), Some(color)) => {
@@ -188,6 +220,37 @@ impl RowDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_snippet_shows_what_was_written_not_the_quote_header() {
+        // The reply, then the quoted mail.
+        assert_eq!(
+            without_quote_header(
+                "Agreed, Saturday works. On Thu, 17 Dec 2026 at 10:02, Priya <p@x.example> wrote: > Shall we"
+            ),
+            "Agreed, Saturday works."
+        );
+        // Only the quote is left in the snippet.
+        assert_eq!(
+            without_quote_header("On Thu, 17 Dec 2026, Priya Raman wrote: > > Shall we meet?"),
+            "Shall we meet?"
+        );
+        // Ordinary text is untouched, including text that mentions writing.
+        for text in [
+            "",
+            "Morning! I went through the document.",
+            "She wrote: yes",
+            "Once upon a time someone wrote: hello",
+            "On Thursday wrote:",
+        ] {
+            assert_eq!(without_quote_header(text), text);
+        }
+        // Non-ASCII text around the header.
+        assert_eq!(
+            without_quote_header("Très bien — à samedi. On Fri, Zoë wrote: > d’accord"),
+            "Très bien — à samedi."
+        );
+    }
     use romail_core::shared::SharedLabelLink;
     use romail_core::{
         AccountId, Address, LabelColor, LabelId, LabelKind, SharedLabelId, ThreadKey,

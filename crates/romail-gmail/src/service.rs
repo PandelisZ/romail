@@ -317,6 +317,19 @@ impl Inner {
         Ok(())
     }
 
+    /// The `Message-ID` an earlier send attempt gave this draft, as long as
+    /// the draft still reads the same (then a retry must be recognisable as
+    /// the same message). Edited content is a different message and starts
+    /// without one. What the caller passed in is not trusted either way:
+    /// composers round-trip drafts and may or may not carry the field.
+    fn send_marker_for(&self, draft: &Draft) -> Result<Option<String>> {
+        Ok(self
+            .store
+            .get_draft(draft.account_id, &draft.id)?
+            .filter(|stored| stored.same_content(draft))
+            .and_then(|stored| stored.send_message_id))
+    }
+
     fn has_pending_upload(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
         Ok(self
             .store
@@ -1162,6 +1175,58 @@ impl MailService for GmailService {
         Ok(())
     }
 
+    fn retry_mutation(&self, id: MutationId) -> Result<bool> {
+        // Serialised with the outbox's send step, like undo-send.
+        let _gate = self.inner.send_gate.lock();
+        let Some(entry) = self
+            .inner
+            .store
+            .list_mutations(AccountScope::All)?
+            .into_iter()
+            .find(|m| m.id == id && m.state == MutationState::Failed)
+        else {
+            return Ok(false);
+        };
+        let account = entry.account_id;
+        let mutation = match entry.mutation {
+            Mutation::SendDraft { draft_id, .. } => {
+                let draft_id = self.inner.resolve_draft_id(account, &draft_id);
+                if self.inner.store.get_draft(account, &draft_id)?.is_none() {
+                    // Discarded meanwhile: nothing left to send.
+                    self.inner.store.cancel_mutation(id)?;
+                    return Ok(false);
+                }
+                Mutation::SendDraft {
+                    draft_id,
+                    not_before: Timestamp::now(),
+                }
+            }
+            other => other,
+        };
+        // Queue first, dismiss second: a crash in between leaves the failure
+        // visible next to its retry instead of losing the change.
+        let result = self
+            .inner
+            .store
+            .apply_local_mutation(account, &mutation, Timestamp::now())?;
+        self.inner.store.cancel_mutation(id)?;
+        self.inner.publish_changes(result.changes);
+        if mutation.draft_id().is_some() {
+            self.inner.publish(ServiceEvent::DraftsChanged {
+                account_id: account,
+            });
+        }
+        if mutation.is_label_edit() {
+            self.inner.publish(ServiceEvent::LabelsChanged {
+                account_id: account,
+            });
+            self.inner
+                .publish(ServiceEvent::SharedLabelsChanged { id: None });
+        }
+        self.inner.wake_outbox(account);
+        Ok(true)
+    }
+
     fn cancel_mutation(&self, id: MutationId) -> Result<bool> {
         let entry = self
             .inner
@@ -1367,6 +1432,7 @@ impl MailService for GmailService {
         let mut draft = draft.clone();
         draft.id = self.inner.resolve_draft_id(account, &draft.id);
         draft.updated_at = Timestamp::now();
+        draft.send_message_id = self.inner.send_marker_for(&draft)?;
         self.inner.store.save_draft(&draft)?;
         // A compose window holding nothing but the signature is not worth
         // a server draft.
@@ -1453,6 +1519,7 @@ impl MailService for GmailService {
         let mut draft = draft.clone();
         draft.id = self.inner.resolve_draft_id(account, &draft.id);
         draft.updated_at = Timestamp::now();
+        draft.send_message_id = self.inner.send_marker_for(&draft)?;
         self.inner.store.save_draft(&draft)?;
         // The send supersedes pending uploads and any earlier queued send.
         self.inner.cancel_draft_mutations(account, &draft.id, |m| {

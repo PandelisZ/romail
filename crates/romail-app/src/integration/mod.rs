@@ -4,6 +4,7 @@
 //! * [`backend`]  the composition root: SQLite store + Gmail service + Roder
 //!   engine + platform pipeline + MCP server, for real accounts and for
 //!   `--demo` (in-process mock Gmail server).
+//! * [`drafts`]   continuing a Gmail draft written in another client.
 //! * [`pipeline`] `ServiceEvent`s to one-time-code handling, notifications,
 //!   the notch popup, the Dock badge and the widget snapshot
 //!   (`ARCHITECTURE.md` §16).
@@ -16,6 +17,7 @@
 //! OS threads owned by this layer or by the service crates.
 
 pub mod backend;
+pub mod drafts;
 pub mod mcp;
 pub mod pipeline;
 pub mod ui;

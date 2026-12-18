@@ -1172,3 +1172,63 @@ mod confirmations {
         assert_eq!(*seen.borrow(), ["c3", "c4"]);
     }
 }
+
+/// "New label…", "New shared label…" and "Edit account tag…" each land in
+/// their own field, ready to type; they used to open the same page with the
+/// cursor on the account selector.
+#[gpui::test]
+fn label_and_tag_commands_open_their_own_field(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell_with(DemoProvider::with_size(40), cx, |_| {});
+    let account = first_account(&provider);
+    let settings_view = |cx: &mut VisualTestContext| overlay(&shell, cx);
+
+    // cmd-shift-n: type a name, enter, and the label exists.
+    keys(cx, "cmd-shift-n");
+    assert_eq!(settings_view(cx), Some(OverlayKind::Settings));
+    type_text(cx, "Receipts 2026");
+    keys(cx, "enter");
+    let labels = provider.list_labels(account.id).unwrap();
+    assert!(
+        labels.iter().any(|label| label.name == "Receipts 2026"),
+        "the label was created from the keyboard alone"
+    );
+    keys(cx, "escape");
+    assert_eq!(settings_view(cx), None);
+
+    // "New shared label…" starts the shared label, not a per-account one.
+    let before = provider.list_shared_labels().unwrap().len();
+    shell.update_in(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(romail_app::keymap::NewSharedLabel), cx);
+    });
+    cx.run_until_parked();
+    type_text(cx, "Tax");
+    keys(cx, "enter");
+    let shared = provider.list_shared_labels().unwrap();
+    assert_eq!(shared.len(), before + 1);
+    assert!(shared.iter().any(|s| s.name == "Tax"));
+    assert!(
+        !provider
+            .list_labels(account.id)
+            .unwrap()
+            .iter()
+            .any(|label| label.name == "Tax"),
+        "no per-account label was made"
+    );
+    keys(cx, "escape");
+
+    // "Edit account tag…" edits the alias of the account in view.
+    shell.update_in(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(romail_app::keymap::EditAccountTag), cx);
+    });
+    cx.run_until_parked();
+    type_text(cx, "Main");
+    keys(cx, "enter");
+    let alias = provider
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == account.id)
+        .unwrap()
+        .alias;
+    assert_eq!(alias.as_deref(), Some("Main"));
+}

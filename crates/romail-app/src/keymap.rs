@@ -135,6 +135,8 @@ actions!(
         Forward,
         Send,
         DiscardDraft,
+        /// Continue the draft of the open (or selected) conversation.
+        EditDraft,
         AttachFile,
         ToggleCcBcc,
         // ---- AI ----
@@ -465,6 +467,14 @@ pub fn palette_commands() -> Vec<Shortcut> {
         shortcut!("", None, NewSharedLabel, "New shared label…", Labels),
         shortcut!("", None, EditAccountTag, "Edit account tag…", Labels),
         shortcut!("", None, AddAccount, "Add account…", Application),
+        shortcut!("", None, EditDraft, "Edit draft", Compose),
+        shortcut!(
+            "",
+            None,
+            ToggleImportant,
+            "Mark important / not important",
+            Actions
+        ),
         shortcut!(
             "",
             None,

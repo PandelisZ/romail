@@ -34,6 +34,7 @@
 
 pub mod compose;
 pub mod context;
+pub mod markdown;
 pub mod run;
 pub mod summary;
 
@@ -975,7 +976,7 @@ impl AiPanel {
                                 .text_size(text::BASE)
                                 .line_height(px(20.))
                                 .text_color(theme.text)
-                                .child(exchange.answer.clone()),
+                                .child(markdown::render(&exchange.answer, cx)),
                         )
                     })
                     .when_some(note, |el, note| {
@@ -1149,10 +1150,9 @@ impl AiPanel {
                 theme.text_muted,
             ),
             AiRunState::Failed(message) => (message.clone(), theme.danger),
-            AiRunState::Cancelled => (
-                "The reply draft was discarded.".to_owned(),
-                theme.text_faint,
-            ),
+            // Stopping removes the half-written text from the composer;
+            // nothing the user wrote is touched.
+            AiRunState::Cancelled => ("Stopped.".to_owned(), theme.text_faint),
             AiRunState::Idle => return None,
         };
         Some(

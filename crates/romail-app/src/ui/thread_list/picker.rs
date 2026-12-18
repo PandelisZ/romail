@@ -440,7 +440,12 @@ pub fn window_layer(
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(96.))
+                .overflow_hidden()
+                .px(crate::ui::components::modal::MODAL_MARGIN)
+                .pb(crate::ui::components::modal::MODAL_MARGIN)
+                .pt(crate::ui::components::modal::modal_top_inset(
+                    viewport.height,
+                ))
                 .bg(theme.scrim)
                 .occlude()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {

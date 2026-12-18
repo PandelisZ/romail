@@ -807,3 +807,147 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
             .all(|t| t.key.account_id == work.id)
     );
 }
+
+/// A draft written in another client (it exists only on the server) can be
+/// continued and sent: it is adopted under Gmail's draft id, so editing
+/// updates that draft and sending leaves no copy behind in Drafts.
+#[test]
+fn a_draft_from_another_client_is_edited_and_sent() {
+    let mock = Stack::mock(30);
+    let dir = tempfile::tempdir().unwrap();
+    let app = Stack::open(&mock, dir.path(), |_| {});
+    let home = app.sign_in(HOME);
+    let id = home.id;
+    app.backend.start().unwrap();
+    assert!(wait_until(WAIT, || app
+        .store()
+        .sync_state(id)
+        .unwrap()
+        .initial_sync_done));
+
+    // The seeded mailbox has two server-side drafts; none is known locally.
+    let on_server = mock.drafts(HOME);
+    assert_eq!(on_server.len(), 2);
+    assert!(
+        app.store()
+            .list_drafts(AccountScope::All)
+            .unwrap()
+            .is_empty()
+    );
+    let in_drafts = app.list(
+        AccountScope::One(id),
+        MailboxView::label(system_labels::DRAFT),
+    );
+    assert_eq!(in_drafts.len(), 2, "both show in the Drafts mailbox");
+    let thread = in_drafts
+        .iter()
+        .find(|thread| thread.subject == "Re: Dinner on Saturday?")
+        .expect("the dinner draft");
+    let (server_id, original) = on_server
+        .iter()
+        .find(|(_, message)| message.subject == "Re: Dinner on Saturday?")
+        .cloned()
+        .unwrap();
+
+    // ---- opening it in Drafts: adopted under the server's id ----
+    let mut draft = app
+        .backend
+        .adopt_server_draft(&thread.key)
+        .unwrap()
+        .expect("the thread has a draft");
+    assert_eq!(draft.id.as_str(), server_id);
+    assert!(!draft.id.is_local());
+    assert_eq!(draft.subject, "Re: Dinner on Saturday?");
+    assert_eq!(draft.to.len(), 1);
+    assert_eq!(draft.to[0].email, "tom.whitfield@example.org");
+    assert_eq!(draft.body, original.plain.as_deref().unwrap().trim_end());
+    assert_eq!(draft.thread_id, None, "its thread is only the draft itself");
+    // Adopting again (opening it a second time) gives the same local draft.
+    let stored = app.store().list_drafts(AccountScope::One(id)).unwrap();
+    assert_eq!(stored.len(), 1);
+    let again = app
+        .backend
+        .adopt_server_draft(&thread.key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.id, draft.id);
+    assert_eq!(
+        app.store()
+            .list_drafts(AccountScope::One(id))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(app.outbox_len(id), 0, "adopting uploads nothing");
+
+    // ---- editing it updates the same Gmail draft ----
+    draft.body = "Saturday works! Shall I book the place on the corner for 7?".into();
+    app.service().save_draft(&draft).unwrap();
+    assert!(wait_until(WAIT, || {
+        app.outbox_len(id) == 0
+            && mock.drafts(HOME).iter().any(|(draft_id, message)| {
+                *draft_id == server_id
+                    && message
+                        .plain
+                        .as_deref()
+                        .is_some_and(|text| text.contains("on the corner"))
+            })
+    }));
+    assert_eq!(
+        mock.drafts(HOME).len(),
+        2,
+        "updated in place, not duplicated"
+    );
+
+    // ---- sending it removes it from Drafts, here and on the server ----
+    let events = app.events();
+    app.service().send_draft(&draft).unwrap();
+    let mut seen = Vec::new();
+    wait_for(&events, &mut seen, |event| {
+        matches!(event, ServiceEvent::MessageSent { .. }).then_some(())
+    })
+    .expect("MessageSent");
+    let sent: Vec<_> = mock
+        .messages(HOME)
+        .into_iter()
+        .filter(|m| {
+            m.has_label("SENT")
+                && m.plain
+                    .as_deref()
+                    .is_some_and(|text| text.contains("on the corner"))
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "sent once");
+    assert_eq!(sent[0].subject, "Re: Dinner on Saturday?");
+    assert!(!sent[0].has_label("DRAFT"));
+    assert_eq!(sent[0].to[0].email, "tom.whitfield@example.org");
+    let left = mock.drafts(HOME);
+    assert_eq!(left.len(), 1, "only the other draft is left on the server");
+    assert_ne!(left[0].0, server_id);
+    assert!(wait_until(WAIT, || app
+        .store()
+        .list_drafts(AccountScope::All)
+        .unwrap()
+        .is_empty()));
+    app.sync(id);
+    assert!(wait_until(WAIT, || {
+        app.list(
+            AccountScope::One(id),
+            MailboxView::label(system_labels::DRAFT),
+        )
+        .len()
+            == 1
+    }));
+
+    // A conversation without a draft has nothing to adopt.
+    let inbox = app.list(
+        AccountScope::One(id),
+        MailboxView::label(system_labels::INBOX),
+    );
+    assert!(
+        app.backend
+            .adopt_server_draft(&inbox[0].key)
+            .unwrap()
+            .is_none()
+    );
+}

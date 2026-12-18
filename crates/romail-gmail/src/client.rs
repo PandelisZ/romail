@@ -346,6 +346,21 @@ impl GmailClient {
         payload: Payload<'_>,
         quota_units: u32,
     ) -> Result<Value> {
+        self.request_with(method, url, payload, quota_units, true)
+    }
+
+    /// [`Self::request`]; with `may_retry == false` the request is made
+    /// exactly once whatever the retry policy says. For requests that are
+    /// not idempotent (`messages.send`): after a timeout nobody knows
+    /// whether Gmail acted, and repeating blindly would send mail twice.
+    fn request_with(
+        &self,
+        method: Method,
+        url: &str,
+        payload: Payload<'_>,
+        quota_units: u32,
+        may_retry: bool,
+    ) -> Result<Value> {
         let mut attempt = 0u32;
         loop {
             if let Some(limiter) = &self.limiter {
@@ -366,7 +381,7 @@ impl GmailClient {
                 Err(e) => e,
             };
             let policy = &self.options.retry;
-            if !error.is_transient() || attempt >= policy.max_retries {
+            if !may_retry || !error.is_transient() || attempt >= policy.max_retries {
                 return Err(error);
             }
             let delay = match &error {
@@ -520,6 +535,8 @@ impl GmailClient {
         in_message_envelope: bool,
         quota_units: u32,
     ) -> Result<Value> {
+        // Sending is not idempotent: never repeated automatically.
+        let may_retry = !path.ends_with("/send");
         let mut message = serde_json::Map::new();
         if let Some(thread_id) = thread_id {
             message.insert("threadId".into(), json!(thread_id.as_str()));
@@ -531,11 +548,12 @@ impl GmailClient {
             } else {
                 Value::Object(message)
             };
-            return self.request(
+            return self.request_with(
                 method,
                 &format!("{}{}", self.base, path),
                 Payload::Json(&body),
                 quota_units,
+                may_retry,
             );
         }
         let metadata = if in_message_envelope {
@@ -556,7 +574,7 @@ impl GmailClient {
         body.extend_from_slice(rfc822);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let content_type = format!("multipart/related; boundary={boundary}");
-        self.request(
+        self.request_with(
             method,
             &format!("{}{}?uploadType=multipart", self.upload_base, path),
             Payload::Raw {
@@ -564,6 +582,7 @@ impl GmailClient {
                 bytes: &body,
             },
             quota_units,
+            may_retry,
         )
     }
 
@@ -985,7 +1004,13 @@ impl MailBackend for GmailClient {
     }
 
     fn send_draft(&self, id: &DraftId) -> Result<SentMessage> {
-        let json = self.post("/drafts/send", &json!({ "id": id.as_str() }), 100)?;
+        let json = self.request_with(
+            Method::Post,
+            &format!("{}/drafts/send", self.base),
+            Payload::Json(&json!({ "id": id.as_str() })),
+            100,
+            false,
+        )?;
         Self::sent(&json)
     }
 

@@ -726,6 +726,14 @@ pub struct Draft {
     pub attachments: Vec<DraftAttachment>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// The RFC 5322 `Message-ID` (without angle brackets) this draft is
+    /// sent under. `None` until the outbox first tries to send it; the
+    /// worker stores it *before* the request leaves, so a send whose answer
+    /// was lost (timeout, crash) can be recognised on the server instead of
+    /// being sent a second time. The service clears it when the content
+    /// changes: an edited draft is a different message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_message_id: Option<String>,
 }
 
 impl Draft {
@@ -749,7 +757,25 @@ impl Draft {
             attachments: Vec::new(),
             created_at: now,
             updated_at: now,
+            send_message_id: None,
         }
+    }
+
+    /// Whether `other` would go out as the same message: recipients,
+    /// subject, text, attachments and threading all equal (ids, timestamps
+    /// and the send marker are not compared).
+    pub fn same_content(&self, other: &Draft) -> bool {
+        self.account_id == other.account_id
+            && self.thread_id == other.thread_id
+            && self.in_reply_to == other.in_reply_to
+            && self.references == other.references
+            && self.to == other.to
+            && self.cc == other.cc
+            && self.bcc == other.bcc
+            && self.subject == other.subject
+            && self.body == other.body
+            && self.quoted == other.quoted
+            && self.attachments == other.attachments
     }
 
     /// No recipients, subject, body or attachments: safe to discard silently.
@@ -853,6 +879,27 @@ fn dedup_addresses(list: &mut Vec<Address>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drafts_saved_before_the_send_marker_existed_still_load() {
+        let mut draft = Draft::new(DraftId::new("local:1"), AccountId(1));
+        draft.subject = "Hi".into();
+        let mut json = serde_json::to_value(&draft).unwrap();
+        // Unset, the field is not written at all (old readers are fine).
+        assert!(json.get("send_message_id").is_none());
+        assert_eq!(
+            serde_json::from_value::<Draft>(json.clone()).unwrap(),
+            draft
+        );
+        json["send_message_id"] = "abc@example.com".into();
+        let marked: Draft = serde_json::from_value(json).unwrap();
+        assert_eq!(marked.send_message_id.as_deref(), Some("abc@example.com"));
+        // The marker is not part of what the message says.
+        assert!(marked.same_content(&draft));
+        let mut edited = marked.clone();
+        edited.body.push('!');
+        assert!(!edited.same_content(&marked));
+    }
 
     fn msg(from: &str, to: &[&str], cc: &[&str]) -> Message {
         Message {

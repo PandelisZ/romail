@@ -63,8 +63,10 @@ Configuration: ~/Library/Application Support/Romail/config.toml
 Environment:   ROMAIL_GOOGLE_CLIENT_ID, ROMAIL_GOOGLE_CLIENT_SECRET, ROMAIL_DATA_DIR,
                ROMAIL_DEMO_THREADS, ROMAIL_MCP_PORT, ROMAIL_LOG";
 
-/// Smallest window the layout is designed for.
-pub const MIN_WINDOW: (f32, f32) = (760., 480.);
+/// Smallest window the layout is designed for. Below about 1000 px the
+/// shell shows fewer panes (`Shell::visible_panes`), down to one, and
+/// overlays are limited to the window (`modal::modal_max_size`).
+pub const MIN_WINDOW: (f32, f32) = (560., 400.);
 /// Window size on first launch.
 pub const DEFAULT_WINDOW: (f32, f32) = (1280., 800.);
 

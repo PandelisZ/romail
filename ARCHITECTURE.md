@@ -414,7 +414,9 @@ loop {
   message is cached, otherwise fetch it.
 * `MessageDeleted` → `deleted_messages`.
 * One `apply_remote_batch` with `history_id = page.history_id` (cursor advances
-  atomically with the data). New inbox+unread messages → `NewMail`.
+  atomically with the data). Unread messages reported by a `MessageAdded`
+  record → `NewMail` (an old message that is only downloaded because one of
+  its labels changed is not new mail).
 * `Error::HistoryExpired` (HTTP 404) → `clear_mailbox`, restart initial sync.
 
 ### Outbox (optimistic mutations)
@@ -433,6 +435,22 @@ sync makes the cache match the server again). Sends use
 `Mutation::SendDraft { not_before }` = undo-send window. Draft saves are
 coalesced: `SaveDraft` reads the draft's current content at replay time.
 `rebind_draft` renames `local:` ids once Gmail assigns one.
+
+What counts as a failure: only an answer in which the server *refuses* the
+change (4xx). `Error::Network` and `RateLimited` never fail an entry however
+often they repeat (`attempts` only drives the backoff), and entries stopped
+by the network are replayed as soon as a download succeeds again, without
+waiting for their backoff time. 5xx answers fail an entry only after
+`EngineTuning::max_attempts` of them spread over at least
+`EngineTuning::give_up_after` (15 min). A failed entry can be queued again
+with `MailService::retry_mutation`.
+
+Sending is exactly-once as far as the client can make it: the outbox writes
+a `Message-ID` into `Draft::send_message_id` before `messages.send` leaves,
+every attempt builds the message under that id, and an attempt that finds
+the id already set first looks the message up (`q=rfc822msgid:<id>`) and
+treats a hit as sent. `GmailClient` never retries a send on its own. The
+service clears the id when the draft's content changes.
 
 Trash/untrash are modelled locally as label deltas (+TRASH −INBOX and the
 inverse); the mock server implements the same rule.
@@ -565,6 +583,18 @@ Measured on the release build, Apple Silicon, 100k-message cache unless noted.
 | Initial sync: inbox visible | ≤ 2 s after sign-in on broadband | inbox-first, metadata format, 8-way concurrency |
 | Idle CPU | ~0 % | no polling loops on the UI thread; workers sleep on a condvar/timer |
 | Memory | ≤ 250 MB with 100k messages cached | bodies stay in SQLite; list holds summaries for loaded pages only |
+
+The 100k-message rows describe the cache, not what a default sync
+downloads: `SyncConfig::initial_sync_max_threads` is 5,000 conversations per
+account (0 = no limit), so a real mailbox only reaches that size when the
+limit is raised. Older mail is reached through remote search.
+
+The reader is a virtualised `list` of rows (header, one row per body block,
+attachments, footer): a message of any length builds only the rows on
+screen, and text blocks are cut at 6,000 bytes so no single row is large.
+
+Not covered by any budget: accessibility. The pinned GPUI revision has no
+accessibility tree, so the window is opaque to VoiceOver.
 
 `romail-store` carries criterion benches for the SQLite rows of this table
 (seeded 100k-message database). Debug-build numbers are not meaningful for

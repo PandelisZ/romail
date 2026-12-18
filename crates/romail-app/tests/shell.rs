@@ -155,8 +155,8 @@ fn mail_loads_off_the_ui_thread_and_the_list_starts_focused(cx: &mut TestAppCont
             .thread()
             .expect("the reader loaded the cursor thread");
         assert_eq!(thread.detail.summary.key, cursor.key);
-        assert_eq!(thread.bodies.len(), thread.detail.messages.len());
-        assert!(!thread.bodies[0].blocks.is_empty());
+        assert_eq!(thread.messages.len(), thread.detail.messages.len());
+        assert!(!thread.messages[0].body.blocks.is_empty());
     });
 }
 
@@ -840,4 +840,111 @@ fn nested_labels_form_a_tree_that_collapses_from_the_keyboard(cx: &mut TestAppCo
     // Enter on the child opens the label.
     keys(cx, "j enter");
     assert_eq!(title(&shell, cx), "Projects/Sync engine");
+}
+
+/// The sidebar cursor stays where the keyboard put it: mailbox notifications
+/// (sync polls, counts, labels reloading) must not snap it back to the
+/// mailbox on show, and moving it scrolls the row into view.
+#[gpui::test]
+fn the_sidebar_cursor_stays_put_and_scrolls_into_view(cx: &mut TestAppContext) {
+    use romail_app::ui::sidebar::SidebarRow;
+    let (shell, _provider, cx) = open_shell(cx);
+    // A short window: the labels at the end are below the fold.
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(420.)));
+    keys(cx, "shift-tab");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let cursor = |cx: &mut VisualTestContext| sidebar.read_with(cx, |s, _| s.cursor());
+    let row_title = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |s, cx| match s.selected_row(cx) {
+            Some(SidebarRow::Mailbox { title, .. }) => title.to_string(),
+            Some(SidebarRow::Label { title, .. }) | Some(SidebarRow::Folder { title, .. }) => {
+                title.to_string()
+            }
+            other => format!("{other:?}"),
+        })
+    };
+    let notify = |cx: &mut VisualTestContext| {
+        // What a sync poll does: status and counts change, labels reload.
+        shell.update(cx, |shell, cx| {
+            shell.mailbox().update(cx, |mailbox, cx| {
+                let accounts: Vec<_> = mailbox.accounts().iter().map(|a| a.id).collect();
+                for account in accounts {
+                    mailbox.reload_labels(account, cx);
+                }
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    };
+
+    assert_eq!(row_title(cx), "Inbox", "starts on the mailbox shown");
+    keys(cx, "j j");
+    let on = cursor(cx);
+    let title_before = row_title(cx);
+    assert_ne!(title_before, "Inbox");
+    notify(cx);
+    notify(cx);
+    assert_eq!(cursor(cx), on, "the cursor did not snap back to Inbox");
+    assert_eq!(row_title(cx), title_before);
+    assert_eq!(title(&shell, cx), "Inbox", "nothing was activated");
+
+    // The last row is below the fold: jumping there scrolls it into view.
+    assert_eq!(sidebar.read_with(cx, |s, _| s.scroll_top()), 0.);
+    keys(cx, "shift-g");
+    let last = cursor(cx);
+    assert!(last > on + 5, "the sidebar has rows below, cursor {last}");
+    assert!(
+        sidebar.read_with(cx, |s, _| s.scroll_top()) > 0.,
+        "the sidebar scrolled to show the cursor"
+    );
+    notify(cx);
+    assert_eq!(cursor(cx), last);
+    keys(cx, "g g");
+    assert_eq!(cursor(cx), 0);
+    assert_eq!(sidebar.read_with(cx, |s, _| s.scroll_top()), 0.);
+
+    // Showing another mailbox from elsewhere still moves the cursor there.
+    keys(cx, "tab g s");
+    assert_eq!(title(&shell, cx), "Starred");
+    assert_eq!(row_title(cx), "Starred");
+}
+
+/// The smallest window shows one pane at a time and the keys still walk
+/// between them; a wide window shows them all.
+#[gpui::test]
+fn a_small_window_shows_the_pane_in_use(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        shell.update_in(cx, |shell, window, cx| shell.panes_shown(window, cx))
+    };
+    assert_eq!(shown(cx), [Pane::Sidebar, Pane::ThreadList, Pane::Reader]);
+
+    let (width, height) = romail_app::app::MIN_WINDOW;
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), [Pane::ThreadList]);
+
+    // Opening a conversation shows the reader, with the keyboard in it.
+    keys(cx, "enter");
+    assert_eq!(shown(cx), [Pane::Reader]);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    // Back to the list, on to the sidebar.
+    keys(cx, "u");
+    assert_eq!(shown(cx), [Pane::ThreadList]);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    keys(cx, "shift-tab");
+    assert_eq!(shown(cx), [Pane::Sidebar]);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
+    // An overlay does not change which pane is behind it.
+    keys(cx, "cmd-k");
+    assert_eq!(shown(cx), [Pane::Sidebar]);
+    keys(cx, "escape");
+    assert_eq!(shown(cx), [Pane::Sidebar]);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
+
+    // Widening the window brings the other panes back.
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), [Pane::Sidebar, Pane::ThreadList, Pane::Reader]);
 }

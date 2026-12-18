@@ -193,6 +193,21 @@ the widget, `apple/` holds the Swift sources of the widget.
   there is no way to turn them on; inline images are listed as attachments.
 - No push: new mail is found by polling Gmail's history (every 30 seconds by
   default).
+- The first sync downloads the newest 5,000 conversations of each account
+  (`[sync] initial_sync_max_threads` in `config.toml`; `0` means the whole
+  mailbox). Older mail is not in the local cache: it is found through
+  search, which also asks Gmail, and is cached once opened. The 100k-message
+  figures in ARCHITECTURE.md are measured on a seeded database, not on a
+  mailbox downloaded with the default limit.
+- No accessibility tree: the pinned GPUI revision does not expose one, so
+  VoiceOver cannot read the window. Everything is reachable from the
+  keyboard, but the app is not usable with a screen reader.
+- Drafts made in another Gmail client can be edited and sent (`Edit draft`
+  in the conversation, or `enter` in Drafts); their formatting is reduced to
+  plain text when they are saved from Romail.
+- The window can be as small as 560 x 400. Below about 1000 points wide it
+  shows fewer panes (the one with keyboard focus and what fits beside it);
+  `tab` / `shift-tab`, `enter` and `escape` move between them.
 - Composing is plain text. No rich text, no inline images, no send-later.
 - The reply composer opens as an overlay, not inline under the conversation.
 - The widget refreshes when Romail writes a new snapshot; with Romail closed

@@ -49,20 +49,18 @@ use crate::keymap::{
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
-use crate::ui::components::scroll::scroll_by;
+use crate::ui::components::scroll::list_scrollbar;
 use crate::ui::components::toast::{self, Toast};
-use crate::ui::components::{
-    Avatar, Button, Chip, Icon, IconButton, IconName, KeyHint, ScrollArea, tooltip,
-};
+use crate::ui::components::{Avatar, Button, Chip, Icon, IconButton, IconName, KeyHint, tooltip};
 use crate::ui::thread_list::label_picker::{LabelPicker, PickerKind};
 use crate::ui::thread_list::picker::{self, Picker, PickerEvent, PickerItem};
 use crate::ui::thread_list::row::{ChipDisplay, label_chips, one_line};
 use attachments::{AttachmentDisplay, AttachmentOpener, SystemOpener};
-use body::{PreparedBody, render_prepared};
+use body::{BodyRow, PreparedBody, ToggleQuotes, body_text_style, render_body_row};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable,
-    FontWeight, Global, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window,
-    actions, div, prelude::*, px,
+    FontWeight, Global, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, SharedString,
+    Subscription, Window, actions, div, list, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
 use romail_core::service::MailService;
@@ -71,6 +69,7 @@ use romail_core::{
     Timestamp,
 };
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 actions!(
@@ -150,12 +149,92 @@ pub struct MessageDisplay {
 
 /// A thread ready to draw.
 pub struct LoadedThread {
+    /// The messages' metadata. The raw bodies are dropped once they have
+    /// been prepared (`messages[n].body` holds what is drawn): a large HTML
+    /// mail would otherwise be kept three times over.
     pub detail: ThreadDetail,
-    /// One per message, same order as `detail.messages`.
-    pub bodies: Vec<RenderedBody>,
     /// One per message: the display data.
     pub messages: Vec<MessageDisplay>,
 }
+
+/// One item of the reader's virtualised list. A conversation is flattened
+/// into rows so that only what is on screen is built and laid out, however
+/// long a body is: an expanded message is a top (who, when, details), one
+/// row per body block, and a bottom (attachments).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReaderRow {
+    Header,
+    Summary,
+    /// A collapsed message: one line.
+    Collapsed(usize),
+    MessageTop(usize),
+    Body {
+        message: usize,
+        row: BodyRow,
+    },
+    MessageBottom(usize),
+    Footer,
+}
+
+impl ReaderRow {
+    fn message(&self) -> Option<usize> {
+        match self {
+            ReaderRow::Collapsed(m) | ReaderRow::MessageTop(m) | ReaderRow::MessageBottom(m) => {
+                Some(*m)
+            }
+            ReaderRow::Body { message, .. } => Some(*message),
+            _ => None,
+        }
+    }
+}
+
+/// Flatten a conversation into list rows.
+pub fn build_rows(
+    messages: &[MessageDisplay],
+    expanded: &[bool],
+    quotes_shown: &HashSet<usize>,
+) -> Vec<ReaderRow> {
+    let mut rows = vec![ReaderRow::Header, ReaderRow::Summary];
+    for (index, display) in messages.iter().enumerate() {
+        if !expanded.get(index).copied().unwrap_or(true) {
+            rows.push(ReaderRow::Collapsed(index));
+            continue;
+        }
+        rows.push(ReaderRow::MessageTop(index));
+        rows.extend(
+            display
+                .body
+                .rows(quotes_shown.contains(&index))
+                .into_iter()
+                .map(|row| ReaderRow::Body {
+                    message: index,
+                    row,
+                }),
+        );
+        rows.push(ReaderRow::MessageBottom(index));
+    }
+    rows.push(ReaderRow::Footer);
+    rows
+}
+
+/// What the rows were built from; they are rebuilt when it changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RowsKey {
+    /// Identity of the loaded thread (its allocation).
+    thread: usize,
+    expanded: Vec<bool>,
+    quotes: Vec<usize>,
+    details: Vec<usize>,
+}
+
+/// Height assumed for rows that have not been drawn yet (scrollbar extent
+/// and long jumps); a row gets its real height the first time it is laid out.
+const ROW_HEIGHT_HINT: f32 = 56.;
+/// Rows kept laid out above and below the pane, so scrolling does not pop.
+const LIST_OVERDRAW: f32 = 400.;
+/// Below this pane width the toolbar drops its duplicated buttons and the
+/// message header shows the short date.
+const NARROW_PANE: f32 = 460.;
 
 /// `Name <address>` for reading (no header quoting), or the bare address.
 fn address_text(address: &Address) -> String {
@@ -289,11 +368,14 @@ fn load_thread(
         .zip(&bodies)
         .map(|(entry, rendered)| MessageDisplay::build(entry, rendered, me, now))
         .collect();
-    Ok(LoadedThread {
-        detail,
-        bodies,
-        messages,
-    })
+    // Only the prepared form is drawn; do not keep the raw text and the
+    // intermediate block model alive next to it.
+    drop(bodies);
+    let mut detail = detail;
+    for entry in &mut detail.messages {
+        entry.body = None;
+    }
+    Ok(LoadedThread { detail, messages })
 }
 
 /// What to do with an attachment.
@@ -319,7 +401,15 @@ pub struct Reader {
     focus_handle: FocusHandle,
     mailbox: Entity<Mailbox>,
     service: Arc<dyn MailService>,
-    scroll: ScrollHandle,
+    /// The conversation as a virtualised list: see [`ReaderRow`].
+    list: ListState,
+    rows: Vec<ReaderRow>,
+    rows_key: RowsKey,
+    /// Rows built since the last `render` (see [`Reader::rows_drawn`]).
+    rows_drawn: usize,
+    /// Width of the pane at the last draw. Read in `render`, never while
+    /// the list lays its rows out (its state is borrowed then).
+    pane_width: f32,
     thread: Option<Arc<LoadedThread>>,
     loading: bool,
     error: Option<SharedString>,
@@ -367,7 +457,11 @@ impl Reader {
             focus_handle: cx.focus_handle(),
             service: AppState::service(cx),
             mailbox,
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW)),
+            rows: Vec::new(),
+            rows_key: RowsKey::default(),
+            rows_drawn: 0,
+            pane_width: 0.,
             thread: None,
             loading: false,
             error: None,
@@ -381,7 +475,7 @@ impl Reader {
             opener: Arc::new(SystemOpener),
             cancel: CancelToken::new(),
             header_chips: Vec::new(),
-            summary: cx.new(crate::ui::ai_panel::summary::SummaryBanner::new),
+            summary: cx.new(crate::ui::ai_panel::summary::SummaryBanner::in_reader),
             marked_read: None,
             pending_scroll: None,
             label_picker: None,
@@ -433,7 +527,87 @@ impl Reader {
 
     /// How far the conversation is scrolled, in pixels from the top.
     pub fn scroll_top(&self) -> f32 {
-        -f32::from(self.scroll.offset().y)
+        let top = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        top.clamp(0., f32::from(self.list.max_offset_for_scrollbar().y))
+    }
+
+    /// How many rows were built for the frame drawn last: the rows in the
+    /// pane plus the overdraw, not the length of the conversation.
+    pub fn rows_drawn(&self) -> usize {
+        self.rows_drawn
+    }
+
+    /// The rows of the virtualised list, top to bottom.
+    pub fn rows(&self) -> &[ReaderRow] {
+        &self.rows
+    }
+
+    /// Bring the rows in line with the thread and what is expanded. Called
+    /// before every draw and before anything that scrolls to a row; cheap
+    /// when nothing changed. The scroll position stays on the row it was on.
+    fn sync_rows(&mut self) {
+        let Some(thread) = self.thread.clone() else {
+            if !self.rows.is_empty() {
+                self.rows.clear();
+                self.rows_key = RowsKey::default();
+                self.list.reset(0);
+            }
+            return;
+        };
+        let sorted = |set: &HashSet<usize>| {
+            let mut all: Vec<usize> = set.iter().copied().collect();
+            all.sort_unstable();
+            all
+        };
+        let key = RowsKey {
+            thread: Arc::as_ptr(&thread) as usize,
+            expanded: self.expanded.clone(),
+            quotes: sorted(&self.quotes_shown),
+            details: sorted(&self.details_open),
+        };
+        if key == self.rows_key {
+            return;
+        }
+        let top = self.list.logical_scroll_top();
+        let anchor = self.rows.get(top.item_ix).copied();
+        self.rows = build_rows(&thread.messages, &self.expanded, &self.quotes_shown);
+        self.rows_key = key;
+        self.list
+            .reset_with_uniform_height(self.rows.len(), px(ROW_HEIGHT_HINT));
+        let Some(anchor) = anchor else {
+            return;
+        };
+        let position = match self.rows.iter().position(|row| *row == anchor) {
+            Some(ix) => Some((ix, top.offset_in_item)),
+            // The row is gone (its message was collapsed, its quote folded):
+            // stay at the start of that message.
+            None => anchor.message().and_then(|message| {
+                self.rows
+                    .iter()
+                    .position(|row| row.message() == Some(message))
+                    .map(|ix| (ix, px(0.)))
+            }),
+        };
+        if let Some((item_ix, offset_in_item)) = position
+            && (item_ix > 0 || offset_in_item > px(0.))
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item,
+            });
+        }
+    }
+
+    fn scroll_to_message(&mut self, message: usize) {
+        self.sync_rows();
+        if let Some(item_ix) = self.rows.iter().position(|row| {
+            matches!(row, ReaderRow::MessageTop(m) | ReaderRow::Collapsed(m) if *m == message)
+        }) {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     pub fn label_picker(&self) -> Option<&Entity<LabelPicker>> {
@@ -614,7 +788,10 @@ impl Reader {
             self.attachment_cursor = None;
             // Start at the first message there is something new in.
             self.message_cursor = self.expanded.iter().position(|open| *open).unwrap_or(0);
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            // A different conversation starts at the top.
+            self.rows.clear();
+            self.rows_key = RowsKey::default();
+            self.list.reset(0);
             self.pending_scroll = (self.message_cursor > 0).then_some(self.message_cursor);
             self.marked_read = None;
             self.label_picker = None;
@@ -627,13 +804,15 @@ impl Reader {
     // ---- scrolling ----
 
     fn scroll_lines(&mut self, lines: f32, cx: &mut Context<Self>) {
-        scroll_by(&self.scroll, px(56. * lines));
+        self.sync_rows();
+        self.list.scroll_by(px(56. * lines));
         cx.notify();
     }
 
     fn scroll_pages(&mut self, pages: f32, cx: &mut Context<Self>) {
-        let height = f32::from(self.scroll.bounds().size.height).max(200.);
-        scroll_by(&self.scroll, px(height * 0.85 * pages));
+        self.sync_rows();
+        let height = f32::from(self.list.viewport_bounds().size.height).max(200.);
+        self.list.scroll_by(px(height * 0.85 * pages));
         cx.notify();
     }
 
@@ -650,13 +829,18 @@ impl Reader {
         self.scroll_pages(-1., cx);
     }
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.sync_rows();
+        self.list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
         self.message_cursor = 0;
         self.attachment_cursor = None;
         cx.notify();
     }
     fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
-        scroll_by(&self.scroll, px(1.0e7));
+        self.sync_rows();
+        self.list.scroll_to_end();
         self.message_cursor = self.message_count().saturating_sub(1);
         self.attachment_cursor = None;
         cx.notify();
@@ -1074,10 +1258,19 @@ impl Reader {
 
     // ---- rendering ----
 
+    /// The pane is too narrow for the full toolbar and the long date.
+    fn is_narrow(&self) -> bool {
+        self.pane_width > 0. && self.pane_width < NARROW_PANE
+    }
+
     fn render_toolbar(&self, starred: bool, cx: &App) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
         let key = |keys: &str| display_keys(keys);
         let divider = || div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border);
+        // A narrow pane keeps the buttons without a duplicate: reply all and
+        // forward are at the end of the conversation, label and move are
+        // `l` and `v`.
+        let narrow = self.is_narrow();
         div()
             .flex()
             .flex_none()
@@ -1115,32 +1308,36 @@ impl Reader {
                 .tooltip(if starred { "Unstar" } else { "Star" }, Some(&key("s")))
                 .action(Box::new(ToggleStar)),
             )
-            .child(
-                IconButton::new("reader-label", IconName::Tag)
-                    .tooltip("Label as…", Some(&key("l")))
-                    .action(Box::new(ApplyLabel)),
-            )
-            .child(
-                IconButton::new("reader-move", IconName::Layers)
-                    .tooltip("Move to…", Some(&key("v")))
-                    .action(Box::new(MoveTo)),
-            )
+            .when(!narrow, |el| {
+                el.child(
+                    IconButton::new("reader-label", IconName::Tag)
+                        .tooltip("Label as…", Some(&key("l")))
+                        .action(Box::new(ApplyLabel)),
+                )
+                .child(
+                    IconButton::new("reader-move", IconName::Layers)
+                        .tooltip("Move to…", Some(&key("v")))
+                        .action(Box::new(MoveTo)),
+                )
+            })
             .child(divider())
             .child(
                 IconButton::new("reader-reply", IconName::Reply)
                     .tooltip("Reply", Some(&key("r")))
                     .action(Box::new(Reply)),
             )
-            .child(
-                IconButton::new("reader-reply-all", IconName::ReplyAll)
-                    .tooltip("Reply all", Some(&key("a")))
-                    .action(Box::new(ReplyAll)),
-            )
-            .child(
-                IconButton::new("reader-forward", IconName::Forward)
-                    .tooltip("Forward", Some(&key("f")))
-                    .action(Box::new(Forward)),
-            )
+            .when(!narrow, |el| {
+                el.child(
+                    IconButton::new("reader-reply-all", IconName::ReplyAll)
+                        .tooltip("Reply all", Some(&key("a")))
+                        .action(Box::new(ReplyAll)),
+                )
+                .child(
+                    IconButton::new("reader-forward", IconName::Forward)
+                        .tooltip("Forward", Some(&key("f")))
+                        .action(Box::new(Forward)),
+                )
+            })
             .child(divider())
             .child(
                 IconButton::new("reader-summarize", IconName::Sparkles)
@@ -1341,6 +1538,115 @@ impl Reader {
             .into_any_element()
     }
 
+    /// The border colour of a message card: the focus ring on the message
+    /// the keys act on.
+    fn card_ring(&self, index: usize, focused: bool, theme: &Theme) -> Hsla {
+        if index == self.message_cursor && focused {
+            theme.border_focused
+        } else {
+            theme.border
+        }
+    }
+
+    /// One list row. A message card is drawn in segments (top, one per body
+    /// block, bottom) that share the card's side borders and background.
+    fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (Some(row), Some(thread)) = (self.rows.get(ix).copied(), self.thread.clone()) else {
+            return div().into_any_element();
+        };
+        let focused = self.focus_handle.is_focused(window);
+        self.rows_drawn += 1;
+        // A list item is sized to its content: the wrapper gives every row
+        // the full width of the pane.
+        div()
+            .w_full()
+            .child(self.render_row_content(row, &thread, focused, cx))
+            .into_any_element()
+    }
+
+    fn render_row_content(
+        &mut self,
+        row: ReaderRow,
+        thread: &Arc<LoadedThread>,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match row {
+            ReaderRow::Header => self.render_header(thread, cx),
+            ReaderRow::Summary => self.summary.clone().into_any_element(),
+            ReaderRow::Footer => self.render_footer(cx),
+            ReaderRow::Collapsed(index) | ReaderRow::MessageTop(index) => {
+                if index < thread.messages.len() {
+                    self.render_message(thread, index, focused, cx)
+                } else {
+                    div().into_any_element()
+                }
+            }
+            ReaderRow::Body { message, row } => {
+                let Some(display) = thread.messages.get(message) else {
+                    return div().into_any_element();
+                };
+                let theme = Theme::get(cx).clone();
+                let reader = cx.weak_entity();
+                let on_toggle: Rc<ToggleQuotes> = Rc::new(move |_, window, cx| {
+                    reader
+                        .update(cx, |this, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.message_cursor = message;
+                            this.toggle_quotes_of(message, cx);
+                        })
+                        .ok();
+                });
+                body_text_style(div(), &theme)
+                    .mx(space::S4)
+                    .px(space::S4)
+                    .pb(space::S2)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(self.card_ring(message, focused, &theme))
+                    .bg(theme.surface)
+                    .child(render_body_row(
+                        &display.body,
+                        row,
+                        message,
+                        self.quotes_shown.contains(&message),
+                        &on_toggle,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            ReaderRow::MessageBottom(index) => {
+                let Some(display) = thread.messages.get(index) else {
+                    return div().into_any_element();
+                };
+                let theme = Theme::get(cx).clone();
+                let has_attachments = !display.attachments.is_empty();
+                div()
+                    .mx(space::S4)
+                    .mb(space::S2)
+                    .px(space::S4)
+                    .pb(if has_attachments {
+                        space::S4
+                    } else {
+                        space::S2
+                    })
+                    .rounded_b(radius::LG)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(self.card_ring(index, focused, &theme))
+                    .bg(theme.surface)
+                    .when(has_attachments, |el| {
+                        el.pt(space::S1)
+                            .child(self.render_attachments(thread, index, focused, cx))
+                    })
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A collapsed message (the whole one-line card) or the top segment of
+    /// an expanded one.
     fn render_message(
         &self,
         thread: &LoadedThread,
@@ -1351,20 +1657,12 @@ impl Reader {
         let theme = Theme::get(cx).clone();
         let display = &thread.messages[index];
         let expanded = self.expanded.get(index).copied().unwrap_or(true);
-        let is_cursor = index == self.message_cursor;
-        let ring: Hsla = if is_cursor && focused {
-            theme.border_focused
-        } else {
-            theme.border
-        };
+        let ring: Hsla = self.card_ring(index, focused, &theme);
         let card = div()
             .flex()
             .flex_col()
             .flex_none()
             .mx(space::S4)
-            .mb(space::S2)
-            .rounded(radius::LG)
-            .border_1()
             .border_color(ring)
             .bg(theme.surface);
         let name_weight = if display.unread {
@@ -1383,6 +1681,9 @@ impl Reader {
             // One line: who, what, when.
             let hover = theme.surface_hover;
             return card
+                .mb(space::S2)
+                .rounded(radius::LG)
+                .border_1()
                 .child(
                     div()
                         .id(("message-collapsed", index))
@@ -1456,13 +1757,19 @@ impl Reader {
                     .flex_col()
                     .gap(px(1.))
                     .child(
+                        // Everything here can shrink: in a narrow pane the
+                        // address gives way first, then the name is cut
+                        // short, and neither runs into the date.
                         div()
                             .flex()
                             .items_center()
                             .gap(space::S2)
+                            .min_w_0()
+                            .overflow_hidden()
                             .child(
                                 div()
-                                    .flex_none()
+                                    .flex_shrink_1()
+                                    .min_w(px(48.))
                                     .max_w(px(260.))
                                     .truncate()
                                     .text_size(text::BASE)
@@ -1473,6 +1780,8 @@ impl Reader {
                             .children(draft_tag)
                             .child(
                                 div()
+                                    .flex_1()
+                                    .flex_basis(px(0.))
                                     .min_w_0()
                                     .truncate()
                                     .text_size(text::SM)
@@ -1512,11 +1821,17 @@ impl Reader {
                     ),
             )
             .child(
+                // The long date when there is room for it, else the short
+                // one (the full date is in the details panel, `i`).
                 div()
                     .flex_none()
                     .text_size(text::SM)
                     .text_color(theme.text_faint)
-                    .child(display.date_full.clone()),
+                    .child(if self.is_narrow() {
+                        display.date_short.clone()
+                    } else {
+                        display.date_full.clone()
+                    }),
             );
         let details = details_open.then(|| {
             div()
@@ -1568,7 +1883,9 @@ impl Reader {
                     )
                 ))
         });
-        let body = if display.body.is_empty() {
+        // The body follows as list rows of its own; only the note that
+        // there is none belongs to this segment.
+        let no_body = display.body.is_empty().then(|| {
             div()
                 .text_size(text::BODY)
                 .text_color(theme.text_faint)
@@ -1577,66 +1894,73 @@ impl Reader {
                 } else {
                     "(empty message)"
                 })
-                .into_any_element()
-        } else {
-            let reader = cx.weak_entity();
-            render_prepared(
-                &display.body,
-                index,
-                self.quotes_shown.contains(&index),
-                move |_, window, cx| {
-                    reader
-                        .update(cx, |this, cx| {
-                            window.focus(&this.focus_handle, cx);
-                            this.message_cursor = index;
-                            this.toggle_quotes_of(index, cx);
-                        })
-                        .ok();
-                },
-                cx,
-            )
-        };
-        card.p(space::S4)
+        });
+        card.rounded_t(radius::LG)
+            .border_t_1()
+            .border_l_1()
+            .border_r_1()
+            .px(space::S4)
+            .pt(space::S4)
+            .pb(space::S3)
             .gap(space::S3)
             .child(header)
             .children(details)
             .children(blocked)
-            .child(body)
-            .when(!display.attachments.is_empty(), |el| {
-                el.child(self.render_attachments(thread, index, focused, cx))
-            })
+            .children(no_body)
             .into_any_element()
     }
 
-    /// Reply entry points at the end of the conversation.
+    /// Reply entry points at the end of the conversation. A conversation
+    /// that ends in a draft offers to continue it first.
     fn render_footer(&self, cx: &App) -> AnyElement {
         let _ = cx;
+        let ends_in_draft = self
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.messages.last())
+            .is_some_and(|message| message.draft);
+        let only_drafts = self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread.messages.iter().all(|message| message.draft));
         div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
             .gap(space::S2)
             .mx(space::S4)
             .mt(space::S1)
             .mb(space::S6)
-            .child(
-                Button::new("reader-footer-reply", "Reply")
-                    .icon(IconName::Reply)
-                    .key(display_keys("r"))
-                    .action(Box::new(Reply)),
-            )
-            .child(
-                Button::new("reader-footer-reply-all", "Reply all")
-                    .icon(IconName::ReplyAll)
-                    .key(display_keys("a"))
-                    .action(Box::new(ReplyAll)),
-            )
-            .child(
-                Button::new("reader-footer-forward", "Forward")
-                    .icon(IconName::Forward)
-                    .key(display_keys("f"))
-                    .action(Box::new(Forward)),
-            )
+            .when(ends_in_draft, |el| {
+                el.child(
+                    Button::new("reader-footer-edit-draft", "Edit draft")
+                        .icon(IconName::Compose)
+                        .primary()
+                        .action(Box::new(crate::keymap::EditDraft)),
+                )
+            })
+            // Replying to one's own unsent draft makes no sense.
+            .when(!only_drafts, |el| {
+                el.child(
+                    Button::new("reader-footer-reply", "Reply")
+                        .icon(IconName::Reply)
+                        .key(display_keys("r"))
+                        .action(Box::new(Reply)),
+                )
+                .child(
+                    Button::new("reader-footer-reply-all", "Reply all")
+                        .icon(IconName::ReplyAll)
+                        .key(display_keys("a"))
+                        .action(Box::new(ReplyAll)),
+                )
+                .child(
+                    Button::new("reader-footer-forward", "Forward")
+                        .icon(IconName::Forward)
+                        .key(display_keys("f"))
+                        .action(Box::new(Forward)),
+                )
+            })
             .into_any_element()
     }
 
@@ -1652,6 +1976,7 @@ impl Reader {
         };
         let frame = div()
             .size_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .items_center()
@@ -1699,7 +2024,11 @@ impl Reader {
             .child(
                 div()
                     .flex()
-                    .gap(space::S5)
+                    .flex_wrap()
+                    .justify_center()
+                    .max_w_full()
+                    .gap_x(space::S5)
+                    .gap_y(space::S2)
                     .pt(space::S2)
                     .text_size(text::SM)
                     .child(hint("j", "next"))
@@ -1746,22 +2075,31 @@ impl Render for Reader {
             self.marked_read = Some(thread.detail.summary.key.clone());
         }
 
-        // A message to bring to the top. The scroll handle applies this
-        // during prepaint, with the positions of the layout drawn now.
-        // Child 0 of the scroll area is the header.
+        // A message to bring to the top of the pane.
+        self.sync_rows();
+        self.rows_drawn = 0;
+        self.pane_width = f32::from(self.list.viewport_bounds().size.width);
         if let Some(message) = self.pending_scroll.take() {
-            self.scroll.scroll_to_top_of_item(message + 1);
+            self.scroll_to_message(message);
         }
 
         let content = match self.thread.clone() {
             Some(thread) => {
-                let mut area = ScrollArea::new("reader-scroll", &self.scroll)
-                    .child(self.render_header(&thread, cx))
-                    .child(self.summary.clone());
-                for index in 0..thread.detail.messages.len() {
-                    area = area.child(self.render_message(&thread, index, focused, cx));
-                }
-                area = area.child(self.render_footer(cx));
+                // Only the rows in (and just around) the pane are built and
+                // laid out each frame, whatever the size of the bodies.
+                let area = div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, ix: usize, window, cx| {
+                                this.render_row(ix, window, cx)
+                            }),
+                        )
+                        .size_full(),
+                    )
+                    .child(list_scrollbar(&self.list, cx));
                 div()
                     .size_full()
                     .flex()
