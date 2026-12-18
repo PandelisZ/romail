@@ -1,0 +1,961 @@
+//! Domain model: accounts, labels, threads, messages, bodies, attachments,
+//! drafts.
+//!
+//! These are plain owned data (`Clone + Send + Sync`, serde-serialisable) so
+//! they can cross threads and be cached freely. Field semantics follow the
+//! Gmail REST API unless stated otherwise.
+
+use crate::ids::{
+    AccountId, AttachmentId, DraftId, HistoryId, LabelId, MessageId, ThreadId, ThreadKey,
+};
+use crate::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+// ---------------------------------------------------------------------------
+// Addresses
+// ---------------------------------------------------------------------------
+
+/// One mailbox from a From/To/Cc/Bcc/Reply-To header.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Address {
+    /// Display name, already RFC 2047-decoded, without quotes. `None` if the
+    /// header only had an address.
+    pub name: Option<String>,
+    /// The addr-spec, e.g. `ada@example.com`. Stored as received; compare with
+    /// [`Address::same_mailbox`].
+    pub email: String,
+}
+
+impl Address {
+    pub fn new(name: impl Into<String>, email: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            name: if name.trim().is_empty() {
+                None
+            } else {
+                Some(name)
+            },
+            email: email.into(),
+        }
+    }
+
+    pub fn bare(email: impl Into<String>) -> Self {
+        Self {
+            name: None,
+            email: email.into(),
+        }
+    }
+
+    /// What to show in lists: the name if present, otherwise the address.
+    pub fn display(&self) -> &str {
+        match &self.name {
+            Some(n) if !n.trim().is_empty() => n,
+            _ => &self.email,
+        }
+    }
+
+    /// Short form for the thread list: first word of the name, or the local
+    /// part of the address.
+    pub fn short(&self) -> &str {
+        match &self.name {
+            Some(n) if !n.trim().is_empty() => n.split_whitespace().next().unwrap_or(n),
+            _ => self.email.split('@').next().unwrap_or(&self.email),
+        }
+    }
+
+    /// Case-insensitive comparison of the addr-spec.
+    pub fn same_mailbox(&self, other_email: &str) -> bool {
+        self.email.trim().eq_ignore_ascii_case(other_email.trim())
+    }
+
+    /// RFC 5322 header form: `"Ada Lovelace" <ada@example.com>` or just the
+    /// address. Quotes/backslashes in the name are escaped; non-ASCII names
+    /// are left as UTF-8 (the MIME builder is responsible for RFC 2047).
+    pub fn to_header(&self) -> String {
+        match &self.name {
+            Some(n) if !n.trim().is_empty() => {
+                let escaped = n.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{}\" <{}>", escaped, self.email)
+            }
+            _ => self.email.clone(),
+        }
+    }
+
+    /// Lenient parse of a single mailbox as typed by a user or found in a
+    /// header: `a@b.c`, `<a@b.c>`, `Name <a@b.c>`, `"Name" <a@b.c>`.
+    /// Returns `None` if there is no plausible address.
+    pub fn parse(input: &str) -> Option<Address> {
+        let s = input.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let (name, email) = match (s.rfind('<'), s.rfind('>')) {
+            (Some(open), Some(close)) if open < close => {
+                let name = s[..open].trim().trim_matches('"').replace("\\\"", "\"");
+                (name, s[open + 1..close].trim().to_owned())
+            }
+            _ => (String::new(), s.trim_matches('"').to_owned()),
+        };
+        let valid = {
+            let mut parts = email.split('@');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(local), Some(domain), None) => {
+                    !local.is_empty()
+                        && !domain.is_empty()
+                        && !email
+                            .chars()
+                            .any(|c| c.is_whitespace() || c == ',' || c == ';')
+                }
+                _ => false,
+            }
+        };
+        valid.then(|| Address::new(name.trim(), email))
+    }
+
+    /// Parse a comma/semicolon separated recipient list (the composer's
+    /// To/Cc/Bcc fields). Commas inside a quoted name do not split. Entries
+    /// that are not valid addresses are returned in the second vector so the
+    /// composer can flag them.
+    pub fn parse_list(input: &str) -> (Vec<Address>, Vec<String>) {
+        let mut ok = Vec::new();
+        let mut bad = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        let mut in_angle = false;
+        let mut flush = |piece: &mut String| {
+            let trimmed = piece.trim();
+            if !trimmed.is_empty() {
+                match Address::parse(trimmed) {
+                    Some(a) => ok.push(a),
+                    None => bad.push(trimmed.to_owned()),
+                }
+            }
+            piece.clear();
+        };
+        for c in input.chars() {
+            match c {
+                '"' => {
+                    in_quotes = !in_quotes;
+                    current.push(c);
+                }
+                '<' if !in_quotes => {
+                    in_angle = true;
+                    current.push(c);
+                }
+                '>' if !in_quotes => {
+                    in_angle = false;
+                    current.push(c);
+                }
+                ',' | ';' if !in_quotes && !in_angle => flush(&mut current),
+                _ => current.push(c),
+            }
+        }
+        flush(&mut current);
+        (ok, bad)
+    }
+}
+
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_header())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+/// A signed-in Gmail account. Tokens are **not** part of this type: they live
+/// in the Keychain (`backend::TokenStore`) keyed by [`Account::email`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: AccountId,
+    /// Primary address, lower-cased. Unique across accounts.
+    pub email: String,
+    /// The user's name for the From header and the sidebar.
+    pub display_name: String,
+    /// Position in the sidebar and for `cmd-1..9` (0-based, dense).
+    pub position: u32,
+    /// Index into the theme's account palette (stable per account).
+    pub color_index: u8,
+    /// Plain-text signature appended to new drafts (may be empty).
+    pub signature: String,
+    /// False once the refresh token is known to be invalid; the UI shows a
+    /// "sign in again" affordance and sync is paused.
+    pub authenticated: bool,
+    pub created_at: Timestamp,
+}
+
+/// Input for `MailStore::insert_account`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAccount {
+    pub email: String,
+    pub display_name: String,
+}
+
+/// Per-account sync cursor persisted by the store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncState {
+    /// The mailbox version our cache reflects. `None` until the first initial
+    /// sync has recorded one. Incremental sync asks Gmail for history after
+    /// this id.
+    pub history_id: Option<HistoryId>,
+    /// True once the initial sync has completely finished at least once.
+    pub initial_sync_done: bool,
+    /// Resume point for an interrupted initial sync: the `threads.list`
+    /// `pageToken` to continue from.
+    pub initial_page_token: Option<String>,
+    /// Number of threads fetched so far by the initial sync (for progress).
+    pub initial_threads_synced: u64,
+    /// When a sync pass last completed successfully.
+    pub last_synced_at: Option<Timestamp>,
+    /// Human-readable description of the last sync failure, cleared on success.
+    pub last_error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Labels
+// ---------------------------------------------------------------------------
+
+/// Ids of Gmail's system labels.
+pub mod system_labels {
+    pub const INBOX: &str = "INBOX";
+    pub const SENT: &str = "SENT";
+    pub const DRAFT: &str = "DRAFT";
+    pub const TRASH: &str = "TRASH";
+    pub const SPAM: &str = "SPAM";
+    pub const STARRED: &str = "STARRED";
+    pub const UNREAD: &str = "UNREAD";
+    pub const IMPORTANT: &str = "IMPORTANT";
+    pub const CHAT: &str = "CHAT";
+    pub const CATEGORY_PERSONAL: &str = "CATEGORY_PERSONAL";
+    pub const CATEGORY_SOCIAL: &str = "CATEGORY_SOCIAL";
+    pub const CATEGORY_PROMOTIONS: &str = "CATEGORY_PROMOTIONS";
+    pub const CATEGORY_UPDATES: &str = "CATEGORY_UPDATES";
+    pub const CATEGORY_FORUMS: &str = "CATEGORY_FORUMS";
+
+    /// Not a Gmail label: the store's synthetic "All Mail" view (every thread
+    /// that is not in Trash or Spam). Valid in `MailboxView::Label` only;
+    /// never sent to Gmail and never stored on a message.
+    pub const ALL_MAIL: &str = "ROMAIL_ALL";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelKind {
+    /// Created by Gmail (INBOX, SENT, ...); cannot be renamed or deleted.
+    System,
+    /// Created by the user; name may contain `/` for nesting.
+    User,
+}
+
+/// Label colours as Gmail reports them (`#rrggbb` strings).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LabelColor {
+    pub background: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub account_id: AccountId,
+    pub id: LabelId,
+    /// Display name. For system labels this is Gmail's raw name (`"INBOX"`);
+    /// use [`Label::display_name`] for UI.
+    pub name: String,
+    pub kind: LabelKind,
+    pub color: Option<LabelColor>,
+    /// Gmail's `labelListVisibility != "labelHide"`: show in the sidebar.
+    pub show_in_sidebar: bool,
+    /// Threads carrying this label, computed **locally** by the store from the
+    /// cache (so counts update instantly with optimistic mutations).
+    pub threads_total: u32,
+    /// Threads carrying this label with at least one unread message; local.
+    pub threads_unread: u32,
+}
+
+impl Label {
+    /// Human name: system labels get friendly names, user labels their own.
+    pub fn display_name(&self) -> &str {
+        match self.kind {
+            LabelKind::User => &self.name,
+            LabelKind::System => system_label_display_name(self.id.as_str()).unwrap_or(&self.name),
+        }
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.kind == LabelKind::System
+    }
+}
+
+/// Friendly names for system label ids; `None` for unknown ids.
+pub fn system_label_display_name(id: &str) -> Option<&'static str> {
+    use system_labels::*;
+    Some(match id {
+        INBOX => "Inbox",
+        SENT => "Sent",
+        DRAFT => "Drafts",
+        TRASH => "Trash",
+        SPAM => "Spam",
+        STARRED => "Starred",
+        UNREAD => "Unread",
+        IMPORTANT => "Important",
+        CHAT => "Chats",
+        CATEGORY_PERSONAL => "Personal",
+        CATEGORY_SOCIAL => "Social",
+        CATEGORY_PROMOTIONS => "Promotions",
+        CATEGORY_UPDATES => "Updates",
+        CATEGORY_FORUMS => "Forums",
+        ALL_MAIL => "All Mail",
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Threads and messages
+// ---------------------------------------------------------------------------
+
+/// One row of the thread list. Everything the list needs to paint a row is
+/// here, denormalised by the store, so painting never touches the database.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    pub key: ThreadKey,
+    /// Subject of the first message, without any `Re:`/`Fwd:` processing.
+    pub subject: String,
+    /// Gmail's snippet of the newest message (plain text, entities decoded).
+    pub snippet: String,
+    /// Distinct senders in the thread, oldest first, deduplicated by address.
+    pub participants: Vec<Address>,
+    /// `internalDate` of the newest message; the list's sort key (descending).
+    pub last_date: Timestamp,
+    pub message_count: u32,
+    /// Any message carries `UNREAD`.
+    pub unread: bool,
+    /// Any message carries `STARRED`.
+    pub starred: bool,
+    /// Any message carries `IMPORTANT`.
+    pub important: bool,
+    /// Any message has a non-inline attachment.
+    pub has_attachments: bool,
+    /// The thread contains a draft.
+    pub has_draft: bool,
+    /// Union of the label ids of all messages in the thread.
+    pub label_ids: Vec<LabelId>,
+}
+
+impl ThreadSummary {
+    pub fn has_label(&self, id: &str) -> bool {
+        self.label_ids.iter().any(|l| l.as_str() == id)
+    }
+    pub fn in_inbox(&self) -> bool {
+        self.has_label(system_labels::INBOX)
+    }
+}
+
+/// A thread with all its messages (oldest first), as shown in the reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadDetail {
+    pub summary: ThreadSummary,
+    pub messages: Vec<MessageWithBody>,
+}
+
+/// A message plus its body if the body is in the cache.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageWithBody {
+    pub message: Message,
+    /// `None` when only metadata has been synced so far; the service fetches
+    /// it on demand (`MailService::load_thread`).
+    pub body: Option<MessageBody>,
+}
+
+/// Message metadata (everything except the body text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub account_id: AccountId,
+    pub id: MessageId,
+    pub thread_id: ThreadId,
+    pub from: Address,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
+    pub reply_to: Vec<Address>,
+    pub subject: String,
+    pub snippet: String,
+    /// Gmail `internalDate`.
+    pub date: Timestamp,
+    pub label_ids: Vec<LabelId>,
+    /// Gmail `sizeEstimate` in bytes.
+    pub size_estimate: u64,
+    /// RFC 5322 `Message-ID` header including angle brackets, if present.
+    pub rfc822_message_id: Option<String>,
+    /// RFC 5322 `In-Reply-To` header value, if present.
+    pub in_reply_to: Option<String>,
+    /// RFC 5322 `References` header, split into individual ids.
+    pub references: Vec<String>,
+    pub attachments: Vec<Attachment>,
+    /// The mailbox version at which Gmail last changed this message.
+    pub history_id: Option<HistoryId>,
+}
+
+impl Message {
+    pub fn has_label(&self, id: &str) -> bool {
+        self.label_ids.iter().any(|l| l.as_str() == id)
+    }
+    pub fn is_unread(&self) -> bool {
+        self.has_label(system_labels::UNREAD)
+    }
+    pub fn is_starred(&self) -> bool {
+        self.has_label(system_labels::STARRED)
+    }
+    pub fn is_draft(&self) -> bool {
+        self.has_label(system_labels::DRAFT)
+    }
+    pub fn is_sent(&self) -> bool {
+        self.has_label(system_labels::SENT)
+    }
+}
+
+/// The readable content of a message.
+///
+/// **Untrusted input.** `html` is the raw HTML part exactly as received; it
+/// must never be handed to anything that renders or executes it. The reader
+/// displays `plain` if present, otherwise the output of the HTML-to-safe-text
+/// conversion (romail-gmail `mime::html_to_blocks`); see ARCHITECTURE.md,
+/// "Security rules".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageBody {
+    /// The `text/plain` part, decoded to UTF-8 with `\n` line endings.
+    pub plain: Option<String>,
+    /// The `text/html` part, decoded to UTF-8, unsanitised.
+    pub html: Option<String>,
+}
+
+impl MessageBody {
+    pub fn is_empty(&self) -> bool {
+        self.plain.as_deref().is_none_or(str::is_empty)
+            && self.html.as_deref().is_none_or(str::is_empty)
+    }
+}
+
+/// Attachment metadata. The bytes are fetched on demand and cached on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// Gmail attachment id. Empty for attachments whose (small) content Gmail
+    /// inlined in the message payload; those are addressed by `part_id`.
+    pub id: AttachmentId,
+    /// MIME part id within the message (`"1"`, `"2.1"`); stable.
+    pub part_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: u64,
+    /// `Content-ID` without angle brackets, for `cid:` references.
+    pub content_id: Option<String>,
+    /// `Content-Disposition: inline` (typically images embedded in HTML).
+    pub inline: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Rendering model for bodies (output of the HTML/plain -> safe text pipeline)
+// ---------------------------------------------------------------------------
+
+/// A sanitised, display-ready message body: a flat list of blocks made of
+/// styled text runs. Produced by `romail-gmail` (`mime::render_body`) from a
+/// [`MessageBody`]; consumed by the reader. It contains **no** markup, no
+/// remote resources and no executable content: only text, a small set of
+/// style flags, and link targets that are opened solely on explicit user
+/// action.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderedBody {
+    pub blocks: Vec<BodyBlock>,
+    /// Number of remote images that were *not* loaded (shown as a notice).
+    pub blocked_remote_images: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BodyBlock {
+    Paragraph {
+        spans: Vec<TextSpan>,
+    },
+    /// `level` is 1..=6.
+    Heading {
+        level: u8,
+        spans: Vec<TextSpan>,
+    },
+    /// A quoted reply (`<blockquote>` or `>`-prefixed lines). `depth` >= 1.
+    Quote {
+        depth: u8,
+        spans: Vec<TextSpan>,
+    },
+    /// `ordinal` is `Some(n)` for ordered lists. `depth` >= 1.
+    ListItem {
+        depth: u8,
+        ordinal: Option<u32>,
+        spans: Vec<TextSpan>,
+    },
+    /// Preformatted text, shown in a monospace font, whitespace preserved.
+    Preformatted {
+        text: String,
+    },
+    /// A horizontal rule.
+    Rule,
+    /// Placeholder for an image that was not loaded. `alt` may be empty.
+    ImagePlaceholder {
+        alt: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextSpan {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strikethrough: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
+    /// Link target. Only `http:`, `https:` and `mailto:` URLs survive
+    /// sanitisation; everything else is dropped to `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+impl TextSpan {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+}
+
+impl RenderedBody {
+    /// Concatenated text of all blocks, one block per line. Used for quoting
+    /// in replies, for AI context and for tests.
+    pub fn to_plain_text(&self) -> String {
+        let mut out = String::new();
+        for block in &self.blocks {
+            let spans = match block {
+                BodyBlock::Paragraph { spans }
+                | BodyBlock::Heading { spans, .. }
+                | BodyBlock::Quote { spans, .. }
+                | BodyBlock::ListItem { spans, .. } => Some(spans),
+                BodyBlock::Preformatted { text } => {
+                    out.push_str(text);
+                    None
+                }
+                BodyBlock::Rule => {
+                    out.push_str("---");
+                    None
+                }
+                BodyBlock::ImagePlaceholder { alt } => {
+                    if !alt.is_empty() {
+                        out.push_str(&format!("[image: {alt}]"));
+                    }
+                    None
+                }
+            };
+            if let Some(spans) = spans {
+                if let BodyBlock::Quote { depth, .. } = block {
+                    for _ in 0..*depth {
+                        out.push_str("> ");
+                    }
+                }
+                for span in spans {
+                    out.push_str(&span.text);
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drafts and outgoing mail
+// ---------------------------------------------------------------------------
+
+/// How a draft relates to an existing message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeMode {
+    #[default]
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// A file the user attached to a draft. Read from disk when the message is
+/// built for sending.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftAttachment {
+    pub path: PathBuf,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
+/// A message being composed. Persisted locally on every edit (cheap), pushed
+/// to Gmail's Drafts by the outbox, and turned into an RFC 5322 message by
+/// `romail-gmail` when sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    /// `"local:<uuid>"` until Gmail has assigned an id.
+    pub id: DraftId,
+    pub account_id: AccountId,
+    pub mode: ComposeMode,
+    /// Thread this draft belongs to (replies/forwards); `None` for new mail.
+    pub thread_id: Option<ThreadId>,
+    /// The message being replied to / forwarded.
+    pub in_reply_to_message: Option<MessageId>,
+    /// Value for the outgoing `In-Reply-To` header.
+    pub in_reply_to: Option<String>,
+    /// Values for the outgoing `References` header.
+    pub references: Vec<String>,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
+    pub subject: String,
+    /// What the user typed (plain text, `\n` line endings).
+    pub body: String,
+    /// Quoted original appended below `body` when sending (plain text,
+    /// already `>`-prefixed for replies / with a forward header block).
+    pub quoted: Option<String>,
+    pub attachments: Vec<DraftAttachment>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Draft {
+    /// A blank draft for `account_id` with the given id and timestamps = now.
+    pub fn new(id: DraftId, account_id: AccountId) -> Self {
+        let now = Timestamp::now();
+        Self {
+            id,
+            account_id,
+            mode: ComposeMode::New,
+            thread_id: None,
+            in_reply_to_message: None,
+            in_reply_to: None,
+            references: Vec::new(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: String::new(),
+            body: String::new(),
+            quoted: None,
+            attachments: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// No recipients, subject, body or attachments: safe to discard silently.
+    pub fn is_blank(&self) -> bool {
+        self.to.is_empty()
+            && self.cc.is_empty()
+            && self.bcc.is_empty()
+            && self.subject.trim().is_empty()
+            && self.body.trim().is_empty()
+            && self.attachments.is_empty()
+    }
+
+    pub fn has_recipients(&self) -> bool {
+        !(self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty())
+    }
+
+    /// The full plain-text body as it will be sent: `body` followed by the
+    /// quoted original, separated by a blank line.
+    pub fn full_text(&self) -> String {
+        match self.quoted.as_deref() {
+            Some(q) if !q.is_empty() => format!("{}\n\n{}", self.body.trim_end(), q),
+            _ => self.body.clone(),
+        }
+    }
+}
+
+/// Subject for a reply: prefixes `Re: ` unless already present (any case).
+pub fn reply_subject(subject: &str) -> String {
+    let s = subject.trim();
+    if s.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("re:")) {
+        s.to_owned()
+    } else {
+        format!("Re: {s}")
+    }
+}
+
+/// Subject for a forward: prefixes `Fwd: ` unless already `Fwd:`/`Fw:`.
+pub fn forward_subject(subject: &str) -> String {
+    let s = subject.trim();
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("fwd:") || lower.starts_with("fw:") {
+        s.to_owned()
+    } else {
+        format!("Fwd: {s}")
+    }
+}
+
+/// Recipients for a reply to `message` written by the account `my_email`.
+///
+/// * Reply: `Reply-To` if present, else `From`; if the message is one I sent,
+///   reply to its `To` instead.
+/// * Reply-all: the above plus every other `To`/`Cc` address, minus myself,
+///   deduplicated; the extra ones go to Cc.
+///
+/// Returns `(to, cc)`.
+pub fn reply_recipients(
+    message: &Message,
+    my_email: &str,
+    reply_all: bool,
+) -> (Vec<Address>, Vec<Address>) {
+    let from_me = message.from.same_mailbox(my_email);
+    let mut to: Vec<Address> = if from_me {
+        message.to.clone()
+    } else if !message.reply_to.is_empty() {
+        message.reply_to.clone()
+    } else {
+        vec![message.from.clone()]
+    };
+    dedup_addresses(&mut to);
+    let mut cc = Vec::new();
+    if reply_all {
+        let others: Vec<&Address> = if from_me {
+            message.cc.iter().collect()
+        } else {
+            message.to.iter().chain(message.cc.iter()).collect()
+        };
+        for a in others {
+            if a.same_mailbox(my_email) || to.iter().any(|t| t.same_mailbox(&a.email)) {
+                continue;
+            }
+            cc.push(a.clone());
+        }
+        dedup_addresses(&mut cc);
+    }
+    (to, cc)
+}
+
+fn dedup_addresses(list: &mut Vec<Address>) {
+    let mut seen: Vec<String> = Vec::new();
+    list.retain(|a| {
+        let key = a.email.trim().to_ascii_lowercase();
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(from: &str, to: &[&str], cc: &[&str]) -> Message {
+        Message {
+            account_id: AccountId(1),
+            id: MessageId::new("m1"),
+            thread_id: ThreadId::new("t1"),
+            from: Address::bare(from),
+            to: to.iter().map(|e| Address::bare(*e)).collect(),
+            cc: cc.iter().map(|e| Address::bare(*e)).collect(),
+            bcc: vec![],
+            reply_to: vec![],
+            subject: "Hello".into(),
+            snippet: String::new(),
+            date: Timestamp(1),
+            label_ids: vec![LabelId::new("INBOX"), LabelId::new("UNREAD")],
+            size_estimate: 0,
+            rfc822_message_id: None,
+            in_reply_to: None,
+            references: vec![],
+            attachments: vec![],
+            history_id: None,
+        }
+    }
+
+    #[test]
+    fn address_parse_forms() {
+        assert_eq!(Address::parse("a@b.c"), Some(Address::bare("a@b.c")));
+        assert_eq!(Address::parse(" <a@b.c> "), Some(Address::bare("a@b.c")));
+        assert_eq!(
+            Address::parse("Ada L <a@b.c>"),
+            Some(Address::new("Ada L", "a@b.c"))
+        );
+        assert_eq!(
+            Address::parse("\"Lovelace, Ada\" <a@b.c>"),
+            Some(Address::new("Lovelace, Ada", "a@b.c"))
+        );
+        assert_eq!(Address::parse("not an address"), None);
+        assert_eq!(Address::parse("a@"), None);
+        assert_eq!(Address::parse("@b"), None);
+        assert_eq!(Address::parse("a@b@c"), None);
+        assert_eq!(Address::parse(""), None);
+    }
+
+    #[test]
+    fn address_list_respects_quotes() {
+        let (ok, bad) = Address::parse_list(
+            "\"Lovelace, Ada\" <ada@x.org>, bob@x.org; nope ,, Carol <c@x.org>",
+        );
+        assert_eq!(
+            ok,
+            vec![
+                Address::new("Lovelace, Ada", "ada@x.org"),
+                Address::bare("bob@x.org"),
+                Address::new("Carol", "c@x.org"),
+            ]
+        );
+        assert_eq!(bad, vec!["nope".to_string()]);
+    }
+
+    #[test]
+    fn address_display_and_header() {
+        let a = Address::new("Ada \"The Countess\" Lovelace", "ada@x.org");
+        assert_eq!(a.display(), "Ada \"The Countess\" Lovelace");
+        assert_eq!(a.short(), "Ada");
+        assert_eq!(
+            a.to_header(),
+            "\"Ada \\\"The Countess\\\" Lovelace\" <ada@x.org>"
+        );
+        let b = Address::bare("bob.smith@x.org");
+        assert_eq!(b.display(), "bob.smith@x.org");
+        assert_eq!(b.short(), "bob.smith");
+        assert_eq!(b.to_header(), "bob.smith@x.org");
+        assert!(b.same_mailbox(" Bob.Smith@X.org "));
+        // Header form round-trips through parse.
+        assert_eq!(Address::parse(&a.to_header()), Some(a));
+    }
+
+    #[test]
+    fn subjects() {
+        assert_eq!(reply_subject("Hello"), "Re: Hello");
+        assert_eq!(reply_subject("RE: Hello"), "RE: Hello");
+        assert_eq!(reply_subject("  re: x "), "re: x");
+        assert_eq!(forward_subject("Hello"), "Fwd: Hello");
+        assert_eq!(forward_subject("FW: Hello"), "FW: Hello");
+        assert_eq!(forward_subject("fwd: Hello"), "fwd: Hello");
+        // Non-ASCII subjects shorter than 3 bytes of prefix must not panic.
+        assert_eq!(reply_subject("日"), "Re: 日");
+        assert_eq!(reply_subject("é日本"), "Re: é日本");
+    }
+
+    #[test]
+    fn reply_and_reply_all_recipients() {
+        let m = msg(
+            "ada@x.org",
+            &["me@x.org", "bob@x.org"],
+            &["carol@x.org", "ME@x.org"],
+        );
+        let (to, cc) = reply_recipients(&m, "me@x.org", false);
+        assert_eq!(to, vec![Address::bare("ada@x.org")]);
+        assert!(cc.is_empty());
+
+        let (to, cc) = reply_recipients(&m, "me@x.org", true);
+        assert_eq!(to, vec![Address::bare("ada@x.org")]);
+        assert_eq!(
+            cc,
+            vec![Address::bare("bob@x.org"), Address::bare("carol@x.org")]
+        );
+    }
+
+    #[test]
+    fn reply_honours_reply_to_and_own_messages() {
+        let mut m = msg("list@x.org", &["me@x.org"], &[]);
+        m.reply_to = vec![Address::bare("author@x.org")];
+        assert_eq!(
+            reply_recipients(&m, "me@x.org", false).0,
+            vec![Address::bare("author@x.org")]
+        );
+
+        // Replying to my own sent message goes to the original recipients.
+        let mine = msg("me@x.org", &["bob@x.org"], &["carol@x.org"]);
+        let (to, cc) = reply_recipients(&mine, "me@x.org", true);
+        assert_eq!(to, vec![Address::bare("bob@x.org")]);
+        assert_eq!(cc, vec![Address::bare("carol@x.org")]);
+    }
+
+    #[test]
+    fn message_flags_and_labels() {
+        let m = msg("a@x.org", &[], &[]);
+        assert!(m.is_unread());
+        assert!(!m.is_starred());
+        assert!(m.has_label(system_labels::INBOX));
+    }
+
+    #[test]
+    fn label_display_names() {
+        let mut l = Label {
+            account_id: AccountId(1),
+            id: LabelId::new("INBOX"),
+            name: "INBOX".into(),
+            kind: LabelKind::System,
+            color: None,
+            show_in_sidebar: true,
+            threads_total: 0,
+            threads_unread: 0,
+        };
+        assert_eq!(l.display_name(), "Inbox");
+        l.id = LabelId::new("Label_7");
+        l.name = "Work/Invoices".into();
+        l.kind = LabelKind::User;
+        assert_eq!(l.display_name(), "Work/Invoices");
+        assert_eq!(system_label_display_name("NOPE"), None);
+    }
+
+    #[test]
+    fn draft_helpers() {
+        let mut d = Draft::new(DraftId::new("local:1"), AccountId(1));
+        assert!(d.is_blank());
+        assert!(!d.has_recipients());
+        d.body = "Thanks!\n".into();
+        d.quoted = Some("> earlier".into());
+        d.to.push(Address::bare("a@x.org"));
+        assert!(!d.is_blank());
+        assert!(d.has_recipients());
+        assert_eq!(d.full_text(), "Thanks!\n\n> earlier");
+    }
+
+    #[test]
+    fn rendered_body_plain_text() {
+        let body = RenderedBody {
+            blocks: vec![
+                BodyBlock::Heading {
+                    level: 1,
+                    spans: vec![TextSpan::plain("Title")],
+                },
+                BodyBlock::Paragraph {
+                    spans: vec![
+                        TextSpan::plain("Hello "),
+                        TextSpan {
+                            text: "world".into(),
+                            bold: true,
+                            ..Default::default()
+                        },
+                    ],
+                },
+                BodyBlock::Quote {
+                    depth: 2,
+                    spans: vec![TextSpan::plain("old")],
+                },
+                BodyBlock::Rule,
+                BodyBlock::ImagePlaceholder { alt: "logo".into() },
+            ],
+            blocked_remote_images: 1,
+        };
+        assert_eq!(
+            body.to_plain_text(),
+            "Title\nHello world\n> > old\n---\n[image: logo]\n"
+        );
+        // Style flags that are false are omitted from the serialised form.
+        let json = serde_json::to_string(&TextSpan::plain("x")).unwrap();
+        assert_eq!(json, r#"{"text":"x"}"#);
+    }
+}

@@ -1,0 +1,108 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/romail-core",
+    "crates/romail-store",
+    "crates/romail-gmail",
+    "crates/romail-ai",
+    "crates/romail-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+# ---- workspace crates -------------------------------------------------------
+romail-core = { path = "crates/romail-core" }
+romail-store = { path = "crates/romail-store" }
+romail-gmail = { path = "crates/romail-gmail" }
+romail-ai = { path = "crates/romail-ai" }
+
+# ---- UI ---------------------------------------------------------------------
+# GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the
+# cheat-sheet in ARCHITECTURE.md against the new source.
+gpui = { git = "https://github.com/zed-industries/gpui.git", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui.git", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", features = ["font-kit"] }
+unicode-segmentation = "1.14"
+
+# ---- async plumbing (see ARCHITECTURE.md "Threading model") ------------------
+# No tokio. Blocking work runs on gpui's background executor or on plain OS
+# threads; results reach the UI over runtime-agnostic async channels.
+async-channel = "2.5"
+futures = "0.3"
+parking_lot = "0.13"
+
+# ---- storage ----------------------------------------------------------------
+# `bundled` compiles SQLite from source with FTS5 enabled.
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+# ---- network ----------------------------------------------------------------
+# Blocking HTTP client with rustls; called only from background threads.
+ureq = { version = "3.6", features = ["json"] }
+url = "2.5"
+percent-encoding = "2.3"
+# Mock Gmail server (romail-gmail feature "mock") and the OAuth loopback listener.
+tiny_http = "0.12"
+
+# ---- mail -------------------------------------------------------------------
+mail-parser = "1.0"
+mail-builder = "2.0"
+# HTML -> safe styled text: parse to a DOM and walk it with an allow-list.
+scraper = "0.29"
+
+# ---- serialisation / config ---------------------------------------------------
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2"
+
+# ---- crypto / encoding / ids --------------------------------------------------
+base64 = "0.23"
+sha2 = "0.11"
+rand = "0.10"
+uuid = { version = "1.29", features = ["v4"] }
+
+# ---- platform ---------------------------------------------------------------
+security-framework = "3.7"
+dirs = "7"
+
+# ---- misc -------------------------------------------------------------------
+anyhow = "1"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+smallvec = "1"
+
+# ---- dev --------------------------------------------------------------------
+tempfile = "3"
+criterion = "0.8"
+
+[workspace.lints.cargo]
+# Crate manifests deliberately pre-declare the dependencies each crate is
+# expected to use so parallel work does not fight over Cargo.toml/Cargo.lock.
+# Turn this back to "warn" once the crates are feature-complete.
+unused_dependencies = "allow"
+
+[profile.dev]
+# Keep the shared target dir small: line tables are enough for backtraces.
+debug = "line-tables-only"
+
+# SQLite is compiled by `cc` with the profile's opt-level. An unoptimised SQLite
+# makes every store test and the demo app misleadingly slow, so always build it
+# (and the hashing used by PKCE) optimised.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+debug = false
+strip = true
+
+[profile.bench]
+lto = "thin"

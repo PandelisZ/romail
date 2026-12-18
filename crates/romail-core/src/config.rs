@@ -1,0 +1,503 @@
+//! Configuration: file locations, Google OAuth client, endpoints, AI and
+//! sync tuning.
+//!
+//! Precedence, lowest to highest: built-in defaults, `config.toml`,
+//! environment variables. Nothing here contains credentials by default: the
+//! OAuth client id/secret are always supplied by the user.
+//!
+//! ```toml
+//! # ~/Library/Application Support/Romail/config.toml
+//! [google]
+//! client_id = "1234-abc.apps.googleusercontent.com"
+//! client_secret = "GOCSPX-..."
+//!
+//! [ai]
+//! enabled = true
+//! # roder_path = "/Users/me/.local/bin/roder"
+//! # model = "roder/<provider>/<model_id>"
+//!
+//! [sync]
+//! poll_interval_secs = 30
+//! undo_send_secs = 5
+//!
+//! [ui]
+//! theme = "dark"
+//! ```
+
+use crate::error::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Environment variable names (all optional).
+pub mod env {
+    /// Google OAuth client id.
+    pub const GOOGLE_CLIENT_ID: &str = "ROMAIL_GOOGLE_CLIENT_ID";
+    /// Google OAuth client secret.
+    pub const GOOGLE_CLIENT_SECRET: &str = "ROMAIL_GOOGLE_CLIENT_SECRET";
+    /// Gmail REST base URL (default `https://gmail.googleapis.com`).
+    pub const GMAIL_API_BASE: &str = "ROMAIL_GMAIL_API_BASE";
+    /// OAuth authorization endpoint.
+    pub const OAUTH_AUTH_URL: &str = "ROMAIL_OAUTH_AUTH_URL";
+    /// OAuth token endpoint.
+    pub const OAUTH_TOKEN_URL: &str = "ROMAIL_OAUTH_TOKEN_URL";
+    /// OAuth revocation endpoint.
+    pub const OAUTH_REVOKE_URL: &str = "ROMAIL_OAUTH_REVOKE_URL";
+    /// Directory for the database, attachments and config (overrides the
+    /// platform default).
+    pub const DATA_DIR: &str = "ROMAIL_DATA_DIR";
+    /// Path of the `roder` binary.
+    pub const RODER_PATH: &str = "ROMAIL_RODER_PATH";
+    /// Roder model reference.
+    pub const AI_MODEL: &str = "ROMAIL_AI_MODEL";
+}
+
+pub const DEFAULT_GMAIL_API_BASE: &str = "https://gmail.googleapis.com";
+pub const DEFAULT_OAUTH_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+pub const DEFAULT_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+pub const DEFAULT_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
+/// Read, send, drafts, label changes, trash. Excludes permanent deletion.
+pub const DEFAULT_GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+/// Keychain service name for stored tokens.
+pub const KEYCHAIN_SERVICE: &str = "sh.roder.romail";
+
+/// Where Romail keeps its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    /// Root directory; created on demand.
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    /// `$ROMAIL_DATA_DIR`, else `~/Library/Application Support/Romail`.
+    pub fn default_location() -> Result<Paths> {
+        if let Some(dir) = std::env::var_os(env::DATA_DIR).filter(|v| !v.is_empty()) {
+            return Ok(Paths {
+                data_dir: PathBuf::from(dir),
+            });
+        }
+        let base = dirs::data_dir()
+            .ok_or_else(|| Error::Config("cannot determine the user data directory".into()))?;
+        Ok(Paths {
+            data_dir: base.join("Romail"),
+        })
+    }
+
+    pub fn at(data_dir: impl Into<PathBuf>) -> Paths {
+        Paths {
+            data_dir: data_dir.into(),
+        }
+    }
+
+    /// The same layout rooted in a `demo` subdirectory, so demo mode never
+    /// touches real mail data.
+    pub fn demo(&self) -> Paths {
+        Paths {
+            data_dir: self.data_dir.join("demo"),
+        }
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.data_dir.join("config.toml")
+    }
+    pub fn database_file(&self) -> PathBuf {
+        self.data_dir.join("romail.db")
+    }
+    /// Downloaded attachments: `attachments/<account>/<message>/<file>`.
+    pub fn attachments_dir(&self) -> PathBuf {
+        self.data_dir.join("attachments")
+    }
+    /// File-backed token store used by tests and demo mode only.
+    pub fn tokens_file(&self) -> PathBuf {
+        self.data_dir.join("tokens.json")
+    }
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    /// Create `data_dir` (and parents) if needed.
+    pub fn ensure(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.data_dir)?;
+        Ok(())
+    }
+}
+
+/// Google OAuth client and endpoints. Endpoints are overridable so the whole
+/// stack can run against the mock server.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GoogleConfig {
+    pub client_id: Option<String>,
+    /// Installed-app "secret" (Google requires it in the token request even
+    /// with PKCE). Never logged.
+    pub client_secret: Option<String>,
+    pub api_base_url: String,
+    pub auth_url: String,
+    pub token_url: String,
+    pub revoke_url: String,
+    pub scopes: Vec<String>,
+}
+
+impl Default for GoogleConfig {
+    fn default() -> Self {
+        Self {
+            client_id: None,
+            client_secret: None,
+            api_base_url: DEFAULT_GMAIL_API_BASE.into(),
+            auth_url: DEFAULT_OAUTH_AUTH_URL.into(),
+            token_url: DEFAULT_OAUTH_TOKEN_URL.into(),
+            revoke_url: DEFAULT_OAUTH_REVOKE_URL.into(),
+            scopes: vec![DEFAULT_GMAIL_SCOPE.into()],
+        }
+    }
+}
+
+impl std::fmt::Debug for GoogleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleConfig")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("api_base_url", &self.api_base_url)
+            .field("auth_url", &self.auth_url)
+            .field("token_url", &self.token_url)
+            .field("revoke_url", &self.revoke_url)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
+}
+
+impl GoogleConfig {
+    /// The client id, or a `Config` error explaining how to provide one.
+    pub fn require_client_id(&self) -> Result<&str> {
+        self.client_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                Error::Config(format!(
+                    "No Google OAuth client configured. Add a Desktop-app OAuth client id and \
+                 secret in Settings, in config.toml under [google], or via {} / {}.",
+                    env::GOOGLE_CLIENT_ID,
+                    env::GOOGLE_CLIENT_SECRET
+                ))
+            })
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.require_client_id().is_ok()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub enabled: bool,
+    /// Explicit path to `roder`; otherwise `~/.local/bin/roder`, then `$PATH`.
+    pub roder_path: Option<PathBuf>,
+    /// Roder model reference (`roder/<provider>/<model_id>`); `None` = Roder's
+    /// default.
+    pub model: Option<String>,
+    /// Hard cap on one request's run time.
+    pub timeout_secs: u64,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            roder_path: None,
+            model: None,
+            timeout_secs: 120,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncConfig {
+    /// Seconds between incremental syncs while idle.
+    pub poll_interval_secs: u64,
+    /// Threads per `threads.list` page during the initial sync.
+    pub page_size: u32,
+    /// The initial sync downloads at most this many of the newest threads
+    /// (0 = whole mailbox); older mail is reachable through remote search.
+    pub initial_sync_max_threads: u32,
+    /// Concurrent HTTP requests per account.
+    pub max_concurrency: u32,
+    /// Delay before a queued send actually leaves ("Undo send").
+    pub undo_send_secs: u64,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval_secs: 30,
+            page_size: 100,
+            initial_sync_max_threads: 5000,
+            max_concurrency: 8,
+            undo_send_secs: 5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// `"dark"`, `"light"` or `"system"`.
+    pub theme: String,
+    /// Base UI font size in pixels.
+    pub font_size: u32,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: "system".into(),
+            font_size: 14,
+        }
+    }
+}
+
+/// The whole configuration. `Serialize` writes exactly what `config.toml`
+/// holds; `paths` and `demo` are runtime-only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub google: GoogleConfig,
+    pub ai: AiConfig,
+    pub sync: SyncConfig,
+    pub ui: UiConfig,
+    #[serde(skip)]
+    pub paths: Paths,
+    /// `romail --demo`: accounts come from the in-process mock Gmail server.
+    #[serde(skip)]
+    pub demo: bool,
+}
+
+impl Default for Paths {
+    /// A relative `./romail-data` directory. Real code should use
+    /// [`Paths::default_location`] or [`Paths::at`]; this exists so
+    /// `AppConfig::default()` is infallible.
+    fn default() -> Self {
+        Paths {
+            data_dir: PathBuf::from("romail-data"),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Load for normal runs: default paths, `config.toml` if present, then
+    /// the process environment.
+    pub fn load() -> Result<AppConfig> {
+        let paths = Paths::default_location()?;
+        Self::load_from(paths, |name| std::env::var(name).ok())
+    }
+
+    /// Load with explicit paths and an injectable environment (tests).
+    /// A missing config file is fine; a malformed one is `Error::Config`.
+    pub fn load_from(paths: Paths, env_var: impl Fn(&str) -> Option<String>) -> Result<AppConfig> {
+        let file = paths.config_file();
+        let mut config = match std::fs::read_to_string(&file) {
+            Ok(text) => Self::from_toml(&text)
+                .map_err(|e| Error::Config(format!("{}: {e}", file.display())))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
+            Err(e) => return Err(Error::Config(format!("{}: {e}", file.display()))),
+        };
+        config.paths = paths;
+        config.apply_env(env_var);
+        Ok(config)
+    }
+
+    /// Parse the TOML text of a config file (unknown keys are ignored,
+    /// missing ones take defaults).
+    pub fn from_toml(text: &str) -> std::result::Result<AppConfig, String> {
+        toml::from_str::<AppConfig>(text).map_err(|e| e.to_string())
+    }
+
+    /// Serialise to TOML (what [`AppConfig::save`] writes).
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))
+    }
+
+    /// Overlay environment variables (empty values are ignored).
+    pub fn apply_env(&mut self, env_var: impl Fn(&str) -> Option<String>) {
+        let get = |name: &str| {
+            env_var(name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(v) = get(env::GOOGLE_CLIENT_ID) {
+            self.google.client_id = Some(v);
+        }
+        if let Some(v) = get(env::GOOGLE_CLIENT_SECRET) {
+            self.google.client_secret = Some(v);
+        }
+        if let Some(v) = get(env::GMAIL_API_BASE) {
+            self.google.api_base_url = v.trim_end_matches('/').to_owned();
+        }
+        if let Some(v) = get(env::OAUTH_AUTH_URL) {
+            self.google.auth_url = v;
+        }
+        if let Some(v) = get(env::OAUTH_TOKEN_URL) {
+            self.google.token_url = v;
+        }
+        if let Some(v) = get(env::OAUTH_REVOKE_URL) {
+            self.google.revoke_url = v;
+        }
+        if let Some(v) = get(env::RODER_PATH) {
+            self.ai.roder_path = Some(PathBuf::from(v));
+        }
+        if let Some(v) = get(env::AI_MODEL) {
+            self.ai.model = Some(v);
+        }
+    }
+
+    /// Write `config.toml` atomically (temp file + rename) with mode 0600,
+    /// since it may hold the OAuth client secret.
+    pub fn save(&self) -> Result<()> {
+        self.paths.ensure()?;
+        let target = self.paths.config_file();
+        let tmp = target.with_extension("toml.tmp");
+        write_private(&tmp, self.to_toml()?.as_bytes())?;
+        std::fs::rename(&tmp, &target)?;
+        Ok(())
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn defaults_have_no_credentials_and_point_at_google() {
+        let c = AppConfig::default();
+        assert_eq!(c.google.client_id, None);
+        assert_eq!(c.google.client_secret, None);
+        assert!(!c.google.is_configured());
+        assert_eq!(c.google.api_base_url, "https://gmail.googleapis.com");
+        assert_eq!(c.google.scopes, vec![DEFAULT_GMAIL_SCOPE.to_string()]);
+        assert!(c.ai.enabled);
+        assert!(!c.demo);
+        let err = c.google.require_client_id().unwrap_err();
+        assert!(matches!(err, Error::Config(ref m) if m.contains("ROMAIL_GOOGLE_CLIENT_ID")));
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = AppConfig::load_from(Paths::at(dir.path()), |_| None).unwrap();
+        assert_eq!(c.google, GoogleConfig::default());
+        assert_eq!(c.paths.data_dir, dir.path());
+        assert_eq!(c.paths.database_file(), dir.path().join("romail.db"));
+        assert_eq!(
+            c.paths.demo().database_file(),
+            dir.path().join("demo").join("romail.db")
+        );
+    }
+
+    #[test]
+    fn file_then_env_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+            unknown_top_level = 1
+            [google]
+            client_id = "file-id"
+            client_secret = "file-secret"
+            [sync]
+            poll_interval_secs = 99
+            [ai]
+            enabled = false
+            "#,
+        )
+        .unwrap();
+        let env = env_of(&[
+            (env::GOOGLE_CLIENT_ID, "env-id"),
+            (env::GOOGLE_CLIENT_SECRET, "  "),
+            (env::GMAIL_API_BASE, "http://127.0.0.1:9999/"),
+            (env::OAUTH_TOKEN_URL, "http://127.0.0.1:9999/token"),
+            (env::RODER_PATH, "/opt/roder"),
+        ]);
+        let c = AppConfig::load_from(Paths::at(dir.path()), env).unwrap();
+        assert_eq!(c.google.client_id.as_deref(), Some("env-id"));
+        // Blank env values do not override the file.
+        assert_eq!(c.google.client_secret.as_deref(), Some("file-secret"));
+        assert_eq!(c.google.api_base_url, "http://127.0.0.1:9999");
+        assert_eq!(c.google.token_url, "http://127.0.0.1:9999/token");
+        assert_eq!(c.google.auth_url, DEFAULT_OAUTH_AUTH_URL);
+        assert_eq!(c.sync.poll_interval_secs, 99);
+        assert_eq!(c.sync.page_size, SyncConfig::default().page_size);
+        assert!(!c.ai.enabled);
+        assert_eq!(c.ai.roder_path.as_deref(), Some(Path::new("/opt/roder")));
+        assert!(c.google.is_configured());
+    }
+
+    #[test]
+    fn malformed_file_is_a_config_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[google\nclient_id = 3").unwrap();
+        let err = AppConfig::load_from(Paths::at(dir.path()), |_| None).unwrap_err();
+        assert!(
+            matches!(err, Error::Config(ref m) if m.contains("config.toml")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn save_round_trips_and_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = AppConfig::load_from(Paths::at(dir.path().join("nested")), |_| None).unwrap();
+        c.google.client_id = Some("id-1".into());
+        c.google.client_secret = Some("secret-1".into());
+        c.ui.theme = "dark".into();
+        c.ai.model = Some("roder/x/y".into());
+        c.save().unwrap();
+
+        let reloaded = AppConfig::load_from(c.paths.clone(), |_| None).unwrap();
+        assert_eq!(reloaded, c);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(c.paths.config_file())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn debug_output_redacts_the_client_secret() {
+        let mut c = AppConfig::default();
+        c.google.client_secret = Some("GOCSPX-very-secret".into());
+        let dbg = format!("{c:?}");
+        assert!(!dbg.contains("very-secret"));
+        assert!(dbg.contains("<redacted>"));
+    }
+}

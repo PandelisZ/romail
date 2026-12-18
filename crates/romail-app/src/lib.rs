@@ -1,0 +1,16 @@
+//! # romail-app
+//!
+//! The GPUI application. File ownership for parallel work is listed in
+//! `ARCHITECTURE.md` ("romail-app module ownership"); keep to your files and
+//! talk to other panes through the actions in [`keymap`] and the shared
+//! state documented there.
+//!
+//! Threading rule (see `ARCHITECTURE.md`, "Threading model"): views never
+//! call the store, the mail service or the AI engine directly from `render`
+//! or from an action handler. They `cx.background_spawn` the blocking call
+//! and apply the result in a foreground `cx.spawn`.
+
+pub mod app;
+pub mod keymap;
+pub mod theme;
+pub mod ui;

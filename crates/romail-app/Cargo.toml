@@ -1,0 +1,46 @@
+[package]
+name = "romail-app"
+description = "Romail: the GPUI application"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "romail"
+path = "src/main.rs"
+
+[features]
+# Compile the Metal shaders when the renderer starts instead of at build time.
+# Build-time compilation needs Xcode's separately downloaded "Metal Toolchain"
+# component (`xcodebuild -downloadComponent MetalToolchain`), which is not
+# installed on the build machine. With it installed, build with
+# `--no-default-features` to embed a precompiled metallib (faster cold start).
+default = ["runtime-shaders"]
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+
+[lints]
+workspace = true
+
+[dependencies]
+romail-core.workspace = true
+romail-store.workspace = true
+romail-gmail = { workspace = true, features = ["mock"] }
+romail-ai.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
