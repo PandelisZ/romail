@@ -453,11 +453,47 @@ impl Backend {
         self.mcp.apply();
         if let Some(demo) = &self.demo {
             demo.sign_in_all(&self.service)?;
+            self.link_demo_shared_labels();
             self.ready.store(true, Ordering::SeqCst);
+            self.pipeline.request_notification_permission();
             demo.run_extras();
         }
         self.ready.store(true, Ordering::SeqCst);
+        self.pipeline.request_notification_permission();
         Ok(())
+    }
+
+    /// Demo only: once every account has its labels, merge the labels that
+    /// exist under the same name in several accounts ("Travel", "Receipts")
+    /// into shared labels, the way a user would accept the suggestions in
+    /// Settings → Labels.
+    fn link_demo_shared_labels(&self) {
+        use romail_core::service::MailService;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let accounts = self.store.list_accounts().unwrap_or_default();
+            let labelled = accounts.iter().all(|account| {
+                self.store
+                    .list_labels(account.id)
+                    .is_ok_and(|labels| !labels.is_empty())
+            });
+            if labelled {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let suggestions = match self.service.shared_label_suggestions() {
+            Ok(suggestions) => suggestions,
+            Err(error) => {
+                tracing::warn!(%error, "demo: no shared-label suggestions");
+                return;
+            }
+        };
+        for suggestion in suggestions.iter().filter(|s| s.existing.is_none()).take(2) {
+            if let Err(error) = self.service.accept_shared_label_suggestion(suggestion) {
+                tracing::warn!(%error, "demo: could not create a shared label");
+            }
+        }
     }
 
     /// Whether [`Backend::start`] has finished its start-up work and no

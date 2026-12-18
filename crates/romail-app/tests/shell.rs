@@ -761,3 +761,79 @@ fn account_tags_and_shared_labels_reach_the_views(cx: &mut TestAppContext) {
     });
     assert_eq!(links, Some((3, merged + 1)));
 }
+
+#[gpui::test]
+fn nested_labels_form_a_tree_that_collapses_from_the_keyboard(cx: &mut TestAppContext) {
+    use romail_app::ui::sidebar::SidebarRow;
+
+    let (shell, _provider, cx) = open_shell(cx);
+    let tree = |cx: &mut VisualTestContext| -> Vec<(String, usize, Option<bool>)> {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .sidebar()
+                .read(cx)
+                .rows(cx)
+                .into_iter()
+                .filter_map(|row| match row {
+                    SidebarRow::Label {
+                        title,
+                        depth,
+                        expanded,
+                        ..
+                    } => Some((title.to_string(), depth, expanded)),
+                    SidebarRow::Folder {
+                        title,
+                        depth,
+                        expanded,
+                        ..
+                    } => Some((title.to_string(), depth, Some(expanded))),
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    // "Projects/Sync engine" is drawn as a child of "Projects".
+    let before = tree(cx);
+    let parent = before
+        .iter()
+        .position(|(title, depth, expanded)| {
+            title == "Projects" && *depth == 0 && *expanded == Some(true)
+        })
+        .expect("a Projects parent row");
+    assert_eq!(before[parent + 1], ("Sync engine".to_owned(), 1, None));
+
+    // Put the sidebar cursor on the child, then `left` walks to the parent
+    // and a second `left` collapses it; `right` expands it again.
+    keys(cx, "tab tab");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
+    let child_ix = shell.read_with(cx, |shell, cx| {
+        shell
+            .sidebar()
+            .read(cx)
+            .rows(cx)
+            .into_iter()
+            .filter(SidebarRow::is_selectable)
+            .position(|row| matches!(&row, SidebarRow::Label { title, depth: 1, .. } if title.as_ref() == "Sync engine"))
+            .unwrap()
+    });
+    let cursor = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| shell.sidebar().read(cx).cursor())
+    };
+    keys(cx, "shift-g");
+    while cursor(cx) > child_ix {
+        keys(cx, "k");
+    }
+    assert_eq!(cursor(cx), child_ix);
+    keys(cx, "left");
+    assert_eq!(cursor(cx), child_ix - 1, "left on a child goes to its parent");
+    keys(cx, "left");
+    let collapsed = tree(cx);
+    assert_eq!(collapsed.len(), before.len() - 1);
+    assert_eq!(collapsed[parent].2, Some(false));
+    assert!(!collapsed.iter().any(|(title, ..)| title == "Sync engine"));
+    keys(cx, "right");
+    assert_eq!(tree(cx), before);
+    // Enter on the child opens the label.
+    keys(cx, "j enter");
+    assert_eq!(title(&shell, cx), "Projects/Sync engine");
+}

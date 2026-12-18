@@ -340,6 +340,8 @@ pub struct Reader {
     /// Cancels attachment downloads of a thread that was left.
     cancel: CancelToken,
     header_chips: Vec<ChipDisplay>,
+    /// The AI summary of the open thread (draws nothing until asked for).
+    summary: Entity<crate::ui::ai_panel::summary::SummaryBanner>,
     /// The thread already marked read by taking focus (do not fight a later
     /// "mark unread").
     marked_read: Option<ThreadKey>,
@@ -379,6 +381,7 @@ impl Reader {
             opener: Arc::new(SystemOpener),
             cancel: CancelToken::new(),
             header_chips: Vec::new(),
+            summary: cx.new(crate::ui::ai_panel::summary::SummaryBanner::new),
             marked_read: None,
             pending_scroll: None,
             label_picker: None,
@@ -1733,7 +1736,8 @@ impl Render for Reader {
         let content = match self.thread.clone() {
             Some(thread) => {
                 let mut area = ScrollArea::new("reader-scroll", &self.scroll)
-                    .child(self.render_header(&thread, cx));
+                    .child(self.render_header(&thread, cx))
+                    .child(self.summary.clone());
                 for index in 0..thread.detail.messages.len() {
                     area = area.child(self.render_message(&thread, index, focused, cx));
                 }

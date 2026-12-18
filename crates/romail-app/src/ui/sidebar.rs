@@ -1,16 +1,18 @@
 //! Sidebar: account switcher, mailboxes and labels. Owner: accounts agent.
 //!
-//! **Baseline (shell):** fully keyboard-navigable and wired to
-//! [`Mailbox`]: `j`/`k` move, `enter` activates, clicking works, counts come
-//! from the label cache. Left for the owner: collapsing nested labels
-//! (`Projects/Sync engine`), per-account sync indicators, drag-to-label,
-//! a context menu (rename / colour / delete via `MailService`), reordering
-//! accounts.
+//! Fully keyboard-navigable and wired to [`Mailbox`]: `j`/`k` move, `enter`
+//! activates, clicking works, counts come from the label cache. Nested
+//! labels (`Projects/Sync engine`) are drawn as a tree per account; `right`
+//! / `left` (or a click on the chevron) expand and collapse a parent, and a
+//! collapsed parent shows the unread count of its whole subtree. Renaming,
+//! colours and deleting live in Settings → Labels.
 //!
 //! Entry points: [`Sidebar::new`] (mounted by the shell), [`Sidebar::rows`]
 //! (the model the view renders, also what the tests assert on).
 
-use crate::keymap::{OpenSelected, SelectFirst, SelectLast, SelectNext, SelectPrev, context};
+use crate::keymap::{
+    CollapseItem, ExpandItem, OpenSelected, SelectFirst, SelectLast, SelectNext, SelectPrev, context,
+};
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::components::{Avatar, Badge, BadgeTone, Icon, IconName, ListRow, ScrollArea};
@@ -18,7 +20,9 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, ScrollHandle, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
+use romail_core::labels::{LabelTreeNode, build_label_tree};
 use romail_core::query::{AccountScope, MailboxView};
+use std::collections::HashSet;
 use romail_core::{AccountId, LabelId, SharedLabelId, system_label_display_name, system_labels};
 
 /// The mailboxes shown for every scope, in order.
@@ -72,6 +76,23 @@ pub enum SidebarRow {
         /// The owning account's tag, set in the unified view when another
         /// account has a label of the same name.
         account_tag: Option<SharedString>,
+        /// Full name (`Projects/Atlas`); `title` is the last segment.
+        path: SharedString,
+        /// Nesting level, 0 for top-level labels.
+        depth: usize,
+        /// `Some(expanded)` when the label has nested labels.
+        expanded: Option<bool>,
+    },
+    /// A parent that exists only as a prefix of other labels' names
+    /// (`Projects` when only `Projects/Atlas` is a label). Activating it
+    /// expands or collapses it.
+    Folder {
+        account: AccountId,
+        path: SharedString,
+        title: SharedString,
+        depth: usize,
+        expanded: bool,
+        unread: u32,
     },
 }
 
@@ -89,6 +110,8 @@ pub struct Sidebar {
     scroll: ScrollHandle,
     /// Index into the selectable rows.
     cursor: usize,
+    /// Collapsed parents: (account, lower-cased full label name).
+    collapsed: HashSet<(AccountId, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +133,7 @@ impl Sidebar {
             mailbox,
             scroll: ScrollHandle::new(),
             cursor: 0,
+            collapsed: HashSet::new(),
             _subscriptions: vec![subscription],
         }
     }
@@ -169,45 +193,85 @@ impl Sidebar {
             rows.push(SidebarRow::Header("Shared labels".into()));
             rows.append(&mut shared);
         }
-        let mut labels: Vec<SidebarRow> = mailbox
-            .accounts_in_scope()
-            .flat_map(|account| mailbox.labels(account.id).iter())
-            .filter(|label| !label.is_system() && label.show_in_sidebar)
-            // In the unified view a linked label is represented by its
-            // shared label above, not once per account.
-            .filter(|label| {
-                !(unified
-                    && mailbox
-                        .shared_label_of(label.account_id, &label.id)
-                        .is_some_and(|s| s.show_in_sidebar))
-            })
-            .map(|label| SidebarRow::Label {
-                account: label.account_id,
-                id: label.id.clone(),
-                title: label.name.clone().into(),
-                color: label.effective_color().map(|c| c.background.clone().into()),
-                unread: label.threads_unread,
-                account_tag: None,
-            })
-            .collect();
+        let mut labels: Vec<SidebarRow> = Vec::new();
+        for account in mailbox.accounts_in_scope() {
+            let visible: Vec<romail_core::Label> = mailbox
+                .labels(account.id)
+                .iter()
+                .filter(|label| !label.is_system() && label.show_in_sidebar)
+                // In the unified view a linked label is represented by its
+                // shared label above, not once per account.
+                .filter(|label| {
+                    !(unified
+                        && mailbox
+                            .shared_label_of(label.account_id, &label.id)
+                            .is_some_and(|s| s.show_in_sidebar))
+                })
+                .cloned()
+                .collect();
+            let tree = build_label_tree(&visible);
+            let mut nodes: Vec<&LabelTreeNode> = Vec::new();
+            let is_expanded = |node: &LabelTreeNode| {
+                !self
+                    .collapsed
+                    .contains(&(account.id, node.name.to_lowercase()))
+            };
+            LabelTreeNode::flatten(&tree, &is_expanded, &mut nodes);
+            for node in nodes {
+                let expanded = is_expanded(node);
+                let has_children = !node.children.is_empty();
+                labels.push(match &node.label {
+                    Some(label) => SidebarRow::Label {
+                        account: label.account_id,
+                        id: label.id.clone(),
+                        title: node.leaf.clone().into(),
+                        color: label.effective_color().map(|c| c.background.clone().into()),
+                        unread: if has_children && !expanded {
+                            node.subtree_unread
+                        } else {
+                            label.threads_unread
+                        },
+                        account_tag: None,
+                        path: node.name.clone().into(),
+                        depth: node.depth,
+                        expanded: has_children.then_some(expanded),
+                    },
+                    None => SidebarRow::Folder {
+                        account: account.id,
+                        path: node.name.clone().into(),
+                        title: node.leaf.clone().into(),
+                        depth: node.depth,
+                        expanded,
+                        unread: if expanded { 0 } else { node.subtree_unread },
+                    },
+                });
+            }
+        }
         if unified {
-            let titles: Vec<SharedString> = labels
+            // Same-named labels of different accounts are told apart by the
+            // account's tag.
+            let paths: Vec<String> = labels
                 .iter()
                 .filter_map(|row| match row {
-                    SidebarRow::Label { title, .. } => Some(title.clone()),
+                    SidebarRow::Label { path, depth: 0, .. }
+                    | SidebarRow::Folder { path, depth: 0, .. } => Some(path.to_lowercase()),
                     _ => None,
                 })
                 .collect();
             for row in &mut labels {
                 if let SidebarRow::Label {
                     account,
-                    title,
+                    path,
                     account_tag,
+                    depth: 0,
                     ..
                 } = row
-                    && titles.iter().filter(|t| *t == title).count() > 1
                 {
-                    *account_tag = mailbox.account(*account).map(|a| a.tag().to_owned().into());
+                    let key = path.to_lowercase();
+                    if paths.iter().filter(|p| **p == key).count() > 1 {
+                        *account_tag =
+                            mailbox.account(*account).map(|a| a.tag().to_owned().into());
+                    }
                 }
             }
         }
@@ -241,6 +305,7 @@ impl Sidebar {
             SidebarRow::Scope { scope, .. } => *scope == mailbox.scope(),
             SidebarRow::Mailbox { id, .. } => mailbox.current_label_id() == Some(id),
             SidebarRow::Label { id, .. } => mailbox.current_label_id() == Some(id.as_str()),
+            SidebarRow::Folder { .. } => false,
             SidebarRow::Shared { id, .. } => mailbox.query().view == MailboxView::SharedLabel(*id),
         }
     }
@@ -269,8 +334,12 @@ impl Sidebar {
 
     /// Show what the row stands for.
     pub fn activate(&mut self, row: &SidebarRow, cx: &mut Context<Self>) {
+        if let SidebarRow::Folder { expanded, .. } = row {
+            self.set_expanded(row, !expanded, cx);
+            return;
+        }
         self.mailbox.update(cx, |mailbox, cx| match row {
-            SidebarRow::Header(_) => {}
+            SidebarRow::Header(_) | SidebarRow::Folder { .. } => {}
             SidebarRow::Scope { scope, .. } => mailbox.set_scope(*scope, cx),
             SidebarRow::Mailbox { id, .. } => mailbox.go_to_label(id, cx),
             SidebarRow::Shared { id, .. } => mailbox.go_to_shared_label(*id, cx),
@@ -287,6 +356,76 @@ impl Sidebar {
                 );
             }
         });
+    }
+
+    /// Expand or collapse a parent row; returns whether anything changed.
+    pub fn set_expanded(
+        &mut self,
+        row: &SidebarRow,
+        expand: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (account, path, expanded) = match row {
+            SidebarRow::Label {
+                account,
+                path,
+                expanded: Some(expanded),
+                ..
+            } => (*account, path, *expanded),
+            SidebarRow::Folder {
+                account,
+                path,
+                expanded,
+                ..
+            } => (*account, path, *expanded),
+            _ => return false,
+        };
+        if expanded == expand {
+            return false;
+        }
+        let key = (account, path.to_lowercase());
+        if expand {
+            self.collapsed.remove(&key);
+        } else {
+            self.collapsed.insert(key);
+        }
+        cx.notify();
+        true
+    }
+
+    fn expand_item(&mut self, _: &ExpandItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.selected_row(cx) {
+            self.set_expanded(&row, true, cx);
+        }
+    }
+
+    /// Collapse the parent under the cursor; on a child (or an already
+    /// collapsed parent) move the cursor to its parent instead.
+    fn collapse_item(&mut self, _: &CollapseItem, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row(cx) else {
+            return;
+        };
+        if self.set_expanded(&row, false, cx) {
+            return;
+        }
+        let (account, depth) = match &row {
+            SidebarRow::Label { account, depth, .. }
+            | SidebarRow::Folder { account, depth, .. } => (*account, *depth),
+            _ => return,
+        };
+        if depth == 0 {
+            return;
+        }
+        let rows = self.selectable(cx);
+        let parent = rows[..self.cursor.min(rows.len())].iter().rposition(|r| {
+            matches!(r,
+                SidebarRow::Label { account: a, depth: d, .. }
+                | SidebarRow::Folder { account: a, depth: d, .. }
+                if *a == account && *d + 1 == depth)
+        });
+        if let Some(parent) = parent {
+            self.move_cursor(parent, cx);
+        }
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -316,6 +455,7 @@ impl Sidebar {
     ) -> gpui::AnyElement {
         let theme = Theme::get(cx).clone();
         let current = self.is_current(&row, cx);
+        let row_for_toggle = row.clone();
         let on_cursor = focused && selectable_ix == self.cursor;
         let label_color = if current {
             theme.text
@@ -421,6 +561,8 @@ impl Sidebar {
                 color,
                 unread,
                 account_tag,
+                depth,
+                expanded,
                 ..
             } => {
                 let dot = color
@@ -429,11 +571,18 @@ impl Sidebar {
                     .unwrap_or(theme.text_faint);
                 base.leading(
                     div()
-                        .size(px(16.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(div().size(px(8.)).rounded_full().bg(dot)),
+                        .pl(px(12. * depth as f32))
+                        .child(self.chevron(&row_for_toggle, expanded, selectable_ix, cx))
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(8.)).rounded_full().bg(dot)),
+                        ),
                 )
                 .child(
                     div()
@@ -454,6 +603,61 @@ impl Sidebar {
                 })
                 .when(unread > 0, |row| row.trailing(Badge::count(unread)))
                 .into_any_element()
+            }
+            SidebarRow::Folder {
+                title,
+                depth,
+                expanded,
+                unread,
+                ..
+            } => base
+                .leading(
+                    div()
+                        .flex()
+                        .items_center()
+                        .pl(px(12. * depth as f32))
+                        .child(self.chevron(&row_for_toggle, Some(expanded), selectable_ix, cx))
+                        .child(div().size(px(16.))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_muted)
+                        .child(title),
+                )
+                .when(unread > 0, |row| row.trailing(Badge::count(unread)))
+                .into_any_element(),
+        }
+    }
+
+    /// The disclosure triangle of a parent row (an empty slot of the same
+    /// width for leaves, so labels line up).
+    fn chevron(
+        &self,
+        row: &SidebarRow,
+        expanded: Option<bool>,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::get(cx).clone();
+        let slot = div()
+            .id(("sidebar-chevron", ix))
+            .w(px(12.))
+            .flex_none()
+            .text_size(text::XS)
+            .text_color(theme.text_faint);
+        match expanded {
+            None => slot.into_any_element(),
+            Some(expanded) => {
+                let row = row.clone();
+                slot.cursor_pointer()
+                    .child(if expanded { "\u{25be}" } else { "\u{25b8}" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_expanded(&row, !expanded, cx);
+                    }))
+                    .into_any_element()
             }
         }
     }
@@ -492,6 +696,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::select_first))
             .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::expand_item))
+            .on_action(cx.listener(Self::collapse_item))
             .size_full()
             .flex()
             .flex_col()

@@ -568,7 +568,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| Composer::new(intent, window, cx));
+        // The AI strip (draft a reply, rewrite the selection) needs the
+        // conversation being answered, when there is one.
+        let thread = match &intent {
+            ComposeIntent::Respond { thread, .. } => Some(thread.clone()),
+            _ => None,
+        };
+        let composer = cx.new(|cx| Composer::new(intent, window, cx));
+        let view = cx.new(|cx| {
+            crate::ui::ai_panel::compose::AiComposer::wrap(composer, thread, window, cx)
+        });
         self.open_overlay(
             OverlayKind::Composer,
             ModalPlacement::Center,
@@ -576,6 +585,48 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Opening a conversation in Drafts continues writing its draft, when
+    /// this Mac holds one for it. The lookup runs off the UI thread.
+    fn edit_draft_of(
+        &mut self,
+        key: romail_core::ThreadKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = AppState::store(cx);
+        let lookup = key.clone();
+        let find = cx.background_spawn(async move {
+            let drafts = store
+                .list_drafts(AccountScope::One(lookup.account_id))
+                .unwrap_or_default();
+            drafts
+                .into_iter()
+                .filter(|draft| draft.thread_id.as_ref() == Some(&lookup.thread_id))
+                .max_by_key(|draft| draft.updated_at)
+                .map(|draft| draft.id)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(draft) = find.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                // Only if the user is still on that conversation.
+                if this.mailbox.read(cx).open_thread() == Some(&key) && this.overlay.is_none() {
+                    this.open_composer(
+                        ComposeIntent::Edit {
+                            account: key.account_id,
+                            draft,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn compose_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -632,6 +683,7 @@ impl Shell {
     ) {
         if let ThreadListEvent::Opened(key) = event {
             let key = key.clone();
+            let draft_key = key.clone();
             self.mailbox.update(cx, |mailbox, cx| {
                 mailbox.set_open_thread(Some(key.clone()), cx);
                 // Reading a thread marks it read; no toast, no undo entry.
@@ -644,6 +696,9 @@ impl Shell {
                 );
             });
             self.focus_pane(Pane::Reader, window, cx);
+            if self.mailbox.read(cx).current_label_id() == Some(system_labels::DRAFT) {
+                self.edit_draft_of(draft_key, window, cx);
+            }
         }
     }
 

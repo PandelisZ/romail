@@ -19,6 +19,7 @@ use romail_core::model::{Account, Message, system_labels};
 use romail_core::mutation::MailAction;
 use romail_core::notify::{CodeNotification, MailNotification, NotifyRule, should_notify};
 use romail_core::otp::{OneTimeCode, OneTimeCodeScanner, OtpInput, OtpPostAction};
+use romail_core::notify::NotificationAuthorization;
 use romail_core::platform::{
     Clipboard, ClipboardToken, NotchContent, NotchPresenter, NotchRequest, Notifier, PlatformEvent, WidgetSnapshot,
     WidgetWriter,
@@ -219,11 +220,35 @@ impl Pipeline {
                 }
                 true
             }
+            ServiceEvent::AccountAdded { .. } => {
+                // The first account is the moment notifications start to
+                // mean something: ask now, not at a cold launch.
+                self.request_notification_permission();
+                true
+            }
             ServiceEvent::ThreadsChanged { .. }
             | ServiceEvent::LabelsChanged { .. }
-            | ServiceEvent::AccountsChanged
-            | ServiceEvent::AccountAdded { .. } => true,
+            | ServiceEvent::AccountsChanged => true,
             _ => false,
+        }
+    }
+
+    /// Ask macOS for permission to post notifications, if the user has not
+    /// been asked yet, notifications are on and there is an account to be
+    /// notified about. Non-blocking; safe to call repeatedly.
+    pub fn request_notification_permission(&self) {
+        if !self.config().notifications.enabled {
+            return;
+        }
+        let has_account = self
+            .service
+            .store()
+            .list_accounts()
+            .is_ok_and(|accounts| !accounts.is_empty());
+        if has_account
+            && self.deps.notifier.authorization() == NotificationAuthorization::NotDetermined
+        {
+            self.deps.notifier.request_authorization();
         }
     }
 
