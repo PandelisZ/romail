@@ -8,6 +8,7 @@
 use crate::ids::{
     AccountId, AttachmentId, DraftId, HistoryId, LabelId, MessageId, ThreadId, ThreadKey,
 };
+use crate::notify::NotifyRule;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -177,14 +178,71 @@ pub struct Account {
     pub display_name: String,
     /// Position in the sidebar and for `cmd-1..9` (0-based, dense).
     pub position: u32,
-    /// Index into the theme's account palette (stable per account).
+    /// Index into the account palette ([`crate::color::ACCOUNT_COLORS`]),
+    /// assigned by the store; the colour used while `color` is `None`.
     pub color_index: u8,
+    /// The account's **tag name**: a short user-chosen alias ("Work") shown
+    /// instead of the address wherever space is tight. `None` = not set;
+    /// use [`Account::tag`] for display.
+    #[serde(default)]
+    pub alias: Option<String>,
+    /// The account's **tag colour**, `#rrggbb`, chosen by the user. It
+    /// identifies the account everywhere (sidebar, row markers in unified
+    /// views, From picker, switcher, palette, widget). `None` = use the
+    /// palette slot; use [`Account::tag_color`] for display.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Which new mail of this account produces a notification.
+    #[serde(default)]
+    pub notify: NotifyRule,
     /// Plain-text signature appended to new drafts (may be empty).
     pub signature: String,
     /// False once the refresh token is known to be invalid; the UI shows a
     /// "sign in again" affordance and sync is paused.
     pub authenticated: bool,
     pub created_at: Timestamp,
+}
+
+impl Account {
+    /// What to show where space is tight: the alias if set, otherwise the
+    /// local part of the address.
+    pub fn tag(&self) -> &str {
+        match self.alias.as_deref().map(str::trim) {
+            Some(alias) if !alias.is_empty() => alias,
+            _ => self.email.split('@').next().unwrap_or(&self.email),
+        }
+    }
+
+    /// What to show where there is room: the alias if set, otherwise the
+    /// full address.
+    pub fn label(&self) -> &str {
+        match self.alias.as_deref().map(str::trim) {
+            Some(alias) if !alias.is_empty() => alias,
+            _ => &self.email,
+        }
+    }
+
+    /// The colour to paint this account with (`#rrggbb`).
+    pub fn tag_color(&self) -> String {
+        crate::color::account_color(self.color.as_deref(), self.color_index)
+    }
+
+    /// Longest alias the UI accepts, in characters.
+    pub const MAX_ALIAS_CHARS: usize = 24;
+
+    /// Clean up a user-typed alias: trimmed, control characters removed,
+    /// capped at [`Account::MAX_ALIAS_CHARS`]; `None` if nothing is left
+    /// (which clears the alias).
+    pub fn normalize_alias(input: &str) -> Option<String> {
+        let cleaned: String = input
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(Self::MAX_ALIAS_CHARS)
+            .collect();
+        let cleaned = cleaned.trim().to_owned();
+        (!cleaned.is_empty()).then_some(cleaned)
+    }
 }
 
 /// Input for `MailStore::insert_account`.
@@ -250,11 +308,27 @@ pub enum LabelKind {
     User,
 }
 
-/// Label colours as Gmail reports them (`#rrggbb` strings).
+/// A label colour pair (`#rrggbb` strings), as Gmail reports them
+/// (`color.backgroundColor` / `color.textColor`) and as the user picks them.
+/// Helpers: [`LabelColor::from_background`], [`LabelColor::normalized`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LabelColor {
     pub background: String,
     pub text: String,
+}
+
+/// Local, per-label preferences that Gmail does not know about. Stored by
+/// `MailStore::set_label_prefs`; survive label syncs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LabelPrefs {
+    /// A colour chosen in Romail that overrides Gmail's for display, without
+    /// changing the label in Gmail. (Pushing a colour to Gmail instead goes
+    /// through `MailService::set_label_color` with `ColorTarget::Gmail`.)
+    pub color_override: Option<LabelColor>,
+    /// Notification rule for mail carrying this label; `None` = no override
+    /// (the account's rule applies). See [`crate::notify::should_notify`].
+    pub notify: Option<NotifyRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +339,8 @@ pub struct Label {
     /// use [`Label::display_name`] for UI.
     pub name: String,
     pub kind: LabelKind,
+    /// The colour the label has **in Gmail** (synced from `labels.list`).
+    /// For display use [`Label::effective_color`].
     pub color: Option<LabelColor>,
     /// Gmail's `labelListVisibility != "labelHide"`: show in the sidebar.
     pub show_in_sidebar: bool,
@@ -273,6 +349,9 @@ pub struct Label {
     pub threads_total: u32,
     /// Threads carrying this label with at least one unread message; local.
     pub threads_unread: u32,
+    /// Local preferences (colour override, notification rule).
+    #[serde(default)]
+    pub local: LabelPrefs,
 }
 
 impl Label {
@@ -286,6 +365,23 @@ impl Label {
 
     pub fn is_system(&self) -> bool {
         self.kind == LabelKind::System
+    }
+
+    /// The colour to draw chips and sidebar entries with: the local override
+    /// if there is one, otherwise Gmail's colour, otherwise `None` (the
+    /// theme's neutral chip). In merged shared-label views the shared
+    /// label's colour takes precedence over both (see [`crate::shared`]).
+    pub fn effective_color(&self) -> Option<&LabelColor> {
+        self.local.color_override.as_ref().or(self.color.as_ref())
+    }
+
+    /// For a nested user label (`a/b/c`) the last segment; otherwise the
+    /// display name. See [`crate::labels`] for the hierarchy helpers.
+    pub fn leaf_name(&self) -> &str {
+        match self.kind {
+            LabelKind::User => crate::labels::label_leaf(&self.name),
+            LabelKind::System => self.display_name(),
+        }
     }
 }
 
@@ -901,13 +997,97 @@ mod tests {
             show_in_sidebar: true,
             threads_total: 0,
             threads_unread: 0,
+            local: LabelPrefs::default(),
         };
         assert_eq!(l.display_name(), "Inbox");
+        assert_eq!(l.leaf_name(), "Inbox");
         l.id = LabelId::new("Label_7");
         l.name = "Work/Invoices".into();
         l.kind = LabelKind::User;
         assert_eq!(l.display_name(), "Work/Invoices");
+        assert_eq!(l.leaf_name(), "Invoices");
         assert_eq!(system_label_display_name("NOPE"), None);
+    }
+
+    #[test]
+    fn label_effective_colour_prefers_the_local_override() {
+        let gmail = LabelColor {
+            background: "#16a766".into(),
+            text: "#ffffff".into(),
+        };
+        let mine = LabelColor {
+            background: "#123456".into(),
+            text: "#ffffff".into(),
+        };
+        let mut l = Label {
+            account_id: AccountId(1),
+            id: LabelId::new("Label_7"),
+            name: "Work".into(),
+            kind: LabelKind::User,
+            color: None,
+            show_in_sidebar: true,
+            threads_total: 0,
+            threads_unread: 0,
+            local: LabelPrefs::default(),
+        };
+        assert_eq!(l.effective_color(), None);
+        l.color = Some(gmail.clone());
+        assert_eq!(l.effective_color(), Some(&gmail));
+        l.local.color_override = Some(mine.clone());
+        assert_eq!(l.effective_color(), Some(&mine));
+        assert_eq!(l.color.as_ref(), Some(&gmail), "Gmail's colour is kept");
+
+        // Labels cached before local prefs existed still deserialise.
+        let old = r#"{"account_id":1,"id":"Label_7","name":"Work","kind":"user","color":null,
+            "show_in_sidebar":true,"threads_total":0,"threads_unread":0}"#;
+        let parsed: Label = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.local, LabelPrefs::default());
+    }
+
+    #[test]
+    fn account_tag_alias_and_colour() {
+        let mut a = Account {
+            id: AccountId(1),
+            email: "ada.lovelace@example.com".into(),
+            display_name: "Ada Lovelace".into(),
+            position: 0,
+            color_index: 1,
+            alias: None,
+            color: None,
+            notify: NotifyRule::default(),
+            signature: String::new(),
+            authenticated: true,
+            created_at: Timestamp(0),
+        };
+        assert_eq!(a.tag(), "ada.lovelace");
+        assert_eq!(a.label(), "ada.lovelace@example.com");
+        assert_eq!(a.tag_color(), crate::color::ACCOUNT_COLORS[1]);
+        assert_eq!(a.notify, NotifyRule::InboxOnly);
+
+        a.alias = Some("Work".into());
+        a.color = Some("#FF8800".into());
+        assert_eq!(a.tag(), "Work");
+        assert_eq!(a.label(), "Work");
+        assert_eq!(a.tag_color(), "#ff8800");
+        // A blank alias counts as unset.
+        a.alias = Some("   ".into());
+        assert_eq!(a.tag(), "ada.lovelace");
+
+        assert_eq!(Account::normalize_alias("  Work \n"), Some("Work".into()));
+        assert_eq!(Account::normalize_alias(" \t "), None);
+        assert_eq!(
+            Account::normalize_alias(&"x".repeat(100))
+                .unwrap()
+                .chars()
+                .count(),
+            Account::MAX_ALIAS_CHARS
+        );
+
+        // Accounts stored before tags existed still deserialise.
+        let old = r#"{"id":1,"email":"a@x.org","display_name":"A","position":0,"color_index":0,
+            "signature":"","authenticated":true,"created_at":0}"#;
+        let parsed: Account = serde_json::from_str(old).unwrap();
+        assert_eq!((parsed.alias, parsed.color), (None, None));
     }
 
     #[test]

@@ -32,6 +32,18 @@ impl fmt::Display for HistoryId {
     }
 }
 
+/// Local identifier of a shared label (an app-level label spanning accounts;
+/// see [`crate::shared`]). Assigned by the store; never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SharedLabelId(pub i64);
+
+impl fmt::Display for SharedLabelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Local identifier of an outbox entry (SQLite rowid; ordering = replay order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -94,6 +106,9 @@ string_id!(
 string_id!(
     /// Gmail label id. System labels use fixed upper-case ids (see
     /// [`crate::model::system_labels`]); user labels look like `"Label_12"`.
+    /// A label created locally whose `labels.create` is still queued in the
+    /// outbox has a `"local:<uuid>"` id ([`LabelId::is_local`]) until the
+    /// store rewrites it (`MailStore::rebind_label`).
     LabelId
 );
 string_id!(
@@ -117,6 +132,12 @@ impl MessageId {
 }
 
 impl DraftId {
+    pub fn is_local(&self) -> bool {
+        self.0.starts_with(LOCAL_ID_PREFIX)
+    }
+}
+
+impl LabelId {
     pub fn is_local(&self) -> bool {
         self.0.starts_with(LOCAL_ID_PREFIX)
     }
@@ -164,5 +185,9 @@ mod tests {
         assert!(!MessageId::new("18c2f0a1").is_local());
         assert!(DraftId::new(format!("{LOCAL_ID_PREFIX}x")).is_local());
         assert!(!DraftId::new("r-99").is_local());
+        assert!(LabelId::new("local:abc").is_local());
+        assert!(!LabelId::new("Label_12").is_local());
+        assert!(!LabelId::new("INBOX").is_local());
+        assert_eq!(serde_json::to_string(&SharedLabelId(4)).unwrap(), "4");
     }
 }

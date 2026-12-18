@@ -1,0 +1,52 @@
+[package]
+name = "romail-mcp"
+description = "Romail's built-in Model Context Protocol server and its stdio bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# The stdio bridge: proxies stdio MCP to the running app's loopback endpoint.
+[[bin]]
+name = "romail-mcp"
+path = "src/bin/romail-mcp.rs"
+
+[lints]
+workspace = true
+
+# Dependencies are pre-declared (see the workspace manifest's note on
+# `unused_dependencies`). The server is written against
+# `romail_core::mcp::McpHost` only: no store, Gmail or UI crate in here.
+[dependencies]
+romail-core.workspace = true
+async-channel.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Streamable HTTP endpoint on 127.0.0.1 (blocking, one small thread pool;
+# consistent with the workspace's no-tokio rule).
+tiny_http.workspace = true
+# The stdio bridge's HTTP client.
+ureq.workspace = true
+url.workspace = true
+# Argument fingerprints for confirmations.
+sha2.workspace = true
+base64.workspace = true
+# Bearer token and confirmation ids (OS randomness via uuid v4).
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Protocol-level tests drive the server with the official Rust MCP SDK as a
+# real client, over Streamable HTTP and through the stdio bridge binary.
+# Test-only: tokio never reaches the app.
+rmcp = { workspace = true }
+tokio = { workspace = true }
+# The mock Gmail stack behind the test `McpHost`.
+romail-store.workspace = true
+romail-gmail = { workspace = true, features = ["mock"] }
+tempfile.workspace = true

@@ -5,6 +5,8 @@ members = [
     "crates/romail-store",
     "crates/romail-gmail",
     "crates/romail-ai",
+    "crates/romail-mcp",
+    "crates/romail-platform",
     "crates/romail-app",
 ]
 
@@ -20,6 +22,8 @@ romail-core = { path = "crates/romail-core" }
 romail-store = { path = "crates/romail-store" }
 romail-gmail = { path = "crates/romail-gmail" }
 romail-ai = { path = "crates/romail-ai" }
+romail-mcp = { path = "crates/romail-mcp" }
+romail-platform = { path = "crates/romail-platform" }
 
 # ---- UI ---------------------------------------------------------------------
 # GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the
@@ -67,6 +71,27 @@ uuid = { version = "1.29", features = ["v4"] }
 # ---- platform ---------------------------------------------------------------
 security-framework = "3.7"
 dirs = "7"
+# macOS frameworks for romail-platform (notifications, pasteboard, the notch
+# panel). Same objc2 generation as the one GPUI already pulls in.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-user-notifications = "0.3"
+objc2-core-foundation = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+regex = "1"
+
+# ---- MCP (tests only) ---------------------------------------------------------
+# The official Rust MCP SDK, used as the *client* in romail-mcp's protocol
+# tests. The server itself is blocking (tiny_http): no tokio in the app.
+rmcp = { version = "1.4", default-features = false, features = [
+    "client",
+    "transport-streamable-http-client-reqwest",
+    "transport-child-process",
+    "reqwest",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util"] }
 
 # ---- misc -------------------------------------------------------------------
 anyhow = "1"
@@ -85,6 +110,9 @@ criterion = "0.8"
 # expected to use so parallel work does not fight over Cargo.toml/Cargo.lock.
 # Turn this back to "warn" once the crates are feature-complete.
 unused_dependencies = "allow"
+# Same reason at workspace level: `romail-mcp` and `romail-platform` are
+# declared for the integration step, which adds them to `romail-app`.
+unused_workspace_dependencies = "allow"
 
 [profile.dev]
 # Keep the shared target dir small: line tables are enough for backtraces.

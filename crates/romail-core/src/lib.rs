@@ -13,6 +13,16 @@
 //! | [`backend::TokenStore`]     | `romail-gmail`  | `romail-gmail` OAuth        |
 //! | [`service::MailService`]    | `romail-gmail`  | `romail-app`                |
 //! | [`ai::AiEngine`]            | `romail-ai`     | `romail-app`                |
+//! | [`mcp::McpHost`]            | `romail-app`    | `romail-mcp`                |
+//! | [`mcp::SecretStore`]        | `romail-platform` | `romail-app` (MCP token)  |
+//! | [`otp::OneTimeCodeScanner`] | `romail-platform` | `romail-app`, `romail-mcp`|
+//! | [`platform::Notifier`], [`platform::Clipboard`], [`platform::NotchPresenter`], [`platform::WidgetWriter`] | `romail-platform` | `romail-app` |
+//!
+//! Pure shared logic that several crates must agree on also lives here:
+//! label hierarchy ([`labels`]), shared labels ([`shared`]), colours
+//! ([`color`]), notification rules ([`notify`]), MCP permissions and the
+//! confirmation broker ([`mcp`]), one-time-code redaction ([`otp`]) and
+//! `romail://` links ([`deeplink`]).
 //!
 //! ## The one rule about threads
 //!
@@ -28,15 +38,23 @@
 pub mod ai;
 pub mod backend;
 pub mod cancel;
+pub mod color;
 pub mod config;
+pub mod deeplink;
 pub mod error;
 pub mod event;
 pub mod ids;
+pub mod labels;
+pub mod mcp;
 pub mod model;
 pub mod mutation;
+pub mod notify;
+pub mod otp;
+pub mod platform;
 pub mod query;
 pub mod search;
 pub mod service;
+pub mod shared;
 pub mod store;
 pub mod time;
 
@@ -44,8 +62,8 @@ pub use cancel::CancelToken;
 pub use error::{Error, Result};
 pub use event::{EventBus, ServiceEvent, SyncPhase, SyncStatus};
 pub use ids::{
-    AccountId, AttachmentId, DraftId, HistoryId, LabelId, MessageId, MutationId, ThreadId,
-    ThreadKey,
+    AccountId, AttachmentId, DraftId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId,
+    ThreadId, ThreadKey,
 };
 pub use model::*;
 pub use time::Timestamp;

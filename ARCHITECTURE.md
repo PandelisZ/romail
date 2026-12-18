@@ -12,7 +12,13 @@ the code disagree, the code in `romail-core` wins and this file must be fixed.
 Contents: 1 Crates · 2 Threading model · 3 Data model and SQLite schema ·
 4 Sync · 5 Security rules · 6 Performance budget · 7 GPUI (pinned rev and
 cheat-sheet) · 8 romail-app module ownership · 9 Default keymap · 10 Testing
-and demo mode · 11 Build notes · 12 Roder notes
+and demo mode · 11 Build notes · 12 Roder notes · 13 Account tags, labels and
+label colours · 14 Shared labels · 15 MCP server · 16 macOS integration
+(notifications, one-time codes, notch popup, widget, deep links)
+
+Sections 13-16 and the additions marked **(A-I)** elsewhere were added after
+the first crates were written. Where an earlier implementation does not yet
+do what they say, the implementation is what has to change.
 
 ---
 
@@ -26,7 +32,11 @@ crates/romail-core    domain types, Error, contracts (traits). No heavy deps.
 crates/romail-store   SQLite cache (rusqlite bundled, WAL, FTS5), outbox, sync state
 crates/romail-gmail   OAuth, Gmail REST client, MIME, sync engine, service facade, mock server
 crates/romail-ai      Roder integration (sandboxed process, streaming, cancellation)
+crates/romail-mcp     built-in MCP server (loopback Streamable HTTP) + stdio bridge binary `romail-mcp`
+crates/romail-platform macOS integration: notifications, clipboard, notch popup, one-time-code
+                      extractor, widget snapshot, Keychain secrets, romail:// plumbing
 crates/romail-app     GPUI application, binary `romail`
+apple/RomailWidget    WidgetKit extension (Swift/SwiftUI), built by scripts/bundle.sh
 ```
 
 Dependency direction (no cycles, no sideways edges except where shown):
@@ -36,11 +46,17 @@ romail-app ──> romail-gmail ──> romail-core
      │              (dev: romail-store for tests)
      ├────────> romail-store ──> romail-core
      ├────────> romail-ai ─────> romail-core
+     ├────────> romail-mcp ────> romail-core   (dev: romail-store, romail-gmail[mock], rmcp client)
+     ├────────> romail-platform > romail-core
      └────────> romail-core
 ```
 
 `romail-gmail` receives the store as `Arc<dyn MailStore>`; it never names
 `SqliteStore` outside tests. `romail-ai` knows nothing about mail storage.
+`romail-mcp` sees only `Arc<dyn McpHost>` (no store type, no Gmail client, no
+token store). `romail-platform` knows nothing about Gmail or SQLite; the
+one-time-code extractor reaches `romail-mcp`/`romail-ai` callers only as an
+`Arc<dyn OneTimeCodeScanner>` handed over by the app.
 
 ### Contracts (all in `romail-core`)
 
@@ -51,12 +67,30 @@ romail-app ──> romail-gmail ──> romail-core
 | `TokenStore` | `backend` | romail-gmail | `KeychainTokenStore`, `FileTokenStore`, `MemoryTokenStore` |
 | `MailService` | `service` | romail-gmail | `GmailService::new(store, config, token_store)` |
 | `AiEngine` | `ai` | romail-ai | `RoderEngine::new(AiConfig)` |
+| `McpHost` | `mcp` | romail-app (tests: over the mock stack) | consumed by `romail_mcp::McpServer` |
+| `SecretStore` | `mcp` | romail-platform | `KeychainSecretStore`; `MemorySecretStore` (core, tests/demo) |
+| `OneTimeCodeScanner` | `otp` | romail-platform | `otp::Extractor` |
+| `Notifier`, `Clipboard`, `NotchPresenter`, `WidgetWriter` | `platform` | romail-platform | real AppKit types + recording fakes (`fake`) |
 
 Other shared pieces in core: ids (`ids`), model types (`model`), the outbox
 vocabulary (`mutation`: `MailAction` → `Mutation`, `LabelDelta`,
 `ActionReceipt`), list queries and paging (`query`), the Gmail-style search
 parser (`search`), events and `EventBus` (`event`), configuration and file
 locations (`config`), `CancelToken` (`cancel`), `Timestamp` (`time`).
+
+**(A-I)** Pure logic every crate must agree on also lives in core, with
+tests: colours (`color`), label hierarchy (`labels`), shared labels
+(`shared`), notification rules and payloads (`notify`), MCP settings, tool
+table, permission verdicts, confirmation broker and audit entry (`mcp`),
+one-time-code types, freshness rule and redaction (`otp`), notch request,
+widget snapshot and platform events (`platform`), `romail://` links
+(`deeplink`).
+
+**Default-bodied trait methods.** The `MailStore` and `MailService` methods
+added for A-I have default bodies returning `Error::unimplemented(..)` so
+existing implementations kept compiling. That is scaffolding, not a contract:
+`SqliteStore`, the mock `MemoryStore`, `GmailService` and the demo provider
+must override every one (lists in sections 3 and 13-15).
 
 If a contract must change: make the smallest change in `romail-core`, keep
 every crate compiling, and say so in your report.
@@ -255,6 +289,65 @@ CREATE TABLE contacts (              -- composer autocomplete; maintained on mes
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;  -- exists (v1)
 ```
 
+#### Schema additions (A-I): a new migration, never an edit of an applied one
+
+```sql
+-- A. account tag + F. per-account notification rule
+ALTER TABLE accounts ADD COLUMN alias TEXT;                        -- Account::alias, NULL = unset
+ALTER TABLE accounts ADD COLUMN color TEXT;                        -- '#rrggbb', NULL = palette[color_index]
+ALTER TABLE accounts ADD COLUMN notify INTEGER NOT NULL DEFAULT 1; -- NotifyRule: 0 all, 1 inbox_only, 2 important, 3 none
+
+-- B. local label colour override + F. per-label notification rule (LabelPrefs).
+-- labels.color_bg/color_text stay "what Gmail says". Prefs are local-only and
+-- must survive replace_labels/upsert_label, hence separate columns that the
+-- label sync never writes.
+ALTER TABLE labels ADD COLUMN override_bg TEXT;
+ALTER TABLE labels ADD COLUMN override_text TEXT;
+ALTER TABLE labels ADD COLUMN notify INTEGER;                      -- NULL = no override
+
+-- D. shared labels
+CREATE TABLE shared_labels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,        -- SharedLabelId, never reused
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  color_bg TEXT, color_text TEXT,
+  position INTEGER NOT NULL, show_in_sidebar INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE shared_label_links (
+  shared_id INTEGER NOT NULL REFERENCES shared_labels(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  label_id TEXT NOT NULL,                      -- may be 'local:…' until rebind_label
+  PRIMARY KEY (shared_id, account_id),         -- one link per account
+  UNIQUE (account_id, label_id)) WITHOUT ROWID;-- a Gmail label belongs to at most one shared label
+
+-- E. MCP audit trail (no message content, no codes, no tokens)
+CREATE TABLE mcp_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+  tool TEXT NOT NULL, client TEXT, account_id INTEGER,   -- no FK: entries outlive accounts
+  outcome TEXT NOT NULL,                       -- AuditOutcome, snake_case
+  summary TEXT NOT NULL, duration_ms INTEGER NOT NULL);
+```
+
+A shared-label list is a `thread_labels` scan over the linked
+`(account_id, label_id)` pairs merged in the usual order (few pairs: a k-way
+merge of index-ordered scans, or `WHERE (account_id, label_id) IN (VALUES …)
+ORDER BY last_date DESC, account_id DESC, thread_id DESC` with de-duplication
+of a thread that carries two linked labels). Counts are sums over the links.
+The outbox table is unchanged: label CRUD rides in `mutation` JSON
+(`create_label` / `update_label` / `delete_label`, shapes pinned in core).
+Notification config, one-time-code config, notch config and MCP config are
+**not** in SQLite: they are sections of `config.toml` (`AppConfig`).
+
+New/changed `MailStore` obligations (A-I): `update_account` persists `alias`,
+`color`, `notify`; `list_labels`/`get_label` fill `Label::local`;
+`replace_labels`/`upsert_label` keep prefs, keep `local:` labels and re-overlay
+pending label edits; `delete_label` drops shared links; `apply_local_mutation`
+handles the three label mutations; `list_threads`/`count_threads` handle
+`MailboxView::SharedLabel` and resolve `label:` per account and against shared
+names; plus the default-bodied methods to override: `set_label_prefs`,
+`rebind_label`, `list_shared_labels`, `create_shared_label`,
+`update_shared_label`, `delete_shared_label`, `link_shared_label`,
+`unlink_shared_label`, `append_mcp_audit`, `list_mcp_audit`,
+`prune_mcp_audit`.
+
 ### Semantics the store must implement (see `romail-core/src/store.rs`)
 
 * **Messages are the source of truth for labels.** `threads` and
@@ -344,6 +437,39 @@ coalesced: `SaveDraft` reads the draft's current content at replay time.
 Trash/untrash are modelled locally as label deltas (+TRASH −INBOX and the
 inverse); the mock server implements the same rule.
 
+**(A-I) Label definitions go through the outbox too.** `create_label`,
+`update_label`, `rename_label`, `delete_label` and
+`set_label_color(.., ColorTarget::Gmail)` are optimistic: local effect +
+`Mutation::CreateLabel { label_id: "local:<uuid>", spec }` /
+`UpdateLabel { label_id, spec }` / `DeleteLabel { label_id }`. Replay:
+
+* `CreateLabel` → `labels.create` → `MailStore::rebind_label(local, remote)`
+  (label row, message label sets, thread aggregates, shared links and pending
+  outbox entries, atomically) → `ServiceEvent::LabelIdAssigned` +
+  `LabelsChanged`. A 409 "label exists" means the name is taken on the server
+  (created elsewhere meanwhile): look it up by name and rebind to it.
+* `UpdateLabel` → `labels.patch` (name, `labelListVisibility`, `color`).
+  Nesting is a rename; a subtree rename is one entry per label
+  (`labels::rename_plan`). An entry still carrying a `local:` id when it is
+  replayed follows the rebind like drafts do.
+* `DeleteLabel` → `labels.delete`; skipped if the id is still `local:`; 404
+  is success.
+* Label sync (`labels.list` → `replace_labels`) must not undo pending label
+  edits: the store re-overlays them (section 3).
+* Label colours: Gmail accepts only its fixed palette for
+  `color.backgroundColor`/`textColor`. `romail-gmail` owns the palette table
+  (taken from the Gmail API reference, not from memory) and rejects other
+  colours with `Error::Invalid` *before* queueing; the mock server enforces
+  the same palette so the rule is tested.
+* The mock server implements `labels.create/patch/delete` (with the palette
+  and duplicate-name rules) and reports label colours in `labels.list`.
+
+`ServiceEvent::NewMail` **(A-I, changed)**: emitted for messages added by an
+incremental sync that are unread and not sent/draft/spam/trash, whether or
+not they are in the Inbox, and never during initial sync, resync, backfill or
+remote search. It is the "just arrived" signal for notifications and one-time
+codes; consumers filter with `notify::should_notify`.
+
 ### Backoff and rate limiting
 
 Per-account token bucket sized for Gmail's 250 quota units/s per user;
@@ -400,6 +526,24 @@ Mail is hostile input. These rules are not negotiable.
 6. **SQL** is always parameterised; FTS input is quoted (see §3).
 7. **No invented credentials** and no claim of real-Gmail verification: all
    automated testing uses the mock server.
+8. **(A-I) MCP clients are semi-trusted.** They hold the bearer token but are
+   usually LLM agents that have just read hostile mail. Loopback bind, peer,
+   `Host` and `Origin` checks, bearer token, per-call permission verdict,
+   in-app confirmation for send/trash/delete-label by default, untrusted-data
+   marking of results, rate limit, audit trail. Details in section 15.
+9. **(A-I) One-time codes** are detected locally only. A code (or text known
+   to contain one) is never logged, never sent to Roder, never written to the
+   widget snapshot or the audit trail, and never returned over MCP unless the
+   user enabled `mcp.expose_one_time_codes`. `OneTimeCode` has a redacting
+   `Debug` and no `Serialize`; callers use `otp::redact_code`. The clipboard
+   copy is marked concealed + transient.
+10. **(A-I) `romail://` links are untrusted input** (any app or web page can
+    open one). They only navigate or pre-fill; nothing in a link sends,
+    deletes or changes mail. Parsing is strict and size-capped
+    (`deeplink::DeepLink::parse`).
+11. **(A-I) Notification, notch and widget text** is untrusted e-mail text
+    shown as plain text. The widget extension reads one JSON file and has no
+    network, database or Keychain access.
 
 ---
 
@@ -675,6 +819,16 @@ widgets go in `ui/components/`. Panes communicate through **actions**
 | Search | `ui/search.rs` | `/`; query box, operators help, local results + "search on server" |
 | AI panel | `ui/ai_panel.rs` (+ `ui/ai/*`) | `cmd-j`; summarize, draft reply, ask, triage, rewrite, NL search; streams `AiEvent`s |
 
+**(A-I) Ownership additions.** Same owners, new responsibilities:
+
+| Owner | Adds |
+|---|---|
+| Accounts, settings, onboarding (`ui/sidebar.rs`, `ui/settings.rs`, `ui/accounts.rs`, `ui/onboarding.rs`; new files `ui/settings/*`, `ui/labels.rs`, `ui/shared_labels.rs`, `ui/mcp.rs` belong here) | **A** alias + colour editor in accounts settings and on the add-account screen (`Account::normalize_alias`, `color::ACCOUNT_COLORS` + free hex), account colour/alias in the sidebar and account switcher. **B/C** label manager: nested tree (collapsible, state persisted in `settings`), create / rename / nest / delete, show/hide, colour picker with "only in Romail" vs "also in Gmail" (`ColorTarget`), per-label notification rule; sidebar label tree with colours and unread counts. **D** shared-label manager: create, promote, link/unlink accounts, rename/recolour, reorder, delete, merge suggestions (`shared_label_suggestions`); "Shared labels" sidebar section. **E** MCP settings (on/off, port, read-only, per-action policy, expose-codes switch, token show/copy/regenerate, client config snippets, server status), audit trail view, and the confirmation modal fed by `ConfirmationBroker` events. **F-H** settings for notifications (master, quiet hours, badge, preview, per-account rule), one-time codes (`OtpConfig`), notch (`NotchConfig`), and the permission state/"open System Settings" hint. |
+| Thread list / Reader | account colour marker (thin bar) + alias on rows in unified and shared-label views; coloured label chips (`Label::effective_color`, shared label colour wins in merged views; nested labels show the leaf with the full path as tooltip); merged lists for `MailboxView::SharedLabel`; `l`/`v` pickers list shared labels first and apply them with `MailAction::ModifySharedLabels`. |
+| Composer | From picker shows alias + colour; handles `DeepLink::Compose` pre-fill (never auto-sends). |
+| Command palette / Search / Help | actions: go to label (`g l`), manage labels, manage shared labels, new label, new shared label, edit account tag, MCP settings, copy MCP token/config, notification settings, copy last one-time code; account colour/alias in account entries; `label:` completion offering per-account and shared labels; help overlay lists the new keys. |
+| Shell / state / integrator (`app.rs`, `state.rs`, new `integration/*`) | `AppState` gains shared labels, `Arc<dyn McpHost>` impl, MCP server handle, platform handles; the sync-event → one-time-code → clipboard/notch/notification pipeline; notification responses and `romail://` links → navigation/outbox; widget snapshot writes; Dock badge; `--mcp` flag; `scripts/bundle.sh`. |
+
 What exists today: `app.rs`, `keymap.rs`, `theme.rs`, `ui/shell.rs` (sidebar
 and reader are inline placeholders), `ui/thread_list.rs` (placeholder rows,
 real virtualisation and navigation). Owners replace the placeholders; the
@@ -728,6 +882,20 @@ and command palette). Gmail/Superhuman style.
 | `?` | keyboard shortcuts | MailNav |
 | `cmd-q` | quit | anywhere |
 
+**(A-I) Additions** (the keymap owner adds the actions and bindings; all are
+also palette entries):
+
+| Keys | Action | Context |
+|---|---|---|
+| `g l` | go to label… (picker: per-account labels as a tree + shared labels) | MailNav |
+| `l`, `v` | unchanged keys; pickers now list shared labels first, then the account's label tree; typing a new name offers "Create label" | ThreadList, Reader |
+| `→` / `←` | expand / collapse a nested label (on a leaf, `←` jumps to the parent) | Sidebar |
+| `cmd-shift-l` | manage labels (Settings > Labels) | anywhere |
+| `cmd-shift-n` | new label… | anywhere |
+| `cmd-enter` / `escape` | approve / deny an MCP confirmation. Plain `enter` deliberately does **not** approve | Modal (MCP confirmation) |
+| `cmd-shift-v` | copy the most recent one-time code again (only while it is still fresh) | anywhere |
+| (palette only) | manage shared labels, new shared label, edit account tag, MCP settings, copy MCP token, copy MCP client config, notification settings, toggle quiet hours | anywhere |
+
 ---
 
 ## 10. Testing and demo mode
@@ -750,6 +918,28 @@ and command palette). Gmail/Superhuman style.
 * Tests are real: no stubbed assertions, no `#[ignore]` to hide failures. If
   something cannot be made to work, say so in the report.
 * `cargo build --workspace` and `cargo test --workspace` must stay green.
+* **(A-I)** Required coverage for the later requirements:
+  * store: tags, label prefs surviving label sync, label mutations and
+    `rebind_label` (including outbox rewriting), shared-label CRUD/links/merged
+    lists/counts/search, audit trail;
+  * gmail: label CRUD + colours against the mock (palette rejection, offline
+    create-then-apply replayed in order, 409 on create), `NewMail` semantics;
+  * mcp: protocol-level tests with a real MCP client (`rmcp`) over Streamable
+    HTTP **and** through the `romail-mcp` stdio bridge against the mock Gmail
+    stack: `initialize`, `tools/list`, every tool, wrong/missing token,
+    foreign `Origin`, read-only mode, deny policy, the confirmation flow
+    (approve, deny, timeout → pending → retry, approval not reusable for
+    different arguments), rate limit, audit entries, code withholding;
+  * platform: table-driven one-time-code corpus (positives in several
+    languages and formats; negatives: years, prices, phone, order, tracking,
+    invoice numbers, dates), notch geometry, snapshot building;
+  * end to end (app, recording fakes of the platform traits): the mock server
+    injects a 2FA mail → `NewMail` → code detected → clipboard fake holds the
+    code (concealed) → `PlatformEvent::{CodeDetected, CodeCopied, NotchShown,
+    CodeNotificationPosted}` observed; and the negative: the same mail present
+    during initial sync triggers nothing;
+  * leakage checks: the code does not appear in logs, MCP results (default
+    settings), the Roder prompt, the widget snapshot or the audit trail.
 
 ---
 
@@ -802,3 +992,347 @@ and command palette). Gmail/Superhuman style.
   Do not rely on defaults.
 * The exact JSONL event schema and app-server protocol were not explored in
   the foundation step; learn them by running `roder exec --json` locally.
+
+---
+
+## 13. Account tags, labels and label colours (A, B, C)
+
+### Account tags (A)
+
+Every account has a **tag**: an alias and a colour, both local (SQLite).
+
+* `Account::alias: Option<String>`; `Account::tag()` (alias, else the local
+  part of the address) is what goes wherever space is tight; `Account::label()`
+  (alias, else the full address) where there is room. Clean user input with
+  `Account::normalize_alias` (trim, no control characters, max 24 chars).
+* `Account::color: Option<String>` (`#rrggbb`); `Account::tag_color()` falls
+  back to `color::ACCOUNT_COLORS[color_index]`. The picker offers that
+  palette plus a free hex field (`color::normalize_hex`).
+* The colour identifies the account **everywhere**: sidebar account rows, a
+  thin (3 px) marker at the leading edge of each row in unified and
+  shared-label views, the composer's From picker, the account switcher, the
+  palette, notification subtitles (alias), the notch popup and the widget.
+  Use the `Theme` only for neutral colours; never derive an account colour
+  from `color_index` directly in a view.
+* Editing: accounts settings, and the add-account screen (alias and colour
+  fields applied with `MailService::update_account` when `AccountAdded`
+  arrives). `update_account` emits `AccountsChanged`.
+
+### Labels (C)
+
+* System and user labels are synced (`labels.list`) with name, visibility and
+  Gmail colour. Counts are computed locally.
+* **Hierarchy is a naming convention** (`a/b/c`). All tree logic is in
+  `romail_core::labels`: `build_label_tree` (implicit parents get a node with
+  `label: None`; `subtree_unread` for collapsed nodes; `flatten` with an
+  expanded-predicate for the virtualised sidebar), `label_leaf/parent/depth`,
+  `validate_label_name`, `rename_plan` (rename/nest/un-nest moves the whole
+  subtree; clash and cycle checks). Collapsed state is UI state persisted in
+  `settings` (`ui.labels.collapsed.<account>` = JSON list of names).
+* **CRUD** goes through `MailService` and the outbox (section 4):
+  `create_label`, `update_label` (name/visibility/Gmail colour of one label),
+  `rename_label` (subtree), `delete_label`, show/hide via
+  `LabelSpec::show_in_sidebar`. A created label is usable immediately (it has
+  a `local:` id; `LabelIdAssigned` tells views when to switch ids).
+* **Apply/remove** (`l`): `MailAction::ModifyLabels`; **move** (`v`):
+  `MailAction::Move { from: current view's label, to }`. Both pickers show the
+  account's label tree with type-to-filter over full paths and a "Create
+  label …" row; with threads from several accounts selected, only shared
+  labels and system labels are offered.
+* Unread counts: `Label::threads_unread` per label; tree nodes show
+  `subtree_unread` when collapsed.
+
+### Label colours (B)
+
+* `Label::color` is **Gmail's** colour, synced. `Label::local.color_override`
+  is the user's local override. Views always call `Label::effective_color()`
+  (override, else Gmail's, else the theme's neutral chip).
+* `MailService::set_label_color(account, id, color, ColorTarget)`:
+  `Local` stores the override (any hex; also allowed on system labels);
+  `Gmail` queues `UpdateLabel` with the colour, clears the override, and is
+  refused with a user-presentable `Error::Invalid` when the colour is not in
+  Gmail's palette (the picker shows the palette swatches for this target).
+* `LabelColor::from_background` picks a readable text colour
+  (`color::contrast_text`).
+* Chips in the thread list/reader and sidebar entries use the effective
+  colour; in a merged shared-label view the shared label's colour wins.
+
+---
+
+## 14. Shared labels (D)
+
+Module `romail_core::shared` (rules in its module docs, logic tested there).
+
+**Model.** A `SharedLabel { id, name, color, position, show_in_sidebar, links,
+threads_total, threads_unread }` is app-level metadata; each
+`SharedLabelLink { account_id, label_id }` points at an ordinary Gmail user
+label. One link per account per shared label; a Gmail label belongs to at most
+one shared label. Gmail knows nothing about shared labels, so mail stays
+correctly labelled in every other client.
+
+**Linking is by name** (case-insensitive). Linking an account with no label
+of that name creates it there through the outbox; the link stores the
+`local:` id until `rebind_label`.
+
+| Operation | Service method | Notes |
+|---|---|---|
+| create | `create_shared_label(spec, accounts)` | find-or-create the label per account |
+| promote | `promote_label_to_shared(account, label, also_link)` | keeps name and effective colour |
+| link / unlink | `link_shared_label(id, account, Option<label>)`, `unlink_shared_label` | unlink leaves the Gmail label and its threads alone |
+| rename / recolour | `update_shared_label(id, spec, push_color_to_gmail)` | rename renames linked labels (skipping clashes); colour is local unless pushed and in Gmail's palette |
+| reorder | `reorder_shared_labels` | |
+| delete | `delete_shared_label(id, delete_gmail_labels)` | default keeps the Gmail labels |
+| merge offers | `shared_label_suggestions()`, `accept_shared_label_suggestion` | `shared::suggest_shared_labels`: same-named unlinked labels in ≥ 2 accounts, or an unlinked label named like an existing shared label |
+| apply to threads | `apply(MailAction::ModifySharedLabels { threads, add, remove })` | per thread's account via `shared::resolve_shared_delta`; an unlinked account is linked first ("created on first use"); undo = per-account `ModifyLabels` |
+| list | `MailboxView::SharedLabel(id)` | union of the linked labels' threads within the scope |
+| search | `label:<name>` | resolved per account and against shared names; spans accounts in unified scope |
+
+All of these emit `ServiceEvent::SharedLabelsChanged` and are local +
+outbox only. Housekeeping: deleting a linked Gmail label (here or seen by a
+label sync) and removing an account drop the affected links.
+
+**UI.** The sidebar has a "Shared labels" section above the per-account label
+trees (colour dot, name, summed unread). Selecting one sets
+`MailboxView::SharedLabel` with `AccountScope::All` (or the current account,
+where it lists just that account's linked label). Rows show the account
+colour marker. A shared view survives an account-scope switch.
+
+---
+
+## 15. MCP server (E)
+
+Crate `romail-mcp`; contracts in `romail_core::mcp`. The app owns one server
+instance for its lifetime and starts/stops it as the setting changes.
+
+**Why it is safe to embed.** Tools run on the server's own worker threads and
+call the same blocking `MailService`/`MailStore` methods the UI calls from
+`background_spawn`; nothing touches the UI thread. Changes reach the UI as
+ordinary `ServiceEvent`s, so an agent's actions appear live.
+
+### Transport
+
+* **Streamable HTTP** at `http://127.0.0.1:<port>/mcp` (default port 47800,
+  `[mcp] port`, `ROMAIL_MCP_PORT`). Bound to `127.0.0.1` only; there is no
+  setting to bind anything else. `POST` carries JSON-RPC and is answered with
+  `application/json`; `GET` (server-initiated stream) may answer 405; session
+  ids (`Mcp-Session-Id`) and the protocol-version header follow the current
+  MCP specification, which the implementer must read rather than recall.
+* **stdio bridge**: the `romail-mcp` binary proxies newline-delimited
+  JSON-RPC on stdin/stdout to the HTTP endpoint (`ROMAIL_MCP_URL`,
+  `ROMAIL_MCP_TOKEN`). It contains no mail logic and exits with a clear error
+  if the app is not running or MCP is off.
+* Implementation: blocking `tiny_http` + hand-written JSON-RPC (no tokio in
+  the app; see the SDK note in `romail-mcp/src/lib.rs`). `rmcp` is the test
+  client.
+
+### Authentication and request checks (in this order, before the body is read)
+
+1. Peer address must be loopback (`origin::is_loopback_peer`).
+2. `Host` must be a loopback name (`origin::host_allowed`) and `Origin`, if
+   present, a loopback origin or one of `allowed_origins`
+   (`origin::origin_allowed`): DNS-rebinding and drive-by web page defence.
+3. `Authorization: Bearer <token>` compared in constant time
+   (`token::tokens_match`). The token is generated on first run
+   (`token::load_or_create_token`), stored in the Keychain via `SecretStore`
+   (`mcp-bearer-token`, service `sh.roder.romail`), shown / copied /
+   regenerated in Settings together with ready-to-paste client snippets (HTTP
+   URL + header, and the stdio bridge command with env).
+4. Body size cap, JSON-RPC validation, per-session rate limit
+   (`rate_limit_per_minute`, token bucket; exceeding it is a tool error and an
+   audit entry, not a dropped connection).
+
+Failures 1-3 are answered with 403/401 and no detail, and audited
+(`ForbiddenOrigin` / `Unauthorized`) without the presented token.
+
+### Tools
+
+Names and access classes are `romail_core::mcp::tools::ALL` (single source
+for `tools/list`, the permission check and the settings screen). Every tool
+has a typed JSON Schema, takes `account` as an e-mail address or id where
+relevant, paginates with `limit` (bounded) + opaque `cursor`, and returns
+compact JSON (no HTML, bodies as sanitised plain text from `render_body`,
+truncated with an explicit `truncated: true`).
+
+| Access | Tools |
+|---|---|
+| Read | `list_accounts`, `list_labels` (incl. shared labels), `search_threads`, `list_threads`, `get_thread`, `get_message`, `get_attachment` (metadata; content only up to `max_attachment_bytes`, text types as text, others base64), `sync_now` |
+| Write | `create_draft`, `update_draft`, `modify_labels` (label ids/names **and shared labels**), `archive`, `mark_read`, `mark_unread`, `star`, `create_label`, `set_label_color` |
+| Guarded: Send | `send_draft`, `send_message`, `reply` |
+| Guarded: Trash | `trash` |
+| Guarded: DeleteLabel | `delete_label` |
+
+Resources (optional, read-only): `romail://thread/<account>/<id>` and message
+resources mirroring `get_thread`/`get_message`.
+
+Writes go **only** through `MailService` (`apply`, `save_draft`,
+`send_draft`, label methods), so the outbox, undo-send window, events and
+optimistic UI behave exactly as for a user action. Sends keep the undo
+window: the user can still cancel a send an agent queued.
+
+### Permissions
+
+`McpConfig` (`[mcp]`): `enabled` (default **false**; `--mcp` enables it for
+one run without saving), `read_only`, and a policy per guarded action
+(`send`, `trash`, `delete_label`: `allow` / `ask` / `deny`, default **ask**).
+For every `tools/call` the server re-reads the config and evaluates
+`McpConfig::verdict(tools::access(name))`:
+
+* `Deny(ServerDisabled | ReadOnly | Policy(..))` → tool error with
+  `DenyReason::message()`, audited.
+* `Allow` → run.
+* `Ask(action)` → confirmation flow.
+
+### Confirmation flow ("ask in app")
+
+`romail_core::mcp::ConfirmationBroker` (implemented and tested in core) is
+shared by the server and the UI via `McpHost::confirmations()`.
+
+1. The server validates the arguments fully, resolves what would happen
+   (recipients, subject, **full outgoing body**, thread subjects, label
+   name), and builds `NewConfirmation` **from those real values**, with a
+   `fingerprint` = SHA-256 over the tool name and canonical arguments.
+2. `broker.request(random_id, …)` publishes
+   `McpEvent::ConfirmationRequested`; the app shows a modal (and bounces the
+   Dock icon / posts a notification if it is not frontmost) with the client's
+   claimed name, the action and the details. `cmd-enter` approves, `escape`
+   denies; plain `enter` does nothing.
+3. The tool call blocks in `broker.wait(id, confirmation_wait_secs)`.
+   * Approved → `broker.consume(id, fingerprint)` → run → result.
+   * Denied / expired → tool error (`ConfirmationDenied`).
+   * Still pending at the timeout → a **pending** result:
+     `{"status":"pending_confirmation","confirmation_id":…,"expires_at":…}`.
+     The client calls the same tool again with the same arguments plus
+     `confirmation_id`; the server consumes the approval (or waits again).
+4. An approval is single-use, bound to the fingerprint (a different call
+   cannot reuse it), expires after `confirmation_ttl_secs`, and all pending
+   requests are denied when the server stops (`deny_all`).
+
+### Untrusted content, codes, audit
+
+* Any result containing e-mail text (subjects, snippets, bodies, attachment
+  text, sender names) includes `UNTRUSTED_CONTENT_NOTICE` and keeps the
+  e-mail text in clearly separated fields/blocks.
+* One-time codes: unless `expose_one_time_codes`, each message's text is run
+  through `McpHost::code_scanner()` and a detected code is replaced with
+  `otp::REDACTED_CODE` in subject, snippet and body.
+* OAuth tokens are unreachable: the server only has `Arc<dyn McpHost>`.
+* Audit: every tool call and every rejected request becomes a
+  `McpAuditEntry` (time, tool, claimed client, account, outcome, short
+  summary without message content, duration) via `McpHost::audit` →
+  `MailStore::append_mcp_audit`, pruned to `audit_retention`, viewable in
+  Settings > MCP > Activity (`list_mcp_audit`, newest first, keyset paging).
+
+---
+
+## 16. macOS integration (F, G, H, I)
+
+Crate `romail-platform` (+ `apple/RomailWidget`); contracts in
+`romail_core::{notify, otp, platform, deeplink}`. The traits (`Notifier`,
+`Clipboard`, `NotchPresenter`, `WidgetWriter`, `OneTimeCodeScanner`,
+`SecretStore`) are implemented there, with recording fakes for tests. The
+**pipeline** that connects them lives in `romail-app` (`integration/*`,
+integrator-owned) and runs on a background task subscribed to
+`ServiceEvent`s; AppKit calls hop to the main thread inside the platform
+crate.
+
+### Pipeline for `ServiceEvent::NewMail { account_id, message_ids }`
+
+For each message (store read; body via `load_thread` only if needed):
+
+1. **One-time code?** If `otp.enabled`: `scanner.detect(OtpInput { … })`
+   (subject, plain, HTML-derived text, snippet, sender). If a code is found
+   and `OtpConfig::should_act(code, arrived_live = true, message.date, now)`:
+   1. `PlatformEvent::CodeDetected` (carries no code);
+   2. if `auto_copy`: `Clipboard::copy_concealed(code)` → `CodeCopied`;
+      schedule `clear_if_unchanged(token)` after `auto_clear_secs` →
+      `ClipboardAutoClear`;
+   3. if `notch.enabled`: `NotchPresenter::show(NotchRequest { OneTimeCode })`
+      → `NotchShown`. Click on the code copies again, click elsewhere opens
+      the message (`NotchInteracted`);
+   4. if `otp.notify`: `Notifier::post_code` (code text only when
+      `show_code_in_notification`) → `CodeNotificationPosted`. Codes ignore
+      quiet hours for the notch, not for the OS notification;
+   5. `post_action`: `MarkRead` / `Archive` through `MailService::apply`.
+   A message handled as a code does **not** also get a new-mail notification.
+2. **Notification?** `notify::should_notify(config, account.notify,
+   label overrides, message labels, local minute)`: if yes build a
+   `MailNotification` (title = sender, subtitle = account alias, body =
+   subject + snippet when previews are on; `group_identifier` =
+   account/thread) and `Notifier::post_mail` → `MailNotificationPosted`;
+   optionally the notch (`notch_for_new_mail`). More than `max_per_sync`
+   messages collapse into one summary notification per account.
+3. After any `ThreadsChanged`/`LabelsChanged`: recompute the unread Inbox
+   count → `Notifier::set_badge` (if `dock_badge`), withdraw notifications of
+   threads that are no longer unread, and rebuild the widget snapshot
+   (debounced; `WidgetSnapshot::same_content` avoids needless reloads).
+
+Old mail never triggers step 1 or 2: `NewMail` is only emitted for live
+arrivals (section 4) and `should_act` additionally checks the message age.
+
+### Notification responses
+
+`UNUserNotificationCenter` delegate → `NotificationAction::from_identifier`
+→ `PlatformEvent::NotificationActivated { response }` → the app:
+`response.mail_action()` (`Archive`, `MarkRead`) goes to `MailService::apply`
+(outbox); `Open` activates the app and opens the thread; `Reply` opens the
+thread with a reply draft. Categories/identifiers are constants in
+`notify`.
+
+### One-time-code extractor (G)
+
+`romail_platform::otp::Extractor` implements `OneTimeCodeScanner`: pure, no
+I/O, no regex backtracking hazards on hostile input (bounded input length),
+well under 1 ms per message. Returns `OneTimeCode { code, display, service,
+confidence }`. The acceptance bar is the table-driven corpus described in
+section 10.
+
+### Notch popup (H)
+
+A borderless, non-activating `NSPanel` (`canBecomeKey = false`), window level
+above the menu bar, `collectionBehavior` = all Spaces + stationary + full
+screen auxiliary, ignores cycle. On the built-in display with a notch
+(`NSScreen.safeAreaInsets.top > 0`; notch rect derived from
+`auxiliaryTopLeftArea` / `auxiliaryTopRightArea`) it animates out of the
+notch; otherwise a pill at top centre below the menu bar. Shows icon + title
++ large monospaced code + "Copied", or a new-mail summary; auto-dismisses
+after `notch.duration_ms`; never takes keyboard focus. Geometry is a pure
+function of screen metrics (`notch::layout`, unit-tested).
+
+### Widget (I)
+
+* The app writes `WidgetSnapshot` (JSON shape pinned by a test in
+  `romail_core::platform`; `version` field for compatibility) and asks
+  WidgetKit to reload timelines for kind `RomailWidget`.
+* Location: the App Group container when the build is signed with a team
+  (group id derived from the team id by `scripts/bundle.sh`); otherwise a
+  documented fallback that the platform agent establishes by experiment
+  (`Paths::widget_snapshot_fallback()` is the app-side path; a sandboxed
+  extension may not be able to read it, in which case that is reported, not
+  papered over).
+* Content: total unread, and per account (alias, colour) its unread count
+  and newest Inbox threads; rows deep-link with `romail://thread/…`, a
+  compose button with `romail://compose`. **Never** a one-time code: snippets
+  of messages with a detected code are blanked.
+* The extension is built from the command line and embedded into
+  `Romail.app/Contents/PlugIns` by `scripts/bundle.sh`, which takes the Apple
+  team id as a parameter and ad-hoc signs otherwise. What works ad-hoc versus
+  what needs a Developer ID/team is determined by experiment on this machine
+  and stated in the platform report.
+
+### Deep links
+
+`romail://inbox`, `romail://thread/<email>/<thread>`,
+`romail://label/<email>/<label>`, `romail://compose?…`
+(`deeplink::DeepLink`, strict parser with round-tripping `Display`).
+`Info.plist` registers the scheme; the platform crate turns an open-URL
+event into `PlatformEvent::DeepLinkOpened`; the app navigates. `compose`
+pre-fills only.
+
+### Bundle
+
+Bundle id `sh.roder.romail` (widget: `sh.roder.romail.widget`), constants in
+`romail_core::platform`. Notifications, the widget and URL-scheme
+registration need the `.app` bundle; under `cargo run`
+(`romail_platform::running_from_app_bundle() == false`) they degrade to
+`NotificationAuthorization::Unavailable` and no-ops, and the notch popup and
+clipboard still work.

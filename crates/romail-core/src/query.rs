@@ -7,7 +7,7 @@
 //! thread_id DESC)`, which is a total order, so keyset cursors are stable
 //! while mail arrives.
 
-use crate::ids::{AccountId, LabelId, ThreadId};
+use crate::ids::{AccountId, LabelId, SharedLabelId, ThreadId};
 use crate::model::{ThreadSummary, system_labels};
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,16 @@ pub enum MailboxView {
     Label(LabelId),
     /// Local full-text search with Gmail-style operators; the string is
     /// parsed with [`crate::search::SearchQuery::parse`].
+    ///
+    /// `label:<name>` resolves the name per account (case-insensitively,
+    /// `-` matching space, by name or id), so with `AccountScope::All` it
+    /// spans every account that has such a label; a shared label's name
+    /// resolves to its linked labels. See [`crate::shared`].
     Search(String),
+    /// One merged list across accounts: the union of the threads of the
+    /// Gmail labels linked to this shared label, restricted to the query's
+    /// scope. Same ordering and paging as any other view.
+    SharedLabel(SharedLabelId),
 }
 
 impl MailboxView {
@@ -50,6 +59,9 @@ impl MailboxView {
     }
     pub fn label(id: &str) -> Self {
         MailboxView::Label(LabelId::new(id))
+    }
+    pub fn shared(id: SharedLabelId) -> Self {
+        MailboxView::SharedLabel(id)
     }
 }
 
@@ -171,5 +183,9 @@ mod tests {
         );
         assert_eq!(PageRequest::default().limit, PageRequest::DEFAULT_PAGE_SIZE);
         assert_eq!(MailboxView::inbox(), MailboxView::label("INBOX"));
+        assert_eq!(
+            serde_json::to_string(&MailboxView::shared(SharedLabelId(2))).unwrap(),
+            r#"{"shared_label":2}"#
+        );
     }
 }

@@ -1,0 +1,39 @@
+[package]
+name = "romail-platform"
+description = "Romail's macOS integration: notifications, clipboard, notch popup, one-time codes, widget"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Dependencies are pre-declared (see the workspace manifest's note on
+# `unused_dependencies`). Pure logic (the one-time-code extractor, notch
+# geometry, snapshot building) must not need the macOS-only dependencies so
+# it stays unit-testable off the main thread.
+[dependencies]
+romail-core.workspace = true
+async-channel.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# One-time-code extractor.
+regex.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+objc2-user-notifications.workspace = true
+objc2-core-foundation.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+# Keychain-backed `SecretStore` (MCP bearer token).
+security-framework.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

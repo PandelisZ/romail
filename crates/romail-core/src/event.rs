@@ -1,7 +1,7 @@
 //! Events pushed from the service to the UI, and the fan-out bus that
 //! carries them.
 
-use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, ThreadId};
+use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId};
 use crate::model::Account;
 use crate::store::ChangeSet;
 use parking_lot::Mutex;
@@ -53,7 +53,7 @@ pub struct SyncStatus {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ServiceEvent {
     /// The account list changed (added, removed, reordered, renamed,
-    /// authentication state changed).
+    /// alias/colour/notification rule edited, authentication state changed).
     AccountsChanged,
     /// An OAuth flow started with `MailService::begin_add_account` finished
     /// successfully; the account is in the store and its sync has started.
@@ -66,8 +66,16 @@ pub enum ServiceEvent {
     /// action). Lists showing an affected label refresh; an open reader
     /// showing an affected thread reloads.
     ThreadsChanged { changes: ChangeSet },
-    /// New mail arrived in the Inbox during an incremental sync (not during
-    /// the initial sync): candidates for a notification.
+    /// Mail that **just arrived**: messages added by an incremental sync
+    /// (history `messagesAdded`) that are unread and not sent/draft/spam/
+    /// trash. Never emitted by the initial sync, a full resync, a backfill
+    /// or remote search. Not limited to the Inbox (mail that skips the Inbox
+    /// is included); consumers filter with `notify::should_notify`.
+    ///
+    /// This is the trigger for notifications and for one-time-code handling
+    /// ("arrived live" in `OtpConfig::should_act`). The messages are in the
+    /// store when the event is published; their bodies may not be (the
+    /// integration pipeline loads the thread when it needs the text).
     NewMail {
         account_id: AccountId,
         message_ids: Vec<MessageId>,
@@ -97,11 +105,26 @@ pub enum ServiceEvent {
         mutation_id: MutationId,
         message: String,
     },
-    /// A label was created/renamed/deleted through the service.
+    /// A label was created/renamed/recoloured/deleted through the service,
+    /// or its local preferences changed.
     LabelEdited {
         account_id: AccountId,
         label_id: LabelId,
     },
+    /// Gmail assigned a real id to a locally created label. Anything holding
+    /// `local_id` (the current view, a selection, a picker) switches to
+    /// `label_id`. `LabelsChanged` follows.
+    LabelIdAssigned {
+        account_id: AccountId,
+        local_id: LabelId,
+        label_id: LabelId,
+    },
+    /// Shared labels changed: created, renamed, recoloured, reordered,
+    /// deleted, or their links changed. `id` is `None` when several may have
+    /// changed (e.g. an account was removed). Re-read with
+    /// `MailStore::list_shared_labels`; a list showing an affected
+    /// `MailboxView::SharedLabel` refreshes.
+    SharedLabelsChanged { id: Option<SharedLabelId> },
 }
 
 /// A tiny multi-subscriber broadcast built on unbounded async channels.

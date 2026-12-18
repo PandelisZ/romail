@@ -31,16 +31,20 @@
 //! message.
 
 use crate::backend::{RemoteLabel, RemoteMessage, RemoteThread};
+use crate::error::Error;
 use crate::error::Result;
 use crate::ids::{
-    AccountId, DraftId, HistoryId, LabelId, MessageId, MutationId, ThreadId, ThreadKey,
+    AccountId, DraftId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId,
+    ThreadKey,
 };
+use crate::mcp::McpAuditEntry;
 use crate::model::{
-    Account, Address, Draft, Label, Message, MessageBody, NewAccount, SyncState, ThreadDetail,
-    ThreadSummary,
+    Account, Address, Draft, Label, LabelPrefs, Message, MessageBody, NewAccount, SyncState,
+    ThreadDetail, ThreadSummary,
 };
 use crate::mutation::{LabelDelta, Mutation, PendingMutation};
 use crate::query::{AccountScope, PageRequest, ThreadPage, ThreadQuery};
+use crate::shared::{SharedLabel, SharedLabelSpec};
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -152,6 +156,11 @@ pub struct StoreStats {
 }
 
 /// The local cache. See the module docs for the overall contract.
+///
+/// Methods with a default body that returns `Error::unimplemented` were added
+/// after the first implementations existed (requirements A-I); **every real
+/// store must override all of them**. They are listed in `ARCHITECTURE.md`,
+/// section 3.
 pub trait MailStore: Send + Sync + 'static {
     // ----- accounts --------------------------------------------------------
 
@@ -164,13 +173,17 @@ pub trait MailStore: Send + Sync + 'static {
     fn find_account_by_email(&self, email: &str) -> Result<Option<Account>>;
 
     /// Create an account. The e-mail is lower-cased; `position` is appended
-    /// at the end; `color_index` is the lowest index not in use;
+    /// at the end; `color_index` is the lowest index not in use; `alias` and
+    /// `color` start `None`; `notify` starts at its default;
     /// `authenticated` starts true. Fails with `Error::Invalid` if an account
     /// with that e-mail already exists.
     fn insert_account(&self, new: &NewAccount) -> Result<Account>;
 
     /// Update the mutable fields (`display_name`, `position`, `color_index`,
-    /// `signature`, `authenticated`). `Error::NotFound` if it does not exist.
+    /// `alias`, `color`, `notify`, `signature`, `authenticated`). `alias` is
+    /// stored as given (callers clean it with `Account::normalize_alias`);
+    /// `color` must be `None` or a valid `#rrggbb` (`Error::Invalid`
+    /// otherwise). `Error::NotFound` if the account does not exist.
     fn update_account(&self, account: &Account) -> Result<()>;
 
     /// Delete the account and everything it owns (labels, threads, messages,
@@ -198,13 +211,123 @@ pub trait MailStore: Send + Sync + 'static {
     /// Make the account's label set equal to `labels` (insert, update, delete
     /// missing). Messages keep label ids that no longer exist until the next
     /// sync removes them. Returns whether anything changed.
+    ///
+    /// Local state survives: [`LabelPrefs`] of labels that still exist are
+    /// kept; labels with a `local:` id (creation still queued) are not
+    /// deleted; and the local effects of **pending** `Mutation::UpdateLabel`
+    /// / `DeleteLabel` entries are re-applied on top, in outbox order (same
+    /// idea as the label-delta overlay in `apply_remote_batch`). Shared-label
+    /// links to labels that disappeared are removed.
     fn replace_labels(&self, account: AccountId, labels: &[RemoteLabel]) -> Result<bool>;
 
-    /// Insert or update one label (after `labels.create`/`update`).
+    /// Insert or update one label (after `labels.create`/`update`). Keeps
+    /// the label's [`LabelPrefs`].
     fn upsert_label(&self, account: AccountId, label: &RemoteLabel) -> Result<()>;
 
-    /// Delete one label and strip it from every cached message.
+    /// Delete one label, strip it from every cached message, and remove
+    /// shared-label links to it.
     fn delete_label(&self, account: AccountId, id: &LabelId) -> Result<ChangeSet>;
+
+    /// Set a label's local preferences (colour override, notification
+    /// rule). Works for system and user labels. `Error::NotFound` if the
+    /// label does not exist.
+    fn set_label_prefs(&self, account: AccountId, id: &LabelId, prefs: &LabelPrefs) -> Result<()> {
+        let _ = (account, id, prefs);
+        Err(Error::unimplemented("MailStore::set_label_prefs"))
+    }
+
+    /// Gmail assigned `remote_id` to the locally created label `local_id`:
+    /// rename it everywhere, atomically: the label row (keeping prefs),
+    /// message label sets and thread aggregates/membership, shared-label
+    /// links, and **pending outbox entries** (`Mutation::rebind_label`).
+    /// If a label `remote_id` already exists (the sync saw it first) the two
+    /// rows are merged, the local row's prefs winning. A missing `local_id`
+    /// is `Ok` (already rebound).
+    fn rebind_label(
+        &self,
+        account: AccountId,
+        local_id: &LabelId,
+        remote_id: &LabelId,
+    ) -> Result<ChangeSet> {
+        let _ = (account, local_id, remote_id);
+        Err(Error::unimplemented("MailStore::rebind_label"))
+    }
+
+    // ----- shared labels (see `crate::shared`) -------------------------------
+
+    /// Every shared label with its links and summed counts, by `position`.
+    fn list_shared_labels(&self) -> Result<Vec<SharedLabel>> {
+        Err(Error::unimplemented("MailStore::list_shared_labels"))
+    }
+
+    fn get_shared_label(&self, id: SharedLabelId) -> Result<Option<SharedLabel>> {
+        Ok(self.list_shared_labels()?.into_iter().find(|s| s.id == id))
+    }
+
+    /// Create a shared label without links, appended at the end. The name is
+    /// trimmed; `Error::Invalid` if it is empty or another shared label has
+    /// the same name (case-insensitive).
+    fn create_shared_label(&self, spec: &SharedLabelSpec) -> Result<SharedLabel> {
+        let _ = spec;
+        Err(Error::unimplemented("MailStore::create_shared_label"))
+    }
+
+    /// Update `name`, `color`, `position` and `show_in_sidebar` (links and
+    /// counts in the argument are ignored). Same name rules as create.
+    /// `Error::NotFound` if it does not exist.
+    fn update_shared_label(&self, label: &SharedLabel) -> Result<()> {
+        let _ = label;
+        Err(Error::unimplemented("MailStore::update_shared_label"))
+    }
+
+    /// Delete the shared label and its links (the Gmail labels stay).
+    /// Returns whether it existed.
+    fn delete_shared_label(&self, id: SharedLabelId) -> Result<bool> {
+        let _ = id;
+        Err(Error::unimplemented("MailStore::delete_shared_label"))
+    }
+
+    /// Link `label` of `account` to the shared label, replacing that
+    /// account's previous link if any. `Error::Invalid` if the label is a
+    /// system label or is already linked to a *different* shared label;
+    /// `Error::NotFound` if the shared label or the label does not exist.
+    fn link_shared_label(
+        &self,
+        id: SharedLabelId,
+        account: AccountId,
+        label: &LabelId,
+    ) -> Result<()> {
+        let _ = (id, account, label);
+        Err(Error::unimplemented("MailStore::link_shared_label"))
+    }
+
+    /// Remove the account's link. Returns whether there was one.
+    fn unlink_shared_label(&self, id: SharedLabelId, account: AccountId) -> Result<bool> {
+        let _ = (id, account);
+        Err(Error::unimplemented("MailStore::unlink_shared_label"))
+    }
+
+    // ----- MCP audit trail (see `crate::mcp`) --------------------------------
+
+    /// Append an audit entry (its `id` is ignored); returns the assigned id.
+    fn append_mcp_audit(&self, entry: &McpAuditEntry) -> Result<i64> {
+        let _ = entry;
+        Err(Error::unimplemented("MailStore::append_mcp_audit"))
+    }
+
+    /// Newest entries first. `before` continues after the entry with that id
+    /// (keyset paging); `limit` is clamped to 1..=500.
+    fn list_mcp_audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<McpAuditEntry>> {
+        let _ = (before, limit);
+        Err(Error::unimplemented("MailStore::list_mcp_audit"))
+    }
+
+    /// Keep only the newest `keep` entries (0 deletes all). Returns how many
+    /// were deleted.
+    fn prune_mcp_audit(&self, keep: u32) -> Result<u64> {
+        let _ = keep;
+        Err(Error::unimplemented("MailStore::prune_mcp_audit"))
+    }
 
     // ----- threads: reads --------------------------------------------------
 
@@ -215,7 +338,14 @@ pub trait MailStore: Send + Sync + 'static {
     /// [`crate::search::SearchQuery::parse`]; free text is matched with FTS5
     /// against subject, body text, senders and recipients; results are whole
     /// threads (a thread matches if any of its messages does), still ordered
-    /// newest first. An empty search returns an empty page.
+    /// newest first. An empty search returns an empty page. A `label:` term
+    /// is resolved **per account** by name or id, and additionally against
+    /// shared-label names (matching the linked label in each account), so in
+    /// unified scope it spans accounts.
+    ///
+    /// For `MailboxView::SharedLabel` the result is the union of the linked
+    /// labels' threads within the scope (an unknown id or a shared label
+    /// without links in scope gives an empty page).
     ///
     /// Performance budget: <= 2 ms for a 100-row label page and <= 30 ms for
     /// a search page on a 100k-message cache.
@@ -267,9 +397,14 @@ pub trait MailStore: Send + Sync + 'static {
 
     // ----- optimistic local mutations + outbox ------------------------------
 
-    /// Apply `mutation`'s local effect (its `label_delta` to the targeted
-    /// threads' messages or the targeted messages; nothing for draft
-    /// mutations) **and** append it to the outbox, in one transaction.
+    /// Apply `mutation`'s local effect **and** append it to the outbox, in
+    /// one transaction. The local effect is: its `label_delta` applied to
+    /// the targeted threads' messages or the targeted messages; nothing for
+    /// draft mutations; for label definition mutations the label row is
+    /// inserted (`CreateLabel`: user label with the given `local:` id),
+    /// updated (`UpdateLabel`: name, Gmail colour, visibility) or deleted
+    /// (`DeleteLabel`: as [`MailStore::delete_label`]), with the label
+    /// reported in `ChangeSet::labels_changed`.
     /// `next_attempt_at` is when the outbox may first replay it (now, or the
     /// end of the undo-send window for `SendDraft`).
     fn apply_local_mutation(

@@ -19,7 +19,10 @@
 //!    re-overlaid with the pending label deltas so the UI does not flicker
 //!    back (see `MailStore::apply_remote_batch`).
 
-use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, ThreadId, ThreadKey};
+use crate::backend::LabelSpec;
+use crate::ids::{
+    AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId, ThreadKey,
+};
 use crate::model::system_labels;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -105,6 +108,23 @@ pub enum Mutation {
         draft_id: DraftId,
         not_before: Timestamp,
     },
+    /// `labels.create`. `label_id` is the `local:` id the label has in the
+    /// cache until Gmail assigns one; on success the worker calls
+    /// `MailStore::rebind_label(local, remote)`, which also rewrites the id
+    /// inside later outbox entries (so "create label, then apply it to five
+    /// threads" works offline and replays in order).
+    /// Local effect: the label row is inserted (user label, zero counts).
+    CreateLabel { label_id: LabelId, spec: LabelSpec },
+    /// `labels.patch` with the whole spec: rename, recolour (Gmail colour),
+    /// show/hide. Nesting is a rename (`a` -> `parent/a`); renaming a
+    /// subtree is one entry per label (see `labels::rename_plan`).
+    /// Local effect: the label row is updated.
+    UpdateLabel { label_id: LabelId, spec: LabelSpec },
+    /// `labels.delete`. Local effect: the label row is deleted, the label is
+    /// stripped from every cached message, and shared-label links to it are
+    /// removed. If the label still has a `local:` id when this is replayed
+    /// (its creation never reached Gmail), the server call is skipped.
+    DeleteLabel { label_id: LabelId },
 }
 
 impl Mutation {
@@ -128,7 +148,57 @@ impl Mutation {
             )),
             Mutation::SaveDraft { .. }
             | Mutation::DeleteDraft { .. }
-            | Mutation::SendDraft { .. } => None,
+            | Mutation::SendDraft { .. }
+            | Mutation::CreateLabel { .. }
+            | Mutation::UpdateLabel { .. }
+            | Mutation::DeleteLabel { .. } => None,
+        }
+    }
+
+    /// The label this mutation creates, edits or deletes, if it is a label
+    /// definition mutation (not the labels a `Modify*` adds/removes).
+    pub fn label_id(&self) -> Option<&LabelId> {
+        match self {
+            Mutation::CreateLabel { label_id, .. }
+            | Mutation::UpdateLabel { label_id, .. }
+            | Mutation::DeleteLabel { label_id } => Some(label_id),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a label definition mutation (create/update/delete).
+    pub fn is_label_edit(&self) -> bool {
+        self.label_id().is_some()
+    }
+
+    /// Replace label id `from` by `to` wherever this mutation mentions it
+    /// (the edited label, or inside a label delta). Returns whether anything
+    /// changed. Used by `MailStore::rebind_label` on pending outbox entries.
+    pub fn rebind_label(&mut self, from: &LabelId, to: &LabelId) -> bool {
+        fn swap(id: &mut LabelId, from: &LabelId, to: &LabelId) -> bool {
+            if id == from {
+                *id = to.clone();
+                true
+            } else {
+                false
+            }
+        }
+        match self {
+            Mutation::ModifyThreads { delta, .. } | Mutation::ModifyMessages { delta, .. } => {
+                let mut changed = false;
+                for id in delta.add.iter_mut().chain(delta.remove.iter_mut()) {
+                    changed |= swap(id, from, to);
+                }
+                changed
+            }
+            Mutation::CreateLabel { label_id, .. }
+            | Mutation::UpdateLabel { label_id, .. }
+            | Mutation::DeleteLabel { label_id } => swap(label_id, from, to),
+            Mutation::TrashThreads { .. }
+            | Mutation::UntrashThreads { .. }
+            | Mutation::SaveDraft { .. }
+            | Mutation::DeleteDraft { .. }
+            | Mutation::SendDraft { .. } => false,
         }
     }
 
@@ -226,6 +296,17 @@ pub enum MailAction {
         from: Option<LabelId>,
         to: LabelId,
     },
+    /// Add and/or remove **shared labels** (see [`crate::shared`]). For each
+    /// thread the service translates them to the Gmail labels linked in that
+    /// thread's account (`shared::resolve_shared_delta`), linking the account
+    /// first (find-or-create the label by name) when a shared label to add
+    /// has no link there yet. The undo actions in the receipt are ordinary
+    /// per-account `ModifyLabels`.
+    ModifySharedLabels {
+        threads: Vec<ThreadKey>,
+        add: Vec<SharedLabelId>,
+        remove: Vec<SharedLabelId>,
+    },
 }
 
 impl MailAction {
@@ -241,7 +322,8 @@ impl MailAction {
             | MailAction::SetStarred { threads, .. }
             | MailAction::SetImportant { threads, .. }
             | MailAction::ModifyLabels { threads, .. }
-            | MailAction::Move { threads, .. } => threads,
+            | MailAction::Move { threads, .. }
+            | MailAction::ModifySharedLabels { threads, .. } => threads,
         }
     }
 
@@ -264,7 +346,9 @@ impl MailAction {
             MailAction::SetImportant {
                 important: false, ..
             } => "Marked as not important",
-            MailAction::ModifyLabels { .. } => "Labels changed",
+            MailAction::ModifyLabels { .. } | MailAction::ModifySharedLabels { .. } => {
+                "Labels changed"
+            }
             MailAction::Move { .. } => "Moved",
         }
     }
@@ -273,9 +357,10 @@ impl MailAction {
     /// are a plain "apply this delta to every message of each thread".
     ///
     /// `None` for [`MailAction::Trash`]/[`MailAction::Untrash`] (they map to
-    /// `Mutation::TrashThreads`/`UntrashThreads`) and for
+    /// `Mutation::TrashThreads`/`UntrashThreads`), for
     /// `SetStarred { starred: true }` (message-level: only the newest message
-    /// is starred, via `Mutation::ModifyMessages`).
+    /// is starred, via `Mutation::ModifyMessages`) and for
+    /// [`MailAction::ModifySharedLabels`] (the delta differs per account).
     pub fn thread_delta(&self) -> Option<LabelDelta> {
         use system_labels::*;
         Some(match self {
@@ -299,7 +384,8 @@ impl MailAction {
             },
             MailAction::Trash { .. }
             | MailAction::Untrash { .. }
-            | MailAction::SetStarred { starred: true, .. } => return None,
+            | MailAction::SetStarred { starred: true, .. }
+            | MailAction::ModifySharedLabels { .. } => return None,
         })
     }
 }
@@ -364,6 +450,89 @@ mod tests {
             r#"{"op":"send_draft","draft_id":"local:9","not_before":5}"#
         );
         assert_eq!(serde_json::from_str::<Mutation>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn label_mutations_json_and_rebinding() {
+        let spec = LabelSpec {
+            name: "Work/Clients".into(),
+            color: Some(crate::model::LabelColor {
+                background: "#16a766".into(),
+                text: "#ffffff".into(),
+            }),
+            show_in_sidebar: true,
+        };
+        let mut create = Mutation::CreateLabel {
+            label_id: LabelId::new("local:7"),
+            spec: spec.clone(),
+        };
+        let json = serde_json::to_string(&create).unwrap();
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"op":"create_label","label_id":"local:7","spec":{"name":"Work/Clients","#,
+                r##""color":{"background":"#16a766","text":"#ffffff"},"show_in_sidebar":true}}"##
+            )
+        );
+        assert_eq!(serde_json::from_str::<Mutation>(&json).unwrap(), create);
+        assert_eq!(
+            serde_json::to_string(&Mutation::DeleteLabel {
+                label_id: LabelId::new("Label_3")
+            })
+            .unwrap(),
+            r#"{"op":"delete_label","label_id":"Label_3"}"#
+        );
+        assert_eq!(create.label_delta(), None);
+        assert!(create.is_label_edit());
+        assert!(create.thread_ids().is_empty() && create.draft_id().is_none());
+
+        // Gmail assigned Label_40 to local:7: later entries follow.
+        let (local, remote) = (LabelId::new("local:7"), LabelId::new("Label_40"));
+        assert!(create.rebind_label(&local, &remote));
+        assert_eq!(create.label_id(), Some(&remote));
+        let mut apply = Mutation::ModifyThreads {
+            thread_ids: vec![ThreadId::new("t1")],
+            delta: LabelDelta::new(&["local:7", "STARRED"], &["local:7"]),
+        };
+        assert!(!apply.is_label_edit());
+        assert!(apply.rebind_label(&local, &remote));
+        assert_eq!(
+            apply.label_delta(),
+            Some(LabelDelta::new(&["Label_40", "STARRED"], &["Label_40"]))
+        );
+        assert!(
+            !apply.rebind_label(&local, &remote),
+            "nothing left to rewrite"
+        );
+        let mut update = Mutation::UpdateLabel {
+            label_id: LabelId::new("Label_1"),
+            spec,
+        };
+        assert!(!update.rebind_label(&local, &remote));
+        let mut trash = Mutation::TrashThreads { thread_ids: vec![] };
+        assert!(!trash.rebind_label(&local, &remote));
+    }
+
+    #[test]
+    fn shared_label_action_has_no_single_delta() {
+        let threads = vec![
+            ThreadKey::new(AccountId(1), "t1"),
+            ThreadKey::new(AccountId(2), "t2"),
+        ];
+        let a = MailAction::ModifySharedLabels {
+            threads: threads.clone(),
+            add: vec![SharedLabelId(3)],
+            remove: vec![],
+        };
+        assert_eq!(a.thread_delta(), None);
+        assert_eq!(a.threads(), threads.as_slice());
+        assert_eq!(a.describe(), "Labels changed");
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(
+            json.starts_with(r#"{"action":"modify_shared_labels","#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<MailAction>(&json).unwrap(), a);
     }
 
     #[test]

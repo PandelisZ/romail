@@ -18,13 +18,14 @@
 
 use crate::backend::LabelSpec;
 use crate::cancel::CancelToken;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::event::{ServiceEvent, SyncStatus};
-use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, ThreadKey};
+use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey};
 use crate::model::MessageBody;
-use crate::model::{Account, Draft, Label, RenderedBody, ThreadDetail};
+use crate::model::{Account, Draft, Label, LabelColor, LabelPrefs, RenderedBody, ThreadDetail};
 use crate::mutation::{ActionReceipt, MailAction};
 use crate::query::{PageRequest, ThreadPage};
+use crate::shared::{SharedLabel, SharedLabelSpec, SharedLabelSuggestion};
 use crate::store::MailStore;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,26 @@ pub struct SendReceipt {
     pub sends_at: Timestamp,
 }
 
+/// Where a label colour change goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorTarget {
+    /// Only in Romail (`LabelPrefs::color_override`); Gmail keeps its colour.
+    /// Any `#rrggbb` works. Available for system labels too.
+    Local,
+    /// Change the label's colour in Gmail (queued `Mutation::UpdateLabel`)
+    /// and drop the local override. Gmail accepts only colours from its
+    /// label palette; `Error::Invalid` (user-presentable) for any other
+    /// colour, and for system labels.
+    Gmail,
+}
+
+/// The app-facing facade. The UI, the MCP server and the notification/
+/// deep-link handlers all go through one shared instance.
+///
+/// Methods with a default body that returns `Error::unimplemented` were added
+/// after the first implementations existed (requirements A-I); **every real
+/// service must override all of them**.
 pub trait MailService: Send + Sync + 'static {
     // ----- plumbing --------------------------------------------------------
 
@@ -86,7 +107,12 @@ pub trait MailService: Send + Sync + 'static {
     /// **[network]** (token revocation is best-effort).
     fn remove_account(&self, account: AccountId) -> Result<()>;
 
-    /// Update display name / signature / position / colour.
+    /// Update display name / signature / position / tag (alias + colour) /
+    /// notification rule. The alias is cleaned with
+    /// `Account::normalize_alias` and the colour with `color::normalize_hex`
+    /// (`Error::Invalid` if it is not a colour). Emits `AccountsChanged`.
+    /// The add-account screen offers alias and colour too and applies them
+    /// through this method once `AccountAdded` has arrived.
     fn update_account(&self, account: &Account) -> Result<()>;
 
     // ----- sync ------------------------------------------------------------
@@ -149,14 +175,176 @@ pub trait MailService: Send + Sync + 'static {
 
     // ----- labels ----------------------------------------------------------
 
-    /// Create a user label on the server and in the cache. **[network]**
+    //
+    // Label edits are **optimistic and queued**, like thread actions: the
+    // cache changes at once, a `Mutation::{Create,Update,Delete}Label` goes
+    // to the outbox, and the worker pushes it to Gmail (so they work
+    // offline and replay in order with the thread changes that depend on
+    // them). None of these touch the network. Each emits `LabelEdited` and
+    // `LabelsChanged`; a failed push surfaces as `MutationFailed` and the
+    // next label sync restores the server's truth.
+
+    /// Create a user label. The name is validated with
+    /// `labels::validate_label_name` and must not clash with an existing
+    /// label of the account (`Error::Invalid`). The returned label has a
+    /// `local:` id until Gmail assigns one (`LabelIdAssigned`). A nested name
+    /// (`a/b`) does not require the parent to exist.
     fn create_label(&self, account: AccountId, spec: &LabelSpec) -> Result<Label>;
 
-    /// Rename/recolour a user label. **[network]**
+    /// Change one user label's name, Gmail colour and/or sidebar visibility
+    /// (the spec replaces all three). Does **not** rename descendants; use
+    /// [`MailService::rename_label`] for renames. `Error::Invalid` for system
+    /// labels, except that their `show_in_sidebar` may be changed (stored
+    /// locally only; Gmail does not allow editing system labels).
     fn update_label(&self, account: AccountId, id: &LabelId, spec: &LabelSpec) -> Result<Label>;
 
-    /// Delete a user label. **[network]**
+    /// Delete a user label (not its descendants, which keep their full
+    /// names). Also removes shared-label links to it.
     fn delete_label(&self, account: AccountId, id: &LabelId) -> Result<()>;
+
+    /// Rename, nest (`b` -> `a/b`) or un-nest a user label **together with
+    /// its subtree**: computes `labels::rename_plan` and queues one update
+    /// per affected label. Returns the renamed label. If the label is linked
+    /// to a shared label, the shared label keeps its own name.
+    fn rename_label(&self, account: AccountId, id: &LabelId, new_name: &str) -> Result<Label> {
+        let _ = (account, id, new_name);
+        Err(Error::unimplemented("MailService::rename_label"))
+    }
+
+    /// Set (`Some`) or clear (`None`) a label's colour, locally or in Gmail;
+    /// see [`ColorTarget`]. Clearing with `ColorTarget::Local` removes the
+    /// override (Gmail's colour shows again); clearing with
+    /// `ColorTarget::Gmail` removes the colour in Gmail.
+    fn set_label_color(
+        &self,
+        account: AccountId,
+        id: &LabelId,
+        color: Option<&LabelColor>,
+        target: ColorTarget,
+    ) -> Result<Label> {
+        let _ = (account, id, color, target);
+        Err(Error::unimplemented("MailService::set_label_color"))
+    }
+
+    /// Replace a label's local preferences (colour override, notification
+    /// rule). Emits `LabelEdited`.
+    fn set_label_prefs(
+        &self,
+        account: AccountId,
+        id: &LabelId,
+        prefs: &LabelPrefs,
+    ) -> Result<Label> {
+        let _ = (account, id, prefs);
+        Err(Error::unimplemented("MailService::set_label_prefs"))
+    }
+
+    // ----- shared labels (see `crate::shared`) -------------------------------
+    //
+    // Reads go to the store (`list_shared_labels`). Every method here emits
+    // `SharedLabelsChanged` (plus `LabelsChanged` for accounts whose labels
+    // were created/renamed) and never touches the network.
+
+    /// Create a shared label and link it in each of `accounts`: in every
+    /// account the user label of that name is used if it exists, otherwise
+    /// one is created (queued). `accounts` may be empty. `Error::Invalid`
+    /// for a bad or duplicate name.
+    fn create_shared_label(
+        &self,
+        spec: &SharedLabelSpec,
+        accounts: &[AccountId],
+    ) -> Result<SharedLabel> {
+        let _ = (spec, accounts);
+        Err(Error::unimplemented("MailService::create_shared_label"))
+    }
+
+    /// Promote an existing user label to a shared label of the same name
+    /// (and effective colour), linked to that label, and additionally link
+    /// `also_link` accounts by name (find or create). If a shared label of
+    /// that name already exists, the label is linked to it instead.
+    fn promote_label_to_shared(
+        &self,
+        account: AccountId,
+        label: &LabelId,
+        also_link: &[AccountId],
+    ) -> Result<SharedLabel> {
+        let _ = (account, label, also_link);
+        Err(Error::unimplemented("MailService::promote_label_to_shared"))
+    }
+
+    /// Make `account` participate. With `label = Some(id)` that label is
+    /// linked (merging a differently named label is allowed); with `None`
+    /// the account's label named like the shared label is used, or created.
+    fn link_shared_label(
+        &self,
+        id: SharedLabelId,
+        account: AccountId,
+        label: Option<&LabelId>,
+    ) -> Result<SharedLabel> {
+        let _ = (id, account, label);
+        Err(Error::unimplemented("MailService::link_shared_label"))
+    }
+
+    /// Stop `account` participating. Its Gmail label and the threads
+    /// carrying it are untouched.
+    fn unlink_shared_label(&self, id: SharedLabelId, account: AccountId) -> Result<SharedLabel> {
+        let _ = (id, account);
+        Err(Error::unimplemented("MailService::unlink_shared_label"))
+    }
+
+    /// Rename and/or recolour a shared label. A rename also renames every
+    /// linked Gmail label (queued; a linked label whose new name would clash
+    /// in its account is left alone and stays linked). With
+    /// `push_color_to_gmail` the colour is also set on the linked labels in
+    /// Gmail where it is in Gmail's palette (others keep theirs).
+    fn update_shared_label(
+        &self,
+        id: SharedLabelId,
+        spec: &SharedLabelSpec,
+        push_color_to_gmail: bool,
+    ) -> Result<SharedLabel> {
+        let _ = (id, spec, push_color_to_gmail);
+        Err(Error::unimplemented("MailService::update_shared_label"))
+    }
+
+    /// Change sidebar order/visibility of shared labels: `order` lists ids
+    /// in the new order (ids not listed keep their relative order after).
+    fn reorder_shared_labels(&self, order: &[SharedLabelId]) -> Result<()> {
+        let _ = order;
+        Err(Error::unimplemented("MailService::reorder_shared_labels"))
+    }
+
+    /// Delete a shared label. With `delete_gmail_labels` the linked labels
+    /// are deleted in their accounts too (queued); otherwise they stay as
+    /// ordinary labels.
+    fn delete_shared_label(&self, id: SharedLabelId, delete_gmail_labels: bool) -> Result<()> {
+        let _ = (id, delete_gmail_labels);
+        Err(Error::unimplemented("MailService::delete_shared_label"))
+    }
+
+    /// Same-named labels across accounts that could be merged, and existing
+    /// shared labels that could absorb another account's label. Pure read;
+    /// the default implementation is complete.
+    fn shared_label_suggestions(&self) -> Result<Vec<SharedLabelSuggestion>> {
+        let store = self.store();
+        let mut labels = Vec::new();
+        for account in store.list_accounts()? {
+            labels.extend(store.list_labels(account.id)?);
+        }
+        let shared = store.list_shared_labels()?;
+        Ok(crate::shared::suggest_shared_labels(&labels, &shared))
+    }
+
+    /// Accept a suggestion: create the shared label (or extend the existing
+    /// one) and link exactly the suggested members.
+    fn accept_shared_label_suggestion(
+        &self,
+        suggestion: &SharedLabelSuggestion,
+    ) -> Result<SharedLabel> {
+        let _ = suggestion;
+        Err(Error::unimplemented(
+            "MailService::accept_shared_label_suggestion",
+        ))
+    }
 
     // ----- composing -------------------------------------------------------
 

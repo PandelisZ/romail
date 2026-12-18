@@ -113,6 +113,12 @@ impl Error {
     pub fn not_found(what: impl std::fmt::Display) -> Self {
         Error::NotFound(what.to_string())
     }
+    /// For contract methods an implementation does not provide yet (the
+    /// default bodies of trait methods added after the foundation). Never
+    /// the right answer in a finished implementation.
+    pub fn unimplemented(method: &str) -> Self {
+        Error::Internal(format!("not implemented: {method}"))
+    }
 }
 
 impl From<std::io::Error> for Error {

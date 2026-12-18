@@ -22,9 +22,37 @@
 //!
 //! [ui]
 //! theme = "dark"
+//!
+//! [mcp]                      # built-in MCP server, see `crate::mcp`
+//! enabled = false
+//! port = 47800
+//! read_only = false
+//! send = "ask"               # "allow" | "ask" | "deny"
+//! trash = "ask"
+//! delete_label = "ask"
+//!
+//! [notifications]            # see `crate::notify`
+//! enabled = true
+//! [notifications.quiet_hours]
+//! enabled = false
+//! start_minute = 1320        # 22:00
+//! end_minute = 420           # 07:00
+//!
+//! [otp]                      # one-time codes, see `crate::otp`
+//! enabled = true
+//! auto_copy = true
+//! auto_clear_secs = 60
+//! post_action = "none"       # "none" | "mark_read" | "archive"
+//!
+//! [notch]
+//! enabled = true
 //! ```
 
 use crate::error::{Error, Result};
+use crate::mcp::McpConfig;
+use crate::notify::NotificationConfig;
+use crate::otp::OtpConfig;
+use crate::platform::NotchConfig;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -49,6 +77,8 @@ pub mod env {
     pub const RODER_PATH: &str = "ROMAIL_RODER_PATH";
     /// Roder model reference.
     pub const AI_MODEL: &str = "ROMAIL_AI_MODEL";
+    /// Loopback port of the built-in MCP server.
+    pub const MCP_PORT: &str = "ROMAIL_MCP_PORT";
 }
 
 pub const DEFAULT_GMAIL_API_BASE: &str = "https://gmail.googleapis.com";
@@ -112,6 +142,11 @@ impl Paths {
     }
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
+    }
+    /// Where the widget snapshot goes when no App Group container is
+    /// available (unsigned/ad-hoc builds); see `crate::platform`.
+    pub fn widget_snapshot_fallback(&self) -> PathBuf {
+        self.data_dir.join(crate::platform::WIDGET_SNAPSHOT_FILE)
     }
 
     /// Create `data_dir` (and parents) if needed.
@@ -268,6 +303,10 @@ pub struct AppConfig {
     pub ai: AiConfig,
     pub sync: SyncConfig,
     pub ui: UiConfig,
+    pub mcp: McpConfig,
+    pub notifications: NotificationConfig,
+    pub otp: OtpConfig,
+    pub notch: NotchConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.
@@ -350,6 +389,11 @@ impl AppConfig {
         }
         if let Some(v) = get(env::AI_MODEL) {
             self.ai.model = Some(v);
+        }
+        if let Some(port) = get(env::MCP_PORT).and_then(|v| v.parse::<u16>().ok())
+            && port != 0
+        {
+            self.mcp.port = port;
         }
     }
 
@@ -490,6 +534,67 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn integration_sections_default_load_and_round_trip() {
+        use crate::mcp::ActionPolicy;
+        use crate::otp::OtpPostAction;
+
+        let c = AppConfig::default();
+        assert!(!c.mcp.enabled, "MCP is off until the user enables it");
+        assert_eq!(c.mcp.send, ActionPolicy::Ask);
+        assert!(c.notifications.enabled && c.otp.enabled && c.notch.enabled);
+        assert!(!c.mcp.expose_one_time_codes);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+            [mcp]
+            enabled = true
+            read_only = true
+            trash = "deny"
+            [notifications]
+            dock_badge = false
+            [notifications.quiet_hours]
+            enabled = true
+            start_minute = 60
+            [otp]
+            post_action = "mark_read"
+            auto_clear_secs = 15
+            [notch]
+            duration_ms = 4000
+            "#,
+        )
+        .unwrap();
+        let env = env_of(&[(env::MCP_PORT, "51000")]);
+        let mut c = AppConfig::load_from(Paths::at(dir.path()), env).unwrap();
+        assert!(c.mcp.enabled && c.mcp.read_only);
+        assert_eq!(c.mcp.trash, ActionPolicy::Deny);
+        assert_eq!(c.mcp.send, ActionPolicy::Ask);
+        assert_eq!(c.mcp.port, 51000);
+        assert!(!c.notifications.dock_badge);
+        assert!(c.notifications.quiet_hours.enabled);
+        assert_eq!(c.notifications.quiet_hours.start_minute, 60);
+        assert_eq!(c.notifications.quiet_hours.end_minute, 7 * 60);
+        assert_eq!(c.otp.post_action, OtpPostAction::MarkRead);
+        assert_eq!(c.otp.auto_clear_secs, 15);
+        assert_eq!(c.notch.duration_ms, 4000);
+
+        c.mcp.allowed_origins = vec!["http://localhost:3000".into()];
+        c.save().unwrap();
+        let reloaded = AppConfig::load_from(c.paths.clone(), |_| None).unwrap();
+        assert_eq!(reloaded, c);
+
+        // A bad port in the environment is ignored.
+        let c =
+            AppConfig::load_from(Paths::at(dir.path()), env_of(&[(env::MCP_PORT, "0")])).unwrap();
+        assert_eq!(c.mcp.port, 51000);
+        assert_eq!(
+            c.paths.widget_snapshot_fallback(),
+            dir.path().join("widget-snapshot.json")
+        );
     }
 
     #[test]
