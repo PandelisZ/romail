@@ -1,0 +1,511 @@
+//! The composition root: one [`Backend`] holds the real service stack.
+//!
+//! ```text
+//! SqliteStore ── GmailService (sync worker per account, outbox, OAuth)
+//!      │               │ ServiceEvent
+//!      │               ├──> Mailbox (UI)            state.rs
+//!      │               ├──> Pipeline (codes, notifications, notch, widget)
+//!      │               └──> McpRuntime (agents; same facade as the UI)
+//!      └── RoderEngine (assistant)
+//! ```
+//!
+//! Start-up order is what makes the first paint fast: [`Backend::open`] only
+//! opens the database (a millisecond or two) and builds handles, the window
+//! then paints from the cache, and [`Backend::start`] (network, sync workers,
+//! the MCP listener, demo sign-ins) runs on a background thread afterwards.
+//!
+//! Demo mode (`romail --demo`) is the same stack pointed at an in-process
+//! mock Gmail server; see [`Demo`].
+
+use super::SharedConfig;
+use super::mcp::McpRuntime;
+use super::pipeline::{Pipeline, PlatformDeps};
+use crate::state::Services;
+use parking_lot::RwLock;
+use romail_ai::RoderEngine;
+use romail_core::ai::{AiEngine, AiRequest, AiStatus, AiStream};
+use romail_core::backend::TokenStore;
+use romail_core::config::{AiConfig, AppConfig, Paths};
+use romail_core::event::{EventBus, ServiceEvent};
+use romail_core::mcp::{MemorySecretStore, SecretStore};
+use romail_core::model::{Account, Address};
+use romail_core::platform::{Clipboard, WidgetWriter};
+use romail_core::service::MailService;
+use romail_core::store::MailStore;
+use romail_core::{Error, Result};
+use romail_gmail::mock::{IncomingMail, MockGmail, SeedOptions};
+use romail_gmail::{FileTokenStore, GmailService};
+use romail_store::SqliteStore;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Environment variable for the demo data-set size (threads per account).
+pub const ENV_DEMO_THREADS: &str = "ROMAIL_DEMO_THREADS";
+/// Threads per demo account when neither the flag nor the variable is set.
+pub const DEFAULT_DEMO_THREADS: usize = 300;
+
+// ---------------------------------------------------------------------------
+// The assistant, replaceable when its settings change
+// ---------------------------------------------------------------------------
+
+/// An [`AiEngine`] whose configuration can be replaced while views hold on
+/// to the handle (Settings > Assistant takes effect without a restart).
+pub struct SwitchAi {
+    engine: RwLock<Arc<RoderEngine>>,
+}
+
+impl SwitchAi {
+    pub fn new(config: AiConfig) -> Self {
+        Self {
+            engine: RwLock::new(Arc::new(RoderEngine::new(config))),
+        }
+    }
+
+    pub fn reconfigure(&self, config: &AiConfig) {
+        if self.engine.read().config() != config {
+            *self.engine.write() = Arc::new(RoderEngine::new(config.clone()));
+        }
+    }
+
+    fn current(&self) -> Arc<RoderEngine> {
+        self.engine.read().clone()
+    }
+}
+
+impl AiEngine for SwitchAi {
+    fn status(&self) -> AiStatus {
+        self.current().status()
+    }
+
+    fn start(&self, request: AiRequest) -> Result<AiStream> {
+        self.current().start(request)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Demo mode
+// ---------------------------------------------------------------------------
+
+/// One demo mailbox and how it is tagged once signed in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DemoAccount {
+    pub email: String,
+    pub name: String,
+    pub alias: &'static str,
+    pub color: &'static str,
+}
+
+/// What `--demo` adds on top of the normal launch.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DemoOptions {
+    /// Threads per account; `None` = `ROMAIL_DEMO_THREADS` or the default.
+    pub threads: Option<usize>,
+    /// Deliver a sign-in code mail this long after the accounts are ready
+    /// (shows the one-time-code flow without a second machine).
+    pub code_after: Option<Duration>,
+}
+
+impl DemoOptions {
+    /// Flag, then environment, then the default; clamped to something the
+    /// mock server and a laptop handle comfortably.
+    pub fn thread_count(&self, env_var: impl Fn(&str) -> Option<String>) -> usize {
+        self.threads
+            .or_else(|| env_var(ENV_DEMO_THREADS).and_then(|v| v.trim().parse().ok()))
+            .unwrap_or(DEFAULT_DEMO_THREADS)
+            .clamp(1, 50_000)
+    }
+}
+
+/// The in-process mock Gmail + OAuth server and its mailboxes. The app talks
+/// to it over HTTP exactly as it would to Google: sign-in, sync, send and the
+/// outbox all run the production code paths.
+pub struct Demo {
+    pub mock: MockGmail,
+    pub accounts: Vec<DemoAccount>,
+    threads: usize,
+    code_after: Option<Duration>,
+    seeded: AtomicBool,
+}
+
+/// A mailbox that exists on the mock server but is not signed in, so "Add
+/// account" has something to add.
+pub const DEMO_SPARE_ACCOUNT: (&str, &str) = ("sam.rivera@example.com", "Sam Rivera");
+
+impl Demo {
+    /// Bind the server (fast). Mail is generated later, in [`Demo::seed`].
+    pub fn start(threads: usize, code_after: Option<Duration>) -> Result<Demo> {
+        let mock = MockGmail::start()?;
+        Ok(Demo {
+            mock,
+            accounts: vec![
+                DemoAccount {
+                    email: "alex.morgan@example.com".into(),
+                    name: "Alex Morgan".into(),
+                    alias: "Personal",
+                    color: "#4a86e8",
+                },
+                DemoAccount {
+                    email: "alex@northwind.example".into(),
+                    name: "Alex Morgan (Northwind)".into(),
+                    alias: "Work",
+                    color: "#16a766",
+                },
+                DemoAccount {
+                    email: "alex@sidequest.example".into(),
+                    name: "Alex Morgan (Sidequest)".into(),
+                    alias: "Side project",
+                    color: "#f691b3",
+                },
+            ],
+            threads,
+            code_after,
+            seeded: AtomicBool::new(false),
+        })
+    }
+
+    /// Generate the mailboxes. Deterministic per account; idempotent.
+    pub fn seed(&self) {
+        if self.seeded.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for (index, account) in self.accounts.iter().enumerate() {
+            // The third account is deliberately small.
+            let threads = if index == 2 {
+                (self.threads / 4).max(1)
+            } else {
+                self.threads
+            };
+            self.mock.seed_account(
+                &account.email,
+                &account.name,
+                &SeedOptions {
+                    seed: 0x5eed + index as u64 * 7919,
+                    threads,
+                    ..SeedOptions::default()
+                },
+            );
+        }
+        self.mock.seed_account(
+            DEMO_SPARE_ACCOUNT.0,
+            DEMO_SPARE_ACCOUNT.1,
+            &SeedOptions {
+                seed: 0xabcd,
+                threads: 40,
+                ..SeedOptions::default()
+            },
+        );
+    }
+
+    /// Sign every demo account in through the real OAuth flow, with this
+    /// function playing the browser. Accounts already in the store are left
+    /// alone. Blocking.
+    pub fn sign_in_all(&self, service: &GmailService) -> Result<Vec<Account>> {
+        self.seed();
+        let store = service.store();
+        let mut signed_in = Vec::new();
+        for demo in &self.accounts {
+            if let Some(existing) = store.find_account_by_email(&demo.email)?
+                && existing.authenticated
+            {
+                signed_in.push(existing);
+                continue;
+            }
+            let mut account = sign_in(service, &self.mock, &demo.email)?;
+            account.alias = Some(demo.alias.to_owned());
+            account.color = Some(demo.color.to_owned());
+            service.update_account(&account)?;
+            signed_in.push(account);
+        }
+        Ok(signed_in)
+    }
+
+    /// Deliver a sign-in code mail to the first account, as a service would
+    /// a moment after the user asked for one.
+    pub fn deliver_code_mail(&self) -> (String, String) {
+        let code = format!("{:06}", demo_code_number());
+        let (head, tail) = code.split_at(3);
+        self.mock.deliver(
+            &self.accounts[0].email,
+            IncomingMail::new(
+                Address::new("GitHub", "noreply@github.com"),
+                "[GitHub] Your verification code",
+                &format!(
+                    "Hi Alex,\n\nYour GitHub verification code is {head} {tail}.\n\n\
+                     It expires in 10 minutes. If you did not try to sign in, \
+                     you can ignore this message.\n\nThanks,\nThe GitHub Team\n"
+                ),
+            ),
+        )
+    }
+
+    fn run_extras(&self) {
+        if let Some(delay) = self.code_after {
+            std::thread::sleep(delay);
+            self.deliver_code_mail();
+        }
+    }
+}
+
+/// A different code each time, without pulling in a random-number crate.
+fn demo_code_number() -> u32 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos());
+    100_000 + nanos % 900_000
+}
+
+/// Run one sign-in against the mock server: start the flow, approve it as
+/// `email` would in the browser, wait for the service to finish.
+pub fn sign_in(service: &GmailService, mock: &MockGmail, email: &str) -> Result<Account> {
+    let events = service.subscribe();
+    let flow = service.begin_add_account()?;
+    mock.approve(&flow.authorize_url, email)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match events.try_recv() {
+            Ok(ServiceEvent::AccountAdded { flow_id, account }) if flow_id == flow.flow_id => {
+                return Ok(account);
+            }
+            Ok(ServiceEvent::AuthFailed { flow_id, message }) if flow_id == flow.flow_id => {
+                return Err(Error::Auth(message));
+            }
+            Ok(_) => {}
+            Err(_) if Instant::now() >= deadline => {
+                service.cancel_add_account(flow.flow_id);
+                return Err(Error::Auth("the demo sign-in timed out".into()));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backend
+// ---------------------------------------------------------------------------
+
+/// Everything outside the service stack that a [`Backend`] is built from.
+/// The app uses [`BackendParts::native`]; tests pass fakes and temp paths.
+pub struct BackendParts {
+    pub tokens: Arc<dyn TokenStore>,
+    pub secrets: Arc<dyn SecretStore>,
+    pub platform: PlatformDeps,
+}
+
+impl BackendParts {
+    /// The real macOS services. Must be called on the main thread before the
+    /// application finishes launching (the notification delegate has to
+    /// exist by then to receive the click that launched the app).
+    pub fn native(config: &AppConfig) -> BackendParts {
+        use romail_platform::clipboard::Pasteboard;
+        use romail_platform::notch::NotchPanel;
+        use romail_platform::notifications::UserNotifier;
+        use romail_platform::otp::Extractor;
+
+        let events = Arc::new(EventBus::new());
+        let clipboard: Arc<dyn Clipboard> = Arc::new(Pasteboard::general());
+        let notch = NotchPanel::new(events.clone()).with_clipboard(clipboard.clone());
+        let notifier = UserNotifier::new(events.clone());
+
+        // Demo data never reaches the real Keychain or the real widget: the
+        // widget's snapshot path is fixed, so only the instance that owns the
+        // default data directory may write it.
+        let owns_default_dir = Paths::default_location()
+            .map(|paths| paths.data_dir == config.paths.data_dir)
+            .unwrap_or(false);
+        let widget: Option<Arc<dyn WidgetWriter>> = if config.demo || !owns_default_dir {
+            None
+        } else {
+            romail_platform::widget::SnapshotWriter::for_current_bundle()
+                .ok()
+                .map(|writer| Arc::new(writer) as Arc<dyn WidgetWriter>)
+        };
+        let (tokens, secrets): (Arc<dyn TokenStore>, Arc<dyn SecretStore>) = if config.demo {
+            (
+                Arc::new(FileTokenStore::new(config.paths.tokens_file())),
+                Arc::new(MemorySecretStore::default()),
+            )
+        } else {
+            (
+                romail_gmail::default_token_store(&config.paths),
+                Arc::new(romail_platform::keychain::KeychainSecretStore::new()),
+            )
+        };
+        BackendParts {
+            tokens,
+            secrets,
+            platform: PlatformDeps {
+                scanner: Arc::new(Extractor::new()),
+                clipboard,
+                notch: Arc::new(notch),
+                notifier: Arc::new(notifier),
+                widget,
+                events,
+            },
+        }
+    }
+}
+
+pub struct Backend {
+    pub store: Arc<SqliteStore>,
+    pub service: GmailService,
+    pub ai: Arc<SwitchAi>,
+    pub config: SharedConfig,
+    pub pipeline: Arc<Pipeline>,
+    pub mcp: Arc<McpRuntime>,
+    pub demo: Option<Arc<Demo>>,
+    started: AtomicBool,
+    ready: AtomicBool,
+}
+
+impl Backend {
+    /// Open the database and build every handle. No network, no threads:
+    /// cheap enough to run before the window opens.
+    pub fn open(config: AppConfig, parts: BackendParts) -> Result<Backend> {
+        Self::open_with_demo(config, parts, None)
+    }
+
+    /// A demo backend: starts the mock server, points the configuration at
+    /// it and starts from an empty cache (the mock's mailboxes live in
+    /// memory, so a cache from an earlier run would describe mail that no
+    /// longer exists).
+    pub fn open_demo(
+        mut config: AppConfig,
+        options: &DemoOptions,
+        parts: impl FnOnce(&AppConfig) -> BackendParts,
+    ) -> Result<Backend> {
+        config.demo = true;
+        let threads = options.thread_count(|name| std::env::var(name).ok());
+        let demo = Demo::start(threads, options.code_after)?;
+        demo.mock.configure(&mut config);
+        config.sync.poll_interval_secs = config.sync.poll_interval_secs.min(5);
+        config.paths.ensure()?;
+        for file in ["romail.db", "romail.db-wal", "romail.db-shm", "tokens.json"] {
+            let _ = std::fs::remove_file(config.paths.data_dir.join(file));
+        }
+        let _ = std::fs::remove_dir_all(config.paths.attachments_dir());
+        let parts = parts(&config);
+        Self::open_with_demo(config, parts, Some(Arc::new(demo)))
+    }
+
+    fn open_with_demo(
+        config: AppConfig,
+        parts: BackendParts,
+        demo: Option<Arc<Demo>>,
+    ) -> Result<Backend> {
+        config.paths.ensure()?;
+        let store = Arc::new(SqliteStore::open(config.paths.database_file())?);
+        let store_dyn: Arc<dyn MailStore> = store.clone();
+        let service = GmailService::new(store_dyn, config.clone(), parts.tokens);
+        let service_dyn: Arc<dyn MailService> = Arc::new(service.clone());
+        let ai = Arc::new(SwitchAi::new(config.ai.clone()));
+        let shared: SharedConfig = Arc::new(RwLock::new(config));
+        let scanner = parts.platform.scanner.clone();
+        let pipeline = Arc::new(Pipeline::new(
+            parts.platform,
+            service_dyn.clone(),
+            shared.clone(),
+        ));
+        let mcp = Arc::new(McpRuntime::new(
+            service_dyn,
+            shared.clone(),
+            parts.secrets,
+            scanner,
+        ));
+        Ok(Backend {
+            store,
+            service,
+            ai,
+            config: shared,
+            pipeline,
+            mcp,
+            demo,
+            started: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+        })
+    }
+
+    /// The handles the UI is built on.
+    pub fn services(&self) -> Services {
+        Services {
+            store: self.store.clone(),
+            service: Arc::new(self.service.clone()),
+            ai: self.ai.clone(),
+            config: self.config.read().clone(),
+        }
+    }
+
+    pub fn config(&self) -> AppConfig {
+        self.config.read().clone()
+    }
+
+    /// Everything that needs threads or the network: the platform pipeline,
+    /// the sync workers, the MCP listener and (demo) the sign-ins. Blocking;
+    /// call from a background thread once the window is up. Idempotent.
+    pub fn start(&self) -> Result<()> {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.pipeline
+            .spawn()
+            .map_err(|e| Error::Internal(format!("cannot start the platform thread: {e}")))?;
+        self.service.start()?;
+        self.mcp.apply();
+        if let Some(demo) = &self.demo {
+            demo.sign_in_all(&self.service)?;
+            self.ready.store(true, Ordering::SeqCst);
+            demo.run_extras();
+        }
+        self.ready.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether [`Backend::start`] has finished its start-up work and no
+    /// account is in the middle of its first download. Automation
+    /// (`--keys`, `--screenshot`) waits for this so it acts on a full list.
+    pub fn is_settled(&self) -> bool {
+        use romail_core::SyncPhase;
+        if !self.ready.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(accounts) = self.store.list_accounts() else {
+            return false;
+        };
+        accounts.iter().all(|account| {
+            let synced = self
+                .store
+                .sync_state(account.id)
+                .is_ok_and(|state| state.initial_sync_done);
+            let phase = self.service.sync_status(account.id).phase;
+            !account.authenticated
+                || (synced && matches!(phase, SyncPhase::Idle | SyncPhase::Outbox))
+        })
+    }
+
+    /// Apply a configuration change from Settings or onboarding to every
+    /// running part. Blocking (may restart workers and rebind the MCP port).
+    pub fn reconfigure(&self, config: &AppConfig) {
+        {
+            let mut current = self.config.write();
+            let paths = current.paths.clone();
+            let demo = current.demo;
+            *current = config.clone();
+            current.paths = paths;
+            current.demo = demo;
+        }
+        self.service.reconfigure(config);
+        self.ai.reconfigure(&config.ai);
+        if self.started.load(Ordering::SeqCst) {
+            self.mcp.apply();
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.mcp.stop();
+        self.pipeline.stop();
+        self.service.shutdown();
+        if let Some(demo) = &self.demo {
+            demo.mock.shutdown();
+        }
+    }
+}

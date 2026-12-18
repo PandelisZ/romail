@@ -5056,17 +5056,22 @@ dependencies = [
  "gpui_platform",
  "image",
  "parking_lot 0.13.0",
+ "rmcp",
  "romail-ai",
  "romail-core",
  "romail-gmail",
+ "romail-mcp",
+ "romail-platform",
  "romail-store",
  "serde",
  "serde_json",
  "smallvec",
  "tempfile",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "ureq",
 ]
 
 [[package]]

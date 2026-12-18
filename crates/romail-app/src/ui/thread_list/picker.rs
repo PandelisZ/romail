@@ -1,0 +1,497 @@
+//! A filterable pick list, and the window layer the panes show it in.
+//!
+//! [`Picker`] is the generic view: a text field, rows that narrow as you
+//! type, `up`/`down` to move, `enter` to choose, `cmd-enter` to choose and
+//! keep the list open, `escape` to close. It knows nothing about mail; the
+//! owner supplies [`PickerItem`]s and reacts to [`PickerEvent`].
+//!
+//! The thread list and the reader each host their pickers themselves (they
+//! cannot add a variant to the shell's overlay enum). [`window_layer`] draws
+//! a hosted view over the whole window, and the hosting pane renders it
+//! *outside* its `MailNav` element so single-letter shortcuts cannot fire
+//! while the filter field has focus.
+
+use crate::keymap::{Cancel, SelectNext, SelectPrev};
+use crate::theme::{Theme, space, text};
+use crate::ui::components::{Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
+use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
+use gpui::{
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global, Hsla,
+    KeyBinding, MouseButton, ScrollHandle, SharedString, Subscription, Window, actions, anchored,
+    deferred, div, point, prelude::*, px,
+};
+
+actions!(
+    romail_picker,
+    [
+        /// `cmd-enter`: choose the highlighted row and keep the picker open.
+        ChooseAndStay,
+    ]
+);
+
+/// Key context of every [`Picker`].
+pub const CONTEXT: &str = "RomailPicker";
+
+struct PickerKeysBound;
+impl Global for PickerKeysBound {}
+
+/// Bind the picker's own keys once per app.
+fn bind_keys(cx: &mut App) {
+    if cx.has_global::<PickerKeysBound>() {
+        return;
+    }
+    cx.set_global(PickerKeysBound);
+    cx.bind_keys([KeyBinding::new("cmd-enter", ChooseAndStay, Some(CONTEXT))]);
+}
+
+/// Whether the things being edited already carry a row's label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    /// The picker has no check column (move, links).
+    #[default]
+    Hidden,
+    None,
+    Some,
+    All,
+}
+
+/// One row. Everything is a ready-to-draw string: rows are rebuilt only when
+/// the underlying data changes, never per frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickerItem {
+    pub title: SharedString,
+    /// Faint text on the right (the group or account the row belongs to).
+    pub detail: SharedString,
+    pub color: Option<Hsla>,
+    pub icon: Option<IconName>,
+    pub mark: Mark,
+    /// Lower-cased text the filter matches against.
+    haystack: String,
+}
+
+impl PickerItem {
+    pub fn new(title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Self {
+        let title: SharedString = title.into();
+        let detail: SharedString = detail.into();
+        let haystack = format!("{title} {detail}").to_lowercase();
+        Self {
+            title,
+            detail,
+            color: None,
+            icon: None,
+            mark: Mark::Hidden,
+            haystack,
+        }
+    }
+    pub fn color(mut self, color: Option<Hsla>) -> Self {
+        self.color = color;
+        self
+    }
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    pub fn mark(mut self, mark: Mark) -> Self {
+        self.mark = mark;
+        self
+    }
+}
+
+/// Indices of the items matching `query` (every word must occur), best
+/// first: titles starting with the query, then titles with a word starting
+/// with it, then the rest; original order within each group.
+pub fn filter_items(items: &[PickerItem], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut matches: Vec<(u8, usize)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| words.iter().all(|word| item.haystack.contains(word)))
+        .map(|(ix, item)| {
+            let title = item.title.to_lowercase();
+            let rank = if title.starts_with(&query) {
+                0
+            } else if title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|part| part.starts_with(words[0]))
+            {
+                1
+            } else {
+                2
+            };
+            (rank, ix)
+        })
+        .collect();
+    matches.sort_by_key(|(rank, ix)| (*rank, *ix));
+    matches.into_iter().map(|(_, ix)| ix).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickerEvent {
+    /// The row at `index` (into the items given to the picker) was chosen.
+    Chosen { index: usize, keep_open: bool },
+}
+
+const ROW_HEIGHT: f32 = 30.;
+
+pub struct Picker {
+    input: Entity<TextInput>,
+    items: Vec<PickerItem>,
+    matches: Vec<usize>,
+    selected: usize,
+    scroll: ScrollHandle,
+    empty_text: SharedString,
+    /// Shown in the footer: what `enter` does.
+    confirm_hint: SharedString,
+    /// What `cmd-enter` does; `None` hides the hint.
+    stay_hint: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<PickerEvent> for Picker {}
+impl EventEmitter<DismissEvent> for Picker {}
+
+impl Focusable for Picker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl Picker {
+    pub fn new(
+        placeholder: impl Into<SharedString>,
+        items: Vec<PickerItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        bind_keys(cx);
+        let placeholder: SharedString = placeholder.into();
+        let input = cx.new(|cx| TextInput::single_line(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
+        let matches = (0..items.len()).collect();
+        Self {
+            input,
+            items,
+            matches,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            empty_text: "Nothing matches".into(),
+            confirm_hint: "choose".into(),
+            stay_hint: None,
+            _subscriptions: vec![subscription],
+        }
+    }
+
+    pub fn empty_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty_text = text.into();
+        self
+    }
+    pub fn confirm_hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.confirm_hint = hint.into();
+        self
+    }
+    pub fn stay_hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.stay_hint = Some(hint.into());
+        self
+    }
+
+    /// Replace the rows (the data changed underneath an open picker). The
+    /// filter text is kept and the highlight stays on the same item.
+    pub fn set_items(&mut self, items: Vec<PickerItem>, cx: &mut Context<Self>) {
+        let current = self.matches.get(self.selected).copied();
+        self.items = items;
+        self.matches = filter_items(&self.items, self.input.read(cx).text());
+        self.selected = current
+            .and_then(|ix| self.matches.iter().position(|m| *m == ix))
+            .unwrap_or(0);
+        cx.notify();
+    }
+
+    pub fn items(&self) -> &[PickerItem] {
+        &self.items
+    }
+
+    /// Titles of the rows currently listed, in display order.
+    pub fn visible_titles(&self) -> Vec<String> {
+        self.matches
+            .iter()
+            .map(|ix| self.items[*ix].title.to_string())
+            .collect()
+    }
+
+    /// The highlighted item, as an index into [`Self::items`].
+    pub fn selected_item(&self) -> Option<usize> {
+        self.matches.get(self.selected).copied()
+    }
+
+    fn on_input_event(
+        &mut self,
+        input: &Entity<TextInput>,
+        event: &TextInputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextInputEvent::Changed => {
+                self.matches = filter_items(&self.items, input.read(cx).text());
+                self.selected = 0;
+                self.reveal_selected();
+                cx.notify();
+            }
+            TextInputEvent::Submitted => self.choose(false, cx),
+            _ => {}
+        }
+    }
+
+    fn reveal_selected(&self) {
+        let top = ROW_HEIGHT * self.selected as f32;
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        let mut offset = self.scroll.offset();
+        let scrolled = -f32::from(offset.y);
+        if top < scrolled {
+            offset.y = px(-top);
+        } else if viewport > 0. && top + ROW_HEIGHT > scrolled + viewport {
+            offset.y = px(-(top + ROW_HEIGHT - viewport));
+        } else {
+            return;
+        }
+        self.scroll.set_offset(offset);
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let count = self.matches.len() as isize;
+        self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
+        self.reveal_selected();
+        cx.notify();
+    }
+
+    fn choose(&mut self, keep_open: bool, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_item() else {
+            return;
+        };
+        cx.emit(PickerEvent::Chosen { index, keep_open });
+        if !keep_open {
+            cx.emit(DismissEvent);
+        }
+    }
+
+    fn render_row(&self, row: usize, item_ix: usize, cx: &mut Context<Self>) -> ListRow {
+        let theme = Theme::get(cx);
+        let item = &self.items[item_ix];
+        let mark = match item.mark {
+            Mark::Hidden => None,
+            Mark::All => Some(
+                Icon::new(IconName::Check)
+                    .size(px(13.))
+                    .color(theme.accent)
+                    .into_any_element(),
+            ),
+            Mark::Some => Some(
+                div()
+                    .w(px(8.))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(theme.text_muted)
+                    .into_any_element(),
+            ),
+            Mark::None => Some(div().into_any_element()),
+        };
+        ListRow::new(("picker-row", row))
+            .selected(row == self.selected)
+            .height(px(ROW_HEIGHT))
+            .when_some(mark, |el, mark| {
+                el.leading(
+                    div()
+                        .w(px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mark),
+                )
+            })
+            .when_some(item.icon, |el, icon| {
+                el.child(Icon::new(icon).size(px(13.)).color(theme.text_faint))
+            })
+            .when_some(item.color, |el, color| {
+                el.child(div().flex_none().size(px(8.)).rounded_full().bg(color))
+            })
+            .child(div().min_w_0().truncate().child(item.title.clone()))
+            .when(!item.detail.is_empty(), |el| {
+                el.trailing(
+                    div()
+                        .max_w(px(180.))
+                        .truncate()
+                        .text_size(text::XS)
+                        .text_color(theme.text_faint)
+                        .child(item.detail.clone()),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = row;
+                this.choose(false, cx);
+            }))
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let rows: Vec<ListRow> = self
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(row, item_ix)| self.render_row(row, *item_ix, cx))
+            .collect();
+        let empty = rows.is_empty();
+        let hint = |keys: &str, label: SharedString| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .text_size(text::XS)
+                .text_color(theme.text_faint)
+                .child(KeyHint::keys(keys).subtle())
+                .child(label)
+        };
+        let height = (ROW_HEIGHT * self.matches.len().clamp(1, 10) as f32) + 8.;
+        div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.move_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &ChooseAndStay, _, cx| {
+                if this.stay_hint.is_some() {
+                    this.choose(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+            .child(
+                ModalFrame::new()
+                    .width(px(460.))
+                    .max_height(px(420.))
+                    .flush()
+                    .header(
+                        div().p(space::S2).child(
+                            TextField::new(&self.input)
+                                .icon(IconName::Search)
+                                .borderless(),
+                        ),
+                    )
+                    .child(if empty {
+                        div()
+                            .p(space::S5)
+                            .text_color(theme.text_faint)
+                            .child(self.empty_text.clone())
+                            .into_any_element()
+                    } else {
+                        div()
+                            .h(px(height))
+                            .max_h_full()
+                            .py(space::S1)
+                            .child(
+                                ScrollArea::new("picker-rows", &self.scroll).child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_none()
+                                        .pl(space::S1)
+                                        .pr(space::S3)
+                                        .children(rows),
+                                ),
+                            )
+                            .into_any_element()
+                    })
+                    .footer(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S4)
+                            .child(hint("enter", self.confirm_hint.clone()))
+                            .when_some(self.stay_hint.clone(), |el, label| {
+                                el.child(hint("cmd-enter", label))
+                            })
+                            .child(hint("escape", "close".into())),
+                    ),
+            )
+    }
+}
+
+/// Draw `content` near the top of the window over a scrim, above the panes
+/// and below toasts. A click on the scrim calls `on_dismiss`. Render the
+/// result as a child of the hosting pane's root element.
+pub fn window_layer(
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    let viewport = window.viewport_size();
+    deferred(
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .w(viewport.width)
+                .h(viewport.height)
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(96.))
+                .bg(theme.scrim)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    on_dismiss(window, cx);
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .max_h_full()
+                        .min_h_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(content),
+                ),
+        ),
+    )
+    .priority(1)
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(titles: &[(&str, &str)]) -> Vec<PickerItem> {
+        titles
+            .iter()
+            .map(|(title, detail)| PickerItem::new(*title, *detail))
+            .collect()
+    }
+
+    #[test]
+    fn filter_ranks_prefix_then_word_start_then_substring() {
+        let items = items(&[
+            ("Receipts", "Work"),
+            ("Projects/Travel", "Work"),
+            ("Travel", "Shared"),
+            ("Extravagant", "Personal"),
+        ]);
+        let titles = |query: &str| -> Vec<String> {
+            filter_items(&items, query)
+                .into_iter()
+                .map(|ix| items[ix].title.to_string())
+                .collect()
+        };
+        assert_eq!(titles("").len(), 4);
+        assert_eq!(titles("tra"), vec!["Travel", "Projects/Travel", "Extravagant"]);
+        // The detail column is searchable, and every word must match.
+        assert_eq!(titles("work"), vec!["Receipts", "Projects/Travel"]);
+        assert_eq!(titles("travel shared"), vec!["Travel"]);
+        assert_eq!(titles("TRAVEL  work"), vec!["Projects/Travel"]);
+        assert!(titles("zzz").is_empty());
+    }
+}

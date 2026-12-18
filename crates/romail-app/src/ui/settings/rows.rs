@@ -1,0 +1,355 @@
+//! The row model Settings is built from.
+//!
+//! Every page is a flat list of [`Row`]s rebuilt from current state on each
+//! render (a few dozen small structs). One cursor moves over the selectable
+//! rows, so every setting is reachable and changeable from the keyboard the
+//! same way: `up`/`down` move, `left`/`right` change a value, `enter`
+//! toggles, cycles, presses, expands or starts editing.
+
+use romail_core::{AccountId, LabelId, SharedLabelId};
+
+/// Identifies a row: the cursor, expansion state and edits refer to rows by
+/// id, so they survive the list being rebuilt.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RowId {
+    /// A row that cannot be selected (headers, notes, read-only values).
+    Static,
+    // ---- general ----
+    Theme,
+    Density,
+    SyncInterval,
+    UndoSend,
+    // ---- accounts ----
+    Account(AccountId),
+    AccountAlias(AccountId),
+    AccountColor(AccountId),
+    AccountName(AccountId),
+    AccountSignature(AccountId),
+    AccountNotify(AccountId),
+    AccountReauth(AccountId),
+    AccountRemove(AccountId),
+    AddAccount,
+    AllAccounts,
+    GoogleClientId,
+    GoogleClientSecret,
+    // ---- labels ----
+    LabelsAccount,
+    NewLabel,
+    Label(LabelId),
+    LabelName(LabelId),
+    LabelColor(LabelId),
+    LabelPushColor(LabelId),
+    LabelVisible(LabelId),
+    LabelNotify(LabelId),
+    LabelShare(LabelId),
+    LabelDelete(LabelId),
+    NewSharedLabel,
+    Shared(SharedLabelId),
+    SharedName(SharedLabelId),
+    SharedColor(SharedLabelId),
+    SharedPushColor(SharedLabelId),
+    SharedLink(SharedLabelId, AccountId),
+    SharedDelete(SharedLabelId),
+    Suggestion(usize),
+    // ---- notifications, codes, notch ----
+    NotificationsEnabled,
+    NotificationPreview,
+    NotificationSound,
+    DockBadge,
+    QuietHours,
+    QuietStart,
+    QuietEnd,
+    NotchEnabled,
+    NotchNewMail,
+    NotchDuration,
+    OtpEnabled,
+    OtpAutoCopy,
+    OtpAutoClear,
+    OtpPostAction,
+    OtpNotify,
+    OtpShowCode,
+    // ---- assistant ----
+    AiEnabled,
+    RoderPath,
+    AiModel,
+    AiRecheck,
+    // ---- agents (MCP) ----
+    McpEnabled,
+    McpPort,
+    McpReadOnly,
+    McpSend,
+    McpTrash,
+    McpDeleteLabel,
+    McpExposeCodes,
+    McpCopyToken,
+    McpCopyUrl,
+    McpRegenerateToken,
+    McpCopySnippet(usize),
+    McpRefreshAudit,
+    // ---- data ----
+    ClearCache,
+    RefreshStats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextKind {
+    Plain,
+    /// Shown as bullets, edited in a masked field.
+    Secret,
+    /// Edited in a multi-line field (`cmd-enter` saves).
+    Multiline,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Section title.
+    Header,
+    /// Explanatory text.
+    Note,
+    /// A read-only value.
+    Info(String),
+    Toggle(bool),
+    Choice {
+        options: Vec<String>,
+        selected: usize,
+    },
+    /// Colour picker. `None` is "no colour".
+    Swatches {
+        colors: Vec<Option<String>>,
+        selected: Option<usize>,
+    },
+    Text {
+        value: String,
+        placeholder: String,
+        kind: TextKind,
+    },
+    Button {
+        danger: bool,
+    },
+    /// A row that opens to show more rows below it.
+    Disclosure {
+        open: bool,
+        detail: String,
+        /// `#rrggbb` dot before the label (account or label colour).
+        marker: Option<String>,
+    },
+}
+
+/// A new value for a row, produced by the keyboard or the mouse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Bool(bool),
+    Index(usize),
+    Text(String),
+    Press,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: RowId,
+    pub label: String,
+    pub help: Option<String>,
+    pub control: Control,
+    /// Nesting level (rows inside an opened disclosure).
+    pub indent: u8,
+}
+
+impl Row {
+    fn new(id: RowId, label: impl Into<String>, control: Control) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            help: None,
+            control,
+            indent: 0,
+        }
+    }
+
+    pub fn header(label: impl Into<String>) -> Self {
+        Self::new(RowId::Static, label, Control::Header)
+    }
+    pub fn note(text: impl Into<String>) -> Self {
+        Self::new(RowId::Static, text, Control::Note)
+    }
+    pub fn info(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::new(RowId::Static, label, Control::Info(value.into()))
+    }
+    pub fn toggle(id: RowId, label: impl Into<String>, on: bool) -> Self {
+        Self::new(id, label, Control::Toggle(on))
+    }
+    pub fn choice(
+        id: RowId,
+        label: impl Into<String>,
+        options: impl IntoIterator<Item = impl Into<String>>,
+        selected: usize,
+    ) -> Self {
+        let options: Vec<String> = options.into_iter().map(Into::into).collect();
+        let selected = selected.min(options.len().saturating_sub(1));
+        Self::new(id, label, Control::Choice { options, selected })
+    }
+    pub fn swatches(
+        id: RowId,
+        label: impl Into<String>,
+        colors: Vec<Option<String>>,
+        selected: Option<usize>,
+    ) -> Self {
+        Self::new(id, label, Control::Swatches { colors, selected })
+    }
+    pub fn text(
+        id: RowId,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        placeholder: impl Into<String>,
+        kind: TextKind,
+    ) -> Self {
+        Self::new(
+            id,
+            label,
+            Control::Text {
+                value: value.into(),
+                placeholder: placeholder.into(),
+                kind,
+            },
+        )
+    }
+    pub fn button(id: RowId, label: impl Into<String>) -> Self {
+        Self::new(id, label, Control::Button { danger: false })
+    }
+    pub fn danger(id: RowId, label: impl Into<String>) -> Self {
+        Self::new(id, label, Control::Button { danger: true })
+    }
+    pub fn disclosure(
+        id: RowId,
+        label: impl Into<String>,
+        open: bool,
+        detail: impl Into<String>,
+        marker: Option<String>,
+    ) -> Self {
+        Self::new(
+            id,
+            label,
+            Control::Disclosure {
+                open,
+                detail: detail.into(),
+                marker,
+            },
+        )
+    }
+
+    pub fn help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+    pub fn indent(mut self, level: u8) -> Self {
+        self.indent = level;
+        self
+    }
+
+    /// Whether the cursor can rest on this row.
+    pub fn is_selectable(&self) -> bool {
+        !matches!(
+            self.control,
+            Control::Header | Control::Note | Control::Info(_)
+        )
+    }
+
+    /// What `enter` does to this row, as a new value; `None` for rows that
+    /// open (disclosures) or start an edit (text).
+    pub fn activated(&self) -> Option<Value> {
+        match &self.control {
+            Control::Toggle(on) => Some(Value::Bool(!on)),
+            Control::Choice { options, selected } if !options.is_empty() => {
+                Some(Value::Index((selected + 1) % options.len()))
+            }
+            Control::Swatches { colors, selected } if !colors.is_empty() => Some(Value::Index(
+                selected.map_or(0, |at| (at + 1) % colors.len()),
+            )),
+            Control::Button { .. } => Some(Value::Press),
+            _ => None,
+        }
+    }
+
+    /// What `left` (-1) / `right` (+1) does to this row. Choices stop at
+    /// their ends; colours wrap around.
+    pub fn adjusted(&self, delta: isize) -> Option<Value> {
+        match &self.control {
+            Control::Toggle(on) => {
+                let wanted = delta > 0;
+                (wanted != *on).then_some(Value::Bool(wanted))
+            }
+            Control::Choice { options, selected } => {
+                let next = selected.checked_add_signed(delta)?;
+                (next < options.len()).then_some(Value::Index(next))
+            }
+            Control::Swatches { colors, selected } if !colors.is_empty() => {
+                let count = colors.len() as isize;
+                let next = match selected {
+                    Some(at) => (*at as isize + delta).rem_euclid(count),
+                    None if delta > 0 => 0,
+                    None => count - 1,
+                };
+                Some(Value::Index(next as usize))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_controls_take_the_cursor() {
+        assert!(!Row::header("Appearance").is_selectable());
+        assert!(!Row::note("text").is_selectable());
+        assert!(!Row::info("Cache", "12 MB").is_selectable());
+        assert!(Row::toggle(RowId::AiEnabled, "AI", true).is_selectable());
+        assert!(Row::button(RowId::AddAccount, "Add").is_selectable());
+    }
+
+    #[test]
+    fn enter_toggles_cycles_and_presses() {
+        assert_eq!(
+            Row::toggle(RowId::AiEnabled, "AI", true).activated(),
+            Some(Value::Bool(false))
+        );
+        let choice = Row::choice(RowId::Theme, "Theme", ["System", "Light", "Dark"], 2);
+        assert_eq!(choice.activated(), Some(Value::Index(0)), "wraps");
+        assert_eq!(
+            Row::button(RowId::AddAccount, "Add").activated(),
+            Some(Value::Press)
+        );
+        let text = Row::text(RowId::AiModel, "Model", "", "default", TextKind::Plain);
+        assert_eq!(text.activated(), None, "enter edits instead");
+    }
+
+    #[test]
+    fn arrows_change_values_within_bounds() {
+        let choice = Row::choice(RowId::Theme, "Theme", ["System", "Light", "Dark"], 0);
+        assert_eq!(choice.adjusted(-1), None, "stops at the first option");
+        assert_eq!(choice.adjusted(1), Some(Value::Index(1)));
+        let last = Row::choice(RowId::Theme, "Theme", ["System", "Light", "Dark"], 9);
+        assert_eq!(
+            last.adjusted(1),
+            None,
+            "selection is clamped to the options"
+        );
+
+        let toggle = Row::toggle(RowId::AiEnabled, "AI", false);
+        assert_eq!(toggle.adjusted(1), Some(Value::Bool(true)));
+        assert_eq!(toggle.adjusted(-1), None, "already off");
+
+        let colors = vec![None, Some("#ff0000".to_owned()), Some("#00ff00".to_owned())];
+        let none = Row::swatches(
+            RowId::AccountColor(AccountId(1)),
+            "Colour",
+            colors.clone(),
+            None,
+        );
+        assert_eq!(none.adjusted(1), Some(Value::Index(0)));
+        assert_eq!(none.adjusted(-1), Some(Value::Index(2)));
+        let last = Row::swatches(RowId::AccountColor(AccountId(1)), "Colour", colors, Some(2));
+        assert_eq!(last.adjusted(1), Some(Value::Index(0)), "colours wrap");
+    }
+}

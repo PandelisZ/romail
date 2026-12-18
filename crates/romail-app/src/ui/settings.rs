@@ -1,29 +1,71 @@
 //! Settings (`cmd-,`). Owner: accounts agent.
 //!
-//! **Baseline (shell):** appearance (system / light / dark, persisted),
-//! the account list with "remove", whether a Google OAuth client is
-//! configured, AI availability and cache statistics (read off the UI
-//! thread).
+//! A modal with pages on the left and one list of rows on the right
+//! ([`rows`] is the model, [`pages`] says what each page shows). It is
+//! driven entirely from the keyboard:
 //!
-//! Left for the owner: editing the OAuth client id/secret and writing
-//! `config.toml`, account display name / signature / colour, sync interval,
-//! AI model and on/off switch, a "clear local cache" button.
+//! | Key | Effect |
+//! |-----|--------|
+//! | `down` / `up` (`j` / `k`) | move through the rows |
+//! | `left` / `right` | change the value under the cursor (collapse / expand) |
+//! | `enter` / `space` | toggle, cycle, press, expand, or start editing a text value |
+//! | `enter` in a field | save it (`cmd-enter` in a multi-line field); `escape` cancels |
+//! | `tab` / `shift-tab` | next / previous page |
+//! | `escape` | close |
 //!
-//! Entry point: [`Settings::new`].
+//! Pages: General (theme, density, sync interval, undo-send window,
+//! signatures), Accounts (alias, colour, name, signature, notification rule,
+//! sync status, sign in again, remove; the Google OAuth client), Labels
+//! (create, rename/nest, colour, sidebar visibility, notification rule,
+//! delete; shared labels and merge suggestions), Notifications (new mail,
+//! quiet hours, notch popup, one-time codes), Assistant (Roder on/off, path,
+//! model, status), Agents (MCP server, permissions, token, client snippets,
+//! audit trail), Shortcuts (the keymap reference) and Data (cache size,
+//! clear cache).
+//!
+//! Account and label settings go through `MailService` (they live in
+//! SQLite); everything else is `config.toml`, changed with
+//! [`prefs::update_config`]. All of it runs off the UI thread.
+//!
+//! Entry points: [`Settings::new`], [`request_page`] (open on a given page),
+//! [`set_theme_mode`], [`prefs`], and [`mcp_confirm`] (the dialog that asks
+//! before an agent's guarded action).
 
-use crate::keymap::AddAccount;
+pub mod mcp_confirm;
+pub mod pages;
+pub mod prefs;
+pub mod rows;
+
+use crate::keymap::{AddAccount, Cancel, Confirm, SelectNext, SelectPrev, display_keys};
 use crate::persist;
-use crate::state::{AppState, Mailbox};
-use crate::theme::{Theme, ThemeMode, radius, space, text};
+use crate::state::{AppState, Mailbox, MailboxEvent};
+use crate::theme::{Theme, ThemeMode, hex_color, radius, space, text};
 use crate::ui::components::toast::{self, Toast};
-use crate::ui::components::{Avatar, Button, IconName, ModalFrame};
+use crate::ui::components::{Button, Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
+use crate::ui::text_input::{self as ti, TextField, TextInput, TextInputEvent};
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Global, KeyDownEvent, ScrollHandle, Subscription, Window, div,
+    prelude::*, px,
 };
-use romail_core::AccountId;
+use pages::{
+    CLEAR_DELAYS, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, SYNC_INTERVALS, UNDO_WINDOWS,
+    account_swatches, label_swatches,
+};
+use prefs::{Density, presets_with};
 use romail_core::ai::AiStatus;
+use romail_core::backend::LabelSpec;
+use romail_core::config::AppConfig;
+use romail_core::mcp::{McpAuditEntry, McpServerStatus};
+use romail_core::notify::NotifyRule;
+use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
+use romail_core::service::{ColorTarget, MailService};
+use romail_core::shared::{SharedLabelSpec, SharedLabelSuggestion};
 use romail_core::store::StoreStats;
+use romail_core::{Account, AccountId, Label, LabelColor, LabelId, ServiceEvent, system_labels};
+use rows::{Control, Row, RowId, TextKind, Value};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// Change the theme mode everywhere and remember it.
 pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
@@ -32,10 +74,93 @@ pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The pages, in the order of the left column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Page {
+    #[default]
+    General,
+    Accounts,
+    Labels,
+    Notifications,
+    Assistant,
+    Agents,
+    Shortcuts,
+    Data,
+}
+
+impl Page {
+    pub const ALL: [Page; 8] = [
+        Page::General,
+        Page::Accounts,
+        Page::Labels,
+        Page::Notifications,
+        Page::Assistant,
+        Page::Agents,
+        Page::Shortcuts,
+        Page::Data,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::General => "General",
+            Page::Accounts => "Accounts",
+            Page::Labels => "Labels",
+            Page::Notifications => "Notifications",
+            Page::Assistant => "Assistant",
+            Page::Agents => "Agents (MCP)",
+            Page::Shortcuts => "Shortcuts",
+            Page::Data => "Data",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::General => IconName::Settings,
+            Page::Accounts => IconName::User,
+            Page::Labels => IconName::Tag,
+            Page::Notifications => IconName::Mail,
+            Page::Assistant => IconName::Sparkles,
+            Page::Agents => IconName::Command,
+            Page::Shortcuts => IconName::Keyboard,
+            Page::Data => IconName::Layers,
+        }
+    }
+}
+
+struct RequestedPage(Page);
+impl Global for RequestedPage {}
+
+/// Make the next [`Settings::new`] open on `page`. For actions that lead to
+/// one page (`OpenMcpSettings`, `OpenNotificationSettings`, `ManageLabels`,
+/// `EditAccountTag`): call this, then open the Settings overlay.
+pub fn request_page(page: Page, cx: &mut App) {
+    cx.set_global(RequestedPage(page));
+}
+
 pub struct Settings {
     focus_handle: FocusHandle,
     mailbox: Entity<Mailbox>,
+    page: Page,
+    /// The row under the cursor (rows are rebuilt on every render).
+    cursor: Option<RowId>,
+    expanded: HashSet<RowId>,
+    /// A destructive row pressed once, waiting for the second press.
+    confirm: Option<RowId>,
+    labels_account: Option<AccountId>,
+    editing: Option<(RowId, TextKind)>,
+    editor: Entity<TextInput>,
+    secret_editor: Entity<TextInput>,
+    multiline_editor: Entity<TextInput>,
+    scroll: ScrollHandle,
     stats: Option<StoreStats>,
+    attachment_bytes: Option<u64>,
+    ai_status: Option<AiStatus>,
+    ai_checking: bool,
+    suggestions: Vec<SharedLabelSuggestion>,
+    audit: Vec<McpAuditEntry>,
+    mcp_token: Option<Result<String, String>>,
+    mcp_snippets: Vec<(String, String)>,
+    mcp_status: Option<McpServerStatus>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -47,177 +172,1451 @@ impl Focusable for Settings {
     }
 }
 
+/// Size of a directory tree in bytes. Blocking.
+fn directory_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => directory_bytes(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
 impl Settings {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        prefs::install(cx);
+        let page = if cx.has_global::<RequestedPage>() {
+            cx.remove_global::<RequestedPage>().0
+        } else {
+            Page::default()
+        };
+        Self::on_page(page, window, cx)
+    }
+
+    /// Settings opened on a given page.
+    pub fn on_page(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        prefs::install(cx);
         let mailbox = AppState::mailbox(cx);
-        let subscription = cx.observe(&mailbox, |_, _, cx| cx.notify());
-        let store = AppState::store(cx);
+        let editor = cx.new(|cx| TextInput::single_line(window, cx));
+        let secret_editor = cx.new(|cx| TextInput::single_line(window, cx).masked());
+        let multiline_editor = cx.new(|cx| {
+            TextInput::multi_line(window, cx)
+                .min_rows(3)
+                .max_height(px(140.))
+        });
+        let mut subscriptions = vec![
+            cx.observe(&mailbox, |_, _, cx| cx.notify()),
+            cx.subscribe(&mailbox, Self::on_mailbox_event),
+            cx.observe_global::<Theme>(|_, cx| cx.notify()),
+        ];
+        for input in [&editor, &secret_editor, &multiline_editor] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Submitted | TextInputEvent::Blurred => {
+                        this.commit_edit(window, cx);
+                    }
+                    _ => {}
+                },
+            ));
+        }
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            mailbox,
+            page,
+            cursor: None,
+            expanded: HashSet::new(),
+            confirm: None,
+            labels_account: None,
+            editing: None,
+            editor,
+            secret_editor,
+            multiline_editor,
+            scroll: ScrollHandle::new(),
+            stats: None,
+            attachment_bytes: None,
+            ai_status: None,
+            ai_checking: false,
+            suggestions: Vec::new(),
+            audit: Vec::new(),
+            mcp_token: None,
+            mcp_snippets: Vec::new(),
+            mcp_status: None,
+            _subscriptions: subscriptions,
+        };
+        this.page_shown(cx);
+        this
+    }
+
+    // ---- reading (tests and hosts) ----
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    /// The row under the cursor.
+    pub fn current_row(&self, cx: &App) -> Option<Row> {
+        let rows = self.rows(cx);
+        self.cursor_index(&rows).map(|index| rows[index].clone())
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    pub fn is_expanded(&self, id: &RowId) -> bool {
+        self.expanded.contains(id)
+    }
+
+    pub fn stats(&self) -> Option<&StoreStats> {
+        self.stats.as_ref()
+    }
+
+    fn cursor_index(&self, rows: &[Row]) -> Option<usize> {
+        self.cursor
+            .as_ref()
+            .and_then(|id| rows.iter().position(|row| &row.id == id))
+            .or_else(|| rows.iter().position(Row::is_selectable))
+    }
+
+    // ---- navigation ----
+
+    pub fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        self.cursor = None;
+        self.confirm = None;
+        self.editing = None;
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.page_shown(cx);
+        cx.notify();
+    }
+
+    fn step_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = Page::ALL.len() as isize;
+        let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0) as isize;
+        self.show_page(Page::ALL[(at + delta).rem_euclid(count) as usize], cx);
+    }
+
+    /// Load what a page shows beyond the shared state.
+    fn page_shown(&mut self, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Labels => self.load_suggestions(cx),
+            Page::Agents => self.load_agents(cx),
+            Page::Data => self.load_stats(cx),
+            _ => {}
+        }
+    }
+
+    /// Put the cursor on a row (and make sure it is on screen).
+    pub fn select(&mut self, id: RowId, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(index) = rows.iter().position(|row| row.id == id) {
+            if self.cursor.as_ref() != Some(&id) {
+                self.confirm = None;
+            }
+            self.cursor = Some(id);
+            self.scroll.scroll_to_item(index);
+            cx.notify();
+        }
+    }
+
+    fn move_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        let selectable: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_selectable())
+            .map(|(index, _)| index)
+            .collect();
+        if selectable.is_empty() {
+            return;
+        }
+        let current = self.cursor_index(&rows);
+        let at = current
+            .and_then(|index| selectable.iter().position(|i| *i == index))
+            .unwrap_or(0);
+        let next = (at as isize)
+            .saturating_add(delta)
+            .clamp(0, selectable.len() as isize - 1) as usize;
+        let index = selectable[next];
+        self.cursor = Some(rows[index].id.clone());
+        self.confirm = None;
+        // Keep the section header above the first row in view.
+        self.scroll
+            .scroll_to_item(if next == 0 { 0 } else { index });
+        cx.notify();
+    }
+
+    fn jump(&mut self, to_end: bool, cx: &mut Context<Self>) {
+        self.move_cursor(
+            if to_end {
+                isize::MAX / 2
+            } else {
+                isize::MIN / 2
+            },
+            cx,
+        );
+    }
+
+    // ---- activation ----
+
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.current_row(cx) else {
+            return;
+        };
+        self.cursor = Some(row.id.clone());
+        match &row.control {
+            Control::Text { value, kind, .. } => {
+                self.begin_edit(row.id.clone(), value.clone(), *kind, window, cx);
+            }
+            Control::Disclosure { open, .. } => self.set_expanded(row.id.clone(), !open, cx),
+            _ => {
+                if let Some(value) = row.activated() {
+                    self.apply(row.id, value, window, cx);
+                }
+            }
+        }
+    }
+
+    fn adjust(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.current_row(cx) else {
+            return;
+        };
+        self.cursor = Some(row.id.clone());
+        if let Control::Disclosure { .. } = row.control {
+            self.set_expanded(row.id, delta > 0, cx);
+        } else if let Some(value) = row.adjusted(delta) {
+            self.apply(row.id, value, window, cx);
+        }
+    }
+
+    fn set_expanded(&mut self, id: RowId, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.expanded.insert(id);
+        } else {
+            self.expanded.remove(&id);
+        }
+        cx.notify();
+    }
+
+    fn editor_for(&self, kind: TextKind) -> &Entity<TextInput> {
+        match kind {
+            TextKind::Plain => &self.editor,
+            TextKind::Secret => &self.secret_editor,
+            TextKind::Multiline => &self.multiline_editor,
+        }
+    }
+
+    fn begin_edit(
+        &mut self,
+        id: RowId,
+        value: String,
+        kind: TextKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.editor_for(kind).clone();
+        editor.update(cx, |input, cx| {
+            input.set_text(value, cx);
+            input.select_all_text(cx);
+            input.focus(window, cx);
+        });
+        self.editing = Some((id, kind));
+        cx.notify();
+    }
+
+    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, kind)) = self.editing.take() else {
+            return;
+        };
+        let value = self.editor_for(kind).read(cx).text().to_owned();
+        window.focus(&self.focus_handle, cx);
+        self.apply(id, Value::Text(value), window, cx);
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ask twice before something that cannot be taken back.
+    fn confirmed(&mut self, id: &RowId, cx: &mut Context<Self>) -> bool {
+        if self.confirm.as_ref() == Some(id) {
+            self.confirm = None;
+            true
+        } else {
+            self.confirm = Some(id.clone());
+            cx.notify();
+            false
+        }
+    }
+
+    // ---- changing things ----
+
+    /// Run a service call off the UI thread; say so if it fails.
+    fn call(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&dyn MailService) -> romail_core::Result<()> + Send + 'static,
+    ) {
+        let service = AppState::service(cx);
         cx.spawn(async move |this, cx| {
-            let stats = cx.background_spawn(async move { store.stats() }).await;
+            let result = cx
+                .background_spawn(async move { work(service.as_ref()) })
+                .await;
             this.update(cx, |this, cx| {
-                this.stats = stats.ok();
+                if let Err(error) = result {
+                    toast::show(Toast::error(format!("Could not {what}: {error}")), cx);
+                }
+                if this.page == Page::Labels {
+                    this.load_suggestions(cx);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
-        Self {
-            focus_handle: cx.focus_handle(),
-            mailbox,
-            stats: None,
-            _subscriptions: vec![subscription],
+    }
+
+    fn config(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppConfig)) {
+        prefs::update_config(cx, change);
+        cx.notify();
+    }
+
+    fn update_account(
+        &mut self,
+        id: AccountId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Account),
+    ) {
+        let Some(mut account) = self.mailbox.read(cx).account(id).cloned() else {
+            return;
+        };
+        let before = account.clone();
+        change(&mut account);
+        if account != before {
+            self.call("save the account", cx, move |service| {
+                service.update_account(&account)
+            });
         }
     }
 
-    fn remove_account(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        let service = AppState::service(cx);
-        cx.spawn(async move |_this, cx| {
-            let result = cx
-                .background_spawn(async move { service.remove_account(account) })
+    /// The account whose labels the Labels page shows.
+    pub fn labels_account(&self, cx: &App) -> Option<AccountId> {
+        let mailbox = self.mailbox.read(cx);
+        self.labels_account
+            .filter(|id| mailbox.account(*id).is_some())
+            .or_else(|| mailbox.default_account().map(|a| a.id))
+    }
+
+    fn label(&self, id: &LabelId, cx: &App) -> Option<(AccountId, Label)> {
+        let account = self.labels_account(cx)?;
+        let label = self.mailbox.read(cx).label(account, id.as_str())?.clone();
+        Some((account, label))
+    }
+
+    fn copy(&mut self, text: String, what: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        toast::show(Toast::new(format!("{what} copied")), cx);
+    }
+
+    /// Close Settings, then run `action` in the shell.
+    fn leave_for(
+        &mut self,
+        action: Box<dyn gpui::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(DismissEvent);
+        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+    }
+
+    /// Apply a new value to a row. This is the one place settings change.
+    pub fn apply(&mut self, id: RowId, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        use RowId as R;
+        use Value as V;
+        if !matches!(value, V::Press) {
+            self.confirm = None;
+        }
+        match (id, value) {
+            // ---- general ----
+            (R::Theme, V::Index(i)) => {
+                let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+                if let Some(mode) = modes.get(i) {
+                    set_theme_mode(*mode, cx);
+                }
+            }
+            (R::Density, V::Index(i)) => {
+                if let Some(density) = Density::ALL.get(i) {
+                    prefs::set_density(*density, cx);
+                }
+            }
+            (R::SyncInterval, V::Index(i)) => self.config(cx, |c| {
+                let (values, _) = presets_with(c.sync.poll_interval_secs, &SYNC_INTERVALS);
+                if let Some(v) = values.get(i) {
+                    c.sync.poll_interval_secs = *v;
+                }
+            }),
+            (R::UndoSend, V::Index(i)) => self.config(cx, |c| {
+                let (values, _) = presets_with(c.sync.undo_send_secs, &UNDO_WINDOWS);
+                if let Some(v) = values.get(i) {
+                    c.sync.undo_send_secs = *v;
+                }
+            }),
+
+            // ---- accounts ----
+            (R::AccountAlias(id), V::Text(alias)) => {
+                self.update_account(id, cx, |a| a.alias = Account::normalize_alias(&alias));
+            }
+            (R::AccountColor(id), V::Index(i)) => {
+                if let Some(color) = account_swatches().get(i).cloned() {
+                    self.update_account(id, cx, |a| a.color = color);
+                }
+            }
+            (R::AccountName(id), V::Text(name)) => {
+                self.update_account(id, cx, |a| a.display_name = name.trim().to_owned());
+            }
+            (R::AccountSignature(id), V::Text(signature)) => {
+                self.update_account(id, cx, |a| a.signature = signature.trim_end().to_owned());
+            }
+            (R::AccountNotify(id), V::Index(i)) => {
+                if let Some(rule) = NotifyRule::ALL.get(i).copied() {
+                    self.update_account(id, cx, |a| a.notify = rule);
+                }
+            }
+            (R::AccountReauth(id), V::Press) => {
+                crate::ui::accounts::request_reauth(id, cx);
+                self.leave_for(Box::new(AddAccount), window, cx);
+            }
+            (R::AccountRemove(id), V::Press) => {
+                if self.confirmed(&R::AccountRemove(id), cx) {
+                    self.expanded.remove(&R::Account(id));
+                    self.cursor = None;
+                    self.call("remove the account", cx, move |service| {
+                        service.remove_account(id)
+                    });
+                    toast::show(Toast::new("Removing the account…"), cx);
+                }
+            }
+            (R::AddAccount, V::Press) => self.leave_for(Box::new(AddAccount), window, cx),
+            (R::AllAccounts, V::Press) => {
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.set_scope(AccountScope::All, cx));
+                cx.emit(DismissEvent);
+            }
+            (R::GoogleClientId, V::Text(value)) => self.config(cx, |c| {
+                c.google.client_id = Some(value.trim().to_owned()).filter(|v| !v.is_empty());
+            }),
+            (R::GoogleClientSecret, V::Text(value)) => self.config(cx, |c| {
+                c.google.client_secret = Some(value.trim().to_owned()).filter(|v| !v.is_empty());
+            }),
+
+            // ---- labels ----
+            (R::LabelsAccount, V::Index(i)) => {
+                let account = self.mailbox.read(cx).accounts().get(i).map(|a| a.id);
+                if account.is_some() {
+                    self.labels_account = account;
+                    cx.notify();
+                }
+            }
+            (R::NewLabel, V::Text(name)) => {
+                let (Some(account), false) = (self.labels_account(cx), name.trim().is_empty())
+                else {
+                    return;
+                };
+                let spec = LabelSpec {
+                    name: name.trim().to_owned(),
+                    color: None,
+                    show_in_sidebar: true,
+                };
+                self.call("create the label", cx, move |service| {
+                    service.create_label(account, &spec).map(|_| ())
+                });
+            }
+            (R::LabelName(id), V::Text(name)) => {
+                let Some((account, label)) = self.label(&id, cx) else {
+                    return;
+                };
+                let name = name.trim().to_owned();
+                if !name.is_empty() && name != label.name {
+                    self.call("rename the label", cx, move |service| {
+                        service.rename_label(account, &id, &name).map(|_| ())
+                    });
+                }
+            }
+            (R::LabelColor(id), V::Index(i)) => {
+                let Some((account, label)) = self.label(&id, cx) else {
+                    return;
+                };
+                let (colors, _) =
+                    label_swatches(label.effective_color().map(|c| c.background.as_str()));
+                let Some(choice) = colors.get(i) else { return };
+                let color = choice.as_deref().and_then(LabelColor::from_background);
+                self.call("change the colour", cx, move |service| {
+                    service
+                        .set_label_color(account, &id, color.as_ref(), ColorTarget::Local)
+                        .map(|_| ())
+                });
+            }
+            (R::LabelPushColor(id), V::Press) => {
+                let Some((account, label)) = self.label(&id, cx) else {
+                    return;
+                };
+                let color = label.effective_color().cloned();
+                self.call("change the colour in Gmail", cx, move |service| {
+                    service
+                        .set_label_color(account, &id, color.as_ref(), ColorTarget::Gmail)
+                        .map(|_| ())
+                });
+            }
+            (R::LabelVisible(id), V::Bool(show)) => {
+                let Some((account, label)) = self.label(&id, cx) else {
+                    return;
+                };
+                let spec = LabelSpec {
+                    name: label.name.clone(),
+                    color: label.color.clone(),
+                    show_in_sidebar: show,
+                };
+                self.call("change the label", cx, move |service| {
+                    service.update_label(account, &id, &spec).map(|_| ())
+                });
+            }
+            (R::LabelNotify(id), V::Index(i)) => {
+                let Some((account, label)) = self.label(&id, cx) else {
+                    return;
+                };
+                let mut local = label.local.clone();
+                local.notify = i
+                    .checked_sub(1)
+                    .and_then(|at| NotifyRule::ALL.get(at).copied());
+                self.call("change the label", cx, move |service| {
+                    service.set_label_prefs(account, &id, &local).map(|_| ())
+                });
+            }
+            (R::LabelShare(id), V::Press) => {
+                let Some(account) = self.labels_account(cx) else {
+                    return;
+                };
+                self.call("share the label", cx, move |service| {
+                    service
+                        .promote_label_to_shared(account, &id, &[])
+                        .map(|_| ())
+                });
+            }
+            (R::LabelDelete(id), V::Press) => {
+                let Some(account) = self.labels_account(cx) else {
+                    return;
+                };
+                if self.confirmed(&R::LabelDelete(id.clone()), cx) {
+                    self.expanded.remove(&R::Label(id.clone()));
+                    self.cursor = None;
+                    self.call("delete the label", cx, move |service| {
+                        service.delete_label(account, &id)
+                    });
+                }
+            }
+            (R::NewSharedLabel, V::Text(name)) => {
+                if name.trim().is_empty() {
+                    return;
+                }
+                let spec = SharedLabelSpec {
+                    name: name.trim().to_owned(),
+                    color: None,
+                };
+                self.call("create the shared label", cx, move |service| {
+                    service.create_shared_label(&spec, &[]).map(|_| ())
+                });
+            }
+            (R::SharedName(id), V::Text(name)) => {
+                let Some(shared) = self.mailbox.read(cx).shared_label(id).cloned() else {
+                    return;
+                };
+                let name = name.trim().to_owned();
+                if !name.is_empty() && name != shared.name {
+                    let spec = SharedLabelSpec {
+                        name,
+                        color: shared.color,
+                    };
+                    self.call("rename the shared label", cx, move |service| {
+                        service.update_shared_label(id, &spec, false).map(|_| ())
+                    });
+                }
+            }
+            (R::SharedColor(id), V::Index(i)) => {
+                let Some(shared) = self.mailbox.read(cx).shared_label(id).cloned() else {
+                    return;
+                };
+                let (colors, _) =
+                    label_swatches(shared.color.as_ref().map(|c| c.background.as_str()));
+                let Some(choice) = colors.get(i) else { return };
+                let spec = SharedLabelSpec {
+                    name: shared.name,
+                    color: choice.as_deref().and_then(LabelColor::from_background),
+                };
+                self.call("change the colour", cx, move |service| {
+                    service.update_shared_label(id, &spec, false).map(|_| ())
+                });
+            }
+            (R::SharedPushColor(id), V::Press) => {
+                let Some(shared) = self.mailbox.read(cx).shared_label(id).cloned() else {
+                    return;
+                };
+                let spec = SharedLabelSpec {
+                    name: shared.name,
+                    color: shared.color,
+                };
+                self.call("change the colour in Gmail", cx, move |service| {
+                    service.update_shared_label(id, &spec, true).map(|_| ())
+                });
+            }
+            (R::SharedLink(id, account), V::Bool(linked)) => {
+                self.call("change the shared label", cx, move |service| {
+                    if linked {
+                        service.link_shared_label(id, account, None).map(|_| ())
+                    } else {
+                        service.unlink_shared_label(id, account).map(|_| ())
+                    }
+                });
+            }
+            (R::SharedDelete(id), V::Press) => {
+                if self.confirmed(&R::SharedDelete(id), cx) {
+                    self.expanded.remove(&R::Shared(id));
+                    self.cursor = None;
+                    self.call("delete the shared label", cx, move |service| {
+                        service.delete_shared_label(id, false)
+                    });
+                }
+            }
+            (R::Suggestion(index), V::Press) => {
+                let Some(suggestion) = self.suggestions.get(index).cloned() else {
+                    return;
+                };
+                self.cursor = None;
+                self.call("merge the labels", cx, move |service| {
+                    service
+                        .accept_shared_label_suggestion(&suggestion)
+                        .map(|_| ())
+                });
+            }
+
+            // ---- notifications, notch, codes ----
+            (R::NotificationsEnabled, V::Bool(on)) => {
+                self.config(cx, |c| c.notifications.enabled = on)
+            }
+            (R::NotificationPreview, V::Bool(on)) => {
+                self.config(cx, |c| c.notifications.show_preview = on);
+            }
+            (R::NotificationSound, V::Bool(on)) => self.config(cx, |c| c.notifications.sound = on),
+            (R::DockBadge, V::Bool(on)) => self.config(cx, |c| c.notifications.dock_badge = on),
+            (R::QuietHours, V::Bool(on)) => {
+                self.config(cx, |c| c.notifications.quiet_hours.enabled = on);
+            }
+            (R::QuietStart, V::Index(hour)) if hour < 24 => self.config(cx, |c| {
+                c.notifications.quiet_hours.start_minute = hour as u16 * 60;
+            }),
+            (R::QuietEnd, V::Index(hour)) if hour < 24 => self.config(cx, |c| {
+                c.notifications.quiet_hours.end_minute = hour as u16 * 60;
+            }),
+            (R::NotchEnabled, V::Bool(on)) => self.config(cx, |c| c.notch.enabled = on),
+            (R::NotchNewMail, V::Bool(on)) => {
+                self.config(cx, |c| c.notifications.notch_for_new_mail = on);
+            }
+            (R::NotchDuration, V::Index(i)) => self.config(cx, |c| {
+                let (values, _) = presets_with(c.notch.duration_ms, &NOTCH_DURATIONS_MS);
+                if let Some(v) = values.get(i) {
+                    c.notch.duration_ms = *v;
+                }
+            }),
+            (R::OtpEnabled, V::Bool(on)) => self.config(cx, |c| c.otp.enabled = on),
+            (R::OtpAutoCopy, V::Bool(on)) => self.config(cx, |c| c.otp.auto_copy = on),
+            (R::OtpAutoClear, V::Index(i)) => self.config(cx, |c| {
+                let (values, _) = presets_with(c.otp.auto_clear_secs, &CLEAR_DELAYS);
+                if let Some(v) = values.get(i) {
+                    c.otp.auto_clear_secs = *v;
+                }
+            }),
+            (R::OtpPostAction, V::Index(i)) => {
+                if let Some(action) = POST_ACTIONS.get(i).copied() {
+                    self.config(cx, |c| c.otp.post_action = action);
+                }
+            }
+            (R::OtpNotify, V::Bool(on)) => self.config(cx, |c| c.otp.notify = on),
+            (R::OtpShowCode, V::Bool(on)) => {
+                self.config(cx, |c| c.otp.show_code_in_notification = on);
+            }
+
+            // ---- assistant ----
+            (R::AiEnabled, V::Bool(on)) => self.config(cx, |c| c.ai.enabled = on),
+            (R::RoderPath, V::Text(path)) => self.config(cx, |c| {
+                let path = path.trim();
+                c.ai.roder_path = (!path.is_empty()).then(|| PathBuf::from(path));
+            }),
+            (R::AiModel, V::Text(model)) => self.config(cx, |c| {
+                c.ai.model = Some(model.trim().to_owned()).filter(|m| !m.is_empty());
+            }),
+            (R::AiRecheck, V::Press) => self.recheck_ai(cx),
+
+            // ---- agents ----
+            (R::McpEnabled, V::Bool(on)) => {
+                self.config(cx, |c| c.mcp.enabled = on);
+                self.load_agents(cx);
+            }
+            (R::McpPort, V::Text(port)) => match port.trim().parse::<u16>() {
+                Ok(port) if port >= 1024 => self.config(cx, |c| c.mcp.port = port),
+                _ => {
+                    toast::show(
+                        Toast::warning("The port must be a number from 1024 to 65535"),
+                        cx,
+                    );
+                }
+            },
+            (R::McpReadOnly, V::Bool(on)) => self.config(cx, |c| c.mcp.read_only = on),
+            (R::McpSend, V::Index(i)) => {
+                if let Some(policy) = POLICIES.get(i).copied() {
+                    self.config(cx, |c| c.mcp.send = policy);
+                }
+            }
+            (R::McpTrash, V::Index(i)) => {
+                if let Some(policy) = POLICIES.get(i).copied() {
+                    self.config(cx, |c| c.mcp.trash = policy);
+                }
+            }
+            (R::McpDeleteLabel, V::Index(i)) => {
+                if let Some(policy) = POLICIES.get(i).copied() {
+                    self.config(cx, |c| c.mcp.delete_label = policy);
+                }
+            }
+            (R::McpExposeCodes, V::Bool(on)) => {
+                self.config(cx, |c| c.mcp.expose_one_time_codes = on);
+            }
+            (R::McpCopyUrl, V::Press) => {
+                let url = AppState::get(cx).config.mcp.endpoint_url();
+                self.copy(url, "URL", cx);
+            }
+            (R::McpCopyToken, V::Press) => {
+                if let Some(Ok(token)) = self.mcp_token.clone() {
+                    self.copy(token, "Token", cx);
+                }
+            }
+            (R::McpRegenerateToken, V::Press) => {
+                if self.confirmed(&R::McpRegenerateToken, cx) {
+                    self.regenerate_token(cx);
+                }
+            }
+            (R::McpCopySnippet(index), V::Press) => {
+                if let Some((title, snippet)) = self.mcp_snippets.get(index).cloned() {
+                    self.copy(snippet, &format!("Configuration for {title}"), cx);
+                }
+            }
+            (R::McpRefreshAudit, V::Press) => self.load_agents(cx),
+
+            // ---- data ----
+            (R::RefreshStats, V::Press) => self.load_stats(cx),
+            (R::ClearCache, V::Press) if self.confirmed(&R::ClearCache, cx) => {
+                self.clear_cache(cx);
+            }
+            _ => {}
+        }
+    }
+
+    // ---- background loads ----
+
+    fn load_stats(&mut self, cx: &mut Context<Self>) {
+        let store = AppState::store(cx);
+        let config = &AppState::get(cx).config;
+        let attachments = (!config.demo).then(|| config.paths.attachments_dir());
+        cx.spawn(async move |this, cx| {
+            let (stats, bytes) = cx
+                .background_spawn(async move {
+                    (store.stats(), attachments.as_deref().map(directory_bytes))
+                })
                 .await;
-            cx.update(|cx| match result {
-                Ok(()) => toast::show(Toast::new("Account removed"), cx),
-                Err(error) => toast::show(
-                    Toast::error(format!("Could not remove the account: {error}")),
-                    cx,
-                ),
-            });
+            this.update(cx, |this, cx| {
+                this.stats = stats.ok();
+                this.attachment_bytes = bytes;
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn section(title: &'static str, cx: &App) -> gpui::Div {
-        let theme = Theme::get(cx);
-        div().flex().flex_col().gap(space::S2).child(
-            div()
-                .text_size(text::XS)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_faint)
-                .child(title.to_uppercase()),
-        )
+    fn load_suggestions(&mut self, cx: &mut Context<Self>) {
+        let service = AppState::service(cx);
+        cx.spawn(async move |this, cx| {
+            let suggestions = cx
+                .background_spawn(async move { service.shared_label_suggestions() })
+                .await
+                .unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.suggestions != suggestions {
+                    this.suggestions = suggestions;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    fn line(label: &'static str, value: impl Into<SharedString>, cx: &App) -> AnyElement {
-        let theme = Theme::get(cx);
+    /// Token, snippets and status from the MCP hooks; the audit trail from
+    /// the store.
+    fn load_agents(&mut self, cx: &mut Context<Self>) {
+        let store = AppState::store(cx);
+        let hooks = prefs::mcp_hooks(cx);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let audit = store
+                        .list_mcp_audit(None, pages::AUDIT_ROWS)
+                        .unwrap_or_default();
+                    let token = hooks.token.as_ref().map(|token| token());
+                    let snippets = match (&hooks.snippets, &token) {
+                        (Some(snippets), Some(Ok(token))) => snippets(token),
+                        _ => Vec::new(),
+                    };
+                    let status = hooks.status.as_ref().map(|status| status());
+                    (audit, token, snippets, status)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                (
+                    this.audit,
+                    this.mcp_token,
+                    this.mcp_snippets,
+                    this.mcp_status,
+                ) = loaded;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn regenerate_token(&mut self, cx: &mut Context<Self>) {
+        let Some(regenerate) = prefs::mcp_hooks(cx).regenerate_token else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { regenerate() }).await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        toast::show(Toast::new("New token created. Update your clients."), cx);
+                    }
+                    Err(message) => {
+                        toast::show(
+                            Toast::error(format!("Could not create a new token: {message}")),
+                            cx,
+                        );
+                    }
+                }
+                this.load_agents(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn recheck_ai(&mut self, cx: &mut Context<Self>) {
+        let ai = AppState::ai(cx);
+        self.ai_checking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let status = cx.background_spawn(async move { ai.status() }).await;
+            this.update(cx, |this, cx| {
+                this.ai_checking = false;
+                this.ai_status = Some(status);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Drop cached mail and downloaded attachments; the next sync fetches
+    /// the mailbox again. Accounts, labels, drafts and the outbox stay.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        let store = AppState::store(cx);
+        let service = AppState::service(cx);
+        let config = &AppState::get(cx).config;
+        let attachments = (!config.demo).then(|| config.paths.attachments_dir());
+        let accounts: Vec<AccountId> = self
+            .mailbox
+            .read(cx)
+            .accounts()
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        toast::show(Toast::new("Clearing the cache…"), cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    for account in accounts {
+                        store.clear_mailbox(account)?;
+                    }
+                    if let Some(dir) = attachments
+                        && let Err(error) = std::fs::remove_dir_all(&dir)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(romail_core::Error::from(error));
+                    }
+                    store.optimize()?;
+                    service.sync_now(None);
+                    Ok(())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        toast::show(
+                            Toast::success("Cache cleared. Mail is downloading again."),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        toast::show(
+                            Toast::error(format!("Could not clear the cache: {error}")),
+                            cx,
+                        );
+                    }
+                }
+                // Lists read from the cache: make them read again.
+                this.mailbox.update(cx, |mailbox, cx| {
+                    let scope = mailbox.scope();
+                    mailbox.set_query(
+                        ThreadQuery::new(scope, MailboxView::label(system_labels::ALL_MAIL)),
+                        cx,
+                    );
+                    mailbox.set_query(ThreadQuery::inbox(scope), cx);
+                    mailbox.reload_accounts(cx);
+                });
+                this.load_stats(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- events ----
+
+    fn on_mailbox_event(
+        &mut self,
+        _mailbox: Entity<Mailbox>,
+        event: &MailboxEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // A label created here got its Gmail id: follow it.
+            MailboxEvent::Service(ServiceEvent::LabelIdAssigned {
+                local_id, label_id, ..
+            }) => {
+                if self.expanded.remove(&RowId::Label(local_id.clone())) {
+                    self.expanded.insert(RowId::Label(label_id.clone()));
+                }
+                cx.notify();
+            }
+            MailboxEvent::SharedLabelsChanged | MailboxEvent::LabelsChanged(_)
+                if self.page == Page::Labels =>
+            {
+                self.load_suggestions(cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.cancel_edit(window, cx);
+        } else if self.confirm.take().is_some() {
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if self.editing.is_some() {
+            // `cmd-enter` saves a multi-line value (plain `enter` is a line break).
+            if key == "enter" && modifiers.platform {
+                self.commit_edit(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return;
+        }
+        match key {
+            "left" => self.adjust(-1, window, cx),
+            "right" => self.adjust(1, window, cx),
+            "space" => self.activate(window, cx),
+            "tab" if modifiers.shift => self.step_page(-1, cx),
+            "tab" => self.step_page(1, cx),
+            "j" => self.move_cursor(1, cx),
+            "k" => self.move_cursor(-1, cx),
+            "home" => self.jump(false, cx),
+            "end" => self.jump(true, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    // ---- rendering ----
+
+    fn render_control(
+        &self,
+        index: usize,
+        row: &Row,
+        selected: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = row.id.clone();
+        Some(match &row.control {
+            Control::Header | Control::Note => return None,
+            Control::Info(value) => div()
+                .max_w(px(360.))
+                .text_color(theme.text_muted)
+                .child(value.clone())
+                .into_any_element(),
+            Control::Toggle(on) => {
+                let on = *on;
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w(px(30.))
+                    .h(px(18.))
+                    .px(px(2.))
+                    .rounded(radius::FULL)
+                    .bg(if on {
+                        theme.accent
+                    } else {
+                        theme.border_strong
+                    })
+                    .when(on, |el| el.justify_end())
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .rounded(radius::FULL)
+                            .bg(theme.text_on_accent),
+                    )
+                    .into_any_element()
+            }
+            Control::Choice {
+                options,
+                selected: at,
+            } => {
+                let segmented =
+                    options.len() <= 4 && options.iter().map(String::len).sum::<usize>() <= 44;
+                if segmented {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .rounded(radius::MD)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .overflow_hidden()
+                        .children(options.iter().enumerate().map(|(option, label)| {
+                            let id = id.clone();
+                            let active = option == *at;
+                            div()
+                                .id(("settings-choice", index * 64 + option))
+                                .px(space::S2)
+                                .h(px(22.))
+                                .flex()
+                                .items_center()
+                                .text_size(text::SM)
+                                .when(active, |el| {
+                                    el.bg(theme.accent).text_color(theme.text_on_accent)
+                                })
+                                .when(!active, |el| {
+                                    el.text_color(theme.text_muted)
+                                        .hover(|style| style.bg(theme.surface_hover))
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.cursor = Some(id.clone());
+                                    this.apply(id.clone(), Value::Index(option), window, cx);
+                                }))
+                                .child(label.clone())
+                        }))
+                        .into_any_element()
+                } else {
+                    let arrow = |shown: bool, glyph: &'static str| {
+                        div()
+                            .w(px(10.))
+                            .text_color(theme.text_faint)
+                            .when(shown && selected, |el| el.child(glyph))
+                    };
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::S1)
+                        .child(arrow(*at > 0, "‹"))
+                        .child(options.get(*at).cloned().unwrap_or_default())
+                        .child(arrow(at + 1 < options.len(), "›"))
+                        .into_any_element()
+                }
+            }
+            Control::Swatches {
+                colors,
+                selected: at,
+            } => div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .children(colors.iter().enumerate().map(|(swatch, color)| {
+                    let id = id.clone();
+                    let active = Some(swatch) == *at;
+                    let fill = color.as_deref().and_then(hex_color);
+                    div()
+                        .id(("settings-swatch", index * 64 + swatch))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .rounded(radius::FULL)
+                        .border_2()
+                        .border_color(if active {
+                            theme.text
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.cursor = Some(id.clone());
+                            this.apply(id.clone(), Value::Index(swatch), window, cx);
+                        }))
+                        .child(match fill {
+                            Some(fill) => div().size(px(12.)).rounded(radius::FULL).bg(fill),
+                            // "No colour": an empty ring.
+                            None => div()
+                                .size(px(12.))
+                                .rounded(radius::FULL)
+                                .border_1()
+                                .border_color(theme.text_faint),
+                        })
+                }))
+                .into_any_element(),
+            Control::Text {
+                value,
+                placeholder,
+                kind,
+            } => {
+                if self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|(editing, _)| *editing == id)
+                {
+                    div()
+                        .w(px(if *kind == TextKind::Multiline {
+                            380.
+                        } else {
+                            300.
+                        }))
+                        .child(TextField::new(self.editor_for(*kind)))
+                        .into_any_element()
+                } else {
+                    let shown = match kind {
+                        TextKind::Secret if !value.is_empty() => "•".repeat(12),
+                        TextKind::Multiline => pages::first_line(value),
+                        _ => value.clone(),
+                    };
+                    let empty = shown.is_empty();
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .max_w(px(360.))
+                        .items_center()
+                        .gap(space::S2)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if empty {
+                                    theme.text_faint
+                                } else {
+                                    theme.text_muted
+                                })
+                                .child(if empty { placeholder.clone() } else { shown }),
+                        )
+                        .when(selected, |el| el.child(KeyHint::keys("enter").subtle()))
+                        .into_any_element()
+                }
+            }
+            Control::Button { .. } => div()
+                .flex_none()
+                .when(selected, |el| el.child(KeyHint::keys("enter").subtle()))
+                .into_any_element(),
+            Control::Disclosure { detail, .. } => div()
+                .min_w_0()
+                .max_w(px(400.))
+                .truncate()
+                .text_size(text::SM)
+                .text_color(theme.text_faint)
+                .child(detail.clone())
+                .into_any_element(),
+        })
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        row: &Row,
+        selected: bool,
+        focused: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let indent = space::S4 + px(18.) * f32::from(row.indent);
+        match &row.control {
+            Control::Header => {
+                return div()
+                    .flex_none()
+                    .px(space::S4)
+                    .pt(if index == 0 { space::S3 } else { space::S5 })
+                    .pb(space::S1)
+                    .text_size(text::XS)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_faint)
+                    .child(row.label.to_uppercase())
+                    .into_any_element();
+            }
+            Control::Note => {
+                return div()
+                    .flex_none()
+                    .px(space::S4)
+                    .pb(space::S1_5)
+                    .text_size(text::SM)
+                    .text_color(theme.text_muted)
+                    .child(row.label.clone())
+                    .into_any_element();
+            }
+            _ => {}
+        }
+        let id = row.id.clone();
+        let selectable = row.is_selectable();
+        let danger = matches!(row.control, Control::Button { danger: true });
+        let button = matches!(row.control, Control::Button { .. });
+        let lead = match &row.control {
+            Control::Disclosure { open, marker, .. } => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .child(
+                        Icon::new(if *open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                    )
+                    .when_some(marker.as_deref().and_then(hex_color), |el, color| {
+                        el.child(div().size(px(10.)).rounded(radius::FULL).bg(color))
+                    }),
+            ),
+            _ => None,
+        };
+        let control = self.render_control(index, row, selected, theme, cx);
         div()
+            .id(("settings-row", index))
             .flex()
-            .justify_between()
-            .gap(space::S4)
-            .text_size(text::BASE)
-            .child(div().flex_none().text_color(theme.text_muted).child(label))
-            .child(div().min_w_0().text_color(theme.text).child(value.into()))
+            .flex_none()
+            .items_center()
+            .gap(space::S3)
+            .min_h(px(32.))
+            .py(space::S1)
+            .pl(indent)
+            .pr(space::S4)
+            .when(selected, |el| {
+                el.bg(if focused {
+                    theme.selection
+                } else {
+                    theme.selection_inactive
+                })
+            })
+            .when(selectable && !selected, |el| {
+                el.hover(|style| style.bg(theme.surface_hover))
+            })
+            .when(selectable, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.editing.is_some() {
+                            return;
+                        }
+                        if this.cursor.as_ref() != Some(&id) {
+                            this.confirm = None;
+                        }
+                        this.cursor = Some(id.clone());
+                        window.focus(&this.focus_handle, cx);
+                        this.activate(window, cx);
+                    }))
+            })
+            .children(lead)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .when(danger, |el| el.text_color(theme.danger))
+                            .when(button && !danger, |el| el.text_color(theme.accent))
+                            .child(row.label.clone()),
+                    )
+                    .when_some(row.help.clone(), |el, help| {
+                        el.child(
+                            div()
+                                .text_size(text::XS)
+                                .text_color(theme.text_faint)
+                                .child(help),
+                        )
+                    }),
+            )
+            .children(control)
             .into_any_element()
     }
 }
 
 impl Render for Settings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
-        let mode = theme.mode;
-        let state = AppState::get(cx);
-        let google = if state.config.google.is_configured() {
-            "OAuth client configured"
-        } else {
-            "No OAuth client id (config.toml or ROMAIL_GOOGLE_CLIENT_ID)"
-        };
-        let demo = state.config.demo;
-        let mailbox = self.mailbox.read(cx);
-        let ai = match mailbox.ai_status() {
-            None => "Checking…".to_owned(),
-            Some(AiStatus::Available { version }) => format!("Roder available ({version})"),
-            Some(AiStatus::Disabled) => "Turned off".to_owned(),
-            Some(AiStatus::Unavailable { message }) => message.clone(),
-        };
-        let accounts: Vec<AnyElement> = mailbox
-            .accounts()
-            .iter()
-            .map(|account| {
-                let id = account.id;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .h(px(36.))
-                    .px(space::S2)
-                    .rounded(radius::MD)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        Avatar::new(account.label().to_owned())
-                            .size(px(20.))
-                            .color(theme.account_tag(account)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(account.email.clone()),
-                    )
-                    .child(
-                        Button::new(("remove-account", id.0 as usize), "Remove")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_account(id, cx);
-                            })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        let stats = self.stats.as_ref().map_or_else(
-            || "…".to_owned(),
-            |stats| {
-                format!(
-                    "{} threads, {} messages cached",
-                    stats.threads, stats.messages
+        let rows = self.rows(cx);
+        let cursor = self.cursor_index(&rows);
+        let focused = self.focus_handle.is_focused(window) || self.editing.is_some();
+        let page = self.page;
+        let nav = Page::ALL.iter().enumerate().map(|(index, target)| {
+            let target = *target;
+            ListRow::new(("settings-page", index))
+                .selected(target == page)
+                .pane_focused(false)
+                .leading(
+                    Icon::new(target.icon())
+                        .size(px(14.))
+                        .color(theme.text_muted),
                 )
-            },
-        );
-        let mode_button = |id: &'static str, target: ThemeMode| {
-            Button::new(id, target.label())
-                .selected(mode == target)
-                .on_click(move |_, _, cx| set_theme_mode(target, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.show_page(target, cx);
+                }))
+                .child(target.title())
+        });
+        let nav: Vec<_> = nav.collect();
+        let mut elements: Vec<AnyElement> = Vec::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            elements.push(self.render_row(index, row, cursor == Some(index), focused, &theme, cx));
+        }
+        let hint = |keys: &str, label: &'static str| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::S1)
+                .child(KeyHint::new(display_keys(keys)).subtle())
+                .child(label)
         };
-        div().track_focus(&self.focus_handle).child(
-            ModalFrame::new()
-                .title("Settings")
-                .width(px(520.))
-                .child(
-                    Self::section("Appearance", cx).child(
+        div()
+            .id("settings")
+            .key_context("Settings Modal")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_cursor(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.move_cursor(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if this.editing.is_none() {
+                    this.activate(window, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::on_cancel))
+            // `tab` in a field being edited saves it instead of leaving it.
+            .capture_action(cx.listener(|this, _: &ti::FocusNextField, window, cx| {
+                if this.editing.is_some() {
+                    this.commit_edit(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ti::FocusPrevField, window, cx| {
+                if this.editing.is_some() {
+                    this.commit_edit(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(
+                ModalFrame::new()
+                    .title("Settings")
+                    .width(px(820.))
+                    .flush()
+                    .child(
                         div()
                             .flex()
-                            .gap(space::S2)
-                            .child(mode_button("theme-system", ThemeMode::System))
-                            .child(mode_button("theme-light", ThemeMode::Light))
-                            .child(mode_button("theme-dark", ThemeMode::Dark)),
-                    ),
-                )
-                .child(
-                    Self::section("Accounts", cx)
-                        .children(accounts)
-                        .child(
-                            div().flex().child(
-                                Button::new("settings-add-account", "Add Google account")
-                                    .icon(IconName::Plus)
-                                    .action(Box::new(AddAccount)),
+                            .h(px(500.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_none()
+                                    .w(px(176.))
+                                    .p(space::S2)
+                                    .gap(px(1.))
+                                    .border_r_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.sidebar)
+                                    .children(nav),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().min_h_0().child(
+                                    ScrollArea::new("settings-rows", &self.scroll)
+                                        .children(elements)
+                                        .child(div().flex_none().h(space::S4)),
+                                ),
                             ),
-                        )
-                        .child(Self::line("Google sign-in", google, cx))
-                        .when(demo, |el| {
-                            el.child(Self::line("Mode", "Demo data (nothing is sent)", cx))
-                        }),
-                )
-                .child(
-                    Self::section("AI and data", cx)
-                        .child(Self::line("Assistant", ai, cx))
-                        .child(Self::line("Local cache", stats, cx)),
-                )
-                .footer(
-                    Button::new("settings-close", "Done")
-                        .primary()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                ),
-        )
+                    )
+                    .footer(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .gap(space::S3)
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child(hint("up", "move"))
+                            .child(hint("left", "change"))
+                            .child(hint("enter", "edit"))
+                            .child(hint("tab", "next page"))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("settings-close", "Done")
+                                    .primary()
+                                    .key(display_keys("escape"))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                            ),
+                    ),
+            )
     }
 }

@@ -1,0 +1,991 @@
+//! What each Settings page shows: current state turned into [`Row`]s.
+//! Pure reads; changing a value is `Settings::apply` in the parent module.
+
+use super::prefs::{self, Density, describe_minute, describe_seconds, presets_with};
+use super::rows::{Row, RowId, TextKind};
+use super::{Page, Settings};
+use crate::format;
+use crate::keymap::{self, Section, display_keys};
+use crate::state::AppState;
+use crate::theme::{Theme, ThemeMode};
+use crate::ui::composer::send::keys as composer_keys;
+use gpui::App;
+use romail_core::ai::AiStatus;
+use romail_core::color::{ACCOUNT_COLORS, normalize_hex};
+use romail_core::mcp::{ActionPolicy, McpServerStatus};
+use romail_core::notify::NotifyRule;
+use romail_core::otp::OtpPostAction;
+use romail_core::{Account, Label, SyncPhase, SyncStatus, Timestamp};
+
+pub const SYNC_INTERVALS: [u64; 6] = [15, 30, 60, 120, 300, 900];
+pub const UNDO_WINDOWS: [u64; 5] = [0, 5, 10, 20, 30];
+pub const CLEAR_DELAYS: [u64; 5] = [0, 30, 60, 120, 300];
+pub const NOTCH_DURATIONS_MS: [u64; 5] = [3000, 4000, 6000, 8000, 10_000];
+pub const POLICIES: [ActionPolicy; 3] =
+    [ActionPolicy::Allow, ActionPolicy::Ask, ActionPolicy::Deny];
+pub const POST_ACTIONS: [OtpPostAction; 3] = [
+    OtpPostAction::None,
+    OtpPostAction::MarkRead,
+    OtpPostAction::Archive,
+];
+/// How many audit entries the Agents page shows.
+pub const AUDIT_ROWS: u32 = 40;
+
+/// The colours offered for accounts.
+pub fn account_swatches() -> Vec<Option<String>> {
+    ACCOUNT_COLORS
+        .iter()
+        .map(|c| Some((*c).to_owned()))
+        .collect()
+}
+
+/// The colours offered for a label: "none", the palette, and the label's
+/// current colour if it is not in the palette (a Gmail colour).
+pub fn label_swatches(current: Option<&str>) -> (Vec<Option<String>>, Option<usize>) {
+    let mut colors: Vec<Option<String>> = vec![None];
+    colors.extend(account_swatches());
+    let current = current.and_then(normalize_hex);
+    let selected = match &current {
+        None => Some(0),
+        Some(hex) => {
+            let found = colors
+                .iter()
+                .position(|c| c.as_deref().and_then(normalize_hex).as_ref() == Some(hex));
+            Some(found.unwrap_or_else(|| {
+                colors.push(Some(hex.clone()));
+                colors.len() - 1
+            }))
+        }
+    };
+    (colors, selected)
+}
+
+/// One line describing an account's sync worker.
+pub fn sync_text(account: &Account, status: Option<&SyncStatus>) -> String {
+    if !account.authenticated {
+        return "Sign-in required".to_owned();
+    }
+    let Some(status) = status else {
+        return "Not started".to_owned();
+    };
+    let with_error = |text: &str| match &status.error {
+        Some(error) => format!("{text}: {error}"),
+        None => text.to_owned(),
+    };
+    match status.phase {
+        SyncPhase::Idle => match &status.error {
+            Some(error) => format!("Last sync failed: {error}"),
+            None if status.pending_mutations > 0 => format!(
+                "Up to date, {} waiting to send",
+                format::count_noun(u64::from(status.pending_mutations), "change", "changes")
+            ),
+            None => "Up to date".to_owned(),
+        },
+        SyncPhase::Initial if status.threads_total > 0 => format!(
+            "Downloading mail: {} of {}",
+            status.threads_done, status.threads_total
+        ),
+        SyncPhase::Initial => format!("Downloading mail: {}", status.threads_done),
+        SyncPhase::Incremental => "Checking for new mail".to_owned(),
+        SyncPhase::Outbox => format!(
+            "Sending {}",
+            format::count_noun(u64::from(status.pending_mutations), "change", "changes")
+        ),
+        SyncPhase::Backoff => with_error("Retrying"),
+        SyncPhase::Offline => with_error("Offline"),
+        SyncPhase::AuthRequired => "Sign-in required".to_owned(),
+        SyncPhase::Stopped => "Stopped".to_owned(),
+    }
+}
+
+fn policy_label(policy: ActionPolicy) -> &'static str {
+    match policy {
+        ActionPolicy::Allow => "Allow",
+        ActionPolicy::Ask => "Ask in app",
+        ActionPolicy::Deny => "Deny",
+    }
+}
+
+fn post_action_label(action: OtpPostAction) -> &'static str {
+    match action {
+        OtpPostAction::None => "Leave it",
+        OtpPostAction::MarkRead => "Mark read",
+        OtpPostAction::Archive => "Archive",
+    }
+}
+
+fn seconds_choice(id: RowId, label: &str, current: u64, presets: &[u64], zero: &str) -> Row {
+    let (values, selected) = presets_with(current, presets);
+    Row::choice(
+        id,
+        label,
+        values.iter().map(|v| describe_seconds(*v, zero)),
+        selected,
+    )
+}
+
+pub fn first_line(text: &str) -> String {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(first), Some(_)) => format!("{first} …"),
+        (Some(first), None) => first.to_owned(),
+        _ => String::new(),
+    }
+}
+
+impl Settings {
+    /// The rows of the current page.
+    pub fn rows(&self, cx: &App) -> Vec<Row> {
+        match self.page {
+            Page::General => self.general_rows(cx),
+            Page::Accounts => self.account_rows(cx),
+            Page::Labels => self.label_rows(cx),
+            Page::Notifications => self.notification_rows(cx),
+            Page::Assistant => self.assistant_rows(cx),
+            Page::Agents => self.agent_rows(cx),
+            Page::Shortcuts => Self::shortcut_rows(),
+            Page::Data => self.data_rows(cx),
+        }
+    }
+
+    fn general_rows(&self, cx: &App) -> Vec<Row> {
+        let config = &AppState::get(cx).config;
+        let mode = Theme::get(cx).mode;
+        let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+        let density = prefs::density(cx);
+        let mut rows = vec![
+            Row::header("Appearance"),
+            Row::choice(
+                RowId::Theme,
+                "Theme",
+                modes.iter().map(|m| m.label()),
+                modes.iter().position(|m| *m == mode).unwrap_or(0),
+            ),
+            Row::choice(
+                RowId::Density,
+                "List density",
+                Density::ALL.iter().map(|d| d.label()),
+                Density::ALL.iter().position(|d| *d == density).unwrap_or(0),
+            )
+            .help("Height of the rows in the conversation list."),
+            Row::header("Mail"),
+            seconds_choice(
+                RowId::SyncInterval,
+                "Check for new mail every",
+                config.sync.poll_interval_secs,
+                &SYNC_INTERVALS,
+                "Never",
+            ),
+            seconds_choice(
+                RowId::UndoSend,
+                "Undo send",
+                config.sync.undo_send_secs,
+                &UNDO_WINDOWS,
+                "Off",
+            )
+            .help(format!(
+                "How long a sent message waits before it leaves. {} takes it back.",
+                display_keys(composer_keys::UNDO_SEND)
+            )),
+            Row::header("Signatures"),
+        ];
+        let accounts = self.mailbox.read(cx).accounts();
+        if accounts.is_empty() {
+            rows.push(Row::note("Add an account to give it a signature."));
+        }
+        for account in accounts {
+            rows.push(Row::text(
+                RowId::AccountSignature(account.id),
+                account.label(),
+                account.signature.clone(),
+                "No signature",
+                TextKind::Multiline,
+            ));
+        }
+        rows
+    }
+
+    fn account_rows(&self, cx: &App) -> Vec<Row> {
+        let mailbox = self.mailbox.read(cx);
+        let config = &AppState::get(cx).config;
+        let mut rows = vec![Row::header("Accounts")];
+        for (index, account) in mailbox.accounts().iter().enumerate() {
+            let id = account.id;
+            let open = self.expanded.contains(&RowId::Account(id));
+            let status = sync_text(account, mailbox.sync_status(id));
+            let key = if index < 9 {
+                format!("  {}", display_keys(&format!("cmd-{}", index + 1)))
+            } else {
+                String::new()
+            };
+            let detail = if account.alias.is_some() {
+                format!("{} · {status}{key}", account.email)
+            } else {
+                format!("{status}{key}")
+            };
+            rows.push(Row::disclosure(
+                RowId::Account(id),
+                account.label(),
+                open,
+                detail,
+                Some(account.tag_color()),
+            ));
+            if !open {
+                continue;
+            }
+            let swatches = account_swatches();
+            let current = normalize_hex(&account.tag_color());
+            let selected = swatches
+                .iter()
+                .position(|c| c.as_deref().and_then(normalize_hex) == current);
+            rows.extend(
+                [
+                    Row::text(
+                        RowId::AccountAlias(id),
+                        "Alias",
+                        account.alias.clone().unwrap_or_default(),
+                        account.tag(),
+                        TextKind::Plain,
+                    )
+                    .help("A short name shown instead of the address where space is tight."),
+                    Row::swatches(RowId::AccountColor(id), "Colour", swatches, selected)
+                        .help("Marks this account's mail everywhere."),
+                    Row::text(
+                        RowId::AccountName(id),
+                        "Your name",
+                        account.display_name.clone(),
+                        "Name on mail you send",
+                        TextKind::Plain,
+                    ),
+                    Row::text(
+                        RowId::AccountSignature(id),
+                        "Signature",
+                        account.signature.clone(),
+                        "No signature",
+                        TextKind::Multiline,
+                    ),
+                    Row::choice(
+                        RowId::AccountNotify(id),
+                        "Notify about",
+                        NotifyRule::ALL.iter().map(|rule| rule.describe()),
+                        NotifyRule::ALL
+                            .iter()
+                            .position(|rule| *rule == account.notify)
+                            .unwrap_or(0),
+                    ),
+                    Row::button(RowId::AccountReauth(id), "Sign in again…")
+                        .help("Renews access when Google asks for a new sign-in."),
+                    Row::danger(
+                        RowId::AccountRemove(id),
+                        if self.confirm == Some(RowId::AccountRemove(id)) {
+                            format!(
+                                "Press again to remove {} and its cached mail",
+                                account.email
+                            )
+                        } else {
+                            "Remove account…".to_owned()
+                        },
+                    ),
+                ]
+                .map(|row| row.indent(1)),
+            );
+        }
+        rows.push(Row::button(RowId::AddAccount, "Add Google account…"));
+        if mailbox.accounts().len() > 1 {
+            rows.push(
+                Row::button(RowId::AllAccounts, "Show all accounts together").help(format!(
+                    "{} shows the unified view; {}–{} switch to one account.",
+                    display_keys("cmd-0"),
+                    display_keys("cmd-1"),
+                    display_keys("cmd-9")
+                )),
+            );
+        }
+        rows.push(Row::header("Google sign-in"));
+        rows.push(Row::note(
+            "Romail signs in with your own Google OAuth client (type \"Desktop app\", with the \
+             Gmail API enabled). The values are stored in config.toml on this Mac only.",
+        ));
+        rows.push(Row::text(
+            RowId::GoogleClientId,
+            "Client ID",
+            config.google.client_id.clone().unwrap_or_default(),
+            "1234-abc.apps.googleusercontent.com",
+            TextKind::Plain,
+        ));
+        rows.push(Row::text(
+            RowId::GoogleClientSecret,
+            "Client secret",
+            config.google.client_secret.clone().unwrap_or_default(),
+            "GOCSPX-…",
+            TextKind::Secret,
+        ));
+        rows.push(Row::info(
+            "Status",
+            if config.google.is_configured() {
+                "OAuth client configured"
+            } else {
+                "No OAuth client yet"
+            },
+        ));
+        if config.demo {
+            rows.push(Row::info("Mode", "Demo data (nothing is sent)"));
+        }
+        rows
+    }
+
+    fn label_rows(&self, cx: &App) -> Vec<Row> {
+        let mailbox = self.mailbox.read(cx);
+        let accounts = mailbox.accounts();
+        let Some(account) = self
+            .labels_account
+            .and_then(|id| mailbox.account(id))
+            .or_else(|| mailbox.default_account())
+        else {
+            return vec![Row::note("Add an account to manage its labels.")];
+        };
+        let mut rows = Vec::new();
+        if accounts.len() > 1 {
+            rows.push(Row::choice(
+                RowId::LabelsAccount,
+                "Account",
+                accounts.iter().map(|a| a.tag().to_owned()),
+                accounts
+                    .iter()
+                    .position(|a| a.id == account.id)
+                    .unwrap_or(0),
+            ));
+        }
+        rows.push(Row::header(format!("Labels in {}", account.label())));
+        rows.push(
+            Row::text(
+                RowId::NewLabel,
+                "New label",
+                "",
+                "Name (use / to nest: Projects/Atlas)",
+                TextKind::Plain,
+            )
+            .help("Created here first, then in Gmail."),
+        );
+        let labels = mailbox.labels(account.id);
+        let (system, user): (Vec<&Label>, Vec<&Label>) =
+            labels.iter().partition(|label| label.is_system());
+        for label in user {
+            self.push_label_rows(&mut rows, account, label, cx);
+        }
+        rows.push(Row::header("Gmail's own labels"));
+        for label in system {
+            rows.push(Row::toggle(
+                RowId::LabelVisible(label.id.clone()),
+                format!("Show {} in the sidebar", label.display_name()),
+                label.show_in_sidebar,
+            ));
+        }
+
+        rows.push(Row::header("Shared labels"));
+        rows.push(Row::note(
+            "A shared label has one name and colour and is linked to a Gmail label in each \
+             account that takes part. Selecting it shows one merged list.",
+        ));
+        rows.push(Row::text(
+            RowId::NewSharedLabel,
+            "New shared label",
+            "",
+            "Name",
+            TextKind::Plain,
+        ));
+        for shared in mailbox.shared_labels() {
+            let id = shared.id;
+            let open = self.expanded.contains(&RowId::Shared(id));
+            rows.push(Row::disclosure(
+                RowId::Shared(id),
+                shared.name.clone(),
+                open,
+                format!(
+                    "{} · {} unread",
+                    format::count_noun(shared.links.len() as u64, "account", "accounts"),
+                    shared.threads_unread
+                ),
+                shared.color.as_ref().map(|c| c.background.clone()),
+            ));
+            if !open {
+                continue;
+            }
+            let (colors, selected) =
+                label_swatches(shared.color.as_ref().map(|c| c.background.as_str()));
+            let mut inner = vec![
+                Row::text(
+                    RowId::SharedName(id),
+                    "Name",
+                    shared.name.clone(),
+                    "Name",
+                    TextKind::Plain,
+                )
+                .help("Renames the linked Gmail labels too."),
+                Row::swatches(RowId::SharedColor(id), "Colour", colors, selected),
+                Row::button(RowId::SharedPushColor(id), "Use this colour in Gmail too")
+                    .help("Applies where the colour is in Gmail's palette."),
+            ];
+            for account in accounts {
+                inner.push(Row::toggle(
+                    RowId::SharedLink(id, account.id),
+                    format!("Include {}", account.label()),
+                    shared.links.iter().any(|l| l.account_id == account.id),
+                ));
+            }
+            inner.push(Row::danger(
+                RowId::SharedDelete(id),
+                if self.confirm == Some(RowId::SharedDelete(id)) {
+                    "Press again to delete (the Gmail labels stay)".to_owned()
+                } else {
+                    "Delete shared label…".to_owned()
+                },
+            ));
+            rows.extend(inner.into_iter().map(|row| row.indent(1)));
+        }
+        if !self.suggestions.is_empty() {
+            rows.push(Row::header("Suggestions"));
+            for (index, suggestion) in self.suggestions.iter().enumerate() {
+                let names: Vec<&str> = suggestion
+                    .members
+                    .iter()
+                    .filter_map(|m| mailbox.account(m.account_id))
+                    .map(Account::tag)
+                    .collect();
+                rows.push(Row::button(
+                    RowId::Suggestion(index),
+                    if suggestion.existing.is_some() {
+                        format!(
+                            "Add {} to the shared label \"{}\"",
+                            names.join(", "),
+                            suggestion.name
+                        )
+                    } else {
+                        format!("Merge \"{}\" across {}", suggestion.name, names.join(", "))
+                    },
+                ));
+            }
+        }
+        rows
+    }
+
+    fn push_label_rows(&self, rows: &mut Vec<Row>, account: &Account, label: &Label, cx: &App) {
+        let mailbox = self.mailbox.read(cx);
+        let id = label.id.clone();
+        let open = self.expanded.contains(&RowId::Label(id.clone()));
+        let shared = mailbox.shared_label_of(account.id, &label.id);
+        let mut detail = Vec::new();
+        if label.threads_unread > 0 {
+            detail.push(format!("{} unread", label.threads_unread));
+        }
+        if !label.show_in_sidebar {
+            detail.push("hidden".to_owned());
+        }
+        if shared.is_some() {
+            detail.push("shared".to_owned());
+        }
+        if label.id.is_local() {
+            detail.push("waiting for Gmail".to_owned());
+        }
+        rows.push(Row::disclosure(
+            RowId::Label(id.clone()),
+            label.name.clone(),
+            open,
+            detail.join(" · "),
+            label.effective_color().map(|c| c.background.clone()),
+        ));
+        if !open {
+            return;
+        }
+        let (colors, selected) =
+            label_swatches(label.effective_color().map(|c| c.background.as_str()));
+        let notify_options = std::iter::once("Account setting")
+            .chain(NotifyRule::ALL.iter().map(|rule| rule.describe()));
+        let notify_selected = label.local.notify.map_or(0, |rule| {
+            1 + NotifyRule::ALL.iter().position(|r| *r == rule).unwrap_or(0)
+        });
+        let mut inner = vec![
+            Row::text(
+                RowId::LabelName(id.clone()),
+                "Name",
+                label.name.clone(),
+                "Name",
+                TextKind::Plain,
+            )
+            .help("Nested labels move with it. Parent/Child nests a label."),
+            Row::swatches(RowId::LabelColor(id.clone()), "Colour", colors, selected)
+                .help("Only in Romail; Gmail keeps its own colour."),
+            Row::button(
+                RowId::LabelPushColor(id.clone()),
+                "Use this colour in Gmail too",
+            )
+            .help("Works for colours in Gmail's label palette."),
+            Row::toggle(
+                RowId::LabelVisible(id.clone()),
+                "Show in the sidebar",
+                label.show_in_sidebar,
+            ),
+            Row::choice(
+                RowId::LabelNotify(id.clone()),
+                "Notify about",
+                notify_options,
+                notify_selected,
+            ),
+        ];
+        if shared.is_none() {
+            inner.push(
+                Row::button(RowId::LabelShare(id.clone()), "Share across accounts")
+                    .help("Makes a shared label of this name, linked to this label."),
+            );
+        }
+        inner.push(Row::danger(
+            RowId::LabelDelete(id.clone()),
+            if self.confirm == Some(RowId::LabelDelete(id)) {
+                "Press again to delete (conversations keep their other labels)".to_owned()
+            } else {
+                "Delete label…".to_owned()
+            },
+        ));
+        rows.extend(inner.into_iter().map(|row| row.indent(1)));
+    }
+
+    fn notification_rows(&self, cx: &App) -> Vec<Row> {
+        let config = &AppState::get(cx).config;
+        let n = &config.notifications;
+        let otp = &config.otp;
+        let hours: Vec<String> = (0..24u16).map(|h| describe_minute(h * 60)).collect();
+        let hour_of = |minute: u16| usize::from((minute % 1440) / 60);
+        let (notch_values, notch_selected) =
+            presets_with(config.notch.duration_ms, &NOTCH_DURATIONS_MS);
+        vec![
+            Row::header("New mail"),
+            Row::toggle(RowId::NotificationsEnabled, "Show notifications", n.enabled)
+                .help("Which mail notifies is set per account (Accounts) and per label (Labels)."),
+            Row::toggle(
+                RowId::NotificationPreview,
+                "Show sender, subject and a preview",
+                n.show_preview,
+            ),
+            Row::toggle(RowId::NotificationSound, "Play a sound", n.sound),
+            Row::toggle(
+                RowId::DockBadge,
+                "Unread count on the Dock icon",
+                n.dock_badge,
+            ),
+            Row::header("Quiet hours"),
+            Row::toggle(
+                RowId::QuietHours,
+                "Hold notifications back",
+                n.quiet_hours.enabled,
+            )
+            .help("One-time codes are still shown."),
+            Row::choice(
+                RowId::QuietStart,
+                "From",
+                hours.clone(),
+                hour_of(n.quiet_hours.start_minute),
+            ),
+            Row::choice(
+                RowId::QuietEnd,
+                "Until",
+                hours,
+                hour_of(n.quiet_hours.end_minute),
+            ),
+            Row::header("Notch popup"),
+            Row::toggle(
+                RowId::NotchEnabled,
+                "Show the popup at the notch",
+                config.notch.enabled,
+            )
+            .help("On displays without a notch it appears as a pill under the menu bar."),
+            Row::toggle(
+                RowId::NotchNewMail,
+                "Also for new mail",
+                n.notch_for_new_mail,
+            ),
+            Row::choice(
+                RowId::NotchDuration,
+                "Stays for",
+                notch_values
+                    .iter()
+                    .map(|ms| describe_seconds(ms / 1000, "0 s")),
+                notch_selected,
+            ),
+            Row::header("One-time codes"),
+            Row::toggle(
+                RowId::OtpEnabled,
+                "Detect sign-in codes in new mail",
+                otp.enabled,
+            )
+            .help(
+                "Found on this Mac. Codes are never sent to the assistant, logged, or shown in \
+                 the widget.",
+            ),
+            Row::toggle(
+                RowId::OtpAutoCopy,
+                "Copy the code to the clipboard",
+                otp.auto_copy,
+            )
+            .help("Marked so clipboard managers skip it."),
+            seconds_choice(
+                RowId::OtpAutoClear,
+                "Clear it from the clipboard after",
+                otp.auto_clear_secs,
+                &CLEAR_DELAYS,
+                "Never",
+            ),
+            Row::choice(
+                RowId::OtpPostAction,
+                "Then the message",
+                POST_ACTIONS.iter().map(|a| post_action_label(*a)),
+                POST_ACTIONS
+                    .iter()
+                    .position(|a| *a == otp.post_action)
+                    .unwrap_or(0),
+            ),
+            Row::toggle(
+                RowId::OtpNotify,
+                "Post a notification for a code",
+                otp.notify,
+            ),
+            Row::toggle(
+                RowId::OtpShowCode,
+                "Show the code in that notification",
+                otp.show_code_in_notification,
+            ),
+        ]
+    }
+
+    fn assistant_rows(&self, cx: &App) -> Vec<Row> {
+        let config = &AppState::get(cx).config;
+        let status = self
+            .ai_status
+            .as_ref()
+            .or_else(|| self.mailbox.read(cx).ai_status());
+        let status = if self.ai_checking {
+            "Checking…".to_owned()
+        } else {
+            match status {
+                None => "Checking…".to_owned(),
+                Some(AiStatus::Available { version }) => format!("Roder {version} is ready"),
+                Some(AiStatus::Disabled) => "Turned off".to_owned(),
+                Some(AiStatus::Unavailable { message }) => message.clone(),
+            }
+        };
+        vec![
+            Row::header("Assistant (Roder)"),
+            Row::note(
+                "Summaries, drafts and search help run through the Roder CLI on this Mac. Mail \
+                 text is handed over as data; Roder runs without tools and cannot act on what \
+                 a message says.",
+            ),
+            Row::toggle(RowId::AiEnabled, "Use the assistant", config.ai.enabled),
+            Row::text(
+                RowId::RoderPath,
+                "Roder path",
+                config
+                    .ai
+                    .roder_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+                "~/.local/bin/roder, then PATH",
+                TextKind::Plain,
+            ),
+            Row::text(
+                RowId::AiModel,
+                "Model",
+                config.ai.model.clone().unwrap_or_default(),
+                "Roder's default",
+                TextKind::Plain,
+            )
+            .help("A Roder model reference: roder/<provider>/<model>."),
+            Row::info("Status", status),
+            Row::button(RowId::AiRecheck, "Check again"),
+        ]
+    }
+
+    fn agent_rows(&self, cx: &App) -> Vec<Row> {
+        let state = AppState::get(cx);
+        let mcp = &state.config.mcp;
+        let status = match &self.mcp_status {
+            Some(McpServerStatus::Listening { port }) => format!("Listening on port {port}"),
+            Some(McpServerStatus::Failed { message }) => message.clone(),
+            Some(McpServerStatus::Stopped) => "Stopped".to_owned(),
+            None if mcp.enabled => "Starts with the app".to_owned(),
+            None => "Off".to_owned(),
+        };
+        let policy = |id: RowId, label: &str, current: ActionPolicy| {
+            Row::choice(
+                id,
+                label,
+                POLICIES.iter().map(|p| policy_label(*p)),
+                POLICIES.iter().position(|p| *p == current).unwrap_or(1),
+            )
+        };
+        let mut rows = vec![
+            Row::header("MCP server for local agents"),
+            Row::note(
+                "Lets agents on this Mac read and act on your mail through Romail. It listens \
+                 on 127.0.0.1 only and every client needs the access token.",
+            ),
+            Row::toggle(RowId::McpEnabled, "Run the MCP server", mcp.enabled),
+            Row::info("Status", status),
+            Row::button(
+                RowId::McpCopyUrl,
+                format!("Copy URL  {}", mcp.endpoint_url()),
+            ),
+            Row::text(
+                RowId::McpPort,
+                "Port",
+                mcp.port.to_string(),
+                "47800",
+                TextKind::Plain,
+            ),
+            Row::header("Permissions"),
+            Row::toggle(RowId::McpReadOnly, "Read-only", mcp.read_only)
+                .help("Agents can search and read; nothing can be changed or sent."),
+            policy(RowId::McpSend, "Sending mail", mcp.send),
+            policy(RowId::McpTrash, "Moving to Trash", mcp.trash),
+            policy(RowId::McpDeleteLabel, "Deleting labels", mcp.delete_label),
+            Row::toggle(
+                RowId::McpExposeCodes,
+                "Let agents see one-time codes",
+                mcp.expose_one_time_codes,
+            )
+            .help("Off: codes are replaced by a placeholder in everything agents read."),
+            Row::header("Access token"),
+        ];
+        match &self.mcp_token {
+            Some(Ok(_)) => {
+                rows.push(Row::button(RowId::McpCopyToken, "Copy token"));
+                rows.push(Row::danger(
+                    RowId::McpRegenerateToken,
+                    if self.confirm == Some(RowId::McpRegenerateToken) {
+                        "Press again: every configured client stops working".to_owned()
+                    } else {
+                        "Regenerate token…".to_owned()
+                    },
+                ));
+            }
+            Some(Err(message)) => rows.push(Row::info("Token", message.clone())),
+            None => rows.push(Row::note(
+                "The token is created when the server first starts.",
+            )),
+        }
+        if !self.mcp_snippets.is_empty() {
+            rows.push(Row::header("Client setup"));
+            for (index, (title, _)) in self.mcp_snippets.iter().enumerate() {
+                rows.push(Row::button(
+                    RowId::McpCopySnippet(index),
+                    format!("Copy configuration for {title}"),
+                ));
+            }
+        }
+        rows.push(Row::header("Recent agent activity"));
+        rows.push(Row::button(RowId::McpRefreshAudit, "Refresh"));
+        if self.audit.is_empty() {
+            rows.push(Row::note("No agent has called a tool yet."));
+        }
+        let now = Timestamp::now();
+        for entry in &self.audit {
+            let who = entry.client.as_deref().unwrap_or("unknown client");
+            rows.push(Row::info(
+                format!("{}  {}", format::list_date(entry.at, now), entry.tool),
+                format!("{:?} · {who} · {}", entry.outcome, entry.summary),
+            ));
+        }
+        rows
+    }
+
+    fn shortcut_rows() -> Vec<Row> {
+        let shortcuts = keymap::default_shortcuts();
+        let sections = [
+            Section::Navigation,
+            Section::Actions,
+            Section::Compose,
+            Section::Labels,
+            Section::Ai,
+            Section::Integrations,
+            Section::Application,
+        ];
+        let mut rows = Vec::new();
+        for section in sections {
+            rows.push(Row::header(section.title()));
+            for shortcut in shortcuts
+                .iter()
+                .filter(|s| s.section == section && !s.alias)
+            {
+                rows.push(Row::info(shortcut.title, shortcut.display_keys()));
+            }
+            if section == Section::Compose {
+                for (title, keys) in [
+                    ("Send from the next account", composer_keys::NEXT_FROM),
+                    ("Open the composer in a window", composer_keys::POP_OUT),
+                    ("Edit the quoted text", composer_keys::EDIT_QUOTE),
+                    (
+                        "Remove the last attachment",
+                        composer_keys::REMOVE_ATTACHMENT,
+                    ),
+                    ("Undo send", composer_keys::UNDO_SEND),
+                ] {
+                    rows.push(Row::info(title, display_keys(keys)));
+                }
+            }
+        }
+        rows.push(Row::header("In Settings"));
+        for (title, keys) in [
+            ("Move", "up"),
+            ("Change a value", "left"),
+            ("Edit, toggle or press", "enter"),
+            ("Next page", "tab"),
+            ("Save a multi-line field", "cmd-enter"),
+        ] {
+            rows.push(Row::info(title, display_keys(keys)));
+        }
+        rows
+    }
+
+    fn data_rows(&self, cx: &App) -> Vec<Row> {
+        let config = &AppState::get(cx).config;
+        let mut rows = vec![Row::header("Local cache")];
+        match &self.stats {
+            None => rows.push(Row::info("Cached mail", "Counting…")),
+            Some(stats) => {
+                rows.push(Row::info(
+                    "Cached mail",
+                    format!(
+                        "{} in {}",
+                        format::count_noun(stats.messages, "message", "messages"),
+                        format::count_noun(stats.threads, "conversation", "conversations")
+                    ),
+                ));
+                rows.push(Row::info(
+                    "Message text kept offline",
+                    format::count_noun(stats.bodies, "message", "messages"),
+                ));
+                rows.push(Row::info(
+                    "Database size",
+                    if stats.db_bytes == 0 {
+                        "In memory".to_owned()
+                    } else {
+                        format::file_size(stats.db_bytes)
+                    },
+                ));
+                rows.push(Row::info(
+                    "Changes waiting to sync",
+                    stats.pending_mutations.to_string(),
+                ));
+            }
+        }
+        if let Some(bytes) = self.attachment_bytes {
+            rows.push(Row::info(
+                "Downloaded attachments",
+                format::file_size(bytes),
+            ));
+        }
+        rows.push(Row::button(RowId::RefreshStats, "Recount"));
+        rows.push(
+            Row::danger(
+                RowId::ClearCache,
+                if self.confirm == Some(RowId::ClearCache) {
+                    "Press again to clear the cache".to_owned()
+                } else {
+                    "Clear cache…".to_owned()
+                },
+            )
+            .help(
+                "Removes downloaded mail and attachments from this Mac and downloads it again. \
+                 Accounts, labels, drafts and unsent changes stay. Nothing changes in Gmail.",
+            ),
+        );
+        rows.push(Row::header("Storage"));
+        rows.push(Row::info(
+            "Location",
+            if config.demo {
+                "Demo data, kept in memory".to_owned()
+            } else {
+                config.paths.data_dir.display().to_string()
+            },
+        ));
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use romail_core::AccountId;
+
+    fn account(authenticated: bool) -> Account {
+        Account {
+            id: AccountId(1),
+            email: "ada@example.com".into(),
+            display_name: "Ada".into(),
+            position: 0,
+            color_index: 0,
+            alias: None,
+            color: None,
+            notify: NotifyRule::default(),
+            signature: String::new(),
+            authenticated,
+            created_at: Timestamp::from_secs(0),
+        }
+    }
+
+    #[test]
+    fn sync_status_reads_as_a_sentence() {
+        let ok = account(true);
+        assert_eq!(sync_text(&ok, None), "Not started");
+        assert_eq!(sync_text(&ok, Some(&SyncStatus::default())), "Up to date");
+        let initial = SyncStatus {
+            phase: SyncPhase::Initial,
+            threads_done: 120,
+            threads_total: 900,
+            ..SyncStatus::default()
+        };
+        assert_eq!(
+            sync_text(&ok, Some(&initial)),
+            "Downloading mail: 120 of 900"
+        );
+        let offline = SyncStatus {
+            phase: SyncPhase::Offline,
+            error: Some("no network".into()),
+            ..SyncStatus::default()
+        };
+        assert_eq!(sync_text(&ok, Some(&offline)), "Offline: no network");
+        let outbox = SyncStatus {
+            phase: SyncPhase::Outbox,
+            pending_mutations: 3,
+            ..SyncStatus::default()
+        };
+        assert_eq!(sync_text(&ok, Some(&outbox)), "Sending 3 changes");
+        // A revoked token wins over whatever the worker last said.
+        assert_eq!(
+            sync_text(&account(false), Some(&SyncStatus::default())),
+            "Sign-in required"
+        );
+    }
+
+    #[test]
+    fn label_swatches_offer_none_and_keep_gmail_colours() {
+        let (colors, selected) = label_swatches(None);
+        assert_eq!(colors[0], None);
+        assert_eq!(selected, Some(0));
+        assert_eq!(colors.len(), 1 + ACCOUNT_COLORS.len());
+
+        let known = ACCOUNT_COLORS[3].to_uppercase();
+        assert_eq!(label_swatches(Some(&known)).1, Some(4));
+
+        let (colors, selected) = label_swatches(Some("#123456"));
+        assert_eq!(colors.len(), 2 + ACCOUNT_COLORS.len());
+        assert_eq!(colors[selected.unwrap()].as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn signatures_are_summarised_by_their_first_line() {
+        assert_eq!(first_line("Ada\nEngine Works"), "Ada …");
+        assert_eq!(first_line("\nAda\n"), "Ada");
+        assert_eq!(first_line("  \n"), "");
+    }
+}

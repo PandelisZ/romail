@@ -1,50 +1,267 @@
 //! Command palette (`cmd-k`). Owner: palette agent.
 //!
-//! **Baseline (shell):** lists every non-alias entry of
-//! [`keymap::default_shortcuts`], filters as you type (all words must match
-//! the title or section, case-insensitive), `up`/`down` move, `enter` runs
-//! the command through the normal action dispatch, `escape` closes.
+//! One field, one list, everything reachable from the keyboard:
 //!
-//! Left for the owner: fuzzy ranking and match highlighting, recently used
-//! commands, dynamic entries (go to label…, switch to account…, apply label
-//! to selection), hiding commands that do not apply to the current focus.
+//! * **Commands**: every action registered in [`keymap::all_commands`] with
+//!   its key hint, plus the AI commands that have no default key.
+//! * **Go to label**: every label of every account (with the account tag)
+//!   and every shared label.
+//! * **Accounts**: switch to one account or to the unified view.
+//! * **Recent threads**: the conversations opened most recently (falling
+//!   back to the newest mail in the inbox), searchable by subject and sender.
 //!
-//! Entry points: [`CommandPalette::new`], [`filter_commands`].
+//! Matching is fuzzy ([`fuzzy`]): the characters typed must occur in order,
+//! and prefixes, word starts and unbroken runs rank first; the matched
+//! characters are highlighted. A leading `>` limits the list to commands,
+//! `#` to labels, `@` to accounts. With an empty query the commands run most
+//! recently and the recent threads come first.
+//!
+//! `up`/`down` move, `enter` runs, `escape` closes. A command is dispatched
+//! after the palette has closed, from wherever focus returns to, so
+//! "Archive" acts on the list the palette was opened from.
+//!
+//! Entry points: [`CommandPalette::new`] (`cmd-k`), [`CommandPalette::labels`]
+//! (`g l`, see [`open_label_picker`]), [`recent::init`].
 
-use crate::keymap::{self, Confirm, SelectNext, SelectPrev, Shortcut};
+pub mod fuzzy;
+pub mod recent;
+
+use crate::format;
+use crate::keymap::{self, AiAsk, AiTriage, Confirm, SelectNext, SelectPrev, Shortcut};
+use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
-use crate::ui::components::{IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
+use crate::ui::components::{
+    Icon, IconName, KeyHint, ListRow, ModalFrame, ModalPlacement, ScrollArea,
+};
+use crate::ui::help::local::with_shell;
+use crate::ui::search::SearchBar;
+use crate::ui::search::highlight::{MatchStyle, styled};
+use crate::ui::shell::{OverlayKind, Pane, Shell};
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    Subscription, Window, div, prelude::*, px,
+    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
 };
+use romail_core::mutation::MailAction;
+use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
+use romail_core::{
+    AccountId, LabelId, SharedLabelId, ThreadKey, ThreadSummary, Timestamp, system_labels,
+};
+use std::ops::Range;
 
-/// Indices of the commands matching `query`, in keymap order.
-pub fn filter_commands(commands: &[Shortcut], query: &str) -> Vec<usize> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .collect();
-    commands
+/// Rows drawn at most; the list is not virtualised, and nobody scrolls past
+/// a hundred matches instead of typing another letter.
+pub const MAX_ROWS: usize = 100;
+/// Recent threads offered.
+pub const MAX_RECENT_THREADS: usize = 6;
+const ROW_HEIGHT: f32 = 32.;
+
+/// What the palette lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteScope {
+    Everything,
+    Commands,
+    Labels,
+    Accounts,
+}
+
+/// What running a row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteTarget {
+    /// Index into the registered commands.
+    Command(usize),
+    /// Index into [`EXTRA_COMMANDS`].
+    Extra(usize),
+    /// A label; `account: None` keeps the current scope (system labels).
+    Label {
+        account: Option<AccountId>,
+        id: LabelId,
+    },
+    SharedLabel(SharedLabelId),
+    /// `None` is the unified view.
+    Account(Option<AccountId>),
+    Thread(ThreadKey),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Command,
+    Label,
+    Account,
+    Thread,
+}
+
+/// One thing that can be listed.
+#[derive(Clone, Debug)]
+pub struct PaletteItem {
+    pub target: PaletteTarget,
+    pub title: String,
+    /// Shown faint after the title, and searchable.
+    pub detail: String,
+    /// Display form of the shortcut, empty when there is none.
+    pub keys: String,
+    kind: Kind,
+    icon: IconName,
+    /// Account or label colour.
+    color: Option<Hsla>,
+    /// Shown first while the query is empty.
+    recent: bool,
+}
+
+/// A listed row: an item plus where the query matched its title.
+#[derive(Clone, Debug)]
+struct Row {
+    item: usize,
+    ranges: Vec<Range<usize>>,
+}
+
+type BuildAction = fn() -> Box<dyn Action>;
+
+/// AI commands that are actions in the keymap but have no row there.
+const EXTRA_COMMANDS: [(&str, BuildAction); 2] = [
+    ("Triage the inbox with AI", || Box::new(AiTriage)),
+    ("Ask AI about this thread", || Box::new(AiAsk)),
+];
+
+/// Split a leading scope character off the query.
+pub fn split_scope(query: &str) -> (Option<PaletteScope>, &str) {
+    let trimmed = query.trim_start();
+    let scope = match trimmed.chars().next() {
+        Some('>') => PaletteScope::Commands,
+        Some('#') => PaletteScope::Labels,
+        Some('@') => PaletteScope::Accounts,
+        _ => return (None, query),
+    };
+    (Some(scope), &trimmed[1..])
+}
+
+/// The rows for `query`: best match first, ties in item order.
+fn rank(items: &[PaletteItem], scope: PaletteScope, query: &str) -> Vec<Row> {
+    let (prefix_scope, needle) = split_scope(query);
+    let scope = prefix_scope.unwrap_or(scope);
+    let allowed = |item: &PaletteItem| match scope {
+        PaletteScope::Everything => true,
+        PaletteScope::Commands => item.kind == Kind::Command,
+        PaletteScope::Labels => item.kind == Kind::Label,
+        PaletteScope::Accounts => item.kind == Kind::Account,
+    };
+    if needle.trim().is_empty() {
+        // Recently used first, then everything in its natural order.
+        let (recent, rest): (Vec<usize>, Vec<usize>) = (0..items.len())
+            .filter(|ix| allowed(&items[*ix]))
+            .partition(|ix| items[*ix].recent);
+        return recent
+            .into_iter()
+            .chain(rest)
+            .take(MAX_ROWS)
+            .map(|item| Row {
+                item,
+                ranges: Vec::new(),
+            })
+            .collect();
+    }
+    let mut scored: Vec<(i32, Row)> = items
         .iter()
         .enumerate()
-        .filter(|(_, command)| {
-            let haystack = format!("{} {}", command.title, command.section.title()).to_lowercase();
-            words.iter().all(|word| haystack.contains(word))
+        .filter(|(_, item)| allowed(item))
+        .filter_map(|(ix, item)| {
+            let found = fuzzy::match_query(needle, &item.title, &item.detail)?;
+            Some((
+                found.score,
+                Row {
+                    item: ix,
+                    ranges: found.ranges,
+                },
+            ))
         })
-        .map(|(ix, _)| ix)
+        .collect();
+    // Stable: equal scores keep item order (commands before labels, ...).
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored
+        .into_iter()
+        .take(MAX_ROWS)
+        .map(|(_, row)| row)
         .collect()
 }
 
-const ROW_HEIGHT: f32 = 32.;
+fn label_icon(id: &str) -> IconName {
+    match id {
+        system_labels::INBOX => IconName::Inbox,
+        system_labels::STARRED => IconName::Star,
+        system_labels::SENT => IconName::Send,
+        system_labels::DRAFT => IconName::File,
+        system_labels::TRASH => IconName::Trash,
+        system_labels::SPAM => IconName::Spam,
+        system_labels::ALL_MAIL => IconName::Mail,
+        _ => IconName::Tag,
+    }
+}
+
+/// System labels that are not mailboxes one goes to.
+fn is_hidden_system_label(id: &str) -> bool {
+    matches!(id, system_labels::UNREAD | system_labels::CHAT)
+}
+
+/// System labels that already have a `Go to …` command.
+fn has_go_to_command(id: &str) -> bool {
+    matches!(
+        id,
+        system_labels::INBOX
+            | system_labels::STARRED
+            | system_labels::DRAFT
+            | system_labels::SENT
+            | system_labels::ALL_MAIL
+    )
+}
+
+fn thread_item(
+    summary: &ThreadSummary,
+    mailbox: &Mailbox,
+    theme: &Theme,
+    now: Timestamp,
+) -> PaletteItem {
+    let account = mailbox.account(summary.key.account_id);
+    let people = format::participants(
+        &summary.participants,
+        summary.message_count,
+        account.map(|a| a.email.as_str()),
+    );
+    let mut detail = format!("{people} · {}", format::list_date(summary.last_date, now));
+    if mailbox.accounts().len() > 1
+        && let Some(account) = account
+    {
+        detail = format!("{} · {detail}", account.tag());
+    }
+    PaletteItem {
+        target: PaletteTarget::Thread(summary.key.clone()),
+        title: if summary.subject.trim().is_empty() {
+            "(no subject)".to_owned()
+        } else {
+            summary.subject.clone()
+        },
+        detail,
+        keys: String::new(),
+        kind: Kind::Thread,
+        icon: if summary.unread {
+            IconName::Mail
+        } else {
+            IconName::MailOpen
+        },
+        color: account.map(|account| theme.account_tag(account)),
+        recent: true,
+    }
+}
 
 pub struct CommandPalette {
     input: Entity<TextInput>,
+    mailbox: Entity<Mailbox>,
+    scope: PaletteScope,
     commands: Vec<Shortcut>,
-    matches: Vec<usize>,
+    items: Vec<PaletteItem>,
+    rows: Vec<Row>,
     selected: usize,
     scroll: ScrollHandle,
+    _load_threads: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -57,46 +274,332 @@ impl Focusable for CommandPalette {
 }
 
 impl CommandPalette {
+    /// The full palette (`cmd-k`).
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::single_line(window, cx).placeholder("Type a command…"));
-        let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
-        let commands: Vec<Shortcut> = keymap::all_commands();
-        let matches = (0..commands.len()).collect();
-        Self {
-            input,
-            commands,
-            matches,
-            selected: 0,
-            scroll: ScrollHandle::new(),
-            _subscriptions: vec![subscription],
-        }
+        Self::with_scope(PaletteScope::Everything, window, cx)
     }
 
-    /// Titles of the commands currently listed.
-    pub fn visible_titles(&self) -> Vec<&'static str> {
-        self.matches
+    /// Labels and shared labels only (`g l`).
+    pub fn labels(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_scope(PaletteScope::Labels, window, cx)
+    }
+
+    pub fn with_scope(scope: PaletteScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let recents = recent::init(cx);
+        let mailbox = AppState::mailbox(cx);
+        let placeholder = match scope {
+            PaletteScope::Everything => "Type a command, a label or a subject…",
+            PaletteScope::Commands => "Type a command…",
+            PaletteScope::Labels => "Go to label…",
+            PaletteScope::Accounts => "Switch account…",
+        };
+        let input = cx.new(|cx| TextInput::single_line(window, cx).placeholder(placeholder));
+        let subscriptions = vec![cx.subscribe_in(&input, window, Self::on_input_event)];
+
+        // The palette toggles itself; listing it would reopen it on enter.
+        let own = keymap::ToggleCommandPalette.name();
+        let mut commands: Vec<Shortcut> = Vec::new();
+        for command in keymap::all_commands() {
+            let name = command.action().name();
+            let duplicate = commands
+                .iter()
+                .any(|seen| seen.title == command.title && seen.action().name() == name);
+            if name != own && !duplicate {
+                commands.push(command);
+            }
+        }
+
+        let recent_commands: Vec<&'static str> = recents.read(cx).commands().collect();
+        let recent_threads: Vec<ThreadKey> = recents
+            .read(cx)
+            .threads()
+            .take(MAX_RECENT_THREADS)
+            .cloned()
+            .collect();
+
+        let mut this = Self {
+            input,
+            mailbox,
+            scope,
+            commands,
+            items: Vec::new(),
+            rows: Vec::new(),
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            _load_threads: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+        this.items = this.build_items(&recent_commands, cx);
+        this.rows = rank(&this.items, scope, "");
+        if matches!(scope, PaletteScope::Everything) {
+            this.load_recent_threads(recent_threads, cx);
+        }
+        this
+    }
+
+    /// Everything except threads, which arrive from the store afterwards.
+    fn build_items(&self, recent_commands: &[&'static str], cx: &App) -> Vec<PaletteItem> {
+        let theme = Theme::get(cx);
+        let mailbox = self.mailbox.read(cx);
+        let mut items: Vec<PaletteItem> = Vec::new();
+
+        for (ix, command) in self.commands.iter().enumerate() {
+            let name = command.action().name();
+            items.push(PaletteItem {
+                target: PaletteTarget::Command(ix),
+                title: command.title.to_owned(),
+                detail: command.section.title().to_owned(),
+                keys: command.display_keys(),
+                kind: Kind::Command,
+                icon: IconName::Command,
+                color: None,
+                recent: recent_commands.contains(&name),
+            });
+        }
+        for (ix, (title, make)) in EXTRA_COMMANDS.iter().enumerate() {
+            items.push(PaletteItem {
+                target: PaletteTarget::Extra(ix),
+                title: (*title).to_owned(),
+                detail: keymap::Section::Ai.title().to_owned(),
+                keys: String::new(),
+                kind: Kind::Command,
+                icon: IconName::Sparkles,
+                color: None,
+                recent: recent_commands.contains(&make().name()),
+            });
+        }
+        // Recently used commands lead in the order they were used.
+        let order = |item: &PaletteItem| match &item.target {
+            PaletteTarget::Command(ix) => {
+                let name = self.commands[*ix].action().name();
+                recent_commands.iter().position(|recent| *recent == name)
+            }
+            PaletteTarget::Extra(ix) => {
+                let name = EXTRA_COMMANDS[*ix].1().name();
+                recent_commands.iter().position(|recent| *recent == name)
+            }
+            _ => None,
+        };
+        items.sort_by_key(|item| order(item).unwrap_or(usize::MAX));
+
+        // Shared labels, then labels per account.
+        for shared in mailbox.shared_labels() {
+            items.push(PaletteItem {
+                target: PaletteTarget::SharedLabel(shared.id),
+                title: shared.name.clone(),
+                detail: format!(
+                    "Shared label · {}",
+                    format::count_noun(shared.links.len() as u64, "account", "accounts")
+                ),
+                keys: String::new(),
+                kind: Kind::Label,
+                icon: IconName::Layers,
+                color: shared
+                    .color
+                    .as_ref()
+                    .and_then(|color| crate::theme::hex_color(&color.background)),
+                recent: false,
+            });
+        }
+        let several_accounts = mailbox.accounts().len() > 1;
+        let mut system_seen: Vec<&str> = Vec::new();
+        for account in mailbox.accounts() {
+            for label in mailbox.labels(account.id) {
+                let id = label.id.as_str();
+                if label.is_system() {
+                    let covered = self.scope != PaletteScope::Labels && has_go_to_command(id);
+                    if is_hidden_system_label(id) || covered || system_seen.contains(&id) {
+                        continue;
+                    }
+                    system_seen.push(id);
+                    items.push(PaletteItem {
+                        target: PaletteTarget::Label {
+                            account: None,
+                            id: label.id.clone(),
+                        },
+                        title: label.display_name().to_owned(),
+                        detail: "Mailbox".to_owned(),
+                        keys: String::new(),
+                        kind: Kind::Label,
+                        icon: label_icon(id),
+                        color: None,
+                        recent: false,
+                    });
+                } else {
+                    items.push(PaletteItem {
+                        target: PaletteTarget::Label {
+                            account: Some(account.id),
+                            id: label.id.clone(),
+                        },
+                        title: label.display_name().to_owned(),
+                        detail: if several_accounts {
+                            format!("Label · {}", account.tag())
+                        } else {
+                            "Label".to_owned()
+                        },
+                        keys: String::new(),
+                        kind: Kind::Label,
+                        icon: IconName::Tag,
+                        color: theme
+                            .label_color(label)
+                            .or_else(|| several_accounts.then(|| theme.account_tag(account))),
+                        recent: false,
+                    });
+                }
+            }
+        }
+
+        if several_accounts {
+            for (index, account) in mailbox.accounts().iter().enumerate() {
+                items.push(PaletteItem {
+                    target: PaletteTarget::Account(Some(account.id)),
+                    title: format!("Switch to {}", account.tag()),
+                    detail: format!("Account · {}", account.email),
+                    keys: if index < 9 {
+                        keymap::display_keys(&format!("cmd-{}", index + 1))
+                    } else {
+                        String::new()
+                    },
+                    kind: Kind::Account,
+                    icon: IconName::User,
+                    color: Some(theme.account_tag(account)),
+                    recent: false,
+                });
+            }
+        }
+        items
+    }
+
+    /// Recently opened threads, topped up with the newest inbox mail. The
+    /// store is read on the background executor.
+    fn load_recent_threads(&mut self, keys: Vec<ThreadKey>, cx: &mut Context<Self>) {
+        let store = AppState::store(cx);
+        self._load_threads = cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let mut threads = if keys.is_empty() {
+                        Vec::new()
+                    } else {
+                        let found = store.get_thread_summaries(&keys).unwrap_or_default();
+                        // Keep the order they were opened in.
+                        keys.iter()
+                            .filter_map(|key| found.iter().find(|t| &t.key == key).cloned())
+                            .collect::<Vec<ThreadSummary>>()
+                    };
+                    if threads.len() < MAX_RECENT_THREADS {
+                        let inbox = ThreadQuery::inbox(AccountScope::All);
+                        let page = PageRequest::top(MAX_RECENT_THREADS as u32);
+                        if let Ok(page) = store.list_threads(&inbox, &page) {
+                            for thread in page.threads {
+                                if threads.len() >= MAX_RECENT_THREADS {
+                                    break;
+                                }
+                                if !threads.iter().any(|t| t.key == thread.key) {
+                                    threads.push(thread);
+                                }
+                            }
+                        }
+                    }
+                    threads
+                })
+                .await;
+            this.update(cx, |this, cx| this.add_threads(&loaded, cx))
+                .ok();
+        });
+    }
+
+    fn add_threads(&mut self, threads: &[ThreadSummary], cx: &mut Context<Self>) {
+        if threads.is_empty() {
+            return;
+        }
+        let now = Timestamp::now();
+        let new_items: Vec<PaletteItem> = {
+            let theme = Theme::get(cx);
+            let mailbox = self.mailbox.read(cx);
+            threads
+                .iter()
+                .map(|thread| thread_item(thread, mailbox, theme, now))
+                .collect()
+        };
+        // After the commands, before labels and accounts.
+        let at = self
+            .items
             .iter()
-            .map(|ix| self.commands[*ix].title)
+            .position(|item| item.kind != Kind::Command)
+            .unwrap_or(self.items.len());
+        self.items.splice(at..at, new_items);
+        // Keep the row the user is on.
+        let selected = self.selected_target().cloned();
+        self.refilter(cx);
+        if let Some(target) = selected
+            && let Some(row) = self
+                .rows
+                .iter()
+                .position(|row| self.items[row.item].target == target)
+        {
+            self.selected = row;
+        }
+        cx.notify();
+    }
+
+    fn refilter(&mut self, cx: &App) {
+        self.rows = rank(&self.items, self.scope, self.input.read(cx).text());
+        self.selected = 0;
+    }
+
+    // ---- reading (tests, shell) ----
+
+    /// Titles of the rows currently listed, in order.
+    pub fn visible_titles(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .map(|row| self.items[row.item].title.clone())
             .collect()
     }
 
-    pub fn selected_title(&self) -> Option<&'static str> {
-        self.matches
+    pub fn selected_title(&self) -> Option<String> {
+        self.rows
             .get(self.selected)
-            .map(|ix| self.commands[*ix].title)
+            .map(|row| self.items[row.item].title.clone())
     }
+
+    pub fn selected_target(&self) -> Option<&PaletteTarget> {
+        self.rows
+            .get(self.selected)
+            .map(|row| &self.items[row.item].target)
+    }
+
+    /// The listed rows as `(title, detail, keys)`.
+    pub fn visible_rows(&self) -> Vec<(String, String, String)> {
+        self.rows
+            .iter()
+            .map(|row| {
+                let item = &self.items[row.item];
+                (item.title.clone(), item.detail.clone(), item.keys.clone())
+            })
+            .collect()
+    }
+
+    pub fn scope(&self) -> PaletteScope {
+        self.scope
+    }
+
+    pub fn input(&self) -> &Entity<TextInput> {
+        &self.input
+    }
+
+    // ---- behaviour ----
 
     fn on_input_event(
         &mut self,
-        input: &Entity<TextInput>,
+        _input: &Entity<TextInput>,
         event: &TextInputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             TextInputEvent::Changed => {
-                self.matches = filter_commands(&self.commands, input.read(cx).text());
-                self.selected = 0;
+                self.refilter(cx);
                 self.reveal_selected();
                 cx.notify();
             }
@@ -122,10 +625,10 @@ impl CommandPalette {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.matches.is_empty() {
+        if self.rows.is_empty() {
             return;
         }
-        let count = self.matches.len() as isize;
+        let count = self.rows.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
         self.reveal_selected();
         cx.notify();
@@ -141,65 +644,190 @@ impl CommandPalette {
         self.run_selected(window, cx);
     }
 
-    /// Close, then dispatch the command from wherever focus returns to (so
-    /// "Archive" acts on the list that was focused before the palette).
+    /// Close, then do what the selected row stands for.
     fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(command) = self
-            .matches
-            .get(self.selected)
-            .map(|ix| &self.commands[*ix])
-        else {
+        let Some(target) = self.selected_target().cloned() else {
             return;
         };
-        let action = command.action();
-        cx.emit(DismissEvent);
-        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        match target {
+            PaletteTarget::Command(ix) => {
+                let action = self.commands[ix].action();
+                self.run_action(action, window, cx);
+            }
+            PaletteTarget::Extra(ix) => {
+                let action = EXTRA_COMMANDS[ix].1();
+                self.run_action(action, window, cx);
+            }
+            PaletteTarget::Label { account, id } => {
+                cx.emit(DismissEvent);
+                self.mailbox.update(cx, |mailbox, cx| match account {
+                    Some(account) => mailbox.set_query(
+                        ThreadQuery::new(AccountScope::One(account), MailboxView::Label(id)),
+                        cx,
+                    ),
+                    None => mailbox.go_to_label(id.as_str(), cx),
+                });
+                focus_list(window, cx);
+            }
+            PaletteTarget::SharedLabel(id) => {
+                cx.emit(DismissEvent);
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.go_to_shared_label(id, cx));
+                focus_list(window, cx);
+            }
+            PaletteTarget::Account(account) => {
+                cx.emit(DismissEvent);
+                let scope = account.map_or(AccountScope::All, AccountScope::One);
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.set_scope(scope, cx));
+            }
+            PaletteTarget::Thread(key) => {
+                cx.emit(DismissEvent);
+                open_thread(&self.mailbox, key, window, cx);
+            }
+        }
     }
+
+    fn run_action(&mut self, action: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = action.name();
+        recent::init(cx).update(cx, |recents, _| recents.note_command(name));
+        cx.emit(DismissEvent);
+        // Two commands open another view of these modules; the shell has no
+        // handler for them yet, so they are opened from here.
+        if name == keymap::AiSearch.name() {
+            with_shell(window, cx, crate::ui::search::open_ai_search);
+        } else if name == keymap::GoToLabel.name() {
+            with_shell(window, cx, open_label_picker);
+        } else {
+            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        }
+    }
+}
+
+/// Open the palette limited to labels: the `g l` picker. The shell's
+/// `GoToLabel` handler should call this.
+pub fn open_label_picker(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let view = cx.new(|cx| CommandPalette::labels(window, cx));
+    shell.open_overlay(
+        OverlayKind::CommandPalette,
+        ModalPlacement::Top,
+        view,
+        window,
+        cx,
+    );
+}
+
+fn focus_list(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx);
+    });
+}
+
+/// Show a thread in the reader, mark it read (quietly, as opening from the
+/// list does) and move focus there.
+pub fn open_thread(mailbox: &Entity<Mailbox>, key: ThreadKey, window: &mut Window, cx: &mut App) {
+    mailbox.update(cx, |mailbox, cx| {
+        mailbox.set_open_thread(Some(key.clone()), cx);
+        mailbox.dispatch_quiet(
+            MailAction::SetRead {
+                threads: vec![key],
+                read: true,
+            },
+            cx,
+        );
+    });
+    with_shell(window, cx, |shell, window, cx| {
+        shell.focus_pane(Pane::Reader, window, cx);
+    });
+}
+
+/// Open the search bar from elsewhere in these modules.
+pub(crate) fn open_search_overlay(
+    shell: &mut Shell,
+    view: Entity<SearchBar>,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    shell.open_overlay(OverlayKind::Search, ModalPlacement::Top, view, window, cx);
 }
 
 impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        let match_style = MatchStyle {
+            color: theme.accent,
+            background: None,
+        };
         let rows: Vec<_> = self
-            .matches
+            .rows
             .iter()
             .enumerate()
-            .map(|(row, command_ix)| {
-                let command = &self.commands[*command_ix];
-                ListRow::new(("command", row))
-                    .selected(row == self.selected)
+            .map(|(row_ix, row)| {
+                let item = &self.items[row.item];
+                let selected = row_ix == self.selected;
+                let icon_color = item.color.unwrap_or(if selected {
+                    theme.text_muted
+                } else {
+                    theme.text_faint
+                });
+                ListRow::new(("palette-row", row_ix))
+                    .selected(selected)
                     .height(px(ROW_HEIGHT))
-                    .child(div().truncate().child(command.title))
+                    .leading(Icon::new(item.icon).size(px(14.)).color(icon_color))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(styled(item.title.clone(), &row.ranges, match_style)),
+                    )
                     .child(
                         div()
                             .flex_none()
                             .text_size(text::XS)
                             .text_color(theme.text_faint)
-                            .child(command.section.title()),
+                            .child(if item.recent && item.kind == Kind::Command {
+                                format!("{} · recently used", item.detail)
+                            } else {
+                                item.detail.clone()
+                            }),
                     )
-                    .when(!command.keys.is_empty(), |row| {
-                        row.trailing(KeyHint::new(command.display_keys()).subtle())
+                    .when(!item.keys.is_empty(), |row| {
+                        row.trailing(KeyHint::new(item.keys.clone()).subtle())
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.selected = row;
+                        this.selected = row_ix;
                         this.run_selected(window, cx);
                     }))
             })
             .collect();
         let empty = rows.is_empty();
+        let hint = |keys: &str, label: &'static str| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::S1)
+                .child(KeyHint::new(keys.to_owned()).subtle())
+                .child(label)
+        };
         div()
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::confirm))
             .child(
                 ModalFrame::new()
-                    .width(px(580.))
-                    .max_height(px(440.))
+                    .width(px(620.))
+                    .max_height(px(470.))
                     .flush()
                     .header(
                         div().p(space::S2).child(
                             TextField::new(&self.input)
-                                .icon(IconName::Command)
+                                .icon(if self.scope == PaletteScope::Labels {
+                                    IconName::Tag
+                                } else {
+                                    IconName::Command
+                                })
                                 .borderless(),
                         ),
                     )
@@ -207,7 +835,7 @@ impl Render for CommandPalette {
                         div()
                             .p(space::S5)
                             .text_color(theme.text_faint)
-                            .child("No matching commands")
+                            .child("Nothing matches")
                             .into_any_element()
                     } else {
                         div()
@@ -226,7 +854,35 @@ impl Render for CommandPalette {
                                 ),
                             )
                             .into_any_element()
-                    }),
+                    })
+                    .footer(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_between()
+                            .gap(space::S3)
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S3)
+                                    .child(hint(">", "commands"))
+                                    .child(hint("#", "labels"))
+                                    .child(hint("@", "accounts")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S3)
+                                    .child(hint("↑↓", "move"))
+                                    .child(hint("↵", "run"))
+                                    .child(hint("esc", "close")),
+                            ),
+                    ),
             )
     }
 }
@@ -235,23 +891,120 @@ impl Render for CommandPalette {
 mod tests {
     use super::*;
 
-    #[test]
-    fn filtering_matches_all_words_in_title_or_section() {
-        let commands: Vec<Shortcut> = keymap::default_shortcuts()
+    fn item(title: &str, detail: &str, kind: Kind, recent: bool) -> PaletteItem {
+        PaletteItem {
+            target: PaletteTarget::Account(None),
+            title: title.to_owned(),
+            detail: detail.to_owned(),
+            keys: String::new(),
+            kind,
+            icon: IconName::Command,
+            color: None,
+            recent,
+        }
+    }
+
+    fn sample() -> Vec<PaletteItem> {
+        vec![
+            item("Go to Inbox", "Navigation", Kind::Command, false),
+            item("Go to Starred", "Navigation", Kind::Command, false),
+            item("Archive", "Threads", Kind::Command, true),
+            item("Star / unstar", "Threads", Kind::Command, false),
+            item("Quarterly archive review", "Ada · Mon", Kind::Thread, true),
+            item("Travel", "Label · Work", Kind::Label, false),
+            item("Archive/2025", "Label · Personal", Kind::Label, false),
+            item(
+                "Switch to Work",
+                "Account · ada@northwind.example",
+                Kind::Account,
+                false,
+            ),
+        ]
+    }
+
+    fn titles(scope: PaletteScope, query: &str) -> Vec<String> {
+        let items = sample();
+        rank(&items, scope, query)
             .into_iter()
-            .filter(|s| !s.alias)
-            .collect();
-        let titles = |query: &str| -> Vec<&str> {
-            filter_commands(&commands, query)
-                .into_iter()
-                .map(|ix| commands[ix].title)
-                .collect()
-        };
-        assert_eq!(titles("").len(), commands.len());
-        assert_eq!(titles("go inbox"), vec!["Go to Inbox"]);
-        assert!(titles("ARCHIVE").contains(&"Archive"));
-        // The section name is searchable too.
-        assert!(titles("ai").contains(&"Summarize thread"));
-        assert!(titles("zzzz").is_empty());
+            .map(|row| items[row.item].title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn empty_query_lists_everything_with_recents_first() {
+        let all = titles(PaletteScope::Everything, "");
+        assert_eq!(all.len(), 8);
+        assert_eq!(&all[..2], ["Archive", "Quarterly archive review"]);
+        assert_eq!(all[2], "Go to Inbox", "then the natural order");
+    }
+
+    #[test]
+    fn best_match_first_and_ties_keep_item_order() {
+        let found = titles(PaletteScope::Everything, "archive");
+        assert_eq!(found[0], "Archive", "the exact command wins");
+        assert!(found.contains(&"Archive/2025".to_owned()));
+        assert!(found.contains(&"Quarterly archive review".to_owned()));
+        assert!(!found.contains(&"Travel".to_owned()));
+        // Equal scores: keymap order.
+        assert_eq!(
+            titles(PaletteScope::Everything, "go to"),
+            ["Go to Inbox", "Go to Starred"]
+        );
+        // Initials.
+        assert_eq!(titles(PaletteScope::Everything, "gts")[0], "Go to Starred");
+    }
+
+    #[test]
+    fn the_detail_text_is_searchable() {
+        assert_eq!(
+            titles(PaletteScope::Everything, "personal"),
+            ["Archive/2025"]
+        );
+        assert_eq!(
+            titles(PaletteScope::Everything, "northwind"),
+            ["Switch to Work"]
+        );
+        assert_eq!(
+            titles(PaletteScope::Everything, "star threads"),
+            ["Star / unstar"]
+        );
+    }
+
+    #[test]
+    fn scope_prefixes_narrow_the_list() {
+        assert_eq!(split_scope(">arch"), (Some(PaletteScope::Commands), "arch"));
+        assert_eq!(split_scope("# tr"), (Some(PaletteScope::Labels), " tr"));
+        assert_eq!(split_scope("@"), (Some(PaletteScope::Accounts), ""));
+        assert_eq!(split_scope("plain"), (None, "plain"));
+
+        assert_eq!(titles(PaletteScope::Everything, ">archive"), ["Archive"]);
+        assert_eq!(
+            titles(PaletteScope::Everything, "#archive"),
+            ["Archive/2025"]
+        );
+        assert_eq!(
+            titles(PaletteScope::Everything, "#"),
+            ["Travel", "Archive/2025"]
+        );
+        assert_eq!(titles(PaletteScope::Everything, "@"), ["Switch to Work"]);
+        // A palette opened for labels stays on labels.
+        assert_eq!(titles(PaletteScope::Labels, "tr"), ["Travel"]);
+        assert_eq!(titles(PaletteScope::Labels, ""), ["Travel", "Archive/2025"]);
+    }
+
+    #[test]
+    fn matched_characters_are_reported_for_highlighting() {
+        let items = sample();
+        let rows = rank(&items, PaletteScope::Everything, "inbox");
+        assert_eq!(items[rows[0].item].title, "Go to Inbox");
+        assert_eq!(rows[0].ranges, vec![6..11]);
+    }
+
+    #[test]
+    fn extra_commands_build_real_actions() {
+        for (title, make) in EXTRA_COMMANDS {
+            assert!(!title.is_empty());
+            assert!(make().name().starts_with("romail::"));
+        }
     }
 }

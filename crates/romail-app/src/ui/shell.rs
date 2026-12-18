@@ -51,7 +51,8 @@ use crate::ui::help::HelpOverlay;
 use crate::ui::onboarding::Onboarding;
 use crate::ui::reader::Reader;
 use crate::ui::search::SearchBar;
-use crate::ui::settings::{Settings, set_theme_mode};
+use crate::ui::settings::mcp_confirm::McpConfirm;
+use crate::ui::settings::{Page as SettingsPage, Settings, set_theme_mode};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
@@ -100,6 +101,8 @@ pub enum OverlayKind {
     Settings,
     Composer,
     AddAccount,
+    /// An agent asks for approval (MCP "ask in app").
+    McpConfirm,
 }
 
 struct ActiveOverlay {
@@ -129,6 +132,11 @@ pub struct Shell {
     perf_visible: bool,
     /// Keys of a multi-key sequence typed so far (`g` of `g i`).
     pending_keys: SharedString,
+    /// Agent confirmations that arrived while another one was showing.
+    queued_confirmations: std::collections::VecDeque<(
+        romail_core::mcp::ConfirmationRequest,
+        std::sync::Arc<romail_core::mcp::ConfirmationBroker>,
+    )>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -205,6 +213,7 @@ impl Shell {
             perf: PerfMonitor::new(),
             perf_visible: false,
             pending_keys: SharedString::default(),
+            queued_confirmations: std::collections::VecDeque::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -328,6 +337,10 @@ impl Shell {
             Some(handle) => window.focus(&handle, cx),
             None => window.focus(&self.thread_list.focus_handle(cx), cx),
         }
+        // The next agent request waiting for an answer, if any.
+        if let Some((request, broker)) = self.queued_confirmations.pop_front() {
+            self.show_mcp_confirmation(request, broker, window, cx);
+        }
         cx.notify();
         true
     }
@@ -376,6 +389,166 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Open Settings on a specific page (label manager, account tags,
+    /// notifications, agents).
+    pub fn open_settings_page(
+        &mut self,
+        page: SettingsPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::ui::settings::request_page(page, cx);
+        self.open_settings(window, cx);
+    }
+
+    /// Ask the user to approve or deny what an agent wants to do. One
+    /// request is shown at a time; later ones wait their turn.
+    pub fn show_mcp_confirmation(
+        &mut self,
+        request: romail_core::mcp::ConfirmationRequest,
+        broker: std::sync::Arc<romail_core::mcp::ConfirmationBroker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay() == Some(OverlayKind::McpConfirm) {
+            self.queued_confirmations.push_back((request, broker));
+            return;
+        }
+        let view = cx.new(|cx| McpConfirm::new(request, broker, window, cx));
+        self.open_overlay(
+            OverlayKind::McpConfirm,
+            ModalPlacement::Center,
+            view,
+            window,
+            cx,
+        );
+    }
+
+    /// Show a thread in the reader (notification click, notch popup, deep
+    /// link), optionally starting a reply.
+    pub fn open_thread(
+        &mut self,
+        key: romail_core::ThreadKey,
+        reply: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_some() && self.overlay() != Some(OverlayKind::McpConfirm) {
+            self.close_overlay(window, cx);
+        }
+        self.mailbox.update(cx, |mailbox, cx| {
+            // The thread must be in the list's scope for the cursor to follow.
+            if !mailbox.scope().includes(key.account_id) {
+                mailbox.set_scope(AccountScope::All, cx);
+            }
+            mailbox.set_open_thread(Some(key.clone()), cx);
+            mailbox.dispatch_quiet(
+                MailAction::SetRead {
+                    threads: vec![key.clone()],
+                    read: true,
+                },
+                cx,
+            );
+        });
+        if reply {
+            self.open_composer(
+                ComposeIntent::Respond {
+                    thread: key,
+                    mode: ComposeMode::Reply,
+                },
+                window,
+                cx,
+            );
+        } else if self.overlay.is_none() {
+            self.focus_pane(Pane::Reader, window, cx);
+        }
+    }
+
+    /// Navigate to what a `romail://` link names. Links only navigate or
+    /// pre-fill; nothing is sent or changed by opening one.
+    pub fn open_deep_link(
+        &mut self,
+        link: romail_core::deeplink::DeepLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use romail_core::deeplink::DeepLink;
+        let account_id = |email: &str, cx: &App| {
+            self.mailbox
+                .read(cx)
+                .accounts()
+                .iter()
+                .find(|account| account.email.eq_ignore_ascii_case(email))
+                .map(|account| account.id)
+        };
+        let unknown = |cx: &mut Context<Self>| {
+            toast::show(Toast::new("That link names an account that is not signed in"), cx);
+        };
+        match link {
+            DeepLink::Inbox { account } => {
+                let scope = match account.as_deref() {
+                    None => AccountScope::All,
+                    Some(email) => match account_id(email, cx) {
+                        Some(id) => AccountScope::One(id),
+                        None => return unknown(cx),
+                    },
+                };
+                self.close_overlay(window, cx);
+                self.mailbox.update(cx, |mailbox, cx| {
+                    mailbox.set_scope(scope, cx);
+                    mailbox.go_to_label(system_labels::INBOX, cx);
+                });
+                self.focus_pane(Pane::ThreadList, window, cx);
+            }
+            DeepLink::Thread { account, thread_id } => match account_id(&account, cx) {
+                Some(id) => {
+                    let key = romail_core::ThreadKey::new(id, romail_core::ThreadId::new(thread_id));
+                    self.open_thread(key, false, window, cx);
+                }
+                None => unknown(cx),
+            },
+            DeepLink::Label { account, label_id } => match account_id(&account, cx) {
+                Some(id) => {
+                    self.close_overlay(window, cx);
+                    self.mailbox.update(cx, |mailbox, cx| {
+                        mailbox.set_scope(AccountScope::One(id), cx);
+                        mailbox.go_to_label(&label_id, cx);
+                    });
+                    self.focus_pane(Pane::ThreadList, window, cx);
+                }
+                None => unknown(cx),
+            },
+            DeepLink::Compose {
+                account,
+                to,
+                cc,
+                subject,
+                body,
+            } => {
+                let from = account
+                    .as_deref()
+                    .and_then(|email| account_id(email, cx))
+                    .or_else(|| self.mailbox.read(cx).default_account().map(|a| a.id));
+                let Some(from) = from else {
+                    return self.open_add_account(window, cx);
+                };
+                let blank = to.is_empty() && cc.is_empty() && subject.is_empty() && body.is_empty();
+                let intent = if blank {
+                    ComposeIntent::New { account: from }
+                } else {
+                    ComposeIntent::Prefilled {
+                        account: from,
+                        to: romail_core::Address::parse_list(&to).0,
+                        cc: romail_core::Address::parse_list(&cc).0,
+                        subject,
+                        body,
+                    }
+                };
+                self.open_composer(intent, window, cx);
+            }
+        }
     }
 
     pub fn open_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -533,16 +706,36 @@ impl Shell {
             self.focus_pane(Pane::ThreadList, window, cx);
             return;
         }
-        // Already in the list: escape leaves a search.
-        if matches!(self.mailbox.read(cx).query().view, MailboxView::Search(_)) {
+        // Already in the list: escape leaves a search, back to where the
+        // user was before searching.
+        if matches!(self.mailbox.read(cx).query().view, MailboxView::Search(_))
+            && !crate::ui::search::restore_prior_view(cx)
+        {
             self.mailbox.update(cx, |mailbox, cx| {
                 mailbox.go_to_label(system_labels::INBOX, cx)
             });
         }
     }
 
-    fn not_yet(&mut self, what: &str, cx: &mut Context<Self>) {
-        toast::show(Toast::new(format!("{what} is not available yet")), cx);
+    /// An action the list handles arrived here because another pane had
+    /// focus (the sidebar): hand it to the list. If the list already had
+    /// focus and passed, there is nothing to act on.
+    fn redirect_to_list(
+        &mut self,
+        action: Box<dyn gpui::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.focused_pane(window, cx) {
+            Some(Pane::ThreadList | Pane::Reader) => {
+                toast::show(Toast::new("Select a conversation first"), cx);
+            }
+            _ if self.has_accounts(cx) && self.overlay.is_none() => {
+                self.focus_pane(Pane::ThreadList, window, cx);
+                window.dispatch_action(action, cx);
+            }
+            _ => {}
+        }
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -987,53 +1180,54 @@ impl Render for Shell {
                 this.mailbox.read(cx).sync_now();
                 toast::show(Toast::new("Checking for new mail…"), cx);
             }))
-            // Entry points the feature owners still have to provide.
-            .on_action(cx.listener(|this, _: &km::ApplyLabel, _, cx| {
-                this.not_yet("The label picker", cx);
+            // The label and move pickers belong to the list and the reader,
+            // which handle these before the shell when they have focus.
+            .on_action(cx.listener(|this, _: &km::ApplyLabel, window, cx| {
+                this.redirect_to_list(Box::new(km::ApplyLabel), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::MoveTo, _, cx| {
-                this.not_yet("The move picker", cx);
+            .on_action(cx.listener(|this, _: &km::MoveTo, window, cx| {
+                this.redirect_to_list(Box::new(km::MoveTo), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::AiSearch, _, cx| {
-                this.not_yet("AI search", cx);
+            .on_action(cx.listener(|this, _: &km::AiSearch, window, cx| {
+                crate::ui::search::open_ai_search(this, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::GoToLabel, _, cx| {
-                this.not_yet("The label picker", cx);
+            .on_action(cx.listener(|this, _: &km::GoToLabel, window, cx| {
+                crate::ui::command_palette::open_label_picker(this, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::ManageLabels, _, cx| {
-                this.not_yet("The label manager", cx);
+            .on_action(cx.listener(|this, _: &km::ManageLabels, window, cx| {
+                this.open_settings_page(SettingsPage::Labels, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::NewLabel, _, cx| {
-                this.not_yet("Creating labels", cx);
+            .on_action(cx.listener(|this, _: &km::NewLabel, window, cx| {
+                this.open_settings_page(SettingsPage::Labels, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::ManageSharedLabels, _, cx| {
-                this.not_yet("The shared-label manager", cx);
+            .on_action(cx.listener(|this, _: &km::ManageSharedLabels, window, cx| {
+                this.open_settings_page(SettingsPage::Labels, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::NewSharedLabel, _, cx| {
-                this.not_yet("Creating shared labels", cx);
+            .on_action(cx.listener(|this, _: &km::NewSharedLabel, window, cx| {
+                this.open_settings_page(SettingsPage::Labels, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::EditAccountTag, _, cx| {
-                this.not_yet("Editing the account tag", cx);
+            .on_action(cx.listener(|this, _: &km::EditAccountTag, window, cx| {
+                this.open_settings_page(SettingsPage::Accounts, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::OpenMcpSettings, _, cx| {
-                this.not_yet("The MCP server", cx);
+            .on_action(cx.listener(|this, _: &km::OpenMcpSettings, window, cx| {
+                this.open_settings_page(SettingsPage::Agents, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::CopyMcpToken, _, cx| {
-                this.not_yet("The MCP server", cx);
+            .on_action(cx.listener(|_, _: &km::CopyMcpToken, _, cx| {
+                crate::integration::ui::copy_mcp_secret(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &km::CopyMcpConfig, _, cx| {
-                this.not_yet("The MCP server", cx);
+            .on_action(cx.listener(|_, _: &km::CopyMcpConfig, _, cx| {
+                crate::integration::ui::copy_mcp_secret(true, cx);
             }))
             .on_action(
-                cx.listener(|this, _: &km::OpenNotificationSettings, _, cx| {
-                    this.not_yet("Notification settings", cx);
+                cx.listener(|this, _: &km::OpenNotificationSettings, window, cx| {
+                    this.open_settings_page(SettingsPage::Notifications, window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &km::ToggleQuietHours, _, cx| {
-                this.not_yet("Quiet hours", cx);
+            .on_action(cx.listener(|_, _: &km::ToggleQuietHours, _, cx| {
+                crate::integration::ui::toggle_quiet_hours(cx);
             }))
-            .on_action(cx.listener(|this, _: &km::CopyLastCode, _, cx| {
-                this.not_yet("One-time code handling", cx);
+            .on_action(cx.listener(|_, _: &km::CopyLastCode, _, cx| {
+                crate::integration::ui::copy_last_code(cx);
             }))
             // ---- AI ----
             .on_action(cx.listener(|this, _: &km::AiSummarize, _, cx| {

@@ -48,11 +48,11 @@ mod labels;
 
 struct Inner {
     store: Arc<dyn MailStore>,
-    config: AppConfig,
+    config: parking_lot::RwLock<AppConfig>,
     tokens: Arc<dyn TokenStore>,
     events: Arc<EventBus<ServiceEvent>>,
     http: Http,
-    oauth: OAuthClient,
+    oauth: parking_lot::RwLock<OAuthClient>,
     clients: Mutex<HashMap<AccountId, Arc<GmailClient>>>,
     workers: Mutex<HashMap<AccountId, SyncWorker>>,
     flows: Mutex<HashMap<u64, CancelToken>>,
@@ -83,11 +83,11 @@ impl GmailService {
         GmailService {
             inner: Arc::new(Inner {
                 store,
-                config,
+                config: parking_lot::RwLock::new(config),
                 tokens: token_store,
                 events: Arc::new(EventBus::new()),
                 http,
-                oauth,
+                oauth: parking_lot::RwLock::new(oauth),
                 clients: Mutex::new(HashMap::new()),
                 workers: Mutex::new(HashMap::new()),
                 flows: Mutex::new(HashMap::new()),
@@ -120,8 +120,44 @@ impl GmailService {
         *self.inner.draft_delay.lock() = delay;
     }
 
-    pub fn config(&self) -> &AppConfig {
-        &self.inner.config
+    pub fn config(&self) -> AppConfig {
+        self.inner.config.read().clone()
+    }
+
+    /// Apply a changed configuration (Settings, onboarding) without
+    /// rebuilding the service, so event subscribers stay attached.
+    ///
+    /// * A new Google client or endpoint replaces the OAuth client and drops
+    ///   the cached REST clients (they are rebuilt on next use).
+    /// * New sync tuning restarts the running workers.
+    ///
+    /// Paths and the demo flag never change at runtime.
+    pub fn reconfigure(&self, config: &AppConfig) {
+        let (google_changed, sync_changed) = {
+            let mut current = self.inner.config.write();
+            let google_changed = current.google != config.google;
+            let sync_changed = current.sync != config.sync;
+            let paths = current.paths.clone();
+            let demo = current.demo;
+            *current = config.clone();
+            current.paths = paths;
+            current.demo = demo;
+            (google_changed, sync_changed)
+        };
+        if google_changed {
+            *self.inner.oauth.write() =
+                OAuthClient::new(config.google.clone(), self.inner.http.clone());
+            self.inner.clients.lock().clear();
+        }
+        if (google_changed || sync_changed) && self.inner.started.load(Ordering::SeqCst) {
+            let accounts: Vec<AccountId> = self.inner.workers.lock().keys().copied().collect();
+            for account in accounts {
+                self.inner.stop_worker(account);
+                if let Err(error) = self.inner.start_worker(account) {
+                    tracing::warn!(%error, %account, "could not restart the sync worker");
+                }
+            }
+        }
     }
 
     /// The REST client of an account (shared with its sync worker).
@@ -151,10 +187,10 @@ impl GmailService {
 impl Inner {
     fn client_options(&self) -> ClientOptions {
         let real_google =
-            self.config.google.api_base_url.trim_end_matches('/') == DEFAULT_GMAIL_API_BASE;
+            self.config.read().google.api_base_url.trim_end_matches('/') == DEFAULT_GMAIL_API_BASE;
         ClientOptions {
             retry: RetryPolicy::standard(),
-            max_concurrency: self.config.sync.max_concurrency.clamp(1, 32) as usize,
+            max_concurrency: self.config.read().sync.max_concurrency.clamp(1, 32) as usize,
             quota_units_per_second: real_google.then_some(GMAIL_QUOTA_UNITS_PER_SECOND),
         }
     }
@@ -173,7 +209,7 @@ impl Inner {
         let client = Arc::new(GmailClient::new(
             account,
             &record.email,
-            &self.config.google,
+            &self.config.read().google.clone(),
             self.tokens.clone(),
             self.http.clone(),
             self.client_options(),
@@ -189,7 +225,7 @@ impl Inner {
                 client,
                 self.store.clone(),
                 self.events.clone(),
-                self.config.sync.clone(),
+                self.config.read().sync.clone(),
             )
             .with_tuning(self.tuning.lock().clone())
             .with_aliases(self.aliases.clone())
@@ -216,7 +252,7 @@ impl Inner {
             return Ok(());
         }
         let engine = self.new_engine(account)?;
-        let poll = Duration::from_secs(self.config.sync.poll_interval_secs.max(1));
+        let poll = Duration::from_secs(self.config.read().sync.poll_interval_secs.max(1));
         let worker = SyncWorker::spawn(engine, poll)?;
         if let Some(old) = workers.insert(account, worker) {
             old.request_stop();
@@ -300,15 +336,16 @@ impl Inner {
     /// who signed in, store tokens, create or re-authenticate the account.
     fn finish_auth(&self, pending: PendingAuth, cancel: &CancelToken) -> Result<Account> {
         let timeout = *self.auth_timeout.lock();
-        let tokens = pending.complete(&self.oauth, timeout, cancel)?;
+        let oauth = self.oauth.read().clone();
+        let tokens = pending.complete(&oauth, timeout, cancel)?;
 
         // A throw-away client that only knows the fresh tokens.
         let scratch: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::new());
         scratch.save("pending", &tokens)?;
-        let manager = Arc::new(TokenManager::new("pending", scratch, self.oauth.clone()));
+        let manager = Arc::new(TokenManager::new("pending", scratch, oauth.clone()));
         let probe = GmailClient::with_token_manager(
             AccountId(0),
-            &self.config.google,
+            &self.config.read().google.clone(),
             manager,
             self.http.clone(),
             ClientOptions {
@@ -327,8 +364,7 @@ impl Inner {
             ));
         }
         // The display name is a nicety; lacking the userinfo scope is fine.
-        let name = self
-            .oauth
+        let name = oauth
             .userinfo(&tokens.access_token)
             .ok()
             .and_then(|info| info.name);
@@ -733,7 +769,7 @@ impl MailService for GmailService {
     // ----- accounts ---------------------------------------------------------
 
     fn begin_add_account(&self) -> Result<AuthFlow> {
-        let pending = PendingAuth::begin(&self.inner.oauth, None)?;
+        let pending = PendingAuth::begin(&self.inner.oauth.read().clone(), None)?;
         let flow_id = self.inner.next_flow.fetch_add(1, Ordering::SeqCst);
         let authorize_url = pending.authorize_url.clone();
         let cancel = CancelToken::new();
@@ -783,7 +819,7 @@ impl MailService for GmailService {
         // Revocation is best-effort: being offline must not block sign-out.
         if let Ok(Some(tokens)) = self.inner.tokens.load(&record.email) {
             let token = tokens.refresh_token.unwrap_or(tokens.access_token);
-            if let Err(e) = self.inner.oauth.revoke(&token) {
+            if let Err(e) = self.inner.oauth.read().clone().revoke(&token) {
                 tracing::warn!(error = %e, "token revocation failed; tokens are deleted locally");
             }
         }
@@ -796,6 +832,7 @@ impl MailService for GmailService {
         let dir = self
             .inner
             .config
+            .read()
             .paths
             .attachments_dir()
             .join(account.to_string());
@@ -957,6 +994,7 @@ impl MailService for GmailService {
         let dir = self
             .inner
             .config
+            .read()
             .paths
             .attachments_dir()
             .join(account.to_string())
@@ -1421,7 +1459,7 @@ impl MailService for GmailService {
             matches!(m, Mutation::SaveDraft { .. } | Mutation::SendDraft { .. })
         })?;
         let sends_at =
-            Timestamp::now().plus(Duration::from_secs(self.inner.config.sync.undo_send_secs));
+            Timestamp::now().plus(Duration::from_secs(self.inner.config.read().sync.undo_send_secs));
         let result = self.inner.store.apply_local_mutation(
             account,
             &Mutation::SendDraft {

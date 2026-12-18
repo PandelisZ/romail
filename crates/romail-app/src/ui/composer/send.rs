@@ -1,0 +1,174 @@
+//! Composer-wide pieces that outlive a single composer view: the extra key
+//! bindings, the registry of open composers, and "Undo send".
+//!
+//! `MailService::send_draft` queues the message and returns a
+//! [`SendReceipt`]; the message leaves when the undo window
+//! (`sync.undo_send_secs`) is over. Until then the toast's Undo button or
+//! `cmd-shift-z` cancels it and reopens the draft.
+
+use super::{ComposeIntent, Composer};
+use crate::keymap::context;
+use crate::state::AppState;
+use crate::ui::components::toast::{self, Toast};
+use crate::ui::shell::Shell;
+use gpui::{App, AppContext as _, Global, KeyBinding, WeakEntity, actions};
+use romail_core::Timestamp;
+use romail_core::service::SendReceipt;
+use std::time::Duration;
+
+actions!(
+    composer,
+    [
+        /// `cmd-shift-z`: cancel the message that was just sent and reopen it.
+        UndoSend,
+        /// `cmd-shift-f`: send from the next account.
+        NextFromAccount,
+        /// `cmd-shift-o`: move the composer into its own window.
+        PopOut,
+        /// `cmd-shift-e`: put the quoted original into the editable body.
+        EditQuotedText,
+        /// `cmd-alt-backspace`: remove the attachment added last.
+        RemoveLastAttachment,
+    ]
+);
+
+/// Keys of the composer's own actions, in GPUI syntax, for hints.
+pub mod keys {
+    pub const UNDO_SEND: &str = "cmd-shift-z";
+    pub const NEXT_FROM: &str = "cmd-shift-f";
+    pub const POP_OUT: &str = "cmd-shift-o";
+    pub const EDIT_QUOTE: &str = "cmd-shift-e";
+    pub const REMOVE_ATTACHMENT: &str = "cmd-alt-backspace";
+}
+
+/// The toast shown while a send can still be undone never disappears sooner
+/// or stays longer than this, whatever the configured window.
+const UNDO_TOAST_RANGE: (Duration, Duration) = (Duration::from_secs(4), Duration::from_secs(30));
+
+#[derive(Default)]
+struct ComposerGlobal {
+    last_send: Option<SendReceipt>,
+    open: Vec<WeakEntity<Composer>>,
+}
+
+impl Global for ComposerGlobal {}
+
+/// Install the composer's key bindings and the app-level Undo-send handler.
+/// Idempotent; called by every composer when it is created, so the app's
+/// start-up code does not have to know about it.
+pub fn init(cx: &mut App) {
+    if cx.has_global::<ComposerGlobal>() {
+        return;
+    }
+    cx.set_global(ComposerGlobal::default());
+    let composer = Some(context::COMPOSER);
+    cx.bind_keys([
+        KeyBinding::new(keys::NEXT_FROM, NextFromAccount, composer),
+        KeyBinding::new(keys::POP_OUT, PopOut, composer),
+        KeyBinding::new(keys::EDIT_QUOTE, EditQuotedText, composer),
+        KeyBinding::new(keys::REMOVE_ATTACHMENT, RemoveLastAttachment, composer),
+        // Inside a text field `cmd-shift-z` stays "redo" (deeper context).
+        KeyBinding::new(keys::UNDO_SEND, UndoSend, Some(context::ROOT)),
+    ]);
+    cx.on_action(|_: &UndoSend, cx: &mut App| undo_last_send(cx));
+}
+
+pub(super) fn register(composer: WeakEntity<Composer>, cx: &mut App) {
+    init(cx);
+    let global = cx.global_mut::<ComposerGlobal>();
+    global.open.retain(|c| c.upgrade().is_some());
+    global.open.push(composer);
+}
+
+/// Composers currently open (the modal one, inline ones and windows).
+pub fn open_composers(cx: &App) -> Vec<gpui::Entity<Composer>> {
+    cx.try_global::<ComposerGlobal>()
+        .map(|global| global.open.iter().filter_map(WeakEntity::upgrade).collect())
+        .unwrap_or_default()
+}
+
+/// Whether a send can still be undone.
+pub fn pending_undo(cx: &App) -> Option<SendReceipt> {
+    let receipt = cx.try_global::<ComposerGlobal>()?.last_send.clone()?;
+    (receipt.sends_at > Timestamp::now()).then_some(receipt)
+}
+
+/// Remember a queued send and offer to undo it.
+pub(super) fn sent(receipt: SendReceipt, cx: &mut App) {
+    init(cx);
+    let window = receipt
+        .sends_at
+        .since(Timestamp::now())
+        .clamp(UNDO_TOAST_RANGE.0, UNDO_TOAST_RANGE.1);
+    cx.global_mut::<ComposerGlobal>().last_send = Some(receipt);
+    toast::show(
+        Toast::success("Message sent")
+            .action(
+                "Undo",
+                crate::keymap::display_keys(keys::UNDO_SEND),
+                Box::new(UndoSend),
+            )
+            .duration(window),
+        cx,
+    );
+}
+
+/// Cancel the most recent send if it has not left yet and reopen its draft.
+pub fn undo_last_send(cx: &mut App) {
+    init(cx);
+    let Some(receipt) = cx.global_mut::<ComposerGlobal>().last_send.take() else {
+        toast::show(Toast::new("There is no sent message to undo"), cx);
+        return;
+    };
+    let service = AppState::service(cx);
+    cx.spawn(async move |cx| {
+        let pending = receipt.clone();
+        let result = cx
+            .background_spawn(async move { service.undo_send(&pending) })
+            .await;
+        cx.update(|cx| match result {
+            Ok(true) => {
+                toast::show(Toast::new("Sending cancelled"), cx);
+                reopen(
+                    ComposeIntent::Edit {
+                        account: receipt.account_id,
+                        draft: receipt.draft_id.clone(),
+                    },
+                    cx,
+                );
+            }
+            Ok(false) => {
+                toast::show(
+                    Toast::warning("Too late to undo: the message has been sent"),
+                    cx,
+                );
+            }
+            Err(error) => {
+                toast::show(
+                    Toast::error(format!("Could not undo the send: {error}")),
+                    cx,
+                );
+            }
+        });
+    })
+    .detach();
+}
+
+/// Open a composer in the main window if there is one, else in its own.
+pub fn reopen(intent: ComposeIntent, cx: &mut App) {
+    for handle in cx.windows() {
+        let Some(shell) = handle.downcast::<Shell>() else {
+            continue;
+        };
+        let opened = shell
+            .update(cx, |shell, window, cx| {
+                shell.open_composer(intent.clone(), window, cx);
+                window.activate_window();
+            })
+            .is_ok();
+        if opened {
+            return;
+        }
+    }
+    super::open_window(intent, cx);
+}

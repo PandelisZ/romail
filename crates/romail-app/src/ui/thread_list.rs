@@ -1,12 +1,26 @@
 //! The virtualised thread list. Owner: thread-list agent.
 //!
-//! **Baseline (shell):** store-backed and complete enough to use: it shows
-//! [`Mailbox::query`], pages rows in from `MailStore::list_threads` on the
-//! background executor, keeps the cursor and selection in the [`Mailbox`],
-//! previews the cursor thread in the reader and refreshes when the service
-//! reports `ThreadsChanged`. Left for the owner: label chips and richer row
-//! content, shift-range selection, "select all" beyond the loaded pages,
-//! drag and drop, per-row hover actions, remembering the cursor per mailbox.
+//! Shows [`Mailbox::query`] (unified inbox, one account, a label, a shared
+//! label's merged list or search results), keeps the cursor and the checked
+//! threads in the [`Mailbox`], previews the cursor thread in the reader and
+//! follows every change the service reports.
+//!
+//! ## Keys
+//!
+//! | Key | Does |
+//! |---|---|
+//! | `j` / `k`, arrows | move the cursor (always kept in view) |
+//! | `g g` / `shift-g`, `space` / `shift-space` | jump, page |
+//! | `enter` / `o` | open in the reader |
+//! | `x` | check / uncheck the cursor row |
+//! | `shift-j` / `shift-k`, `shift-down` / `shift-up` | extend the checked range |
+//! | `cmd-a` | check every conversation of the view (again: uncheck) |
+//! | `l` / `v` | label as… / move to… (shared labels first) |
+//! | `e` `#` `!` `s` `shift-u` `shift-i` | thread actions on the checked rows, else the cursor row (handled by the shell) |
+//! | `z` / `cmd-z` | undo (shell) |
+//!
+//! Mouse: click moves the cursor, double-click opens, `cmd`-click and a
+//! click in the left gutter check a row, `shift`-click checks a range.
 //!
 //! ## How it stays fast
 //!
@@ -14,34 +28,110 @@
 //!   `Theme::row_height` tall.
 //! * The item count comes from `count_threads`; rows are fetched in pages of
 //!   [`PAGE_SIZE`] by offset the first time a row of that page is rendered,
-//!   so jumping to the end of a 50,000-thread mailbox loads one page.
-//! * After a change, loaded pages are kept on screen (marked stale) until
-//!   their replacement arrives: no flicker, no blocking.
+//!   so jumping to the end of a 50,000-thread mailbox loads one page. At
+//!   most [`MAX_PAGES`] pages are kept; the ones furthest away are dropped.
+//! * Each page is turned into [`RowDisplay`]s once, when it arrives: the
+//!   sender summary, the smart date, the label chips and the account tag are
+//!   ready-made strings. Drawing a row formats nothing and looks nothing up.
+//! * After a change, loaded pages stay on screen (marked stale) until their
+//!   replacement arrives: no flicker, no blocking.
+//! * Switching mailbox is instant: the first page, the count and the cursor
+//!   of recently shown views are remembered and shown while the fresh data
+//!   loads behind them.
 //! * Results carry a generation number; anything that arrives for an older
 //!   query is dropped.
+//!
+//! Entry points: [`ThreadList::new`], [`ThreadList::select`],
+//! [`ThreadListEvent`]. Submodules: [`row`] (display data), [`picker`] and
+//! [`label_picker`] (the `l` / `v` pickers, also used by the reader).
+
+pub mod label_picker;
+pub mod picker;
+pub mod row;
 
 use crate::format;
 use crate::keymap::{
-    OpenSelected, PageDown, PageUp, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPrev,
-    ToggleSelect, context,
+    ApplyLabel, Archive, ClearSelection, MarkRead, MarkUnread, MoveTo, OpenSelected, PageDown,
+    PageUp, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPrev, ToggleSelect, ToggleStar,
+    Trash, context, display_keys,
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
-use crate::theme::{Theme, space, text};
-use crate::ui::components::{Icon, IconName};
+use crate::theme::{Theme, radius, space, text};
+use crate::ui::components::toast::{self, Toast};
+use crate::ui::components::{Button, Icon, IconButton, IconName, scroll, tooltip};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    ScrollStrategy, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Global, KeyBinding, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
-use romail_core::query::{PageRequest, ThreadQuery};
+use label_picker::{LabelPicker, PickerKind};
+use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadPage, ThreadQuery};
 use romail_core::store::MailStore;
 use romail_core::{ThreadKey, ThreadSummary, Timestamp};
-use std::collections::{HashMap, HashSet};
+use row::{RowContext, RowDisplay};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
 /// Rows fetched per store read.
 pub const PAGE_SIZE: usize = 100;
+/// Pages kept in memory; the ones furthest from the newest are dropped.
+pub const MAX_PAGES: usize = 12;
+/// Views whose first page and cursor are remembered for instant switching.
+pub const VIEW_CACHE_SIZE: usize = 16;
+/// `cmd-a` checks at most this many conversations.
+pub const SELECT_ALL_LIMIT: usize = 5_000;
+
+actions!(
+    romail_thread_list,
+    [
+        /// `shift-j` / `shift-down`: extend the checked range downwards.
+        ExtendSelectionDown,
+        /// `shift-k` / `shift-up`: extend the checked range upwards.
+        ExtendSelectionUp,
+    ]
+);
+
+struct ListKeysBound;
+impl Global for ListKeysBound {}
+
+/// The list's own key bindings (they are not in `keymap.rs`, which belongs
+/// to another owner; see the integrator notes).
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let list = Some(context::THREAD_LIST);
+    vec![
+        KeyBinding::new("shift-j", ExtendSelectionDown, list),
+        KeyBinding::new("shift-down", ExtendSelectionDown, list),
+        KeyBinding::new("shift-k", ExtendSelectionUp, list),
+        KeyBinding::new("shift-up", ExtendSelectionUp, list),
+    ]
+}
+
+fn bind_keys(cx: &mut App) {
+    if !cx.has_global::<ListKeysBound>() {
+        cx.set_global(ListKeysBound);
+        cx.bind_keys(key_bindings());
+    }
+}
+
+/// Where the list reads its rows from. The store in the app; tests swap in
+/// one that fails or counts calls ([`ThreadList::set_source`]).
+pub trait ThreadSource: Send + Sync + 'static {
+    fn count(&self, query: &ThreadQuery) -> romail_core::Result<u64>;
+    fn page(&self, query: &ThreadQuery, request: &PageRequest) -> romail_core::Result<ThreadPage>;
+}
+
+struct StoreSource(Arc<dyn MailStore>);
+
+impl ThreadSource for StoreSource {
+    fn count(&self, query: &ThreadQuery) -> romail_core::Result<u64> {
+        self.0.count_threads(query)
+    }
+    fn page(&self, query: &ThreadQuery, request: &PageRequest) -> romail_core::Result<ThreadPage> {
+        self.0.list_threads(query, request)
+    }
+}
 
 /// Emitted to whoever owns the list (the shell).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,23 +142,83 @@ pub enum ThreadListEvent {
     Opened(ThreadKey),
 }
 
+/// What the body of the list shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListState {
+    /// The first count has not arrived and nothing is cached for the view.
+    Loading,
+    /// Loading failed and there is nothing to show instead.
+    Error(SharedString),
+    /// The view has no conversations.
+    Empty,
+    Rows,
+}
+
+struct Page {
+    rows: Arc<Vec<ThreadSummary>>,
+    display: Arc<Vec<RowDisplay>>,
+}
+
+/// What is remembered about a view that was left.
+struct CachedView {
+    total: usize,
+    first_page: Arc<Vec<ThreadSummary>>,
+    selected: usize,
+    cursor_key: Option<ThreadKey>,
+}
+
+/// A shift-extended range: everything between `anchor` and the cursor is
+/// checked on top of what was checked before the range began.
+struct RangeSelect {
+    anchor: usize,
+    base: Vec<ThreadKey>,
+}
+
+struct HostedPicker {
+    view: Entity<LabelPicker>,
+    _subscription: Subscription,
+}
+
 pub struct ThreadList {
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     mailbox: Entity<Mailbox>,
-    store: Arc<dyn MailStore>,
+    source: Arc<dyn ThreadSource>,
     query: ThreadQuery,
     /// Bumped whenever results of earlier reads must be ignored.
     generation: u64,
     total: usize,
-    pages: HashMap<usize, Arc<Vec<ThreadSummary>>>,
+    pages: HashMap<usize, Page>,
     /// Loaded pages that predate the last change.
     stale: HashSet<usize>,
     in_flight: HashSet<usize>,
+    /// Pages whose last read failed (not retried until asked).
+    failed: HashSet<usize>,
     selected: usize,
+    /// The thread the cursor was last seen on; the cursor follows it when
+    /// rows shift underneath.
+    cursor_key: Option<ThreadKey>,
+    /// Pages asked for since the last frame started; never evicted.
+    wanted: HashSet<usize>,
+    /// The reader shows a conversation that is not the cursor row because
+    /// something else opened it (see [`ThreadList::sync_cursor`]).
+    detached: bool,
     /// True until the first count for the current query has arrived.
     loading: bool,
+    error: Option<SharedString>,
     now: Timestamp,
+    /// Mirror of [`Mailbox::selection`] for O(1) lookups while drawing.
+    checked: HashSet<ThreadKey>,
+    range: Option<RangeSelect>,
+    view_cache: HashMap<ThreadQuery, CachedView>,
+    cache_order: VecDeque<ThreadQuery>,
+    /// Fingerprint of everything row display data is derived from besides
+    /// the rows themselves (accounts, labels, shared labels).
+    decor_signature: u64,
+    /// Whether the list had keyboard focus when it was last drawn.
+    was_focused: bool,
+    label_picker: Option<HostedPicker>,
+    select_all: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,6 +232,7 @@ impl Focusable for ThreadList {
 
 impl ThreadList {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
         let mailbox = AppState::mailbox(cx);
         let subscriptions = vec![
             cx.subscribe(&mailbox, Self::on_mailbox_event),
@@ -90,7 +241,7 @@ impl ThreadList {
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             scroll_handle: UniformListScrollHandle::new(),
-            store: AppState::store(cx),
+            source: Arc::new(StoreSource(AppState::store(cx))),
             query: mailbox.read(cx).query().clone(),
             mailbox,
             generation: 0,
@@ -98,11 +249,25 @@ impl ThreadList {
             pages: HashMap::new(),
             stale: HashSet::new(),
             in_flight: HashSet::new(),
+            failed: HashSet::new(),
             selected: 0,
+            cursor_key: None,
+            wanted: HashSet::new(),
+            detached: false,
             loading: true,
+            error: None,
             now: Timestamp::now(),
+            checked: HashSet::new(),
+            range: None,
+            view_cache: HashMap::new(),
+            cache_order: VecDeque::new(),
+            decor_signature: 0,
+            was_focused: true,
+            label_picker: None,
+            select_all: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        this.decor_signature = this.compute_decor_signature(cx);
         this.reload(cx);
         this
     }
@@ -130,7 +295,14 @@ impl ThreadList {
     pub fn row(&self, index: usize) -> Option<&ThreadSummary> {
         self.pages
             .get(&(index / PAGE_SIZE))
-            .and_then(|page| page.get(index % PAGE_SIZE))
+            .and_then(|page| page.rows.get(index % PAGE_SIZE))
+    }
+
+    /// The precomputed display data of the row at `index`.
+    pub fn row_display(&self, index: usize) -> Option<&RowDisplay> {
+        self.pages
+            .get(&(index / PAGE_SIZE))
+            .and_then(|page| page.display.get(index % PAGE_SIZE))
     }
 
     pub fn selected_thread(&self) -> Option<&ThreadSummary> {
@@ -142,23 +314,119 @@ impl ThreadList {
         self.pages.len()
     }
 
+    /// What the body shows right now.
+    pub fn state(&self) -> ListState {
+        if self.total > 0 {
+            ListState::Rows
+        } else if let Some(error) = &self.error {
+            ListState::Error(error.clone())
+        } else if self.loading {
+            ListState::Loading
+        } else {
+            ListState::Empty
+        }
+    }
+
+    /// The last load error, also while older rows are still shown.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The open `l` / `v` picker, if any.
+    pub fn label_picker(&self) -> Option<&Entity<LabelPicker>> {
+        self.label_picker.as_ref().map(|hosted| &hosted.view)
+    }
+
+    /// Read rows from somewhere else (tests: a source that fails).
+    pub fn set_source(&mut self, source: Arc<dyn ThreadSource>, cx: &mut Context<Self>) {
+        self.source = source;
+        self.view_cache.clear();
+        self.cache_order.clear();
+        self.clear_rows();
+        self.start_loading(cx);
+    }
+
     // ---- loading ----
 
-    /// The query changed: forget everything and start at the top.
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        self.query = self.mailbox.read(cx).query().clone();
-        self.generation += 1;
+    fn clear_rows(&mut self) {
         self.pages.clear();
         self.stale.clear();
         self.in_flight.clear();
+        self.failed.clear();
         self.total = 0;
         self.selected = 0;
+        self.cursor_key = None;
         self.loading = true;
-        self.now = Timestamp::now();
+        self.error = None;
+    }
+
+    /// Remember the view being left so coming back is instant.
+    fn remember_view(&mut self) {
+        let Some(first_page) = self.pages.get(&0).map(|page| page.rows.clone()) else {
+            return;
+        };
+        if self.total == 0 {
+            return;
+        }
+        let query = self.query.clone();
+        self.cache_order.retain(|cached| cached != &query);
+        self.cache_order.push_back(query.clone());
+        self.view_cache.insert(
+            query,
+            CachedView {
+                total: self.total,
+                first_page,
+                selected: self.selected,
+                cursor_key: self.cursor_key.clone(),
+            },
+        );
+        while self.cache_order.len() > VIEW_CACHE_SIZE {
+            if let Some(oldest) = self.cache_order.pop_front() {
+                self.view_cache.remove(&oldest);
+            }
+        }
+    }
+
+    /// The query changed: show what is remembered about the new view (or a
+    /// loading state) and fetch it fresh.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let query = self.mailbox.read(cx).query().clone();
+        if query != self.query {
+            self.remember_view();
+        }
+        self.query = query;
+        self.range = None;
+        self.clear_rows();
+        if let Some(cached) = self.view_cache.get(&self.query) {
+            let rows = cached.first_page.clone();
+            self.total = cached.total;
+            self.loading = false;
+            // Only a cursor inside the remembered page can be restored
+            // without waiting.
+            if cached.selected < rows.len() {
+                self.selected = cached.selected;
+                self.cursor_key = cached.cursor_key.clone();
+            }
+            let display = Arc::new(self.build_displays(&rows, cx));
+            self.pages.insert(0, Page { rows, display });
+            self.stale.insert(0);
+        }
         self.scroll_handle
-            .scroll_to_item(0, ScrollStrategy::Nearest);
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        self.start_loading(cx);
+        self.sync_cursor(cx);
+    }
+
+    fn start_loading(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.in_flight.clear();
+        self.failed.clear();
+        self.now = Timestamp::now();
         self.load_count(cx);
         self.request_page(0, cx);
+        if self.selected >= PAGE_SIZE {
+            self.request_page(self.selected / PAGE_SIZE, cx);
+        }
         cx.notify();
     }
 
@@ -166,6 +434,7 @@ impl ThreadList {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.in_flight.clear();
+        self.failed.clear();
         self.stale = self.pages.keys().copied().collect();
         self.now = Timestamp::now();
         self.load_count(cx);
@@ -173,11 +442,22 @@ impl ThreadList {
         cx.notify();
     }
 
+    /// Try again after an error (the Retry button, `enter` on the error).
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        if self.total == 0 {
+            self.loading = true;
+        }
+        self.refresh(cx);
+        self.request_page(0, cx);
+    }
+
     fn load_count(&mut self, cx: &mut Context<Self>) {
-        let (store, query, generation) = (self.store.clone(), self.query.clone(), self.generation);
+        let (source, query, generation) =
+            (self.source.clone(), self.query.clone(), self.generation);
         cx.spawn(async move |this, cx| {
             let count = cx
-                .background_spawn(async move { store.count_threads(&query) })
+                .background_spawn(async move { source.count(&query) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -189,10 +469,15 @@ impl ThreadList {
                         // Pages past the new end no longer exist.
                         let total = this.total;
                         let last_page = total.saturating_sub(1) / PAGE_SIZE;
-                        this.pages.retain(|page, _| total > 0 && *page <= last_page);
+                        this.pages
+                            .retain(|page, _| total > 0 && *page <= last_page);
+                        this.stale.retain(|page| this.pages.contains_key(page));
                         this.selected = this.selected.min(this.total.saturating_sub(1));
                     }
-                    Err(error) => tracing::error!(%error, "counting threads failed"),
+                    Err(error) => {
+                        tracing::error!(%error, "counting threads failed");
+                        this.error = Some(error.to_string().into());
+                    }
                 }
                 this.loading = false;
                 this.sync_cursor(cx);
@@ -207,25 +492,40 @@ impl ThreadList {
         if !self.in_flight.insert(page) {
             return;
         }
-        let (store, query, generation) = (self.store.clone(), self.query.clone(), self.generation);
+        let (source, query, generation) =
+            (self.source.clone(), self.query.clone(), self.generation);
         cx.spawn(async move |this, cx| {
             let request = PageRequest::offset((page * PAGE_SIZE) as u64, PAGE_SIZE as u32);
             let result = cx
-                .background_spawn(async move { store.list_threads(&query, &request) })
+                .background_spawn(async move { source.page(&query, &request) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 this.in_flight.remove(&page);
-                this.stale.remove(&page);
                 match result {
                     Ok(result) => {
-                        this.pages.insert(page, Arc::new(result.threads));
+                        let was_stale = this.stale.remove(&page);
+                        this.failed.remove(&page);
+                        if this.failed.is_empty() {
+                            this.error = None;
+                        }
+                        let rows = Arc::new(result.threads);
+                        let display = Arc::new(this.build_displays(&rows, cx));
+                        this.pages.insert(page, Page { rows, display });
+                        this.evict_far_pages(page);
+                        if was_stale && page == this.selected / PAGE_SIZE {
+                            this.follow_cursor();
+                        }
+                        this.apply_range(cx);
                     }
                     Err(error) => {
+                        // Keep whatever is on screen; do not retry by itself
+                        // (drawing the list would ask again every frame).
                         tracing::error!(%error, page, "loading threads failed");
-                        this.pages.insert(page, Arc::new(Vec::new()));
+                        this.failed.insert(page);
+                        this.error = Some(error.to_string().into());
                     }
                 }
                 this.sync_cursor(cx);
@@ -242,52 +542,245 @@ impl ThreadList {
             return;
         }
         for page in (range.start / PAGE_SIZE)..=((range.end - 1) / PAGE_SIZE) {
-            if !self.pages.contains_key(&page) || self.stale.contains(&page) {
+            self.wanted.insert(page);
+            let wanted = !self.pages.contains_key(&page) || self.stale.contains(&page);
+            if wanted && !self.failed.contains(&page) {
                 self.request_page(page, cx);
             }
         }
     }
 
+    /// Keep memory bounded while scrolling through a huge mailbox: drop the
+    /// pages farthest from the cursor. Pages the last frame drew from are
+    /// kept (the list also asks for row 0 every frame to measure a row, so
+    /// evicting by distance alone would reload and evict forever).
+    fn evict_far_pages(&mut self, newest: usize) {
+        while self.pages.len() > MAX_PAGES {
+            let cursor_page = self.selected / PAGE_SIZE;
+            let Some(victim) = self
+                .pages
+                .keys()
+                .copied()
+                .filter(|page| {
+                    *page != newest && *page != cursor_page && !self.wanted.contains(page)
+                })
+                .max_by_key(|page| page.abs_diff(cursor_page))
+            else {
+                break;
+            };
+            self.pages.remove(&victim);
+            self.stale.remove(&victim);
+        }
+    }
+
+    /// Rows shifted under the cursor (new mail above it, an undo): stay on
+    /// the same conversation. At the very top of a focused list the cursor
+    /// stays at the top instead, so the newest conversation is the one
+    /// selected. A cursor thread that is gone leaves the cursor where it is:
+    /// the next conversation has moved up into its place.
+    fn follow_cursor(&mut self) {
+        let Some(key) = self.cursor_key.clone() else {
+            return;
+        };
+        if self.row(self.selected).is_some_and(|row| row.key == key) {
+            return;
+        }
+        if self.was_focused && self.selected == 0 {
+            return;
+        }
+        let found = self
+            .pages
+            .iter()
+            .filter(|(page, _)| !self.stale.contains(page))
+            .find_map(|(page, loaded)| {
+                loaded
+                    .rows
+                    .iter()
+                    .position(|row| row.key == key)
+                    .map(|offset| page * PAGE_SIZE + offset)
+            });
+        if let Some(index) = found {
+            self.selected = index;
+            self.scroll_handle
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
     fn on_mailbox_event(
         &mut self,
-        _mailbox: Entity<Mailbox>,
+        mailbox: Entity<Mailbox>,
         event: &MailboxEvent,
         cx: &mut Context<Self>,
     ) {
         match event {
-            MailboxEvent::QueryChanged => self.reload(cx),
+            MailboxEvent::QueryChanged => {
+                self.detached = false;
+                self.reload(cx);
+            }
+            MailboxEvent::OpenThreadChanged => self.on_open_thread_changed(cx),
             MailboxEvent::ThreadsChanged(changes)
                 if self.query.scope.includes(changes.account_id) =>
             {
                 self.refresh(cx);
             }
-            // The first load can race account creation (onboarding).
-            MailboxEvent::AccountsChanged if self.total == 0 => self.refresh(cx),
+            MailboxEvent::SelectionChanged => {
+                let selection = mailbox.read(cx).selection();
+                if selection.is_empty() {
+                    self.range = None;
+                }
+                if selection.len() != self.checked.len()
+                    || !selection.iter().all(|key| self.checked.contains(key))
+                {
+                    self.checked = selection.iter().cloned().collect();
+                }
+                cx.notify();
+            }
+            MailboxEvent::AccountsChanged
+            | MailboxEvent::LabelsChanged(_)
+            | MailboxEvent::SharedLabelsChanged => {
+                // Label counts change with every action; chips and tags only
+                // need rebuilding when names, colours or links changed.
+                let signature = self.compute_decor_signature(cx);
+                if signature != self.decor_signature {
+                    self.decor_signature = signature;
+                    self.rebuild_displays(cx);
+                }
+                // The first load can race account creation (onboarding).
+                if matches!(event, MailboxEvent::AccountsChanged) && self.total == 0 {
+                    self.refresh(cx);
+                }
+            }
             _ => {}
         }
+    }
+
+    // ---- display data ----
+
+    fn compute_decor_signature(&self, cx: &App) -> u64 {
+        let mailbox = self.mailbox.read(cx);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for account in mailbox.accounts() {
+            (account.id, &account.email, &account.alias, &account.color).hash(&mut hasher);
+            account.color_index.hash(&mut hasher);
+            for label in mailbox.labels(account.id) {
+                (&label.id, &label.name, &label.color, &label.local.color_override)
+                    .hash(&mut hasher);
+            }
+        }
+        for shared in mailbox.shared_labels() {
+            (shared.id, &shared.name, &shared.color).hash(&mut hasher);
+            for link in &shared.links {
+                (link.account_id, &link.label_id).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    fn build_displays(&self, rows: &[ThreadSummary], cx: &App) -> Vec<RowDisplay> {
+        let theme = Theme::get(cx);
+        let mailbox = self.mailbox.read(cx);
+        let context = RowContext {
+            now: self.now,
+            show_account: self.query.scope == AccountScope::All && mailbox.accounts().len() > 1,
+            view: &self.query.view,
+            shared: mailbox.shared_labels(),
+        };
+        rows.iter()
+            .map(|thread| {
+                let account = mailbox.account(thread.key.account_id);
+                RowDisplay::build(
+                    thread,
+                    account,
+                    account.map(|account| theme.account_tag(account)),
+                    mailbox.labels(thread.key.account_id),
+                    &context,
+                )
+            })
+            .collect()
+    }
+
+    fn rebuild_displays(&mut self, cx: &mut Context<Self>) {
+        let rebuilt: Vec<(usize, Arc<Vec<RowDisplay>>)> = self
+            .pages
+            .iter()
+            .map(|(page, loaded)| (*page, Arc::new(self.build_displays(&loaded.rows, cx))))
+            .collect();
+        for (page, display) in rebuilt {
+            if let Some(loaded) = self.pages.get_mut(&page) {
+                loaded.display = display;
+            }
+        }
+        cx.notify();
     }
 
     // ---- cursor ----
 
     /// Publish the cursor row to the mailbox; the reader previews it.
+    ///
+    /// While the reader shows a conversation that something else opened and
+    /// that is not the cursor row (a notification, the palette, a search
+    /// hit outside the loaded rows), refreshes leave it alone: only a cursor
+    /// move by the user replaces it.
     fn sync_cursor(&mut self, cx: &mut Context<Self>) {
         let key = self.selected_thread().map(|thread| thread.key.clone());
-        if key.is_none() && self.total > 0 {
+        if key.is_none() && (self.total > 0 || self.loading) {
             // The page is still loading; keep what is shown until it arrives.
             return;
         }
+        self.cursor_key = key.clone();
+        let keep_open = self.detached;
         self.mailbox.update(cx, |mailbox, cx| {
             mailbox.set_cursor(key.clone(), cx);
-            mailbox.set_open_thread(key, cx);
+            if !(keep_open && mailbox.open_thread().is_some()) {
+                mailbox.set_open_thread(key, cx);
+            }
         });
     }
 
-    /// Move the cursor to `index` (clamped) and keep it in view.
-    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Something other than the cursor changed what the reader shows: put
+    /// the cursor on that conversation when it is in the list.
+    fn on_open_thread_changed(&mut self, cx: &mut Context<Self>) {
+        let open = self.mailbox.read(cx).open_thread().cloned();
+        if open == self.cursor_key {
+            self.detached = false;
+            return;
+        }
+        let Some(open) = open else {
+            // The open conversation went away: preview the cursor row again.
+            self.detached = false;
+            self.sync_cursor(cx);
+            return;
+        };
+        let found = self.pages.iter().find_map(|(page, loaded)| {
+            loaded
+                .rows
+                .iter()
+                .position(|row| row.key == open)
+                .map(|offset| page * PAGE_SIZE + offset)
+        });
+        match found {
+            Some(index) => {
+                self.detached = false;
+                self.range = None;
+                self.selected = index;
+                self.cursor_key = Some(open.clone());
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.set_cursor(Some(open), cx));
+                self.scroll_handle
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+                cx.emit(ThreadListEvent::CursorMoved(index));
+            }
+            None => self.detached = true,
+        }
+        cx.notify();
+    }
+
+    fn move_cursor(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.total == 0 {
             return;
         }
         let index = index.min(self.total - 1);
+        self.detached = false;
         if index != self.selected {
             self.selected = index;
             cx.emit(ThreadListEvent::CursorMoved(index));
@@ -299,11 +792,21 @@ impl ThreadList {
         cx.notify();
     }
 
+    /// Move the cursor to `index` (clamped) and keep it in view.
+    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.range = None;
+        self.move_cursor(index, cx);
+    }
+
     fn rows_per_page(&self, window: &Window, cx: &App) -> usize {
         let row = Theme::get(cx).row_height;
-        ((window.viewport_size().height / row).floor() as usize)
-            .saturating_sub(3)
-            .max(1)
+        let list_height = self.scroll_handle.0.borrow().base_handle.bounds().size.height;
+        let height = if list_height > px(0.) {
+            list_height
+        } else {
+            window.viewport_size().height - px(120.)
+        };
+        ((height / row).floor() as usize).saturating_sub(1).max(1)
     }
 
     fn open(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -333,71 +836,232 @@ impl ThreadList {
         self.select(self.selected.saturating_sub(page), cx);
     }
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(self.selected, cx);
+        if self.total == 0 && self.error.is_some() {
+            self.retry(cx);
+        } else {
+            self.open(self.selected, cx);
+        }
     }
 
-    fn toggle_select(&mut self, _: &ToggleSelect, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.selected_thread().map(|thread| thread.key.clone()) {
+    // ---- multi-select ----
+
+    fn toggle_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.range = None;
+        if let Some(key) = self.row(index).map(|thread| thread.key.clone()) {
             self.mailbox
                 .update(cx, |mailbox, cx| mailbox.toggle_selected(key, cx));
         }
     }
 
-    /// Checks every loaded row (the owner extends this to the whole view).
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        let mut pages: Vec<_> = self.pages.iter().collect();
-        pages.sort_by_key(|(page, _)| **page);
-        let keys: Vec<ThreadKey> = pages
-            .into_iter()
-            .flat_map(|(_, rows)| rows.iter().map(|thread| thread.key.clone()))
-            .collect();
+    fn toggle_select(&mut self, _: &ToggleSelect, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_index(self.selected, cx);
+    }
+
+    /// Check everything between the range anchor and the cursor, on top of
+    /// what was checked before the range began. Rows whose page is still
+    /// loading join when it arrives.
+    fn apply_range(&mut self, cx: &mut Context<Self>) {
+        let Some(range) = &self.range else {
+            return;
+        };
+        let (from, to) = (
+            range.anchor.min(self.selected),
+            range.anchor.max(self.selected),
+        );
+        let mut keys = range.base.clone();
+        let mut seen: HashSet<ThreadKey> = keys.iter().cloned().collect();
+        for index in from..=to {
+            if let Some(row) = self.row(index)
+                && seen.insert(row.key.clone())
+            {
+                keys.push(row.key.clone());
+            }
+        }
         self.mailbox
             .update(cx, |mailbox, cx| mailbox.set_selection(keys, cx));
     }
 
+    fn extend_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.total == 0 {
+            return;
+        }
+        if self.range.is_none() {
+            self.range = Some(RangeSelect {
+                anchor: self.selected,
+                base: self.mailbox.read(cx).selection().to_vec(),
+            });
+        }
+        self.move_cursor(index, cx);
+        self.apply_range(cx);
+    }
+
+    fn extend_down(&mut self, _: &ExtendSelectionDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.extend_to(self.selected.saturating_add(1), cx);
+    }
+    fn extend_up(&mut self, _: &ExtendSelectionUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.extend_to(self.selected.saturating_sub(1), cx);
+    }
+
+    /// `cmd-a`: check every conversation of the view (up to
+    /// [`SELECT_ALL_LIMIT`]); pressed again with everything checked, uncheck.
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.range = None;
+        if self.total == 0 {
+            return;
+        }
+        let wanted = self.total.min(SELECT_ALL_LIMIT);
+        if self.checked.len() >= wanted {
+            self.mailbox
+                .update(cx, |mailbox, cx| mailbox.set_selection(Vec::new(), cx));
+            return;
+        }
+        // Everything is on hand when the view fits the loaded pages.
+        let loaded: usize = self.pages.values().map(|page| page.rows.len()).sum();
+        if loaded >= self.total && self.stale.is_empty() {
+            let mut pages: Vec<_> = self.pages.iter().collect();
+            pages.sort_by_key(|(page, _)| **page);
+            let keys: Vec<ThreadKey> = pages
+                .into_iter()
+                .flat_map(|(_, page)| page.rows.iter().map(|thread| thread.key.clone()))
+                .collect();
+            self.mailbox
+                .update(cx, |mailbox, cx| mailbox.set_selection(keys, cx));
+            return;
+        }
+        let (source, query, generation) =
+            (self.source.clone(), self.query.clone(), self.generation);
+        let total = self.total;
+        self.select_all = cx.spawn(async move |this, cx| {
+            let keys = cx
+                .background_spawn(async move {
+                    let mut keys: Vec<ThreadKey> = Vec::with_capacity(wanted);
+                    let step = PageRequest::MAX_PAGE_SIZE as usize;
+                    while keys.len() < wanted {
+                        let request = PageRequest::offset(keys.len() as u64, step as u32);
+                        let page = source.page(&query, &request)?;
+                        if page.threads.is_empty() {
+                            break;
+                        }
+                        keys.extend(page.threads.into_iter().map(|thread| thread.key));
+                    }
+                    keys.truncate(wanted);
+                    Ok::<_, romail_core::Error>(keys)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                // The view changed while reading: its keys no longer apply.
+                if this.generation != generation {
+                    return;
+                }
+                match keys {
+                    Ok(keys) => {
+                        if total > keys.len() {
+                            toast::show(
+                                Toast::new(format!(
+                                    "Selected the first {}",
+                                    format::count_noun(
+                                        keys.len() as u64,
+                                        "conversation",
+                                        "conversations"
+                                    )
+                                )),
+                                cx,
+                            );
+                        }
+                        this.mailbox
+                            .update(cx, |mailbox, cx| mailbox.set_selection(keys, cx));
+                    }
+                    Err(error) => {
+                        toast::show(Toast::error(format!("Could not select all: {error}")), cx);
+                    }
+                }
+            })
+            .ok();
+        });
+    }
+
+    // ---- label / move pickers ----
+
+    fn open_label_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.mailbox.read(cx).action_targets();
+        if targets.is_empty() {
+            toast::show(Toast::new("Select a conversation first"), cx);
+            return;
+        }
+        // Labels of the targets that happen to be loaded; the picker reads
+        // the rest in the background.
+        let wanted: HashSet<&ThreadKey> = targets.iter().collect();
+        let known: Vec<ThreadSummary> = self
+            .pages
+            .values()
+            .flat_map(|page| page.rows.iter())
+            .filter(|row| wanted.contains(&row.key))
+            .cloned()
+            .collect();
+        let view = cx.new(|cx| LabelPicker::new(kind, targets, known, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_label_picker(window, cx);
+            });
+        window.focus(&view.focus_handle(cx), cx);
+        self.label_picker = Some(HostedPicker {
+            view,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn close_label_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.label_picker.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
     // ---- rendering ----
+
+    fn skeleton_row(&self, ix: usize, cx: &App) -> AnyElement {
+        let theme = Theme::get(cx);
+        div()
+            .id(ix)
+            .h(theme.row_height)
+            .w_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(space::S2)
+            .px(space::S4)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .h(px(9.))
+                    .w(px(140.))
+                    .rounded_sm()
+                    .bg(theme.surface_hover),
+            )
+            .child(
+                div()
+                    .h(px(9.))
+                    .w(px(260.))
+                    .rounded_sm()
+                    .bg(theme.surface_hover),
+            )
+            .into_any_element()
+    }
 
     /// Returns `AnyElement` rather than `impl IntoElement`: in edition 2024 an
     /// `impl Trait` return type captures the `&self`/`cx` lifetimes, which
     /// makes the rows unusable inside the `uniform_list` closure.
     fn render_row(&self, ix: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some((thread, row)) = self.row(ix).zip(self.row_display(ix)) else {
+            // Not loaded yet: a quiet skeleton of the same height.
+            return self.skeleton_row(ix, cx);
+        };
         let theme = Theme::get(cx);
         let is_cursor = ix == self.selected;
-        let frame = div()
-            .id(ix)
-            .h(theme.row_height)
-            .w_full()
-            .flex()
-            .border_b_1()
-            .border_color(theme.border);
-        let Some(thread) = self.row(ix) else {
-            // Not loaded yet: a quiet skeleton of the same height.
-            return frame
-                .px(space::S4)
-                .flex_col()
-                .justify_center()
-                .gap(space::S2)
-                .child(
-                    div()
-                        .h(px(9.))
-                        .w(px(140.))
-                        .rounded_sm()
-                        .bg(theme.surface_hover),
-                )
-                .child(
-                    div()
-                        .h(px(9.))
-                        .w(px(260.))
-                        .rounded_sm()
-                        .bg(theme.surface_hover),
-                )
-                .into_any_element();
-        };
-        let mailbox = self.mailbox.read(cx);
-        let account = mailbox.account(thread.key.account_id);
-        let checked = mailbox.is_selected(&thread.key);
-        let unified = mailbox.current_account().is_none() && mailbox.accounts().len() > 1;
-        let (primary, weight) = if thread.unread {
+        let checked = self.checked.contains(&thread.key);
+        let (primary, weight) = if row.unread {
             (theme.text, FontWeight::SEMIBOLD)
         } else {
             (theme.text_muted, FontWeight::NORMAL)
@@ -414,17 +1078,41 @@ impl ThreadList {
             None
         };
         let hover = theme.surface_hover;
-        let who = format::participants(
-            &thread.participants,
-            thread.message_count,
-            account.map(|a| a.email.as_str()),
-        );
-        let subject = if thread.subject.is_empty() {
-            "(no subject)".to_owned()
+        let marker = if is_cursor && focused {
+            Some(theme.accent)
         } else {
-            thread.subject.clone()
+            row.account.as_ref().map(|(_, color)| color.opacity(0.75))
         };
-        frame
+        let chips = row.chips.iter().enumerate().map(|(n, chip)| {
+            div()
+                .id(("row-chip", ix * 8 + n))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::S1)
+                .h(px(16.))
+                .max_w(px(96.))
+                .px(space::S1_5)
+                .rounded(radius::SM)
+                .border_1()
+                .border_color(chip.color.map_or(theme.border_strong, |c| c.opacity(0.55)))
+                .when_some(chip.color, |el, color| el.bg(color.opacity(0.14)))
+                .text_size(text::XS)
+                .line_height(px(14.))
+                .text_color(theme.text_muted)
+                .when_some(chip.color, |el, color| {
+                    el.child(div().flex_none().size(px(6.)).rounded_full().bg(color))
+                })
+                .child(div().min_w_0().truncate().child(chip.text.clone()))
+                .tooltip(tooltip::text(chip.tooltip.clone(), None))
+        });
+        div()
+            .id(ix)
+            .h(theme.row_height)
+            .w_full()
+            .flex()
+            .border_b_1()
+            .border_color(theme.border)
             .when_some(background, |el, color| el.bg(color))
             .when(background.is_none(), |el| {
                 el.hover(move |style| style.bg(hover))
@@ -432,37 +1120,45 @@ impl ThreadList {
             .cursor_pointer()
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus_handle, cx);
-                this.select(ix, cx);
-                if event.click_count() > 1 {
-                    this.open(ix, cx);
+                let modifiers = event.modifiers();
+                if modifiers.shift {
+                    this.extend_to(ix, cx);
+                } else if modifiers.platform {
+                    this.toggle_index(ix, cx);
+                } else {
+                    this.select(ix, cx);
+                    if event.click_count() > 1 {
+                        this.open(ix, cx);
+                    }
                 }
             }))
-            // Account colour strip in the unified view; cursor marker otherwise.
+            // Cursor marker; the account's colour in unified and merged views.
             .child(
                 div()
                     .w(px(3.))
                     .h_full()
                     .flex_none()
-                    .when(is_cursor && focused, |el| el.bg(theme.accent))
-                    .when(!(is_cursor && focused) && unified, |el| {
-                        el.bg(account
-                            .map_or(theme.border_strong, |a| theme.account_tag(a))
-                            .opacity(0.55))
-                    }),
+                    .when_some(marker, |el, color| el.bg(color)),
             )
-            // Unread dot / check mark gutter.
+            // Unread dot / check mark gutter; a click checks the row.
             .child(
                 div()
+                    .id(("row-gutter", ix))
                     .w(px(22.))
                     .h_full()
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.toggle_index(ix, cx);
+                        cx.stop_propagation();
+                    }))
                     .map(|el| {
                         if checked {
                             el.child(Icon::new(IconName::Check).size(px(13.)).color(theme.accent))
-                        } else if thread.unread {
+                        } else if row.unread {
                             el.child(div().size(px(7.)).rounded_full().bg(theme.accent))
                         } else {
                             el
@@ -482,46 +1178,77 @@ impl ThreadList {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::S2)
+                            .gap(space::S1_5)
                             .child(
                                 div()
-                                    .flex_1()
+                                    .flex_shrink(1.)
                                     .min_w_0()
                                     .truncate()
                                     .text_size(text::BASE)
                                     .font_weight(weight)
                                     .text_color(primary)
-                                    .child(who),
+                                    .child(row.who.clone()),
                             )
-                            .when(thread.has_attachments, |el| {
+                            .when(!row.count.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(text::XS)
+                                        .text_color(theme.text_faint)
+                                        .child(row.count.clone()),
+                                )
+                            })
+                            .when(row.has_draft, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(text::XS)
+                                        .text_color(theme.danger)
+                                        .child("Draft"),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .when(row.has_attachments, |el| {
                                 el.child(
                                     Icon::new(IconName::Paperclip)
                                         .size(px(12.))
                                         .color(theme.text_faint),
                                 )
                             })
-                            .when(thread.starred, |el| {
+                            .when(row.starred, |el| {
                                 el.child(
                                     Icon::new(IconName::StarFilled)
                                         .size(px(12.))
                                         .color(theme.star),
                                 )
                             })
+                            .when_some(row.account.as_ref(), |el, (tag, color)| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(84.))
+                                        .truncate()
+                                        .text_size(text::XS)
+                                        .text_color(*color)
+                                        .child(tag.clone()),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_none()
                                     .text_size(text::XS)
-                                    .text_color(if thread.unread {
+                                    .text_color(if row.unread {
                                         theme.accent
                                     } else {
                                         theme.text_faint
                                     })
-                                    .child(format::list_date(thread.last_date, self.now)),
+                                    .child(row.date.clone()),
                             ),
                     )
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap(space::S2)
                             .text_size(text::SM)
                             .child(
@@ -530,7 +1257,7 @@ impl ThreadList {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(primary)
-                                    .child(subject),
+                                    .child(row.subject.clone()),
                             )
                             .child(
                                 div()
@@ -538,65 +1265,232 @@ impl ThreadList {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme.text_faint)
-                                    .child(thread.snippet.clone()),
-                            ),
+                                    .child(row.snippet.clone()),
+                            )
+                            .children(chips)
+                            .when(!row.more_chips.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(text::XS)
+                                        .text_color(theme.text_faint)
+                                        .child(row.more_chips.clone()),
+                                )
+                            }),
                     ),
             )
             .into_any_element()
     }
 
-    fn render_header(&self, cx: &App) -> impl IntoElement + use<> {
+    fn render_header(&self, cx: &App) -> AnyElement {
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let selected = mailbox.selection().len();
-        let detail = if selected > 0 {
-            format!("{selected} selected")
-        } else if self.loading {
-            String::new()
-        } else {
-            format::count_noun(self.total as u64, "conversation", "conversations")
-        };
-        div()
+        let frame = div()
             .h(px(36.))
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
             .gap(space::S2)
-            .px(space::S4)
+            .pl(space::S4)
+            .pr(space::S2)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.border);
+        if selected > 0 {
+            // The bulk bar: what the single keys do, for the mouse.
+            let key = |keys: &str| display_keys(keys);
+            return frame
+                .bg(theme.accent_subtle)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(text::BASE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.accent)
+                        .child(format!("{selected} selected")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::S0_5)
+                        .child(
+                            IconButton::new("bulk-archive", IconName::Archive)
+                                .small()
+                                .tooltip("Archive", Some(&key("e")))
+                                .action(Box::new(Archive)),
+                        )
+                        .child(
+                            IconButton::new("bulk-trash", IconName::Trash)
+                                .small()
+                                .tooltip("Move to Trash", Some(&key("#")))
+                                .action(Box::new(Trash)),
+                        )
+                        .child(
+                            IconButton::new("bulk-read", IconName::MailOpen)
+                                .small()
+                                .tooltip("Mark read", Some(&key("shift-i")))
+                                .action(Box::new(MarkRead)),
+                        )
+                        .child(
+                            IconButton::new("bulk-unread", IconName::Mail)
+                                .small()
+                                .tooltip("Mark unread", Some(&key("shift-u")))
+                                .action(Box::new(MarkUnread)),
+                        )
+                        .child(
+                            IconButton::new("bulk-star", IconName::Star)
+                                .small()
+                                .tooltip("Star / unstar", Some(&key("s")))
+                                .action(Box::new(ToggleStar)),
+                        )
+                        .child(
+                            IconButton::new("bulk-label", IconName::Tag)
+                                .small()
+                                .tooltip("Label as…", Some(&key("l")))
+                                .action(Box::new(ApplyLabel)),
+                        )
+                        .child(
+                            IconButton::new("bulk-move", IconName::Layers)
+                                .small()
+                                .tooltip("Move to…", Some(&key("v")))
+                                .action(Box::new(MoveTo)),
+                        )
+                        .child(
+                            IconButton::new("bulk-clear", IconName::Close)
+                                .small()
+                                .tooltip("Clear selection", Some(&key("escape")))
+                                .action(Box::new(ClearSelection)),
+                        ),
+                )
+                .into_any_element();
+        }
+        let detail = if self.loading && self.total == 0 {
+            String::new()
+        } else {
+            format::count_noun(self.total as u64, "conversation", "conversations")
+        };
+        let account = mailbox
+            .current_account()
+            .filter(|_| mailbox.accounts().len() > 1)
+            .map(|account| (account.tag().to_owned(), theme.account_tag(account)));
+        frame
             .child(
                 div()
+                    .flex()
                     .min_w_0()
-                    .truncate()
-                    .text_size(text::BASE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(mailbox.title()),
+                    .items_center()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::BASE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(mailbox.title()),
+                    )
+                    .when_some(account, |el, (tag, color)| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::S1)
+                                .text_size(text::XS)
+                                .text_color(theme.text_muted)
+                                .child(div().size(px(7.)).rounded_full().bg(color))
+                                .child(tag),
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex_none()
+                    .pr(space::S2)
                     .text_size(text::XS)
-                    .text_color(if selected > 0 {
-                        theme.accent
-                    } else {
-                        theme.text_faint
-                    })
+                    .text_color(theme.text_faint)
                     .child(detail),
             )
+            .into_any_element()
     }
 
-    fn render_empty(&self, cx: &App) -> AnyElement {
+    /// A slim notice above the rows when a refresh failed but older rows
+    /// are still shown.
+    fn render_error_banner(&self, error: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx);
-        let (icon, message) = if self.loading {
-            (IconName::Clock, "Loading…")
-        } else if self.mailbox.read(cx).current_label_id().is_none() {
-            (IconName::Search, "No conversations match this search")
-        } else {
-            (IconName::Check, "Nothing here")
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .px(space::S4)
+            .py(space::S1)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(text::XS)
+            .text_color(theme.danger)
+            .child(
+                Icon::new(IconName::Warning)
+                    .size(px(12.))
+                    .color(theme.danger),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("Could not refresh: {error}")),
+            )
+            .child(
+                Button::new("list-retry-banner", "Retry")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_placeholder(&self, state: &ListState, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        if *state == ListState::Loading {
+            // Skeleton rows keep the pane from flashing an empty message
+            // during the first read.
+            return div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .children((0..8).map(|ix| self.skeleton_row(ix, cx)))
+                .into_any_element();
+        }
+        let mailbox = self.mailbox.read(cx);
+        let (icon, title, hint): (IconName, String, String) = match state {
+            ListState::Error(error) => (
+                IconName::Warning,
+                "Could not load this mailbox".to_owned(),
+                error.to_string(),
+            ),
+            _ => match &self.query.view {
+                MailboxView::Search(query) => (
+                    IconName::Search,
+                    format!("No conversations match “{query}”"),
+                    "Press esc to go back to the Inbox".to_owned(),
+                ),
+                MailboxView::Label(id) if id.as_str() == romail_core::system_labels::INBOX => (
+                    IconName::Check,
+                    "Inbox zero".to_owned(),
+                    "Nothing left to read here".to_owned(),
+                ),
+                _ => (
+                    IconName::MailOpen,
+                    format!("Nothing in {}", mailbox.title()),
+                    String::new(),
+                ),
+            },
         };
+        let is_error = matches!(state, ListState::Error(_));
         div()
             .flex_1()
             .flex()
@@ -604,10 +1498,33 @@ impl ThreadList {
             .items_center()
             .justify_center()
             .gap(space::S2)
+            .px(space::S5)
             .text_size(text::BASE)
-            .text_color(theme.text_faint)
-            .child(Icon::new(icon).size(px(22.)).color(theme.text_faint))
-            .child(message)
+            .text_color(theme.text_muted)
+            .child(Icon::new(icon).size(px(22.)).color(if is_error {
+                theme.danger
+            } else {
+                theme.text_faint
+            }))
+            .child(title)
+            .when(!hint.is_empty(), |el| {
+                el.child(
+                    div()
+                        .max_w(px(320.))
+                        .text_size(text::SM)
+                        .text_color(theme.text_faint)
+                        .child(hint),
+                )
+            })
+            .when(is_error, |el| {
+                el.child(
+                    div().pt(space::S2).child(
+                        Button::new("list-retry", "Retry")
+                            .key(display_keys("enter"))
+                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                    ),
+                )
+            })
             .into_any_element()
     }
 }
@@ -616,41 +1533,88 @@ impl Render for ThreadList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let focused = self.focus_handle.is_focused(window);
-        let body = if self.total == 0 {
-            self.render_empty(cx)
+        self.wanted.clear();
+        // The picker has focus while it is open; the list is still "the
+        // pane the user is in".
+        self.was_focused = focused || self.label_picker.is_some();
+        let state = self.state();
+        let body = if state == ListState::Rows {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    uniform_list(
+                        "thread-rows",
+                        self.total,
+                        cx.processor(move |this, range: Range<usize>, _window, cx| {
+                            this.ensure_range(&range, cx);
+                            range
+                                .map(|ix| this.render_row(ix, focused, cx))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.scroll_handle)
+                    .size_full(),
+                )
+                .child(scroll::scrollbar(
+                    &self.scroll_handle.0.borrow().base_handle,
+                    cx,
+                ))
+                .into_any_element()
         } else {
-            uniform_list(
-                "thread-rows",
-                self.total,
-                cx.processor(move |this, range: Range<usize>, _window, cx| {
-                    this.ensure_range(&range, cx);
-                    range
-                        .map(|ix| this.render_row(ix, focused, cx))
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll_handle)
-            .flex_1()
-            .into_any_element()
+            self.render_placeholder(&state, cx)
         };
+        let banner = match (&state, &self.error) {
+            (ListState::Rows, Some(error)) => Some(self.render_error_banner(&error.clone(), cx)),
+            _ => None,
+        };
+        let picker = self.label_picker.as_ref().map(|hosted| {
+            let list = cx.weak_entity();
+            picker::window_layer(
+                hosted.view.clone(),
+                move |window, cx| {
+                    list.update(cx, |list, cx| list.close_label_picker(window, cx))
+                        .ok();
+                },
+                window,
+                cx,
+            )
+        });
+        // The outer element carries no key context: the picker's text field
+        // must not sit inside `MailNav`.
         div()
-            .id("thread-list")
-            .key_context(format!("{} {}", context::MAIL_NAV, context::THREAD_LIST).as_str())
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_prev))
-            .on_action(cx.listener(Self::select_first))
-            .on_action(cx.listener(Self::select_last))
-            .on_action(cx.listener(Self::page_down))
-            .on_action(cx.listener(Self::page_up))
-            .on_action(cx.listener(Self::open_selected))
-            .on_action(cx.listener(Self::toggle_select))
-            .on_action(cx.listener(Self::select_all))
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.surface)
-            .child(self.render_header(cx))
-            .child(body)
+            .child(
+                div()
+                    .id("thread-list")
+                    .key_context(format!("{} {}", context::MAIL_NAV, context::THREAD_LIST).as_str())
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::select_next))
+                    .on_action(cx.listener(Self::select_prev))
+                    .on_action(cx.listener(Self::select_first))
+                    .on_action(cx.listener(Self::select_last))
+                    .on_action(cx.listener(Self::page_down))
+                    .on_action(cx.listener(Self::page_up))
+                    .on_action(cx.listener(Self::open_selected))
+                    .on_action(cx.listener(Self::toggle_select))
+                    .on_action(cx.listener(Self::select_all))
+                    .on_action(cx.listener(Self::extend_down))
+                    .on_action(cx.listener(Self::extend_up))
+                    .on_action(cx.listener(|this, _: &ApplyLabel, window, cx| {
+                        this.open_label_picker(PickerKind::Label, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
+                        this.open_label_picker(PickerKind::Move, window, cx);
+                    }))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(theme.surface)
+                    .child(self.render_header(cx))
+                    .children(banner)
+                    .child(body),
+            )
+            .children(picker)
     }
 }

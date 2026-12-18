@@ -50,6 +50,13 @@ pub struct Services {
 }
 
 impl Services {
+    /// The in-memory sample provider (`crate::demo`), for tests and view
+    /// development. The app itself always runs on the real stack, see
+    /// `integration::backend::Backend::services`.
+    pub fn sample() -> Self {
+        Self::demo()
+    }
+
     /// The in-memory demo provider with its default data set.
     pub fn demo() -> Self {
         Self::from_demo(&DemoProvider::new(), DemoAi::new())

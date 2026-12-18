@@ -17,6 +17,10 @@
 
 use crate::keymap::{self, Quit};
 use crate::persist::{self, UiState};
+use crate::integration::{
+    self,
+    backend::{Backend, BackendParts, DemoOptions},
+};
 use crate::state::{AppState, Services};
 use crate::theme::{Theme, ThemeMode};
 use crate::ui::components::icon::Assets;
@@ -27,15 +31,22 @@ use gpui::{
     App, AppContext as _, Bounds, Keystroke, Menu, MenuItem, Pixels, QuitMode, SystemMenuType,
     Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
-use romail_core::config::Paths;
+use romail_core::config::{AppConfig, Paths};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const USAGE: &str = "\
 Usage: romail [OPTIONS]
 
 Options:
-  --demo                 Run on built-in sample accounts (nothing is sent)
+  --demo                 Run against a built-in mock Gmail server with sample
+                         accounts (nothing leaves this machine)
+  --demo-threads <N>     Conversations per demo account (default 300; also
+                         ROMAIL_DEMO_THREADS)
+  --demo-code-after <S>  In demo mode, deliver a sign-in code mail S seconds
+                         after start-up (shows the one-time-code popup)
+  --mcp                  Turn the built-in MCP server on for this run
   --data-dir <DIR>       Store the database, attachments and UI state in DIR
   --light | --dark       Force a theme (default: follow the system)
   --window-size <WxH>    Open the window at this size, e.g. 1440x900
@@ -46,8 +57,11 @@ Options:
                          (needs a build with `--features screenshot`)
   -h, --help             Show this help
 
+A romail:// link given as an argument is opened once the window is up.
+
 Configuration: ~/Library/Application Support/Romail/config.toml
-Environment:   ROMAIL_GOOGLE_CLIENT_ID, ROMAIL_GOOGLE_CLIENT_SECRET, ROMAIL_DATA_DIR";
+Environment:   ROMAIL_GOOGLE_CLIENT_ID, ROMAIL_GOOGLE_CLIENT_SECRET, ROMAIL_DATA_DIR,
+               ROMAIL_DEMO_THREADS, ROMAIL_MCP_PORT, ROMAIL_LOG";
 
 /// Smallest window the layout is designed for.
 pub const MIN_WINDOW: (f32, f32) = (760., 480.);
@@ -67,6 +81,14 @@ pub struct LaunchOptions {
     pub keys: Vec<String>,
     pub perf: bool,
     pub screenshot: Option<PathBuf>,
+    /// Conversations per demo account (`--demo-threads`).
+    pub demo_threads: Option<usize>,
+    /// Deliver a code mail this many seconds after start (`--demo-code-after`).
+    pub demo_code_after: Option<u64>,
+    /// Enable the MCP server for this run (`--mcp`).
+    pub mcp: bool,
+    /// `romail://` links given on the command line.
+    pub links: Vec<String>,
 }
 
 fn parse_window_size(value: &str) -> Result<(f32, f32), String> {
@@ -105,6 +127,10 @@ impl LaunchOptions {
         let mut options = LaunchOptions::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
+            if arg.starts_with("romail://") {
+                options.links.push(arg);
+                continue;
+            }
             // `--name value` and `--name=value` are both accepted.
             let (name, inline) = match arg.split_once('=') {
                 Some((name, value)) if name.starts_with("--") => {
@@ -125,12 +151,28 @@ impl LaunchOptions {
                 }
                 "--keys" => options.keys = parse_keys(&value("keystrokes")?)?,
                 "--screenshot" => options.screenshot = Some(PathBuf::from(value("a file path")?)),
+                "--demo-threads" => {
+                    let text = value("a number")?;
+                    options.demo_threads = Some(
+                        text.parse::<usize>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| format!("--demo-threads expects a number, got `{text}`"))?,
+                    );
+                }
+                "--demo-code-after" => {
+                    let text = value("seconds")?;
+                    options.demo_code_after = Some(text.parse::<u64>().map_err(|_| {
+                        format!("--demo-code-after expects seconds, got `{text}`")
+                    })?);
+                }
                 _ if inline.is_some() => return Err(format!("unknown argument `{arg}`")),
                 "--demo" => options.demo = true,
                 "-h" | "--help" => options.help = true,
                 "--dark" => options.dark = Some(true),
                 "--light" => options.dark = Some(false),
                 "--perf" => options.perf = true,
+                "--mcp" => options.mcp = true,
                 _ => return Err(format!("unknown argument `{arg}`")),
             }
         }
@@ -165,22 +207,44 @@ impl LaunchOptions {
 /// Whether this binary can honour `--screenshot`.
 pub const SCREENSHOT_SUPPORTED: bool = cfg!(feature = "screenshot");
 
-/// The service handles the UI runs on.
+/// Build the service stack for this launch: the SQLite cache, the Gmail
+/// service, the assistant, the platform pipeline and the MCP runtime; for
+/// `--demo` the same stack against an in-process mock Gmail server with its
+/// own data directory. Opens the database but starts no network work: that
+/// is [`Backend::start`], called once the window is on screen.
 ///
-/// **Integration point.** Today every launch uses the in-memory provider in
-/// `crate::demo` (three sample accounts), whether or not `--demo` was given:
-/// the SQLite store, Gmail service and Roder engine are built in parallel
-/// and are optional dependencies behind the `backends` cargo feature. The
-/// integration step replaces the body of this function with the real
-/// composition (`romail_store` + `romail_gmail` + `romail_ai`, with the mock
-/// Gmail server for `--demo`) and keeps the demo provider for tests.
-pub fn compose_services(_options: &LaunchOptions) -> Services {
-    Services::demo()
+/// Must run on the main thread before the application starts (the
+/// notification delegate is installed here).
+pub fn open_backend(options: &LaunchOptions) -> romail_core::Result<Backend> {
+    let paths = options.paths().ok_or_else(|| {
+        romail_core::Error::Config("cannot determine where to keep Romail's data".into())
+    })?;
+    let mut config = AppConfig::load_from(paths, |name| std::env::var(name).ok())?;
+    if options.mcp {
+        config.mcp.enabled = true;
+    }
+    if options.demo {
+        let demo = DemoOptions {
+            threads: options.demo_threads,
+            code_after: options.demo_code_after.map(Duration::from_secs),
+        };
+        Backend::open_demo(config, &demo, BackendParts::native)
+    } else {
+        let parts = BackendParts::native(&config);
+        Backend::open(config, parts)
+    }
 }
 
 /// Start the GPUI application and block until it quits.
 pub fn run(options: LaunchOptions) {
     init_logging();
+    let backend = match open_backend(&options) {
+        Ok(backend) => Arc::new(backend),
+        Err(error) => {
+            eprintln!("romail: cannot start: {error}");
+            std::process::exit(1);
+        }
+    };
     // A screenshot run must be reproducible: no saved bounds, nothing written.
     let state_file = match options.screenshot {
         Some(_) => None,
@@ -189,25 +253,50 @@ pub fn run(options: LaunchOptions) {
             .map(|paths| paths.data_dir.join(persist::FILE_NAME)),
     };
     let saved = state_file.as_deref().map(UiState::load).unwrap_or_default();
-    gpui_platform::application()
+    let application = gpui_platform::application()
         .with_assets(Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx: &mut App| {
-            persist::install(state_file, saved, cx);
-            init(&options, cx);
-            let open = open_main_window(&options, cx);
-            cx.spawn(async move |cx| match open.await {
-                Ok(window) => cx.update(|cx| {
-                    cx.activate(true);
-                    automate(&options, window, cx);
-                }),
-                Err(error) => {
-                    tracing::error!(%error, "could not open the main window");
-                    cx.update(|cx| cx.quit());
+        .with_quit_mode(QuitMode::LastWindowClosed);
+    // `romail://` links (widget rows, other apps) arrive here.
+    let link_events = backend.pipeline.events().clone();
+    application.on_open_urls(move |urls| {
+        romail_platform::urls::dispatch(&urls, &link_events);
+    });
+    application.run(move |cx: &mut App| {
+        persist::install(state_file, saved, cx);
+        AppState::install(backend.services(), cx);
+        init(&options, cx);
+        integration::ui::install(backend.clone(), cx);
+        let open = open_main_window(&options, cx);
+        cx.spawn(async move |cx| match open.await {
+            Ok(window) => {
+                // The window has painted from the cache; only now start the
+                // sync workers and everything else that needs the network.
+                let starting = backend.clone();
+                let started = std::thread::Builder::new()
+                    .name("romail-start".into())
+                    .spawn(move || {
+                        if let Err(error) = starting.start() {
+                            tracing::error!(%error, "background services failed to start");
+                        }
+                    });
+                if let Err(error) = started {
+                    tracing::error!(%error, "could not start the background services");
                 }
-            })
-            .detach();
-        });
+                cx.update(|cx| {
+                    cx.activate(true);
+                    integration::ui::main_window_ready(window, cx);
+                    let events = backend.pipeline.events().clone();
+                    romail_platform::urls::dispatch(&options.links, &events);
+                    automate(&options, window, Some(backend.clone()), cx);
+                })
+            }
+            Err(error) => {
+                tracing::error!(%error, "could not open the main window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
 }
 
 /// App-level setup shared by [`run`] and tests: theme, keymaps, state,
@@ -221,12 +310,24 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
     text_input::bind_keys(cx);
     ToastStack::install(cx);
     if !cx.has_global::<AppState>() {
-        AppState::install(compose_services(options), cx);
+        // No backend was composed (tests): the in-memory sample provider.
+        AppState::install(Services::sample(), cx);
     }
     cx.on_action(|_: &Quit, cx: &mut App| {
         persist::flush(cx);
         cx.quit();
     });
+    // However the app ends (menu, cmd-q, last window closed), a one-time
+    // code must not stay on the clipboard and the popup must not linger.
+    cx.on_app_quit(|cx| {
+        let backend = integration::ui::backend(cx);
+        async move {
+            if let Some(backend) = backend {
+                backend.pipeline.stop();
+            }
+        }
+    })
+    .detach();
     cx.set_menus(menus());
 }
 
@@ -340,7 +441,12 @@ fn open_main_window(
 }
 
 /// `--keys`, `--perf` and `--screenshot`: drive the window after start-up.
-fn automate(options: &LaunchOptions, window: WindowHandle<Shell>, cx: &mut App) {
+fn automate(
+    options: &LaunchOptions,
+    window: WindowHandle<Shell>,
+    backend: Option<Arc<Backend>>,
+    cx: &mut App,
+) {
     let keys = options.keys.clone();
     let perf = options.perf;
     let screenshot = options.screenshot.clone();
@@ -353,7 +459,17 @@ fn automate(options: &LaunchOptions, window: WindowHandle<Shell>, cx: &mut App) 
     cx.spawn(async move |cx| {
         let executor = cx.background_executor().clone();
         let pause = |millis: u64| executor.timer(Duration::from_millis(millis));
-        // Let the first data load and the first frames happen.
+        // Let the first data load and the first frames happen; with a
+        // backend, also the sign-ins and the first sync (bounded).
+        if let Some(backend) = backend {
+            for _ in 0..600 {
+                let probe = backend.clone();
+                if cx.background_spawn(async move { probe.is_settled() }).await {
+                    break;
+                }
+                pause(100).await;
+            }
+        }
         pause(700).await;
         if perf {
             window

@@ -1,53 +1,318 @@
 //! The conversation reader. Owner: reader agent.
 //!
-//! **Baseline (shell):** shows [`Mailbox::open_thread`]: loads the thread and
-//! renders every body to [`RenderedBody`] blocks on the background executor,
-//! then draws subject, label chips, a toolbar and one card per message.
-//! `j`/`k`/`space` scroll, `n`/`p` step through messages. Links open only
-//! when clicked and only for `http`, `https` and `mailto`.
+//! Shows [`Mailbox::open_thread`]: the thread is loaded and every body is
+//! rendered to [`RenderedBody`] blocks and then to ready-to-draw text
+//! ([`body::PreparedBody`]) on the background executor. Read messages are
+//! collapsed to one line; unread ones and the newest are expanded.
 //!
-//! Left for the owner: collapsing read messages, attachments (chips are
-//! shown but `fetch_attachment` is not wired), the "remote images blocked"
-//! notice, text selection and copy, inline reply, showing quoted text
-//! collapsed, print.
+//! ## Keys (the `Reader` context)
+//!
+//! | Key | Does |
+//! |---|---|
+//! | `j` / `k`, `space` / `shift-space`, `g g` / `shift-g` | scroll |
+//! | `n` / `p` | next / previous message (expands it) |
+//! | `enter` / `o` | collapse or expand the current message; preview the selected attachment |
+//! | `;` / `:` | expand all / collapse all |
+//! | `q` | show or hide quoted text in the current message |
+//! | `i` | show or hide the full recipient details |
+//! | `.` / `,` | select the next / previous attachment |
+//! | `d` | save the selected attachment (or the message's first) |
+//! | `shift-o` | open it in its default application |
+//! | `w` | pick a link of the current message to open |
+//! | `cmd-c` | copy the current message as text |
+//! | `l` / `v` | label as… / move to… |
+//! | `r` `a` `f`, `e` `#` `s` `shift-u` | reply, reply all, forward and thread actions (handled by the shell) |
+//!
+//! A thread is marked read when it is opened from the list (the shell does
+//! that) and when the reader takes focus while showing an unread thread.
 //!
 //! **Security:** this view never renders HTML or fetches anything. It draws
-//! the sanitised block model that `MailService::render_body` returns; keep
-//! it that way (`ARCHITECTURE.md` §6).
+//! the sanitised block model that `MailService::render_body` returns; links
+//! open only on a click or through the `w` picker and only for `http`,
+//! `https` and `mailto`; attachments are fetched, previewed, opened or saved
+//! only when asked, and files that would run code are never opened
+//! (`ARCHITECTURE.md` §6, [`attachments`]).
 //!
 //! Entry points: [`Reader::new`], [`Reader::thread`], [`render_body`].
 
+pub mod attachments;
+pub mod body;
+pub mod sample;
+
+pub use body::{is_safe_link, render_body};
+
 use crate::format;
 use crate::keymap::{
-    AiSummarize, Archive, Forward, MarkUnread, NextMessage, PageDown, PageUp, PrevMessage, Reply,
-    ReplyAll, SelectFirst, SelectLast, SelectNext, SelectPrev, ToggleStar, Trash, context,
-    display_keys,
+    AiSummarize, ApplyLabel, Archive, Forward, MarkUnread, MoveTo, NextMessage, OpenSelected,
+    PageDown, PageUp, PrevMessage, Reply, ReplyAll, SelectFirst, SelectLast, SelectNext,
+    SelectPrev, ToggleStar, Trash, context, display_keys,
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::components::scroll::scroll_by;
-use crate::ui::components::{Avatar, Chip, Icon, IconButton, IconName, KeyHint, ScrollArea};
-use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight,
-    HighlightStyle, InteractiveText, ScrollHandle, SharedString, StrikethroughStyle, StyledText,
-    Subscription, UnderlineStyle, Window, div, prelude::*, px,
+use crate::ui::components::toast::{self, Toast};
+use crate::ui::components::{
+    Avatar, Button, Chip, Icon, IconButton, IconName, KeyHint, ScrollArea, tooltip,
 };
+use crate::ui::thread_list::label_picker::{LabelPicker, PickerKind};
+use crate::ui::thread_list::picker::{self, Picker, PickerEvent, PickerItem};
+use crate::ui::thread_list::row::{ChipDisplay, label_chips, one_line};
+use attachments::{AttachmentDisplay, AttachmentOpener, SystemOpener};
+use body::{PreparedBody, render_prepared};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable,
+    FontWeight, Global, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window,
+    actions, div, prelude::*, px,
+};
+use romail_core::mutation::MailAction;
 use romail_core::service::MailService;
-use romail_core::{BodyBlock, RenderedBody, TextSpan, ThreadDetail, ThreadKey};
-use std::ops::Range;
+use romail_core::{
+    Address, CancelToken, MessageId, MessageWithBody, RenderedBody, ThreadDetail, ThreadKey,
+    Timestamp,
+};
+use std::collections::HashSet;
 use std::sync::Arc;
+
+actions!(
+    romail_reader,
+    [
+        /// `q`: show or hide quoted text in the current message.
+        ToggleQuotedText,
+        /// `i`: show or hide full recipient details of the current message.
+        ToggleDetails,
+        /// `;`
+        ExpandAllMessages,
+        /// `:`
+        CollapseAllMessages,
+        /// `.`
+        NextAttachment,
+        /// `,`
+        PrevAttachment,
+        /// `d`
+        SaveAttachment,
+        /// `shift-o`
+        OpenAttachment,
+        /// `w`: pick a link of the current message to open.
+        OpenLink,
+        /// `cmd-c`: copy the current message as plain text.
+        CopyMessage,
+    ]
+);
+
+struct ReaderKeysBound;
+impl Global for ReaderKeysBound {}
+
+/// The reader's own key bindings (they are not in `keymap.rs`, which belongs
+/// to another owner; see the integrator notes).
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let reader = Some(context::READER);
+    vec![
+        KeyBinding::new("q", ToggleQuotedText, reader),
+        KeyBinding::new("i", ToggleDetails, reader),
+        KeyBinding::new(";", ExpandAllMessages, reader),
+        KeyBinding::new(":", CollapseAllMessages, reader),
+        KeyBinding::new(".", NextAttachment, reader),
+        KeyBinding::new(",", PrevAttachment, reader),
+        KeyBinding::new("d", SaveAttachment, reader),
+        KeyBinding::new("shift-o", OpenAttachment, reader),
+        KeyBinding::new("w", OpenLink, reader),
+        KeyBinding::new("cmd-c", CopyMessage, reader),
+    ]
+}
+
+fn bind_keys(cx: &mut App) {
+    if !cx.has_global::<ReaderKeysBound>() {
+        cx.set_global(ReaderKeysBound);
+        cx.bind_keys(key_bindings());
+    }
+}
+
+/// Everything a message card draws, as ready-made strings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageDisplay {
+    pub from_name: SharedString,
+    pub from_email: SharedString,
+    /// `to me, Jonas +2`.
+    pub recipients: SharedString,
+    pub date_full: SharedString,
+    pub date_short: SharedString,
+    /// One line for the collapsed card.
+    pub snippet: SharedString,
+    /// `(label, value)` rows of the recipient details panel.
+    pub details: Vec<(SharedString, SharedString)>,
+    pub body: PreparedBody,
+    pub attachments: Vec<AttachmentDisplay>,
+    /// The body is not in the cache (offline, not downloaded yet).
+    pub body_missing: bool,
+    pub unread: bool,
+    pub draft: bool,
+}
 
 /// A thread ready to draw.
 pub struct LoadedThread {
     pub detail: ThreadDetail,
     /// One per message, same order as `detail.messages`.
     pub bodies: Vec<RenderedBody>,
+    /// One per message: the display data.
+    pub messages: Vec<MessageDisplay>,
 }
 
-/// Link targets the reader is willing to hand to the system.
-pub fn is_safe_link(url: &str) -> bool {
-    let lower = url.trim_start().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+/// `Name <address>` for reading (no header quoting), or the bare address.
+fn address_text(address: &Address) -> String {
+    match address.name.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() => format!("{name} <{}>", address.email),
+        _ => address.email.clone(),
+    }
+}
+
+fn address_list(addresses: &[Address]) -> String {
+    addresses
+        .iter()
+        .map(address_text)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `to me, Jonas, Priya +2`.
+fn recipients_line(to: &[Address], cc: &[Address], me: Option<&str>) -> String {
+    const SHOWN: usize = 3;
+    let all: Vec<&Address> = to.iter().chain(cc).collect();
+    if all.is_empty() {
+        return "to undisclosed recipients".to_owned();
+    }
+    let names: Vec<&str> = all
+        .iter()
+        .take(SHOWN)
+        .map(|address| {
+            if me.is_some_and(|me| address.same_mailbox(me)) {
+                "me"
+            } else {
+                address.short()
+            }
+        })
+        .collect();
+    let mut line = format!("to {}", names.join(", "));
+    if all.len() > SHOWN {
+        line.push_str(&format!(" +{}", all.len() - SHOWN));
+    }
+    line
+}
+
+impl MessageDisplay {
+    pub fn build(
+        entry: &MessageWithBody,
+        rendered: &RenderedBody,
+        me: Option<&str>,
+        now: Timestamp,
+    ) -> Self {
+        let message = &entry.message;
+        let body = PreparedBody::new(rendered);
+        let mut details: Vec<(SharedString, SharedString)> =
+            vec![("From".into(), address_text(&message.from).into())];
+        for (label, addresses) in [
+            ("To", &message.to),
+            ("Cc", &message.cc),
+            ("Bcc", &message.bcc),
+            ("Reply-To", &message.reply_to),
+        ] {
+            if !addresses.is_empty() {
+                details.push((label.into(), address_list(addresses).into()));
+            }
+        }
+        details.push(("Date".into(), format::full_date(message.date).into()));
+        if !message.subject.trim().is_empty() {
+            details.push(("Subject".into(), one_line(&message.subject)));
+        }
+        let snippet = if message.snippet.trim().is_empty() {
+            let text = body.to_plain_text();
+            one_line(&text.chars().take(160).collect::<String>())
+        } else {
+            one_line(&message.snippet)
+        };
+        Self {
+            from_name: message.from.display().to_owned().into(),
+            from_email: message.from.email.clone().into(),
+            recipients: recipients_line(&message.to, &message.cc, me).into(),
+            date_full: format::full_date(message.date).into(),
+            date_short: format::list_date(message.date, now).into(),
+            snippet,
+            details,
+            body,
+            attachments: AttachmentDisplay::for_message(&message.attachments),
+            body_missing: entry.body.is_none(),
+            unread: message.is_unread(),
+            draft: message.is_draft(),
+        }
+    }
+}
+
+/// Which messages start expanded: the unread ones and the newest.
+pub fn default_expanded(detail: &ThreadDetail) -> Vec<bool> {
+    let count = detail.messages.len();
+    detail
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| index + 1 == count || entry.message.is_unread())
+        .collect()
+}
+
+fn load_thread(
+    service: &dyn MailService,
+    key: &ThreadKey,
+    me: Option<&str>,
+) -> romail_core::Result<LoadedThread> {
+    let detail = service.load_thread(key)?;
+    #[allow(unused_mut)]
+    let mut bodies: Vec<RenderedBody> = detail
+        .messages
+        .iter()
+        .map(|message| {
+            message
+                .body
+                .as_ref()
+                .map(|body| service.render_body(body))
+                .unwrap_or_default()
+        })
+        .collect();
+    // Looking at the rich rendering needs a body the demo data does not have.
+    #[cfg(feature = "screenshot")]
+    if std::env::var_os("ROMAIL_READER_SAMPLE").is_some()
+        && let Some(last) = bodies.last_mut()
+    {
+        *last = sample::rich_body();
+    }
+    let now = Timestamp::now();
+    let messages = detail
+        .messages
+        .iter()
+        .zip(&bodies)
+        .map(|(entry, rendered)| MessageDisplay::build(entry, rendered, me, now))
+        .collect();
+    Ok(LoadedThread {
+        detail,
+        bodies,
+        messages,
+    })
+}
+
+/// What to do with an attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachmentIntent {
+    Preview,
+    Open,
+    Save,
+}
+
+struct HostedLabelPicker {
+    view: Entity<LabelPicker>,
+    _subscription: Subscription,
+}
+
+struct HostedLinkPicker {
+    view: Entity<Picker>,
+    urls: Vec<SharedString>,
+    _subscriptions: [Subscription; 2],
 }
 
 pub struct Reader {
@@ -57,9 +322,31 @@ pub struct Reader {
     scroll: ScrollHandle,
     thread: Option<Arc<LoadedThread>>,
     loading: bool,
+    error: Option<SharedString>,
     generation: u64,
     /// The message `n`/`p` last moved to.
     message_cursor: usize,
+    /// One per message of `thread`.
+    expanded: Vec<bool>,
+    /// Messages whose recipient details are open.
+    details_open: HashSet<usize>,
+    /// Messages whose quoted text is shown.
+    quotes_shown: HashSet<usize>,
+    /// `(message, chip)` of the attachment selected with `.` / `,`.
+    attachment_cursor: Option<(usize, usize)>,
+    /// Attachments being fetched: `(message id, part id)`.
+    busy_attachments: HashSet<(MessageId, String)>,
+    opener: Arc<dyn AttachmentOpener>,
+    /// Cancels attachment downloads of a thread that was left.
+    cancel: CancelToken,
+    header_chips: Vec<ChipDisplay>,
+    /// The thread already marked read by taking focus (do not fight a later
+    /// "mark unread").
+    marked_read: Option<ThreadKey>,
+    /// A message to bring to the top of the pane at the next draw.
+    pending_scroll: Option<usize>,
+    label_picker: Option<HostedLabelPicker>,
+    link_picker: Option<HostedLinkPicker>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -71,6 +358,7 @@ impl Focusable for Reader {
 
 impl Reader {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
         let mailbox = AppState::mailbox(cx);
         let subscription = cx.subscribe(&mailbox, Self::on_mailbox_event);
         let mut this = Self {
@@ -80,13 +368,28 @@ impl Reader {
             scroll: ScrollHandle::new(),
             thread: None,
             loading: false,
+            error: None,
             generation: 0,
             message_cursor: 0,
+            expanded: Vec::new(),
+            details_open: HashSet::new(),
+            quotes_shown: HashSet::new(),
+            attachment_cursor: None,
+            busy_attachments: HashSet::new(),
+            opener: Arc::new(SystemOpener),
+            cancel: CancelToken::new(),
+            header_chips: Vec::new(),
+            marked_read: None,
+            pending_scroll: None,
+            label_picker: None,
+            link_picker: None,
             _subscriptions: vec![subscription],
         };
         this.load(true, cx);
         this
     }
+
+    // ---- model ----
 
     /// The thread on screen, once loaded.
     pub fn thread(&self) -> Option<&LoadedThread> {
@@ -96,6 +399,54 @@ impl Reader {
     pub fn is_loading(&self) -> bool {
         self.loading
     }
+
+    /// Why the open thread could not be loaded, if it could not.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The message `n` / `p` and the message keys act on.
+    pub fn message_cursor(&self) -> usize {
+        self.message_cursor
+    }
+
+    /// Which messages are expanded, in thread order.
+    pub fn expanded(&self) -> &[bool] {
+        &self.expanded
+    }
+
+    pub fn quotes_shown(&self, message: usize) -> bool {
+        self.quotes_shown.contains(&message)
+    }
+
+    pub fn details_shown(&self, message: usize) -> bool {
+        self.details_open.contains(&message)
+    }
+
+    /// `(message, attachment chip)` selected with `.` / `,`.
+    pub fn attachment_cursor(&self) -> Option<(usize, usize)> {
+        self.attachment_cursor
+    }
+
+    /// How far the conversation is scrolled, in pixels from the top.
+    pub fn scroll_top(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    pub fn label_picker(&self) -> Option<&Entity<LabelPicker>> {
+        self.label_picker.as_ref().map(|hosted| &hosted.view)
+    }
+
+    pub fn link_picker(&self) -> Option<&Entity<Picker>> {
+        self.link_picker.as_ref().map(|hosted| &hosted.view)
+    }
+
+    /// Replace what launches Quick Look and default applications (tests).
+    pub fn set_opener(&mut self, opener: Arc<dyn AttachmentOpener>) {
+        self.opener = opener;
+    }
+
+    // ---- loading ----
 
     fn on_mailbox_event(
         &mut self,
@@ -114,31 +465,61 @@ impl Reader {
                     self.load(false, cx);
                 }
             }
-            MailboxEvent::LabelsChanged(_) => cx.notify(),
+            MailboxEvent::LabelsChanged(_)
+            | MailboxEvent::SharedLabelsChanged
+            | MailboxEvent::AccountsChanged => {
+                self.rebuild_header_chips(cx);
+                cx.notify();
+            }
             _ => {}
         }
     }
 
-    /// Load the open thread. `reset` scrolls back to the top (a different
-    /// thread); otherwise the current one is refreshed in place.
+    fn rebuild_header_chips(&mut self, cx: &App) {
+        let mailbox = self.mailbox.read(cx);
+        self.header_chips = self.thread.as_ref().map_or_else(Vec::new, |thread| {
+            let summary = &thread.detail.summary;
+            label_chips(
+                summary,
+                mailbox.labels(summary.key.account_id),
+                None,
+                mailbox.shared_labels(),
+            )
+        });
+    }
+
+    /// Load the open thread. `reset` is a different thread; otherwise the
+    /// current one is refreshed in place (scroll position, expanded
+    /// messages and open details are kept).
     fn load(&mut self, reset: bool, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         let Some(key) = self.mailbox.read(cx).open_thread().cloned() else {
+            self.cancel.cancel();
             self.thread = None;
             self.loading = false;
+            self.error = None;
+            self.header_chips.clear();
+            self.marked_read = None;
             cx.notify();
             return;
         };
         if reset {
-            self.message_cursor = 0;
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            // Downloads belong to the thread that asked for them.
+            self.cancel.cancel();
+            self.cancel = CancelToken::new();
+            self.busy_attachments.clear();
         }
         self.loading = true;
         let service = self.service.clone();
+        let me = self
+            .mailbox
+            .read(cx)
+            .account(key.account_id)
+            .map(|account| account.email.clone());
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { load_thread(service.as_ref(), &key) })
+                .background_spawn(async move { load_thread(service.as_ref(), &key, me.as_deref()) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -146,10 +527,19 @@ impl Reader {
                 }
                 this.loading = false;
                 match loaded {
-                    Ok(thread) => this.thread = Some(Arc::new(thread)),
+                    Ok(thread) => this.show(thread, cx),
                     Err(error) => {
                         tracing::warn!(%error, "loading the thread failed");
-                        this.thread = None;
+                        // Keep a thread that is merely being refreshed.
+                        let same = this.thread.as_ref().is_some_and(|thread| {
+                            Some(&thread.detail.summary.key)
+                                == this.mailbox.read(cx).open_thread()
+                        });
+                        if !same {
+                            this.thread = None;
+                            this.header_chips.clear();
+                        }
+                        this.error = Some(error.to_string().into());
                     }
                 }
                 cx.notify();
@@ -159,6 +549,80 @@ impl Reader {
         .detach();
         cx.notify();
     }
+
+    /// Put a loaded thread on screen, carrying view state over when it is
+    /// the thread already shown.
+    fn show(&mut self, thread: LoadedThread, cx: &mut Context<Self>) {
+        self.error = None;
+        let same = self
+            .thread
+            .as_ref()
+            .is_some_and(|old| old.detail.summary.key == thread.detail.summary.key);
+        if same {
+            let old = self.thread.as_ref().expect("checked above");
+            let index_of = |id: &MessageId| {
+                thread
+                    .detail
+                    .messages
+                    .iter()
+                    .position(|entry| &entry.message.id == id)
+            };
+            // Follow messages by id: a draft may have been inserted or sent.
+            let remap = |set: &HashSet<usize>| -> HashSet<usize> {
+                set.iter()
+                    .filter_map(|ix| old.detail.messages.get(*ix))
+                    .filter_map(|entry| index_of(&entry.message.id))
+                    .collect()
+            };
+            let mut expanded = default_expanded(&thread.detail);
+            for (index, entry) in thread.detail.messages.iter().enumerate() {
+                let before = old
+                    .detail
+                    .messages
+                    .iter()
+                    .position(|o| o.message.id == entry.message.id);
+                if let Some(before) = before {
+                    expanded[index] = self.expanded.get(before).copied().unwrap_or(true);
+                }
+            }
+            let cursor_id = old
+                .detail
+                .messages
+                .get(self.message_cursor)
+                .map(|entry| entry.message.id.clone());
+            self.details_open = remap(&self.details_open);
+            self.quotes_shown = remap(&self.quotes_shown);
+            self.expanded = expanded;
+            self.message_cursor = cursor_id
+                .and_then(|id| index_of(&id))
+                .unwrap_or_else(|| thread.detail.messages.len().saturating_sub(1));
+            if let Some((message, chip)) = self.attachment_cursor {
+                let still_there = thread
+                    .messages
+                    .get(message)
+                    .is_some_and(|display| chip < display.attachments.len());
+                if !still_there {
+                    self.attachment_cursor = None;
+                }
+            }
+        } else {
+            self.expanded = default_expanded(&thread.detail);
+            self.details_open.clear();
+            self.quotes_shown.clear();
+            self.attachment_cursor = None;
+            // Start at the first message there is something new in.
+            self.message_cursor = self.expanded.iter().position(|open| *open).unwrap_or(0);
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.pending_scroll = (self.message_cursor > 0).then_some(self.message_cursor);
+            self.marked_read = None;
+            self.label_picker = None;
+            self.link_picker = None;
+        }
+        self.thread = Some(Arc::new(thread));
+        self.rebuild_header_chips(cx);
+    }
+
+    // ---- scrolling ----
 
     fn scroll_lines(&mut self, lines: f32, cx: &mut Context<Self>) {
         scroll_by(&self.scroll, px(56. * lines));
@@ -185,21 +649,36 @@ impl Reader {
     }
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.message_cursor = 0;
+        self.attachment_cursor = None;
         cx.notify();
     }
     fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
         scroll_by(&self.scroll, px(1.0e7));
+        self.message_cursor = self.message_count().saturating_sub(1);
+        self.attachment_cursor = None;
         cx.notify();
     }
 
+    // ---- messages ----
+
+    fn message_count(&self) -> usize {
+        self.thread.as_ref().map_or(0, |t| t.detail.messages.len())
+    }
+
+    /// Move the message cursor, expand the message and bring it to the top.
     fn go_to_message(&mut self, index: usize, cx: &mut Context<Self>) {
-        let count = self.thread.as_ref().map_or(0, |t| t.detail.messages.len());
+        let count = self.message_count();
         if count == 0 {
             return;
         }
         self.message_cursor = index.min(count - 1);
-        // Child 0 of the scroll area is the header.
-        self.scroll.scroll_to_item(self.message_cursor + 1);
+        self.attachment_cursor = None;
+        if let Some(open) = self.expanded.get_mut(self.message_cursor) {
+            *open = true;
+        }
+        // Expanding changes the layout: scroll once it has been measured.
+        self.pending_scroll = Some(self.message_cursor);
         cx.notify();
     }
     fn next_message(&mut self, _: &NextMessage, _: &mut Window, cx: &mut Context<Self>) {
@@ -209,9 +688,389 @@ impl Reader {
         self.go_to_message(self.message_cursor.saturating_sub(1), cx);
     }
 
+    fn toggle_expanded(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(open) = self.expanded.get_mut(index) {
+            *open = !*open;
+            self.message_cursor = index;
+            if self.attachment_cursor.is_some_and(|(message, _)| message == index) {
+                self.attachment_cursor = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread.is_none() && self.error.is_some() {
+            self.load(true, cx);
+        } else if let Some((message, chip)) = self.attachment_cursor {
+            self.run_attachment(message, chip, AttachmentIntent::Preview, window, cx);
+        } else {
+            self.toggle_expanded(self.message_cursor, cx);
+        }
+    }
+
+    fn expand_all(&mut self, _: &ExpandAllMessages, _: &mut Window, cx: &mut Context<Self>) {
+        self.expanded.iter_mut().for_each(|open| *open = true);
+        cx.notify();
+    }
+    fn collapse_all(&mut self, _: &CollapseAllMessages, _: &mut Window, cx: &mut Context<Self>) {
+        self.expanded.iter_mut().for_each(|open| *open = false);
+        self.attachment_cursor = None;
+        cx.notify();
+    }
+
+    fn toggle_quotes_of(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.quotes_shown.remove(&index) {
+            self.quotes_shown.insert(index);
+        }
+        cx.notify();
+    }
+    fn toggle_quoted(&mut self, _: &ToggleQuotedText, _: &mut Window, cx: &mut Context<Self>) {
+        let index = self.message_cursor;
+        let has_folds = self
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.messages.get(index))
+            .is_some_and(|message| !message.body.folds.is_empty());
+        if has_folds {
+            if let Some(open) = self.expanded.get_mut(index) {
+                *open = true;
+            }
+            self.toggle_quotes_of(index, cx);
+        }
+    }
+
+    fn toggle_details_of(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.details_open.remove(&index) {
+            self.details_open.insert(index);
+        }
+        cx.notify();
+    }
+    fn toggle_details(&mut self, _: &ToggleDetails, _: &mut Window, cx: &mut Context<Self>) {
+        if self.message_cursor < self.message_count() {
+            if let Some(open) = self.expanded.get_mut(self.message_cursor) {
+                *open = true;
+            }
+            self.toggle_details_of(self.message_cursor, cx);
+        }
+    }
+
+    fn copy_message(&mut self, _: &CopyMessage, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.messages.get(self.message_cursor))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(message.body.to_plain_text()));
+        toast::show(Toast::new("Copied the message text"), cx);
+    }
+
+    // ---- attachments ----
+
+    /// Every attachment chip of the thread as `(message, chip)`.
+    fn attachment_positions(&self) -> Vec<(usize, usize)> {
+        self.thread.as_ref().map_or_else(Vec::new, |thread| {
+            thread
+                .messages
+                .iter()
+                .enumerate()
+                .flat_map(|(message, display)| {
+                    (0..display.attachments.len()).map(move |chip| (message, chip))
+                })
+                .collect()
+        })
+    }
+
+    fn step_attachment(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let positions = self.attachment_positions();
+        if positions.is_empty() {
+            toast::show(Toast::new("This conversation has no attachments"), cx);
+            return;
+        }
+        let next = match self
+            .attachment_cursor
+            .and_then(|current| positions.iter().position(|p| *p == current))
+        {
+            Some(current) => {
+                (current as isize + delta).rem_euclid(positions.len() as isize) as usize
+            }
+            // Start from the current message, in the direction asked.
+            None if delta > 0 => positions
+                .iter()
+                .position(|(message, _)| *message >= self.message_cursor)
+                .unwrap_or(0),
+            None => positions
+                .iter()
+                .rposition(|(message, _)| *message <= self.message_cursor)
+                .unwrap_or(positions.len() - 1),
+        };
+        let (message, chip) = positions[next];
+        self.message_cursor = message;
+        if let Some(open) = self.expanded.get_mut(message) {
+            *open = true;
+        }
+        self.attachment_cursor = Some((message, chip));
+        self.pending_scroll = Some(message);
+        cx.notify();
+    }
+
+    /// The attachment the attachment keys act on: the selected one, else
+    /// the first of the current message.
+    fn attachment_target(&self) -> Option<(usize, usize)> {
+        self.attachment_cursor.or_else(|| {
+            let message = self.message_cursor;
+            self.thread
+                .as_ref()
+                .and_then(|thread| thread.messages.get(message))
+                .filter(|display| !display.attachments.is_empty())
+                .map(|_| (message, 0))
+        })
+    }
+
+    fn attachment_key(
+        &mut self,
+        intent: AttachmentIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.attachment_target() {
+            Some((message, chip)) => self.run_attachment(message, chip, intent, window, cx),
+            None => {
+                toast::show(Toast::new("This message has no attachments"), cx);
+            }
+        }
+    }
+
+    /// Fetch an attachment in the background, then preview, open or save it.
+    fn run_attachment(
+        &mut self,
+        message_index: usize,
+        chip: usize,
+        intent: AttachmentIntent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let (Some(entry), Some(display)) = (
+            thread.detail.messages.get(message_index),
+            thread
+                .messages
+                .get(message_index)
+                .and_then(|message| message.attachments.get(chip)),
+        ) else {
+            return;
+        };
+        let Some(attachment) = entry.message.attachments.get(display.index) else {
+            return;
+        };
+        self.attachment_cursor = Some((message_index, chip));
+        let name = display.name.clone();
+        if display.risky && intent != AttachmentIntent::Save {
+            toast::show(
+                Toast::warning(format!(
+                    "“{name}” can run code when opened, so Romail will not open or preview it. \
+                     Press d to save it instead."
+                )),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        let busy_key = (entry.message.id.clone(), attachment.part_id.clone());
+        if self.busy_attachments.contains(&busy_key) {
+            return;
+        }
+        // Ask where to save before downloading: the dialog is the user's
+        // answer to the key press, the download can run behind it.
+        let destination = (intent == AttachmentIntent::Save).then(|| {
+            cx.prompt_for_new_path(&attachments::default_save_dir(), Some(name.as_ref()))
+        });
+        let (service, opener, cancel) =
+            (self.service.clone(), self.opener.clone(), self.cancel.clone());
+        let (account, message_id, part_id) = (
+            entry.message.account_id,
+            entry.message.id.clone(),
+            attachment.part_id.clone(),
+        );
+        self.busy_attachments.insert(busy_key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let fetch = cx.background_spawn({
+                let cancel = cancel.clone();
+                async move { service.fetch_attachment(account, &message_id, &part_id, &cancel) }
+            });
+            let destination = match destination {
+                Some(receiver) => match receiver.await {
+                    Ok(Ok(Some(path))) => Some(path),
+                    // Dialog dismissed (or failed): nothing to do. The
+                    // download finishes into the cache regardless.
+                    _ => {
+                        fetch.detach();
+                        this.update(cx, |this, cx| {
+                            this.busy_attachments.remove(&busy_key);
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                },
+                None => None,
+            };
+            let outcome: Result<SharedString, String> = match fetch.await {
+                Err(error) => Err(format!("Could not download “{name}”: {error}")),
+                Ok(_) if cancel.is_cancelled() => Err(String::new()),
+                Ok(path) => {
+                    let name = name.clone();
+                    cx.background_spawn(async move {
+                        match (intent, destination) {
+                            (AttachmentIntent::Save, Some(destination)) => {
+                                attachments::save_copy(&path, &destination)
+                                    .map(|_| {
+                                        let folder = destination
+                                            .parent()
+                                            .and_then(|p| p.file_name())
+                                            .map(|f| f.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        SharedString::from(format!("Saved “{name}” to {folder}"))
+                                    })
+                                    .map_err(|error| format!("Could not save “{name}”: {error}"))
+                            }
+                            (AttachmentIntent::Open, _) => opener
+                                .open(&path)
+                                .map(|()| SharedString::default())
+                                .map_err(|error| format!("Could not open “{name}”: {error}")),
+                            _ => opener
+                                .preview(&path)
+                                .map(|()| SharedString::default())
+                                .map_err(|error| format!("Could not preview “{name}”: {error}")),
+                        }
+                    })
+                    .await
+                }
+            };
+            this.update(cx, |this, cx| {
+                this.busy_attachments.remove(&busy_key);
+                match outcome {
+                    Ok(message) if !message.is_empty() => {
+                        toast::show(Toast::success(message), cx);
+                    }
+                    Err(message) if !message.is_empty() => {
+                        toast::show(Toast::error(message), cx);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- pickers ----
+
+    fn open_label_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let summary = thread.detail.summary.clone();
+        let view =
+            cx.new(|cx| LabelPicker::new(kind, vec![summary.key.clone()], vec![summary], window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_pickers(window, cx);
+            });
+        window.focus(&view.focus_handle(cx), cx);
+        self.link_picker = None;
+        self.label_picker = Some(HostedLabelPicker {
+            view,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn open_link_picker(&mut self, _: &OpenLink, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.messages.get(self.message_cursor))
+        else {
+            return;
+        };
+        if message.body.links.is_empty() {
+            toast::show(Toast::new("This message has no links"), cx);
+            return;
+        }
+        let (items, urls): (Vec<PickerItem>, Vec<SharedString>) = message
+            .body
+            .links
+            .iter()
+            .map(|(visible, link)| {
+                let host = body::link_host(&link.url).unwrap_or_else(|| link.url.to_string());
+                let item = PickerItem::new(
+                    one_line(visible),
+                    if link.mismatch {
+                        format!("goes to {host}")
+                    } else {
+                        host
+                    },
+                )
+                .icon(if link.mismatch {
+                    IconName::Warning
+                } else {
+                    IconName::Send
+                });
+                (item, link.url.clone())
+            })
+            .unzip();
+        let view = cx.new(|cx| {
+            Picker::new("Open a link…", items, window, cx)
+                .confirm_hint("open in the browser")
+                .empty_text("No link matches")
+        });
+        let subscriptions = [
+            cx.subscribe(&view, |this, _, event: &PickerEvent, cx| {
+                let PickerEvent::Chosen { index, .. } = event;
+                let url = this
+                    .link_picker
+                    .as_ref()
+                    .and_then(|hosted| hosted.urls.get(*index).cloned());
+                // The user picked this link by name and destination.
+                if let Some(url) = url.filter(|url| is_safe_link(url)) {
+                    cx.open_url(&url);
+                }
+            }),
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_pickers(window, cx);
+            }),
+        ];
+        window.focus(&view.focus_handle(cx), cx);
+        self.label_picker = None;
+        self.link_picker = Some(HostedLinkPicker {
+            view,
+            urls,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    fn close_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.label_picker.take().is_some() | self.link_picker.take().is_some();
+        if open {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    // ---- rendering ----
+
     fn render_toolbar(&self, starred: bool, cx: &App) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
         let key = |keys: &str| display_keys(keys);
+        let divider = || div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border);
         div()
             .flex()
             .flex_none()
@@ -249,7 +1108,17 @@ impl Reader {
                 .tooltip(if starred { "Unstar" } else { "Star" }, Some(&key("s")))
                 .action(Box::new(ToggleStar)),
             )
-            .child(div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border))
+            .child(
+                IconButton::new("reader-label", IconName::Tag)
+                    .tooltip("Label as…", Some(&key("l")))
+                    .action(Box::new(ApplyLabel)),
+            )
+            .child(
+                IconButton::new("reader-move", IconName::Layers)
+                    .tooltip("Move to…", Some(&key("v")))
+                    .action(Box::new(MoveTo)),
+            )
+            .child(divider())
             .child(
                 IconButton::new("reader-reply", IconName::Reply)
                     .tooltip("Reply", Some(&key("r")))
@@ -265,7 +1134,7 @@ impl Reader {
                     .tooltip("Forward", Some(&key("f")))
                     .action(Box::new(Forward)),
             )
-            .child(div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border))
+            .child(divider())
             .child(
                 IconButton::new("reader-summarize", IconName::Sparkles)
                     .tooltip("Summarize with AI", Some(&key("cmd-shift-s")))
@@ -277,24 +1146,27 @@ impl Reader {
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let summary = &thread.detail.summary;
-        let chips: Vec<Chip> = summary
-            .label_ids
-            .iter()
-            .filter_map(|id| mailbox.label(summary.key.account_id, id.as_str()))
-            .filter(|label| !label.is_system())
-            .map(|label| {
-                let chip = Chip::new(label.name.clone());
-                match theme.label_color(label) {
-                    Some(color) => chip.color(color),
-                    None => chip,
-                }
-            })
-            .collect();
-        let subject: SharedString = if summary.subject.is_empty() {
+        let subject: SharedString = if summary.subject.trim().is_empty() {
             "(no subject)".into()
         } else {
-            summary.subject.clone().into()
+            one_line(&summary.subject)
         };
+        // Whose mail this is, when there is more than one account.
+        let account = mailbox
+            .account(summary.key.account_id)
+            .filter(|_| mailbox.accounts().len() > 1)
+            .map(|account| (account.tag().to_owned(), theme.account_tag(account)));
+        let count = thread.detail.messages.len();
+        let chips = self.header_chips.iter().enumerate().map(|(n, chip)| {
+            let pill = match chip.color {
+                Some(color) => Chip::new(chip.text.clone()).color(color),
+                None => Chip::new(chip.text.clone()),
+            };
+            div()
+                .id(("reader-chip", n))
+                .child(pill)
+                .tooltip(tooltip::text(chip.tooltip.clone(), None))
+        });
         div()
             .flex()
             .flex_col()
@@ -305,167 +1177,457 @@ impl Reader {
             .pb(space::S3)
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(space::S4)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(text::XL)
-                            .line_height(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(subject),
-                    ),
+                    .text_size(text::XL)
+                    .line_height(px(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(subject),
             )
-            .when(!chips.is_empty(), |el| {
-                el.child(div().flex().flex_wrap().gap(space::S1).children(chips))
-            })
-            .into_any_element()
-    }
-
-    fn render_message(&self, thread: &LoadedThread, index: usize, cx: &App) -> AnyElement {
-        let theme = Theme::get(cx);
-        let entry = &thread.detail.messages[index];
-        let message = &entry.message;
-        let me = self
-            .mailbox
-            .read(cx)
-            .account(message.account_id)
-            .map(|a| a.email.clone());
-        let recipients: Vec<String> = message
-            .to
-            .iter()
-            .chain(&message.cc)
-            .map(|address| {
-                if me.as_deref().is_some_and(|me| address.same_mailbox(me)) {
-                    "me".to_owned()
-                } else {
-                    address.short().to_owned()
-                }
-            })
-            .collect();
-        let attachments: Vec<AnyElement> = message
-            .attachments
-            .iter()
-            .filter(|a| !a.inline)
-            .map(|attachment| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .h(px(26.))
-                    .px(space::S2)
-                    .rounded(radius::MD)
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_size(text::SM)
-                    .text_color(theme.text_muted)
-                    .child(
-                        Icon::new(IconName::Paperclip)
-                            .size(px(12.))
-                            .color(theme.text_faint),
-                    )
-                    .child(attachment.filename.clone())
-                    .child(
-                        div()
-                            .text_color(theme.text_faint)
-                            .child(format::file_size(attachment.size)),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(space::S3)
-            .mx(space::S4)
-            .mb(space::S3)
-            .p(space::S4)
-            .rounded(radius::LG)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(space::S3)
-                    .child(Avatar::new(message.from.display().to_owned()).size(px(30.)))
+                    .gap(space::S2)
+                    .text_size(text::SM)
+                    .text_color(theme.text_faint)
+                    .when_some(account, |el, (tag, color)| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::S1)
+                                .text_color(theme.text_muted)
+                                .child(div().size(px(7.)).rounded_full().bg(color))
+                                .child(tag),
+                        )
+                    })
+                    .child(format::count_noun(count as u64, "message", "messages"))
+                    .children(chips),
+            )
+            .into_any_element()
+    }
+
+    fn render_attachments(
+        &self,
+        thread: &LoadedThread,
+        index: usize,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let display = &thread.messages[index];
+        let message = &thread.detail.messages[index].message;
+        let chips = display.attachments.iter().enumerate().map(|(chip, item)| {
+            let selected = self.attachment_cursor == Some((index, chip));
+            let busy = message.attachments.get(item.index).is_some_and(|attachment| {
+                self.busy_attachments
+                    .contains(&(message.id.clone(), attachment.part_id.clone()))
+            });
+            let hover = theme.surface_hover;
+            div()
+                .id(("attachment", index * 1_000 + chip))
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .h(px(40.))
+                .max_w(px(320.))
+                .pl(space::S2)
+                .pr(space::S1)
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(if selected && focused {
+                    theme.border_focused
+                } else if selected {
+                    theme.border_strong
+                } else {
+                    theme.border
+                })
+                .when(selected, |el| el.bg(theme.selection_inactive))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.message_cursor = index;
+                    this.run_attachment(index, chip, AttachmentIntent::Preview, window, cx);
+                }))
+                .tooltip(tooltip::text(
+                    if item.risky {
+                        "Can run code when opened: save only"
+                    } else {
+                        "Quick Look"
+                    },
+                    Some("↵"),
+                ))
+                .child(
+                    Icon::new(if item.risky {
+                        IconName::Warning
+                    } else {
+                        IconName::Paperclip
+                    })
+                    .size(px(14.))
+                    .color(if item.risky {
+                        theme.warning
+                    } else {
+                        theme.text_faint
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(text::SM)
+                                .text_color(theme.text)
+                                .child(item.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(text::XS)
+                                .text_color(theme.text_faint)
+                                .child(if busy {
+                                    SharedString::from("Downloading…")
+                                } else {
+                                    item.detail.clone()
+                                }),
+                        ),
+                )
+                .child(
+                    IconButton::new(("attachment-save", index * 1_000 + chip), IconName::Archive)
+                        .small()
+                        .tooltip("Save as…", Some("d"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.message_cursor = index;
+                            this.run_attachment(index, chip, AttachmentIntent::Save, window, cx);
+                            cx.stop_propagation();
+                        })),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .pt(space::S2)
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(text::XS)
+                    .text_color(theme.text_faint)
+                    .child(format::count_noun(
+                        display.attachments.len() as u64,
+                        "attachment",
+                        "attachments",
+                    )),
+            )
+            .child(div().flex().flex_wrap().gap(space::S2).children(chips))
+            .into_any_element()
+    }
+
+    fn render_message(
+        &self,
+        thread: &LoadedThread,
+        index: usize,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let display = &thread.messages[index];
+        let expanded = self.expanded.get(index).copied().unwrap_or(true);
+        let is_cursor = index == self.message_cursor;
+        let ring: Hsla = if is_cursor && focused {
+            theme.border_focused
+        } else {
+            theme.border
+        };
+        let card = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .mx(space::S4)
+            .mb(space::S2)
+            .rounded(radius::LG)
+            .border_1()
+            .border_color(ring)
+            .bg(theme.surface);
+        let name_weight = if display.unread {
+            FontWeight::BOLD
+        } else {
+            FontWeight::SEMIBOLD
+        };
+        let draft_tag = display.draft.then(|| {
+            div()
+                .flex_none()
+                .text_size(text::XS)
+                .text_color(theme.danger)
+                .child("Draft")
+        });
+        if !expanded {
+            // One line: who, what, when.
+            let hover = theme.surface_hover;
+            return card
+                .child(
+                    div()
+                        .id(("message-collapsed", index))
+                        .flex()
+                        .items_center()
+                        .gap(space::S3)
+                        .h(px(44.))
+                        .px(space::S4)
+                        .rounded(radius::LG)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.toggle_expanded(index, cx);
+                        }))
+                        .child(Avatar::new(display.from_name.clone()).size(px(22.)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(180.))
+                                .truncate()
+                                .text_size(text::BASE)
+                                .font_weight(name_weight)
+                                .text_color(theme.text)
+                                .child(display.from_name.clone()),
+                        )
+                        .children(draft_tag)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::SM)
+                                .text_color(theme.text_faint)
+                                .child(display.snippet.clone()),
+                        )
+                        .when(!display.attachments.is_empty(), |el| {
+                            el.child(
+                                Icon::new(IconName::Paperclip)
+                                    .size(px(12.))
+                                    .color(theme.text_faint),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(text::XS)
+                                .text_color(theme.text_faint)
+                                .child(display.date_short.clone()),
+                        ),
+                )
+                .into_any_element();
+        }
+        let details_open = self.details_open.contains(&index);
+        let header = div()
+            .id(("message-header", index))
+            .flex()
+            .items_center()
+            .gap(space::S3)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.toggle_expanded(index, cx);
+            }))
+            .child(Avatar::new(display.from_name.clone()).size(px(30.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(1.))
+                            .items_center()
+                            .gap(space::S2)
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S2)
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(text::BASE)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text)
-                                            .child(message.from.display().to_owned()),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(text::SM)
-                                            .text_color(theme.text_faint)
-                                            .child(message.from.email.clone()),
-                                    ),
+                                    .flex_none()
+                                    .max_w(px(260.))
+                                    .truncate()
+                                    .text_size(text::BASE)
+                                    .font_weight(name_weight)
+                                    .text_color(theme.text)
+                                    .child(display.from_name.clone()),
                             )
+                            .children(draft_tag)
                             .child(
                                 div()
+                                    .min_w_0()
                                     .truncate()
                                     .text_size(text::SM)
                                     .text_color(theme.text_faint)
-                                    .child(format!("to {}", recipients.join(", "))),
+                                    .child(display.from_email.clone()),
                             ),
                     )
                     .child(
-                        div()
-                            .flex_none()
-                            .text_size(text::SM)
-                            .text_color(theme.text_faint)
-                            .child(format::full_date(message.date)),
+                        div().flex().child(
+                            div()
+                                .id(("message-recipients", index))
+                                .flex()
+                                .items_center()
+                                .gap(space::S1)
+                                .min_w_0()
+                                .text_size(text::SM)
+                                .text_color(theme.text_faint)
+                                .hover(|style| style.text_color(theme.text_muted))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    window.focus(&this.focus_handle, cx);
+                                    this.message_cursor = index;
+                                    this.toggle_details_of(index, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .tooltip(tooltip::text("Recipient details", Some("i")))
+                                .child(div().min_w_0().truncate().child(display.recipients.clone()))
+                                .child(
+                                    Icon::new(if details_open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(px(10.))
+                                    .color(theme.text_faint),
+                                ),
+                        ),
                     ),
             )
-            .child(match thread.bodies.get(index) {
-                Some(body) if !body.blocks.is_empty() => render_body(body, index, cx),
-                _ => div()
-                    .text_size(text::BODY)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::SM)
                     .text_color(theme.text_faint)
-                    .child(if entry.body.is_some() {
-                        "(empty message)"
-                    } else {
-                        "This message has not been downloaded yet."
-                    })
-                    .into_any_element(),
-            })
-            .when(!attachments.is_empty(), |el| {
-                el.child(
+                    .child(display.date_full.clone()),
+            );
+        let details = details_open.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .p(space::S3)
+                .rounded(radius::MD)
+                .bg(theme.surface_hover)
+                .text_size(text::SM)
+                .children(display.details.iter().map(|(label, value)| {
                     div()
                         .flex()
-                        .flex_wrap()
-                        .gap(space::S2)
-                        .children(attachments),
-                )
+                        .gap(space::S3)
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(64.))
+                                .text_color(theme.text_faint)
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(theme.text_muted)
+                                .child(value.clone()),
+                        )
+                }))
+        });
+        let blocked = (display.body.blocked_remote_images > 0).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_size(text::XS)
+                .text_color(theme.text_faint)
+                .child(Icon::new(IconName::Info).size(px(12.)).color(theme.text_faint))
+                .child(format!(
+                    "{} not loaded. Romail never loads remote content.",
+                    format::count_noun(
+                        u64::from(display.body.blocked_remote_images),
+                        "remote image",
+                        "remote images"
+                    )
+                ))
+        });
+        let body = if display.body.is_empty() {
+            div()
+                .text_size(text::BODY)
+                .text_color(theme.text_faint)
+                .child(if display.body_missing {
+                    "This message has not been downloaded yet."
+                } else {
+                    "(empty message)"
+                })
+                .into_any_element()
+        } else {
+            let reader = cx.weak_entity();
+            render_prepared(
+                &display.body,
+                index,
+                self.quotes_shown.contains(&index),
+                move |_, window, cx| {
+                    reader
+                        .update(cx, |this, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.message_cursor = index;
+                            this.toggle_quotes_of(index, cx);
+                        })
+                        .ok();
+                },
+                cx,
+            )
+        };
+        card.p(space::S4)
+            .gap(space::S3)
+            .child(header)
+            .children(details)
+            .children(blocked)
+            .child(body)
+            .when(!display.attachments.is_empty(), |el| {
+                el.child(self.render_attachments(thread, index, focused, cx))
             })
             .into_any_element()
     }
 
-    fn render_empty(&self, cx: &App) -> AnyElement {
-        let theme = Theme::get(cx);
+    /// Reply entry points at the end of the conversation.
+    fn render_footer(&self, cx: &App) -> AnyElement {
+        let _ = cx;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S2)
+            .mx(space::S4)
+            .mt(space::S1)
+            .mb(space::S6)
+            .child(
+                Button::new("reader-footer-reply", "Reply")
+                    .icon(IconName::Reply)
+                    .key(display_keys("r"))
+                    .action(Box::new(Reply)),
+            )
+            .child(
+                Button::new("reader-footer-reply-all", "Reply all")
+                    .icon(IconName::ReplyAll)
+                    .key(display_keys("a"))
+                    .action(Box::new(ReplyAll)),
+            )
+            .child(
+                Button::new("reader-footer-forward", "Forward")
+                    .icon(IconName::Forward)
+                    .key(display_keys("f"))
+                    .action(Box::new(Forward)),
+            )
+            .into_any_element()
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx).clone();
         let hint = |keys: &str, label: &'static str| {
             div()
                 .flex()
@@ -474,15 +1636,33 @@ impl Reader {
                 .child(KeyHint::keys(keys))
                 .child(label)
         };
-        div()
+        let frame = div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(space::S3)
+            .px(space::S6)
             .text_size(text::BASE)
-            .text_color(theme.text_faint)
+            .text_color(theme.text_faint);
+        if let Some(error) = &self.error {
+            return frame
+                .child(Icon::new(IconName::Warning).size(px(26.)).color(theme.danger))
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child("Could not load this conversation"),
+                )
+                .child(div().max_w(px(380.)).text_size(text::SM).child(error.clone()))
+                .child(
+                    Button::new("reader-retry", "Retry")
+                        .key(display_keys("enter"))
+                        .on_click(cx.listener(|this, _, _, cx| this.load(true, cx))),
+                )
+                .into_any_element();
+        }
+        frame
             .child(
                 Icon::new(IconName::MailOpen)
                     .size(px(28.))
@@ -508,171 +1688,56 @@ impl Reader {
     }
 }
 
-fn load_thread(service: &dyn MailService, key: &ThreadKey) -> romail_core::Result<LoadedThread> {
-    let detail = service.load_thread(key)?;
-    let bodies = detail
-        .messages
-        .iter()
-        .map(|message| {
-            message
-                .body
-                .as_ref()
-                .map(|body| service.render_body(body))
-                .unwrap_or_default()
-        })
-        .collect();
-    Ok(LoadedThread { detail, bodies })
-}
-
-/// Spans flattened to one string, with style ranges and link ranges.
-struct SpanLayout {
-    content: String,
-    highlights: Vec<(Range<usize>, HighlightStyle)>,
-    links: Vec<(Range<usize>, String)>,
-}
-
-fn layout_spans(spans: &[TextSpan], link_color: gpui::Hsla) -> SpanLayout {
-    let mut text_out = String::new();
-    let mut highlights = Vec::new();
-    let mut links = Vec::new();
-    for span in spans {
-        let start = text_out.len();
-        text_out.push_str(&span.text);
-        let range = start..text_out.len();
-        if range.is_empty() {
-            continue;
-        }
-        let link = span.link.as_deref().filter(|url| is_safe_link(url));
-        let styled = span.bold || span.italic || span.underline || span.strikethrough;
-        if styled || link.is_some() {
-            highlights.push((
-                range.clone(),
-                HighlightStyle {
-                    color: link.map(|_| link_color),
-                    font_weight: span.bold.then_some(FontWeight::SEMIBOLD),
-                    font_style: span.italic.then_some(FontStyle::Italic),
-                    underline: (span.underline || link.is_some()).then(|| UnderlineStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
-                    strikethrough: span.strikethrough.then(|| StrikethroughStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            ));
-        }
-        if let Some(url) = link {
-            links.push((range, url.to_owned()));
-        }
-    }
-    SpanLayout {
-        content: text_out,
-        highlights,
-        links,
-    }
-}
-
-fn render_spans(spans: &[TextSpan], id: (usize, usize), cx: &App) -> AnyElement {
-    let theme = Theme::get(cx);
-    let SpanLayout {
-        content,
-        highlights,
-        links,
-    } = layout_spans(spans, theme.accent);
-    let styled = StyledText::new(content).with_highlights(highlights);
-    if links.is_empty() {
-        return styled.into_any_element();
-    }
-    let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
-    InteractiveText::new(("body-text", id.0 * 100_000 + id.1), styled)
-        .on_click(ranges, move |index, _window, cx| {
-            // An explicit click on a link the sanitiser and `is_safe_link`
-            // both accepted: hand it to the system browser / mail handler.
-            if let Some(url) = urls.get(index).filter(|url| is_safe_link(url)) {
-                cx.open_url(url);
-            }
-        })
-        .into_any_element()
-}
-
-/// Draw a sanitised body. `message_index` only makes element ids unique.
-pub fn render_body(body: &RenderedBody, message_index: usize, cx: &App) -> AnyElement {
-    let theme = Theme::get(cx);
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .gap(space::S2)
-        .text_size(text::BODY)
-        .line_height(px(21.))
-        .text_color(theme.text);
-    for (block_index, block) in body.blocks.iter().enumerate() {
-        let id = (message_index, block_index);
-        column = column.child(match block {
-            BodyBlock::Paragraph { spans } => div().child(render_spans(spans, id, cx)),
-            BodyBlock::Heading { level, spans } => div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(if *level <= 2 { text::LG } else { text::BODY })
-                .child(render_spans(spans, id, cx)),
-            BodyBlock::Quote { depth, spans } => div()
-                .ml(space::S3 * f32::from(depth.saturating_sub(1).min(4)))
-                .pl(space::S3)
-                .border_l_2()
-                .border_color(theme.border_strong)
-                .text_color(theme.text_muted)
-                .child(render_spans(spans, id, cx)),
-            BodyBlock::ListItem {
-                depth,
-                ordinal,
-                spans,
-            } => div()
-                .flex()
-                .gap(space::S2)
-                .ml(space::S4 * f32::from(depth.saturating_sub(1).min(4)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(16.))
-                        .text_color(theme.text_faint)
-                        .child(match ordinal {
-                            Some(n) => format!("{n}."),
-                            None => "•".to_owned(),
-                        }),
-                )
-                .child(div().flex_1().min_w_0().child(render_spans(spans, id, cx))),
-            BodyBlock::Preformatted { text: pre } => div()
-                .p(space::S3)
-                .rounded(radius::MD)
-                .bg(theme.surface_hover)
-                .font_family(theme.font_mono.clone())
-                .text_size(text::SM)
-                .child(pre.clone()),
-            BodyBlock::Rule => div().h(px(1.)).my(space::S1).bg(theme.border),
-            BodyBlock::ImagePlaceholder { alt } => div()
-                .text_size(text::SM)
-                .text_color(theme.text_faint)
-                .child(if alt.is_empty() {
-                    "[image not loaded]".to_owned()
-                } else {
-                    format!("[image not loaded: {alt}]")
-                }),
-        });
-    }
-    column.into_any_element()
-}
-
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
-        let _ = window;
+        let focused = self.focus_handle.is_focused(window);
+
+        // Reading a thread marks it read: once per thread, when the reader
+        // has focus (a later "mark unread" is left alone).
+        if focused
+            && let Some(thread) = &self.thread
+            && thread.detail.summary.unread
+            && self.marked_read.as_ref() != Some(&thread.detail.summary.key)
+        {
+            let key = thread.detail.summary.key.clone();
+            self.marked_read = Some(key.clone());
+            let mailbox = self.mailbox.clone();
+            cx.defer(move |cx| {
+                mailbox.update(cx, |mailbox, cx| {
+                    mailbox.dispatch_quiet(
+                        MailAction::SetRead {
+                            threads: vec![key],
+                            read: true,
+                        },
+                        cx,
+                    );
+                });
+            });
+        } else if focused
+            && let Some(thread) = &self.thread
+            && self.marked_read.is_none()
+        {
+            // Opened already read: remember it so a later "mark unread"
+            // while reading sticks.
+            self.marked_read = Some(thread.detail.summary.key.clone());
+        }
+
+        // A message to bring to the top. The scroll handle applies this
+        // during prepaint, with the positions of the layout drawn now.
+        // Child 0 of the scroll area is the header.
+        if let Some(message) = self.pending_scroll.take() {
+            self.scroll.scroll_to_top_of_item(message + 1);
+        }
+
         let content = match self.thread.clone() {
             Some(thread) => {
                 let mut area = ScrollArea::new("reader-scroll", &self.scroll)
                     .child(self.render_header(&thread, cx));
                 for index in 0..thread.detail.messages.len() {
-                    area = area.child(self.render_message(&thread, index, cx));
+                    area = area.child(self.render_message(&thread, index, focused, cx));
                 }
+                area = area.child(self.render_footer(cx));
                 div()
                     .size_full()
                     .flex()
@@ -683,85 +1748,231 @@ impl Render for Reader {
                             .flex_none()
                             .flex()
                             .items_center()
+                            .justify_between()
                             .px(space::S3)
                             .border_b_1()
                             .border_color(theme.border)
                             .bg(theme.surface)
-                            .child(self.render_toolbar(thread.detail.summary.starred, cx)),
+                            .child(self.render_toolbar(thread.detail.summary.starred, cx))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(text::XS)
+                                    .text_color(if self.error.is_some() {
+                                        theme.danger
+                                    } else {
+                                        theme.text_faint
+                                    })
+                                    .child(if self.error.is_some() {
+                                        "Could not refresh"
+                                    } else if self.loading {
+                                        "Loading…"
+                                    } else {
+                                        ""
+                                    }),
+                            ),
                     )
                     .child(div().flex_1().min_h_0().child(area))
                     .into_any_element()
             }
             None => self.render_empty(cx),
         };
+        let reader = cx.weak_entity();
+        let dismiss = move |window: &mut Window, cx: &mut App| {
+            reader
+                .update(cx, |reader, cx| reader.close_pickers(window, cx))
+                .ok();
+        };
+        let picker = if let Some(hosted) = &self.label_picker {
+            Some(picker::window_layer(hosted.view.clone(), dismiss, window, cx))
+        } else {
+            self.link_picker.as_ref().map(|hosted| {
+                picker::window_layer(hosted.view.clone(), dismiss, window, cx)
+            })
+        };
+        // The outer element carries no key context: a picker's text field
+        // must not sit inside `MailNav`.
         div()
-            .id("reader")
-            .key_context(format!("{} {}", context::MAIL_NAV, context::READER).as_str())
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_prev))
-            .on_action(cx.listener(Self::select_first))
-            .on_action(cx.listener(Self::select_last))
-            .on_action(cx.listener(Self::page_down))
-            .on_action(cx.listener(Self::page_up))
-            .on_action(cx.listener(Self::next_message))
-            .on_action(cx.listener(Self::prev_message))
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.background)
-            .child(content)
+            .child(
+                div()
+                    .id("reader")
+                    .key_context(format!("{} {}", context::MAIL_NAV, context::READER).as_str())
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::select_next))
+                    .on_action(cx.listener(Self::select_prev))
+                    .on_action(cx.listener(Self::select_first))
+                    .on_action(cx.listener(Self::select_last))
+                    .on_action(cx.listener(Self::page_down))
+                    .on_action(cx.listener(Self::page_up))
+                    .on_action(cx.listener(Self::next_message))
+                    .on_action(cx.listener(Self::prev_message))
+                    .on_action(cx.listener(Self::open_selected))
+                    .on_action(cx.listener(Self::expand_all))
+                    .on_action(cx.listener(Self::collapse_all))
+                    .on_action(cx.listener(Self::toggle_quoted))
+                    .on_action(cx.listener(Self::toggle_details))
+                    .on_action(cx.listener(Self::copy_message))
+                    .on_action(cx.listener(Self::open_link_picker))
+                    .on_action(cx.listener(|this, _: &NextAttachment, _, cx| {
+                        this.step_attachment(1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &PrevAttachment, _, cx| {
+                        this.step_attachment(-1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SaveAttachment, window, cx| {
+                        this.attachment_key(AttachmentIntent::Save, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenAttachment, window, cx| {
+                        this.attachment_key(AttachmentIntent::Open, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ApplyLabel, window, cx| {
+                        this.open_label_picker(PickerKind::Label, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
+                        this.open_label_picker(PickerKind::Move, window, cx);
+                    }))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(theme.background)
+                    .child(content),
+            )
+            .children(picker)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use romail_core::{AccountId, LabelId, Message, MessageBody, ThreadId, ThreadSummary};
 
-    #[test]
-    fn only_web_and_mail_links_are_safe() {
-        assert!(is_safe_link("https://example.com/a?b=c"));
-        assert!(is_safe_link("HTTP://example.com"));
-        assert!(is_safe_link("mailto:someone@example.com"));
-        for bad in [
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "data:text/html,<script>",
-            "romail://x",
-            "//example.com",
-            "",
-        ] {
-            assert!(!is_safe_link(bad), "{bad}");
+    fn message(id: &str, unread: bool) -> MessageWithBody {
+        MessageWithBody {
+            message: Message {
+                account_id: AccountId(1),
+                id: MessageId::new(id),
+                thread_id: ThreadId::new("t"),
+                from: Address::new("Maya Okafor", "maya@example.com"),
+                to: vec![
+                    Address::new("Ada Lovelace", "ada@example.com"),
+                    Address::new("Jonas Weber", "jonas@example.com"),
+                ],
+                cc: vec![
+                    Address::new("Priya Shah", "priya@example.com"),
+                    Address::bare("ops@example.com"),
+                ],
+                bcc: Vec::new(),
+                reply_to: vec![Address::bare("replies@example.com")],
+                subject: "Launch\nplan".into(),
+                snippet: String::new(),
+                date: Timestamp::from_millis(1_770_000_000_000),
+                label_ids: if unread {
+                    vec![LabelId::new("UNREAD")]
+                } else {
+                    Vec::new()
+                },
+                size_estimate: 0,
+                rfc822_message_id: None,
+                in_reply_to: None,
+                references: Vec::new(),
+                attachments: Vec::new(),
+                history_id: None,
+            },
+            body: Some(MessageBody {
+                plain: Some("Hello".into()),
+                html: None,
+            }),
+        }
+    }
+
+    fn detail(unread: &[bool]) -> ThreadDetail {
+        ThreadDetail {
+            summary: ThreadSummary {
+                key: ThreadKey::new(AccountId(1), "t"),
+                subject: "Launch plan".into(),
+                snippet: String::new(),
+                participants: Vec::new(),
+                last_date: Timestamp::from_millis(0),
+                message_count: unread.len() as u32,
+                unread: unread.iter().any(|u| *u),
+                starred: false,
+                important: false,
+                has_attachments: false,
+                has_draft: false,
+                label_ids: Vec::new(),
+            },
+            messages: unread
+                .iter()
+                .enumerate()
+                .map(|(ix, unread)| message(&format!("m{ix}"), *unread))
+                .collect(),
         }
     }
 
     #[test]
-    fn spans_flatten_with_style_and_link_ranges() {
-        let spans = vec![
-            TextSpan::plain("See "),
-            TextSpan {
-                text: "the doc".into(),
-                link: Some("https://example.com".into()),
-                bold: true,
-                ..Default::default()
-            },
-            TextSpan {
-                text: " or this".into(),
-                link: Some("javascript:alert(1)".into()),
-                ..Default::default()
-            },
-        ];
-        let SpanLayout {
-            content,
-            highlights,
-            links,
-        } = layout_spans(&spans, gpui::red());
-        assert_eq!(content, "See the doc or this");
-        assert_eq!(links, vec![(4..11, "https://example.com".to_owned())]);
-        // The unsafe link is plain text: no highlight, no click target.
-        assert_eq!(highlights.len(), 1);
-        assert_eq!(highlights[0].0, 4..11);
-        assert_eq!(highlights[0].1.font_weight, Some(FontWeight::SEMIBOLD));
-        assert!(highlights[0].1.underline.is_some());
+    fn read_messages_start_collapsed_unread_and_newest_expanded() {
+        assert_eq!(
+            default_expanded(&detail(&[false, false, false])),
+            vec![false, false, true]
+        );
+        assert_eq!(
+            default_expanded(&detail(&[false, true, false, true])),
+            vec![false, true, false, true]
+        );
+        assert_eq!(default_expanded(&detail(&[false])), vec![true]);
+        assert!(default_expanded(&detail(&[])).is_empty());
+    }
+
+    #[test]
+    fn message_display_is_precomputed() {
+        let entry = message("m0", true);
+        let display = MessageDisplay::build(
+            &entry,
+            &sample::rich_body(),
+            Some("ADA@example.com"),
+            Timestamp::from_millis(1_770_000_000_000),
+        );
+        assert_eq!(display.from_name.as_ref(), "Maya Okafor");
+        assert_eq!(display.from_email.as_ref(), "maya@example.com");
+        assert_eq!(display.recipients.as_ref(), "to me, Jonas, Priya +1");
+        assert!(display.unread && !display.draft && !display.body_missing);
+        // No snippet from the server: the first line of the body stands in.
+        assert!(display.snippet.starts_with("Launch checklist"), "{}", display.snippet);
+        assert!(!display.snippet.contains('\n'));
+        let labels: Vec<&str> = display.details.iter().map(|(l, _)| l.as_ref()).collect();
+        assert_eq!(labels, ["From", "To", "Cc", "Reply-To", "Date", "Subject"]);
+        assert_eq!(
+            display.details[0].1.as_ref(),
+            "Maya Okafor <maya@example.com>"
+        );
+        assert!(display.details[1].1.contains("jonas@example.com"));
+        assert_eq!(display.details[5].1.as_ref(), "Launch plan");
+        // The sample body: its trailing quote folds with the attribution,
+        // the mismatched link is flagged, remote images are counted.
+        assert_eq!(display.body.folds.len(), 1);
+        assert_eq!(display.body.blocked_remote_images, 3);
+        let flagged: Vec<&str> = display
+            .body
+            .links
+            .iter()
+            .filter(|(_, link)| link.mismatch)
+            .map(|(visible, _)| visible.as_ref())
+            .collect();
+        assert_eq!(flagged, ["accounts.example.com"]);
+        assert_eq!(display.body.links.len(), 3);
+
+        let mut missing = message("m1", false);
+        missing.body = None;
+        missing.message.to.clear();
+        missing.message.cc.clear();
+        let display = MessageDisplay::build(
+            &missing,
+            &RenderedBody::default(),
+            None,
+            Timestamp::from_millis(0),
+        );
+        assert!(display.body_missing && display.body.is_empty());
+        assert_eq!(display.recipients.as_ref(), "to undisclosed recipients");
     }
 }

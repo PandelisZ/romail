@@ -1,0 +1,1174 @@
+//! Settings, adding an account and onboarding, driven by keystrokes against
+//! the in-memory demo provider. Nothing here talks to Google: the OAuth
+//! steps are exercised up to and from the service boundary.
+
+use gpui::{
+    AnyView, Context, Entity, Focusable, TestAppContext, VisualTestContext, Window, div,
+    prelude::*, px,
+};
+use romail_app::app::{self, LaunchOptions};
+use romail_app::demo::{DemoAi, DemoProvider};
+use romail_app::keymap;
+use romail_app::state::{AppState, Services};
+use romail_app::theme::{Theme, ThemeMode};
+use romail_app::ui::accounts::{self, AddAccountFlow, FlowState};
+use romail_app::ui::settings::prefs::{self, Density, McpHooks};
+use romail_app::ui::settings::rows::{Control, Row, RowId};
+use romail_app::ui::settings::{Page, Settings};
+use romail_app::ui::shell::{OverlayKind, Shell};
+use romail_core::config::AppConfig;
+use romail_core::mcp::ActionPolicy;
+use romail_core::notify::NotifyRule;
+use romail_core::otp::OtpPostAction;
+use romail_core::query::{AccountScope, ThreadQuery};
+use romail_core::service::AuthFlow;
+use romail_core::store::MailStore;
+use romail_core::{Account, Error, LabelKind, ServiceEvent};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Stands in for the shell: a window root with the application key context
+/// (where `escape` is bound), showing one overlay view.
+struct Host(AnyView);
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context(keymap::context::ROOT)
+            .size_full()
+            .child(self.0.clone())
+    }
+}
+
+fn install(provider: &DemoProvider, cx: &mut TestAppContext, tweak: impl FnOnce(&mut AppConfig)) {
+    cx.update(|cx| {
+        let mut services = Services::from_demo(provider, DemoAi::instant());
+        tweak(&mut services.config);
+        AppState::install(services, cx);
+        app::init(
+            &LaunchOptions {
+                dark: Some(true),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+/// Settings alone in a window, on `page`, with the keyboard in it.
+fn open_settings(
+    page: Page,
+    cx: &mut TestAppContext,
+) -> (Entity<Settings>, DemoProvider, &mut VisualTestContext) {
+    let provider = DemoProvider::with_size(30);
+    install(&provider, cx, |_| {});
+    let slot: Rc<RefCell<Option<Entity<Settings>>>> = Rc::default();
+    let (_host, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let settings = cx.new(|cx| Settings::on_page(page, window, cx));
+            *slot.borrow_mut() = Some(settings.clone());
+            Host(settings.into())
+        }
+    });
+    let settings = slot.borrow_mut().take().unwrap();
+    cx.update(|window, cx| window.focus(&settings.focus_handle(cx), cx));
+    cx.run_until_parked();
+    (settings, provider, cx)
+}
+
+fn open_shell_with(
+    provider: DemoProvider,
+    cx: &mut TestAppContext,
+    tweak: impl FnOnce(&mut AppConfig),
+) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
+    install(&provider, cx, tweak);
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.run_until_parked();
+    (shell, provider, cx)
+}
+
+fn keys(cx: &mut VisualTestContext, keystrokes: &str) {
+    cx.simulate_keystrokes(keystrokes);
+    cx.run_until_parked();
+}
+
+fn type_text(cx: &mut VisualTestContext, text: &str) {
+    cx.simulate_input(text);
+    cx.run_until_parked();
+}
+
+fn config(cx: &mut VisualTestContext) -> AppConfig {
+    cx.update(|_, cx| AppState::get(cx).config.clone())
+}
+
+fn current(settings: &Entity<Settings>, cx: &mut VisualTestContext) -> Row {
+    settings.read_with(cx, |settings, cx| {
+        settings
+            .current_row(cx)
+            .expect("the page has a selectable row")
+    })
+}
+
+fn select(settings: &Entity<Settings>, id: RowId, cx: &mut VisualTestContext) {
+    settings.update(cx, |settings, cx| settings.select(id.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(current(settings, cx).id, id, "the row exists on this page");
+}
+
+fn row(settings: &Entity<Settings>, id: &RowId, cx: &mut VisualTestContext) -> Option<Row> {
+    settings.read_with(cx, |settings, cx| {
+        settings.rows(cx).into_iter().find(|row| &row.id == id)
+    })
+}
+
+fn first_account(provider: &DemoProvider) -> Account {
+    provider.list_accounts().unwrap().remove(0)
+}
+
+fn overlay(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<OverlayKind> {
+    shell.read_with(cx, |shell, _| shell.overlay())
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn theme_and_density_change_from_the_keyboard(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::General, cx);
+    assert_eq!(current(&settings, cx).id, RowId::Theme);
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), ThemeMode::Dark);
+
+    // Left steps back through System / Light / Dark.
+    keys(cx, "left");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), ThemeMode::Light);
+    assert!(!cx.update(|_, cx| Theme::get(cx).dark));
+    keys(cx, "right");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), ThemeMode::Dark);
+    keys(cx, "right");
+    assert_eq!(
+        cx.update(|_, cx| Theme::get(cx).mode),
+        ThemeMode::Dark,
+        "the last option is the end"
+    );
+
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::Density);
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).row_height), px(54.));
+    keys(cx, "right");
+    assert_eq!(cx.update(|_, cx| prefs::density(cx)), Density::Compact);
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).row_height), px(44.));
+    assert_eq!(
+        provider.get_setting(prefs::DENSITY_KEY).unwrap().as_deref(),
+        Some("compact"),
+        "density is remembered"
+    );
+
+    // A new theme keeps the density.
+    keys(cx, "up enter");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).mode), ThemeMode::System);
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).row_height), px(44.));
+}
+
+#[gpui::test]
+fn mail_settings_change_the_configuration_and_tell_listeners(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    let seen: Rc<RefCell<Vec<(u64, u64)>>> = Rc::default();
+    cx.update(|_, cx| {
+        let seen = seen.clone();
+        prefs::on_config_changed(cx, move |config, _| {
+            seen.borrow_mut()
+                .push((config.sync.poll_interval_secs, config.sync.undo_send_secs));
+        });
+    });
+    let before = config(cx);
+
+    select(&settings, RowId::SyncInterval, cx);
+    keys(cx, "right");
+    let after = config(cx);
+    assert!(
+        after.sync.poll_interval_secs > before.sync.poll_interval_secs,
+        "the next longer interval"
+    );
+
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::UndoSend);
+    // Left as far as it goes turns undo-send off.
+    keys(cx, "left left left left left left");
+    assert_eq!(config(cx).sync.undo_send_secs, 0);
+    let Control::Choice { options, selected } = current(&settings, cx).control else {
+        panic!("undo send is a choice");
+    };
+    assert_eq!(options[selected], "Off");
+
+    let seen = seen.borrow();
+    assert_eq!(seen[0].0, after.sync.poll_interval_secs);
+    assert_eq!(seen.last().unwrap().1, 0);
+}
+
+#[gpui::test]
+fn tab_moves_between_pages(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    let mut seen = vec![settings.read_with(cx, |s, _| s.page())];
+    for _ in 1..Page::ALL.len() {
+        keys(cx, "tab");
+        seen.push(settings.read_with(cx, |s, _| s.page()));
+    }
+    assert_eq!(seen, Page::ALL);
+    keys(cx, "tab");
+    assert_eq!(settings.read_with(cx, |s, _| s.page()), Page::General);
+    keys(cx, "shift-tab");
+    assert_eq!(settings.read_with(cx, |s, _| s.page()), Page::Data);
+
+    // Every page puts the cursor on something that can be changed, and the
+    // cursor stays inside the page.
+    for page in Page::ALL {
+        settings.update(cx, |settings, cx| settings.show_page(page, cx));
+        cx.run_until_parked();
+        if page == Page::Shortcuts {
+            assert!(settings.read_with(cx, |s, cx| s.current_row(cx)).is_none());
+            continue;
+        }
+        let first = current(&settings, cx);
+        assert!(first.is_selectable(), "{page:?}");
+        keys(cx, "up");
+        assert_eq!(current(&settings, cx).id, first.id, "{page:?}");
+        keys(cx, "end");
+        let last = current(&settings, cx);
+        keys(cx, "down");
+        assert_eq!(current(&settings, cx).id, last.id, "{page:?}");
+    }
+}
+
+#[gpui::test]
+fn an_account_gets_an_alias_colour_signature_and_rule(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Accounts, cx);
+    let account = first_account(&provider);
+    assert_eq!(current(&settings, cx).id, RowId::Account(account.id));
+    let Control::Disclosure { detail, marker, .. } = current(&settings, cx).control else {
+        panic!("accounts open to show their settings");
+    };
+    assert!(
+        detail.contains("Up to date"),
+        "sync status is shown: {detail}"
+    );
+    assert_eq!(marker, Some(account.tag_color()));
+
+    // Enter opens the account; its settings follow.
+    keys(cx, "enter down");
+    assert_eq!(current(&settings, cx).id, RowId::AccountAlias(account.id));
+    keys(cx, "enter");
+    assert!(settings.read_with(cx, |s, _| s.is_editing()));
+    type_text(cx, "Work");
+    keys(cx, "enter");
+    assert!(!settings.read_with(cx, |s, _| s.is_editing()));
+    assert_eq!(first_account(&provider).alias.as_deref(), Some("Work"));
+
+    // Escape abandons an edit.
+    keys(cx, "enter");
+    type_text(cx, "Nope");
+    keys(cx, "escape");
+    assert!(!settings.read_with(cx, |s, _| s.is_editing()));
+    assert_eq!(first_account(&provider).alias.as_deref(), Some("Work"));
+
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::AccountColor(account.id));
+    let before = first_account(&provider).tag_color();
+    keys(cx, "right");
+    let after = first_account(&provider);
+    assert!(after.color.is_some(), "an explicit colour was chosen");
+    assert_ne!(after.tag_color(), before);
+
+    // The signature is a multi-line field: enter is a line break,
+    // cmd-enter saves.
+    select(&settings, RowId::AccountSignature(account.id), cx);
+    keys(cx, "enter");
+    type_text(cx, "Ada");
+    keys(cx, "enter");
+    type_text(cx, "Engine Works");
+    keys(cx, "cmd-enter");
+    assert_eq!(first_account(&provider).signature, "Ada\nEngine Works");
+
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::AccountNotify(account.id));
+    let rule = first_account(&provider).notify;
+    let at = NotifyRule::ALL.iter().position(|r| *r == rule).unwrap();
+    keys(
+        cx,
+        if at + 1 < NotifyRule::ALL.len() {
+            "right"
+        } else {
+            "left"
+        },
+    );
+    assert_ne!(first_account(&provider).notify, rule);
+
+    // Left on the account row closes it again.
+    select(&settings, RowId::Account(account.id), cx);
+    keys(cx, "left");
+    assert!(row(&settings, &RowId::AccountAlias(account.id), cx).is_none());
+}
+
+#[gpui::test]
+fn removing_an_account_asks_twice(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Accounts, cx);
+    let account = first_account(&provider);
+    let count = provider.list_accounts().unwrap().len();
+    keys(cx, "right");
+    select(&settings, RowId::AccountRemove(account.id), cx);
+
+    keys(cx, "enter");
+    assert_eq!(provider.list_accounts().unwrap().len(), count);
+    assert!(current(&settings, cx).label.starts_with("Press again"));
+    // Moving away withdraws the question.
+    keys(cx, "up down");
+    assert_eq!(current(&settings, cx).label, "Remove account…");
+
+    keys(cx, "enter enter");
+    let left = provider.list_accounts().unwrap();
+    assert_eq!(left.len(), count - 1);
+    assert!(left.iter().all(|a| a.id != account.id));
+    assert!(row(&settings, &RowId::Account(account.id), cx).is_none());
+}
+
+#[gpui::test]
+fn google_credentials_are_entered_in_settings(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Accounts, cx);
+    assert!(!config(cx).google.is_configured());
+
+    select(&settings, RowId::GoogleClientId, cx);
+    keys(cx, "enter");
+    type_text(cx, "  1234-abc.apps.googleusercontent.com ");
+    // Tab saves the field as well.
+    keys(cx, "tab");
+    assert_eq!(
+        config(cx).google.client_id.as_deref(),
+        Some("1234-abc.apps.googleusercontent.com")
+    );
+    assert_eq!(settings.read_with(cx, |s, _| s.page()), Page::Accounts);
+
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::GoogleClientSecret);
+    keys(cx, "enter");
+    type_text(cx, "GOCSPX-secret");
+    keys(cx, "enter");
+    assert_eq!(
+        config(cx).google.client_secret.as_deref(),
+        Some("GOCSPX-secret")
+    );
+    assert!(config(cx).google.is_configured());
+
+    // Clearing a field removes the value.
+    keys(cx, "enter cmd-a backspace enter");
+    assert_eq!(config(cx).google.client_secret, None);
+}
+
+#[gpui::test]
+fn labels_are_created_coloured_hidden_renamed_and_deleted(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Labels, cx);
+    let account = settings
+        .read_with(cx, |s, cx| s.labels_account(cx))
+        .expect("the first account");
+    let find = |provider: &DemoProvider, name: &str| {
+        provider
+            .list_labels(account)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.name == name)
+    };
+
+    select(&settings, RowId::NewLabel, cx);
+    keys(cx, "enter");
+    type_text(cx, "Receipts");
+    keys(cx, "enter");
+    let label = find(&provider, "Receipts").expect("the label was created");
+    assert_eq!(label.kind, LabelKind::User);
+    assert!(label.show_in_sidebar);
+
+    select(&settings, RowId::Label(label.id.clone()), cx);
+    keys(cx, "enter");
+    select(&settings, RowId::LabelColor(label.id.clone()), cx);
+    keys(cx, "right right");
+    let coloured = find(&provider, "Receipts").unwrap();
+    let color = coloured
+        .effective_color()
+        .expect("the label has a colour now")
+        .background
+        .clone();
+    assert!(
+        coloured.local.color_override.is_some(),
+        "kept in Romail only"
+    );
+    assert_eq!(coloured.color, label.color, "Gmail's colour is untouched");
+    // "No colour" is the first swatch.
+    keys(cx, "left left");
+    assert!(
+        find(&provider, "Receipts")
+            .unwrap()
+            .effective_color()
+            .is_none()
+    );
+    keys(cx, "right right");
+    assert_eq!(
+        find(&provider, "Receipts")
+            .unwrap()
+            .effective_color()
+            .unwrap()
+            .background,
+        color
+    );
+
+    select(&settings, RowId::LabelVisible(label.id.clone()), cx);
+    keys(cx, "enter");
+    assert!(!find(&provider, "Receipts").unwrap().show_in_sidebar);
+
+    select(&settings, RowId::LabelNotify(label.id.clone()), cx);
+    keys(cx, "right");
+    assert_eq!(
+        find(&provider, "Receipts").unwrap().local.notify,
+        Some(NotifyRule::ALL[0])
+    );
+
+    select(&settings, RowId::LabelName(label.id.clone()), cx);
+    keys(cx, "enter");
+    type_text(cx, "Money/Receipts");
+    keys(cx, "enter");
+    assert!(find(&provider, "Receipts").is_none());
+    let renamed = find(&provider, "Money/Receipts").expect("renamed (and nested)");
+    assert_eq!(renamed.id, label.id);
+
+    select(&settings, RowId::LabelDelete(label.id.clone()), cx);
+    keys(cx, "enter");
+    assert!(find(&provider, "Money/Receipts").is_some(), "asked first");
+    keys(cx, "enter");
+    assert!(find(&provider, "Money/Receipts").is_none());
+}
+
+#[gpui::test]
+fn shared_labels_are_created_and_linked_per_account(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Labels, cx);
+    let accounts = provider.list_accounts().unwrap();
+    assert!(accounts.len() >= 2);
+    let before = provider.list_shared_labels().unwrap().len();
+
+    select(&settings, RowId::NewSharedLabel, cx);
+    keys(cx, "enter");
+    type_text(cx, "Travel plans");
+    keys(cx, "enter");
+    let shared = provider
+        .list_shared_labels()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "Travel plans")
+        .expect("the shared label was created");
+    assert_eq!(provider.list_shared_labels().unwrap().len(), before + 1);
+    assert!(shared.links.is_empty());
+
+    select(&settings, RowId::Shared(shared.id), cx);
+    keys(cx, "right");
+    for account in &accounts[..2] {
+        select(&settings, RowId::SharedLink(shared.id, account.id), cx);
+        keys(cx, "enter");
+    }
+    let linked = provider.get_shared_label(shared.id).unwrap().unwrap();
+    assert_eq!(linked.links.len(), 2);
+    for account in &accounts[..2] {
+        assert!(
+            provider
+                .list_labels(account.id)
+                .unwrap()
+                .iter()
+                .any(|l| l.name == "Travel plans"),
+            "each linked account has the Gmail label"
+        );
+    }
+
+    select(&settings, RowId::SharedLink(shared.id, accounts[0].id), cx);
+    keys(cx, "enter");
+    let linked = provider.get_shared_label(shared.id).unwrap().unwrap();
+    assert_eq!(linked.links.len(), 1);
+    assert_eq!(linked.links[0].account_id, accounts[1].id);
+
+    select(&settings, RowId::SharedDelete(shared.id), cx);
+    keys(cx, "enter enter");
+    assert!(provider.get_shared_label(shared.id).unwrap().is_none());
+    assert!(
+        provider
+            .list_labels(accounts[1].id)
+            .unwrap()
+            .iter()
+            .any(|l| l.name == "Travel plans"),
+        "deleting the shared label keeps the Gmail labels"
+    );
+}
+
+#[gpui::test]
+fn notification_code_and_notch_settings_are_all_reachable(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Notifications, cx);
+    let before = config(cx);
+    assert_eq!(current(&settings, cx).id, RowId::NotificationsEnabled);
+    keys(cx, "enter");
+    assert_eq!(
+        config(cx).notifications.enabled,
+        !before.notifications.enabled
+    );
+
+    select(&settings, RowId::QuietHours, cx);
+    keys(cx, "enter");
+    assert_eq!(
+        config(cx).notifications.quiet_hours.enabled,
+        !before.notifications.quiet_hours.enabled
+    );
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::QuietStart);
+    let start = config(cx).notifications.quiet_hours.start_minute;
+    keys(cx, "left");
+    assert_eq!(
+        config(cx).notifications.quiet_hours.start_minute,
+        start - 60,
+        "an hour earlier"
+    );
+
+    select(&settings, RowId::NotchEnabled, cx);
+    keys(cx, "enter");
+    assert_eq!(config(cx).notch.enabled, !before.notch.enabled);
+    select(&settings, RowId::NotchDuration, cx);
+    keys(cx, "right");
+    assert!(config(cx).notch.duration_ms > before.notch.duration_ms);
+
+    select(&settings, RowId::OtpEnabled, cx);
+    keys(cx, "space");
+    assert_eq!(config(cx).otp.enabled, !before.otp.enabled);
+    keys(cx, "down space");
+    assert_eq!(config(cx).otp.auto_copy, !before.otp.auto_copy);
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::OtpAutoClear);
+    keys(cx, "left left left left left");
+    assert_eq!(config(cx).otp.auto_clear_secs, 0, "never clear");
+    keys(cx, "right");
+    assert_eq!(config(cx).otp.auto_clear_secs, 30);
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, RowId::OtpPostAction);
+    assert_eq!(before.otp.post_action, OtpPostAction::None);
+    keys(cx, "right right");
+    assert_eq!(config(cx).otp.post_action, OtpPostAction::Archive);
+    select(&settings, RowId::OtpShowCode, cx);
+    keys(cx, "enter");
+    assert_eq!(
+        config(cx).otp.show_code_in_notification,
+        !before.otp.show_code_in_notification
+    );
+}
+
+#[gpui::test]
+fn the_assistant_page_sets_roder_path_and_model(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Assistant, cx);
+    assert_eq!(current(&settings, cx).id, RowId::AiEnabled);
+    let enabled = config(cx).ai.enabled;
+    keys(cx, "enter");
+    assert_eq!(config(cx).ai.enabled, !enabled);
+
+    keys(cx, "down enter");
+    type_text(cx, "/opt/roder/bin/roder");
+    keys(cx, "enter");
+    assert_eq!(
+        config(cx).ai.roder_path.as_deref(),
+        Some(std::path::Path::new("/opt/roder/bin/roder"))
+    );
+    keys(cx, "down enter");
+    type_text(cx, "roder/acme/large");
+    keys(cx, "enter");
+    assert_eq!(config(cx).ai.model.as_deref(), Some("roder/acme/large"));
+
+    // "Check again" asks the engine off the UI thread and shows the answer.
+    select(&settings, RowId::AiRecheck, cx);
+    keys(cx, "enter");
+    let status = settings.read_with(cx, |s, cx| {
+        s.rows(cx)
+            .into_iter()
+            .find(|row| row.label == "Status")
+            .map(|row| row.control)
+    });
+    let Some(Control::Info(status)) = status else {
+        panic!("the page shows a status");
+    };
+    assert_ne!(status, "Checking…");
+}
+
+#[gpui::test]
+fn the_agents_page_controls_the_mcp_server(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    cx.update(|_, cx| {
+        prefs::set_mcp_hooks(
+            McpHooks {
+                token: Some(Arc::new(|| Ok("tok-for-tests".to_owned()))),
+                snippets: Some(Arc::new(|token: &str| {
+                    vec![("Claude Code".to_owned(), format!("add --token {token}"))]
+                })),
+                ..McpHooks::default()
+            },
+            cx,
+        );
+    });
+    settings.update(cx, |settings, cx| settings.show_page(Page::Agents, cx));
+    cx.run_until_parked();
+    let before = config(cx).mcp;
+
+    assert_eq!(current(&settings, cx).id, RowId::McpEnabled);
+    keys(cx, "enter");
+    assert_eq!(config(cx).mcp.enabled, !before.enabled);
+
+    select(&settings, RowId::McpPort, cx);
+    keys(cx, "enter");
+    type_text(cx, "80");
+    keys(cx, "enter");
+    assert_eq!(
+        config(cx).mcp.port,
+        before.port,
+        "privileged ports are refused"
+    );
+    keys(cx, "enter");
+    type_text(cx, "48123");
+    keys(cx, "enter");
+    assert_eq!(config(cx).mcp.port, 48123);
+
+    select(&settings, RowId::McpReadOnly, cx);
+    keys(cx, "enter");
+    assert_eq!(config(cx).mcp.read_only, !before.read_only);
+    select(&settings, RowId::McpSend, cx);
+    keys(cx, "right right");
+    assert_eq!(config(cx).mcp.send, ActionPolicy::Deny);
+    keys(cx, "left left left");
+    assert_eq!(config(cx).mcp.send, ActionPolicy::Allow);
+    select(&settings, RowId::McpExposeCodes, cx);
+    assert!(!before.expose_one_time_codes, "codes are hidden by default");
+    keys(cx, "enter");
+    assert!(config(cx).mcp.expose_one_time_codes);
+
+    // The token is never shown, only copied on request.
+    let shown = settings.read_with(cx, |s, cx| format!("{:?}", s.rows(cx)));
+    assert!(!shown.contains("tok-for-tests"));
+    select(&settings, RowId::McpCopyToken, cx);
+    keys(cx, "enter");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("tok-for-tests".to_owned())
+    );
+    select(&settings, RowId::McpCopySnippet(0), cx);
+    keys(cx, "enter");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("add --token tok-for-tests".to_owned())
+    );
+}
+
+#[gpui::test]
+fn the_shortcuts_page_lists_the_keymap(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Shortcuts, cx);
+    let rows = settings.read_with(cx, |s, cx| s.rows(cx));
+    let keys_for = |title: &str| {
+        rows.iter()
+            .find(|row| row.label == title)
+            .map(|row| match &row.control {
+                Control::Info(keys) => keys.clone(),
+                other => panic!("{title}: {other:?}"),
+            })
+    };
+    assert_eq!(keys_for("Send"), Some(keymap::display_keys("cmd-enter")));
+    assert_eq!(keys_for("Settings"), Some(keymap::display_keys("cmd-,")));
+    assert_eq!(
+        keys_for("Undo send"),
+        Some(keymap::display_keys("cmd-shift-z"))
+    );
+    let all = keymap::default_shortcuts();
+    let listed = all
+        .iter()
+        .filter(|s| !s.alias)
+        .filter(|s| rows.iter().any(|row| row.label == s.title))
+        .count();
+    assert_eq!(listed, all.iter().filter(|s| !s.alias).count());
+}
+
+#[gpui::test]
+fn the_cache_is_measured_and_cleared_after_confirmation(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Data, cx);
+    let all = ThreadQuery::new(
+        AccountScope::All,
+        romail_core::query::MailboxView::label(romail_core::system_labels::ALL_MAIL),
+    );
+    let threads = provider.count_threads(&all).unwrap();
+    assert!(threads > 0);
+    let stats = settings
+        .read_with(cx, |s, _| s.stats().cloned())
+        .expect("the page counted the cache");
+    assert!(stats.threads >= threads, "every folder is counted");
+    let labels = provider
+        .list_labels(first_account(&provider).id)
+        .unwrap()
+        .len();
+
+    select(&settings, RowId::ClearCache, cx);
+    keys(cx, "enter");
+    assert_eq!(
+        provider.count_threads(&all).unwrap(),
+        threads,
+        "asked first"
+    );
+    assert!(current(&settings, cx).label.starts_with("Press again"));
+    keys(cx, "escape");
+    assert_eq!(current(&settings, cx).label, "Clear cache…");
+
+    keys(cx, "enter enter");
+    assert_eq!(provider.count_threads(&all).unwrap(), 0);
+    assert_eq!(settings.read_with(cx, |s, _| s.stats().unwrap().threads), 0);
+    // Accounts and labels are not part of the cache.
+    assert!(!provider.list_accounts().unwrap().is_empty());
+    assert_eq!(
+        provider
+            .list_labels(first_account(&provider).id)
+            .unwrap()
+            .len(),
+        labels
+    );
+}
+
+#[gpui::test]
+fn settings_open_from_the_shell_on_a_requested_page(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell_with(DemoProvider::with_size(20), cx, |_| {});
+    keys(cx, "cmd-,");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
+    // General comes first: enter cycles the theme.
+    let mode = cx.update(|_, cx| Theme::get(cx).mode);
+    keys(cx, "enter");
+    assert_ne!(cx.update(|_, cx| Theme::get(cx).mode), mode);
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+
+    // Asking for a page first opens Settings there: the first row of
+    // Accounts is the first account, and `right` opens it.
+    cx.update(|_, cx| romail_app::ui::settings::request_page(Page::Accounts, cx));
+    keys(cx, "cmd-,");
+    keys(cx, "right down enter");
+    type_text(cx, "Home");
+    keys(cx, "enter");
+    assert_eq!(first_account(&provider).alias.as_deref(), Some("Home"));
+
+    // "Add Google account" hands over to the sign-in flow.
+    cx.update(|_, cx| romail_app::ui::settings::request_page(Page::Accounts, cx));
+    keys(cx, "escape cmd-,");
+    let add = provider.list_accounts().unwrap().len();
+    for _ in 0..add {
+        keys(cx, "down");
+    }
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
+}
+
+// ---------------------------------------------------------------------------
+// Adding an account
+// ---------------------------------------------------------------------------
+
+fn open_flow(
+    cx: &mut TestAppContext,
+    tweak: impl FnOnce(&mut AppConfig),
+    before: impl FnOnce(&DemoProvider, &mut gpui::App),
+) -> (Entity<AddAccountFlow>, DemoProvider, &mut VisualTestContext) {
+    let provider = DemoProvider::with_size(10);
+    install(&provider, cx, tweak);
+    cx.update(|cx| before(&provider, cx));
+    let slot: Rc<RefCell<Option<Entity<AddAccountFlow>>>> = Rc::default();
+    let (_host, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let flow = cx.new(|cx| AddAccountFlow::new(window, cx));
+            *slot.borrow_mut() = Some(flow.clone());
+            Host(flow.into())
+        }
+    });
+    let flow = slot.borrow_mut().take().unwrap();
+    cx.update(|window, cx| window.focus(&flow.focus_handle(cx), cx));
+    cx.run_until_parked();
+    (flow, provider, cx)
+}
+
+fn state(flow: &Entity<AddAccountFlow>, cx: &mut VisualTestContext) -> FlowState {
+    flow.read_with(cx, |flow, _| flow.state().clone())
+}
+
+fn auth_flow(id: u64) -> AuthFlow {
+    AuthFlow {
+        flow_id: id,
+        authorize_url: format!("https://accounts.google.com/o/oauth2/v2/auth?state={id}"),
+    }
+}
+
+#[gpui::test]
+fn demo_mode_says_why_it_cannot_sign_in(cx: &mut TestAppContext) {
+    let (flow, _provider, cx) = open_flow(cx, |_| {}, |_, _| {});
+    let FlowState::Failed(message) = state(&flow, cx) else {
+        panic!("the demo provider cannot start OAuth");
+    };
+    assert!(message.contains("demo data"), "{message}");
+    // Enter tries again (and gets the same answer).
+    keys(cx, "enter");
+    assert!(matches!(state(&flow, cx), FlowState::Failed(_)));
+}
+
+#[gpui::test]
+fn missing_credentials_are_asked_for_and_saved(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let (flow, _provider, cx) = open_flow(
+        cx,
+        |config| {
+            config.demo = false;
+            config.paths.data_dir = data_dir.clone();
+        },
+        |_, _| {},
+    );
+    assert_eq!(state(&flow, cx), FlowState::NeedsCredentials);
+    assert!(!config(cx).google.is_configured());
+
+    // Enter without a client id is refused in place.
+    keys(cx, "enter");
+    assert_eq!(state(&flow, cx), FlowState::NeedsCredentials);
+    assert!(flow.read_with(cx, |flow, _| flow.problem().is_some()));
+
+    type_text(cx, "1234-abc.apps.googleusercontent.com");
+    keys(cx, "tab");
+    type_text(cx, "GOCSPX-secret");
+    keys(cx, "enter");
+    let saved = config(cx);
+    assert_eq!(
+        saved.google.client_id.as_deref(),
+        Some("1234-abc.apps.googleusercontent.com")
+    );
+    assert_eq!(saved.google.client_secret.as_deref(), Some("GOCSPX-secret"));
+    assert!(
+        flow.read_with(cx, |flow, cx| flow
+            .client_secret_input()
+            .read(cx)
+            .is_empty()),
+        "the secret does not linger in the field"
+    );
+
+    // config.toml was written, private to the user.
+    let file = data_dir.join("config.toml");
+    let text = std::fs::read_to_string(&file).expect("config.toml exists");
+    assert!(text.contains("1234-abc.apps.googleusercontent.com"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // The demo service still cannot sign in; its answer is shown with the
+    // fields so the credentials can be corrected.
+    assert_eq!(state(&flow, cx), FlowState::NeedsCredentials);
+    assert!(flow.read_with(cx, |flow, _| flow.problem().is_some()));
+}
+
+#[gpui::test]
+fn a_finished_sign_in_asks_for_an_alias_and_colour(cx: &mut TestAppContext) {
+    let (flow, provider, cx) = open_flow(cx, |_| {}, |_, _| {});
+    flow.update(cx, |flow, cx| flow.flow_started(Ok(auth_flow(7)), cx));
+    cx.run_until_parked();
+    assert_eq!(state(&flow, cx), FlowState::Waiting(auth_flow(7)));
+
+    // `c` copies the link for another browser.
+    keys(cx, "c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(auth_flow(7).authorize_url)
+    );
+
+    // Somebody else's flow finishing is not ours.
+    let account = provider
+        .insert_account(&romail_core::NewAccount {
+            email: "new@example.com".into(),
+            display_name: "New".into(),
+        })
+        .unwrap();
+    provider.publish(ServiceEvent::AccountAdded {
+        flow_id: 99,
+        account: account.clone(),
+    });
+    cx.run_until_parked();
+    assert!(matches!(state(&flow, cx), FlowState::Waiting(_)));
+
+    provider.publish(ServiceEvent::AccountAdded {
+        flow_id: 7,
+        account: account.clone(),
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        state(&flow, cx),
+        FlowState::Added(Box::new(account.clone()))
+    );
+    assert!(!flow.read_with(cx, |flow, _| flow.is_reauth()));
+
+    // The alias field has the keyboard; ctrl-n steps through the colours.
+    type_text(cx, "Side project");
+    let first = flow.read_with(cx, |flow, _| flow.chosen_color());
+    keys(cx, "ctrl-n");
+    let chosen = flow.read_with(cx, |flow, _| flow.chosen_color()).unwrap();
+    assert_ne!(Some(chosen), first);
+    // Tab reaches the colour row, where the arrows work too.
+    keys(cx, "tab right left");
+    assert_eq!(
+        flow.read_with(cx, |flow, _| flow.chosen_color()),
+        Some(chosen)
+    );
+    keys(cx, "enter");
+
+    let stored = provider
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == account.id)
+        .unwrap();
+    assert_eq!(stored.alias.as_deref(), Some("Side project"));
+    assert_eq!(stored.color.as_deref(), Some(chosen));
+}
+
+#[gpui::test]
+fn a_failed_sign_in_can_be_retried(cx: &mut TestAppContext) {
+    let (flow, provider, cx) = open_flow(cx, |_| {}, |_, _| {});
+    flow.update(cx, |flow, cx| flow.flow_started(Ok(auth_flow(3)), cx));
+    provider.publish(ServiceEvent::AuthFailed {
+        flow_id: 3,
+        message: "Google did not grant access.".into(),
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        state(&flow, cx),
+        FlowState::Failed("Google did not grant access.".into())
+    );
+    // Enter starts over: the service is asked again.
+    keys(cx, "enter");
+    let FlowState::Failed(message) = state(&flow, cx) else {
+        panic!("the demo provider refuses again");
+    };
+    assert!(message.contains("demo data"));
+
+    // Network trouble is reported, not mistaken for missing credentials.
+    flow.update(cx, |flow, cx| {
+        flow.flow_started(Err(Error::Network("offline".into())), cx);
+    });
+    let FlowState::Failed(message) = state(&flow, cx) else {
+        panic!("a network error fails the flow");
+    };
+    assert!(message.contains("offline"));
+}
+
+#[gpui::test]
+fn signing_in_again_skips_the_naming_step(cx: &mut TestAppContext) {
+    let (flow, provider, cx) = open_flow(
+        cx,
+        |_| {},
+        |provider, cx| {
+            accounts::request_reauth(provider.list_accounts().unwrap()[0].id, cx);
+        },
+    );
+    // Accounts load in the background; the request is taken when they are in.
+    let account = first_account(&provider);
+    assert!(flow.read_with(cx, |flow, _| flow.is_reauth()));
+    flow.update(cx, |flow, cx| flow.flow_started(Ok(auth_flow(5)), cx));
+    provider.publish(ServiceEvent::AccountAdded {
+        flow_id: 5,
+        account: account.clone(),
+    });
+    cx.run_until_parked();
+    assert!(
+        !matches!(
+            state(&flow, cx),
+            FlowState::Added(_) | FlowState::Waiting(_)
+        ),
+        "re-authentication is done when Google says so"
+    );
+    assert_eq!(first_account(&provider).alias, account.alias);
+}
+
+// ---------------------------------------------------------------------------
+// Onboarding
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn onboarding_takes_credentials_and_starts_the_sign_in(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let (shell, _provider, cx) = open_shell_with(DemoProvider::empty(), cx, |config| {
+        config.demo = false;
+        config.paths.data_dir = data_dir.clone();
+    });
+    assert_eq!(overlay(&shell, cx), None);
+
+    // Enter goes to the client id; tab to the secret; enter saves and
+    // opens the sign-in.
+    keys(cx, "enter");
+    type_text(cx, "1234-abc.apps.googleusercontent.com");
+    keys(cx, "tab");
+    type_text(cx, "GOCSPX-secret");
+    assert_eq!(overlay(&shell, cx), None);
+    keys(cx, "enter");
+
+    let saved = config(cx);
+    assert_eq!(
+        saved.google.client_id.as_deref(),
+        Some("1234-abc.apps.googleusercontent.com")
+    );
+    assert_eq!(saved.google.client_secret.as_deref(), Some("GOCSPX-secret"));
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
+    let text = std::fs::read_to_string(data_dir.join("config.toml")).unwrap();
+    assert!(text.contains("GOCSPX-secret"));
+
+    // With a client configured, enter on the screen adds an account directly.
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
+}
+
+#[gpui::test]
+fn onboarding_refuses_an_empty_client_id(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let (shell, _provider, cx) = open_shell_with(DemoProvider::empty(), cx, |config| {
+        config.demo = false;
+        config.paths.data_dir = data_dir.clone();
+    });
+    keys(cx, "enter enter");
+    assert_eq!(overlay(&shell, cx), None);
+    assert!(!config(cx).google.is_configured());
+    assert!(!data_dir.join("config.toml").exists());
+    // Escape leaves the field; application shortcuts work again.
+    keys(cx, "escape cmd-,");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
+}
+
+// ---------------------------------------------------------------------------
+// Agent confirmations
+// ---------------------------------------------------------------------------
+
+mod confirmations {
+    use super::*;
+    use romail_app::ui::settings::mcp_confirm::{McpConfirm, Outcome, watch_confirmations};
+    use romail_core::Timestamp;
+    use romail_core::mcp::{
+        ConfirmationBroker, ConfirmationDetail, ConfirmationState, GuardedAction, NewConfirmation,
+    };
+    use std::time::Duration;
+
+    fn ask(broker: &ConfirmationBroker, id: &str) -> romail_core::mcp::ConfirmationRequest {
+        broker.request(
+            id.to_owned(),
+            NewConfirmation {
+                action: GuardedAction::Send,
+                tool: "send_message".into(),
+                summary: "Send \"Q3 numbers\" to ada@example.com".into(),
+                details: vec![
+                    ConfirmationDetail {
+                        label: "To".into(),
+                        value: "ada@example.com".into(),
+                    },
+                    ConfirmationDetail {
+                        label: "Body".into(),
+                        value: "Numbers attached.".into(),
+                    },
+                ],
+                account_id: None,
+                client: Some("test-agent 1.0".into()),
+                fingerprint: "abc".into(),
+            },
+            Timestamp::now(),
+            Duration::from_secs(120),
+        )
+    }
+
+    fn open_dialog<'a>(
+        id: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<McpConfirm>,
+        Arc<ConfirmationBroker>,
+        &'a mut VisualTestContext,
+    ) {
+        let provider = DemoProvider::with_size(5);
+        install(&provider, cx, |_| {});
+        let broker = Arc::new(ConfirmationBroker::new());
+        let request = ask(&broker, id);
+        let slot: Rc<RefCell<Option<Entity<McpConfirm>>>> = Rc::default();
+        let (_host, cx) = cx.add_window_view({
+            let slot = slot.clone();
+            let broker = broker.clone();
+            move |window, cx| {
+                let dialog = cx.new(|cx| McpConfirm::new(request, broker, window, cx));
+                *slot.borrow_mut() = Some(dialog.clone());
+                Host(dialog.into())
+            }
+        });
+        let dialog = slot.borrow_mut().take().unwrap();
+        cx.update(|window, cx| window.focus(&dialog.focus_handle(cx), cx));
+        cx.run_until_parked();
+        (dialog, broker, cx)
+    }
+
+    #[gpui::test]
+    fn plain_enter_does_not_approve_but_cmd_enter_does(cx: &mut TestAppContext) {
+        let (dialog, broker, cx) = open_dialog("c1", cx);
+        keys(cx, "enter space y");
+        assert_eq!(
+            broker.state("c1", Timestamp::now()),
+            ConfirmationState::Pending
+        );
+        assert_eq!(dialog.read_with(cx, |d, _| d.outcome()), Outcome::Waiting);
+
+        keys(cx, "cmd-enter");
+        assert_eq!(
+            broker.state("c1", Timestamp::now()),
+            ConfirmationState::Approved
+        );
+        assert_eq!(dialog.read_with(cx, |d, _| d.outcome()), Outcome::Approved);
+    }
+
+    #[gpui::test]
+    fn escape_denies(cx: &mut TestAppContext) {
+        let (dialog, broker, cx) = open_dialog("c2", cx);
+        keys(cx, "escape");
+        assert_eq!(
+            broker.state("c2", Timestamp::now()),
+            ConfirmationState::Denied
+        );
+        assert_eq!(dialog.read_with(cx, |d, _| d.outcome()), Outcome::Denied);
+        // A second answer changes nothing.
+        keys(cx, "cmd-enter");
+        assert_eq!(
+            broker.state("c2", Timestamp::now()),
+            ConfirmationState::Denied
+        );
+    }
+
+    #[gpui::test]
+    fn new_requests_reach_the_ui_thread(cx: &mut TestAppContext) {
+        let broker = Arc::new(ConfirmationBroker::new());
+        let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let _task = cx.update(|cx| {
+            let seen = seen.clone();
+            watch_confirmations(broker.clone(), cx, move |request, _, _| {
+                seen.borrow_mut().push(request.id);
+            })
+        });
+        ask(&broker, "c3");
+        ask(&broker, "c4");
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), ["c3", "c4"]);
+    }
+}

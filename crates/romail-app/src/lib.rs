@@ -13,6 +13,7 @@
 pub mod app;
 pub mod demo;
 pub mod format;
+pub mod integration;
 pub mod keymap;
 pub mod persist;
 pub mod state;

@@ -1,0 +1,372 @@
+//! Display data for one list row, computed once when a page arrives.
+//!
+//! `render` only clones [`SharedString`]s (reference counts) and reads
+//! flags: no formatting, no label lookups and no allocation proportional to
+//! the row's content happen per frame.
+
+use crate::format;
+use crate::theme::hex_color;
+use gpui::{Hsla, SharedString};
+use romail_core::query::MailboxView;
+use romail_core::shared::SharedLabel;
+use romail_core::{Account, Label, ThreadSummary, Timestamp};
+use smallvec::SmallVec;
+
+/// Label chips drawn on a row; further labels are summarised as `+N`.
+pub const MAX_CHIPS: usize = 2;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipDisplay {
+    /// Leaf name of a nested label, or the shared label's name.
+    pub text: SharedString,
+    /// Full path, shown on hover.
+    pub tooltip: SharedString,
+    pub color: Option<Hsla>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowDisplay {
+    pub who: SharedString,
+    /// Message count when the thread has more than one message, else empty.
+    pub count: SharedString,
+    pub subject: SharedString,
+    pub snippet: SharedString,
+    pub date: SharedString,
+    /// Account alias and colour; `None` outside unified and merged views.
+    pub account: Option<(SharedString, Hsla)>,
+    pub chips: SmallVec<[ChipDisplay; MAX_CHIPS]>,
+    /// `+2` when labels were left out, else empty.
+    pub more_chips: SharedString,
+    pub unread: bool,
+    pub starred: bool,
+    pub important: bool,
+    pub has_attachments: bool,
+    pub has_draft: bool,
+}
+
+/// What a row is drawn against. Borrowed from the mailbox while a page is
+/// being prepared.
+pub struct RowContext<'a> {
+    pub now: Timestamp,
+    /// The view spans accounts: show whose mail each row is.
+    pub show_account: bool,
+    pub view: &'a MailboxView,
+    pub shared: &'a [SharedLabel],
+}
+
+/// Collapse whitespace runs (snippets and subjects arrive with newlines and
+/// would otherwise break the single-line layout).
+pub fn one_line(text: &str) -> SharedString {
+    if !text.contains(['\n', '\r', '\t']) && !text.contains("  ") {
+        return SharedString::from(text.to_owned());
+    }
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out.into()
+}
+
+/// The user-label chips of a thread, in label order. System labels are
+/// skipped, as is the label `view` already shows. A label linked to a shared
+/// label is drawn with the shared label's name and colour (one name and one
+/// colour across accounts); a nested label shows its leaf, with the full
+/// path as the tooltip.
+pub fn label_chips(
+    thread: &ThreadSummary,
+    labels: &[Label],
+    view: Option<&MailboxView>,
+    shared_labels: &[SharedLabel],
+) -> Vec<ChipDisplay> {
+    let viewed_shared = match view {
+        Some(MailboxView::SharedLabel(id)) => shared_labels.iter().find(|s| s.id == *id),
+        _ => None,
+    };
+    let mut chips: Vec<ChipDisplay> = Vec::new();
+    for id in &thread.label_ids {
+        let Some(label) = labels.iter().find(|label| &label.id == id) else {
+            continue;
+        };
+        if label.is_system() {
+            continue;
+        }
+        if matches!(view, Some(MailboxView::Label(viewed)) if viewed == id) {
+            continue;
+        }
+        let shared = shared_labels
+            .iter()
+            .find(|s| s.links_label(thread.key.account_id, id));
+        if let (Some(shared), Some(viewed)) = (shared, viewed_shared)
+            && shared.id == viewed.id
+        {
+            continue;
+        }
+        let own_color = label
+            .effective_color()
+            .and_then(|color| hex_color(&color.background));
+        let chip = match shared {
+            Some(shared) => ChipDisplay {
+                text: shared.name.clone().into(),
+                tooltip: format!("Shared label: {}", shared.name).into(),
+                color: shared
+                    .color
+                    .as_ref()
+                    .and_then(|color| hex_color(&color.background))
+                    .or(own_color),
+            },
+            None => ChipDisplay {
+                text: label.leaf_name().to_owned().into(),
+                tooltip: label.name.clone().into(),
+                color: own_color,
+            },
+        };
+        if !chips.iter().any(|existing| existing.tooltip == chip.tooltip) {
+            chips.push(chip);
+        }
+    }
+    chips
+}
+
+impl RowDisplay {
+    /// `account` and `labels` belong to the thread's account.
+    pub fn build(
+        thread: &ThreadSummary,
+        account: Option<&Account>,
+        account_color: Option<Hsla>,
+        labels: &[Label],
+        cx: &RowContext<'_>,
+    ) -> Self {
+        let me = account.map(|a| a.email.as_str());
+        let who = format::participants(&thread.participants, 0, me);
+        let count = if thread.message_count > 1 {
+            thread.message_count.to_string()
+        } else {
+            String::new()
+        };
+        let subject = if thread.subject.trim().is_empty() {
+            SharedString::from("(no subject)")
+        } else {
+            one_line(&thread.subject)
+        };
+        let mut all = label_chips(thread, labels, Some(cx.view), cx.shared);
+        let more = all.len().saturating_sub(MAX_CHIPS);
+        all.truncate(MAX_CHIPS);
+        let chips: SmallVec<[ChipDisplay; MAX_CHIPS]> = all.into_iter().collect();
+        Self {
+            who: who.into(),
+            count: count.into(),
+            subject,
+            snippet: one_line(&thread.snippet),
+            date: format::list_date(thread.last_date, cx.now).into(),
+            account: match (cx.show_account, account, account_color) {
+                (true, Some(account), Some(color)) => Some((account.tag().to_owned().into(), color)),
+                _ => None,
+            },
+            chips,
+            more_chips: if more > 0 {
+                format!("+{more}").into()
+            } else {
+                SharedString::default()
+            },
+            unread: thread.unread,
+            starred: thread.starred,
+            important: thread.important,
+            has_attachments: thread.has_attachments,
+            has_draft: thread.has_draft,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use romail_core::shared::SharedLabelLink;
+    use romail_core::{
+        AccountId, Address, LabelColor, LabelId, LabelKind, SharedLabelId, ThreadKey,
+    };
+
+    fn label(id: &str, name: &str, color: Option<&str>) -> Label {
+        Label {
+            account_id: AccountId(1),
+            id: LabelId::new(id),
+            name: name.to_owned(),
+            kind: if id.starts_with("L_") {
+                LabelKind::User
+            } else {
+                LabelKind::System
+            },
+            color: color.map(|bg| LabelColor {
+                background: bg.to_owned(),
+                text: "#ffffff".to_owned(),
+            }),
+            show_in_sidebar: true,
+            threads_total: 0,
+            threads_unread: 0,
+            local: Default::default(),
+        }
+    }
+
+    fn thread(labels: &[&str]) -> ThreadSummary {
+        ThreadSummary {
+            key: ThreadKey::new(AccountId(1), "t1"),
+            subject: "Quarterly\n  numbers".into(),
+            snippet: "Line one\r\nline two\tend".into(),
+            participants: vec![
+                Address::new("Maya Okafor", "maya@example.com"),
+                Address::new("Ada", "ada@example.com"),
+            ],
+            last_date: Timestamp::from_millis(0),
+            message_count: 4,
+            unread: true,
+            starred: true,
+            important: false,
+            has_attachments: true,
+            has_draft: false,
+            label_ids: labels.iter().map(|l| LabelId::new(*l)).collect(),
+        }
+    }
+
+    fn labels() -> Vec<Label> {
+        vec![
+            label("INBOX", "INBOX", None),
+            label("L_a", "Clients/Acme/Invoices", Some("#16a766")),
+            label("L_b", "receipts", None),
+            label("L_c", "Travel", Some("#4986e7")),
+            label("L_d", "Later", None),
+        ]
+    }
+
+    fn shared() -> Vec<SharedLabel> {
+        vec![SharedLabel {
+            id: SharedLabelId(3),
+            name: "Trips".into(),
+            color: Some(LabelColor {
+                background: "#fb4c2f".into(),
+                text: "#ffffff".into(),
+            }),
+            position: 0,
+            show_in_sidebar: true,
+            links: vec![SharedLabelLink {
+                account_id: AccountId(1),
+                label_id: LabelId::new("L_c"),
+            }],
+            threads_total: 0,
+            threads_unread: 0,
+        }]
+    }
+
+    #[test]
+    fn rows_are_precomputed_single_line_strings() {
+        let view = MailboxView::inbox();
+        let cx = RowContext {
+            now: Timestamp::from_millis(0),
+            show_account: false,
+            view: &view,
+            shared: &[],
+        };
+        let row = RowDisplay::build(&thread(&["INBOX"]), None, None, &labels(), &cx);
+        assert_eq!(row.who.as_ref(), "Maya, Ada");
+        assert_eq!(row.count.as_ref(), "4");
+        assert_eq!(row.subject.as_ref(), "Quarterly numbers");
+        assert_eq!(row.snippet.as_ref(), "Line one line two end");
+        assert!(!row.date.is_empty());
+        assert!(row.unread && row.starred && row.has_attachments && !row.has_draft);
+        assert!(row.chips.is_empty(), "system labels are not chips");
+        assert!(row.account.is_none());
+
+        let mut empty = thread(&[]);
+        empty.subject = "  ".into();
+        empty.message_count = 1;
+        let row = RowDisplay::build(&empty, None, None, &labels(), &cx);
+        assert_eq!(row.subject.as_ref(), "(no subject)");
+        assert!(row.count.is_empty());
+    }
+
+    #[test]
+    fn chips_show_leaf_names_colours_and_an_overflow_count() {
+        let view = MailboxView::inbox();
+        let cx = RowContext {
+            now: Timestamp::from_millis(0),
+            show_account: false,
+            view: &view,
+            shared: &[],
+        };
+        let row = RowDisplay::build(
+            &thread(&["INBOX", "L_a", "L_b", "L_c", "L_d", "L_gone"]),
+            None,
+            None,
+            &labels(),
+            &cx,
+        );
+        let chips: Vec<(&str, &str, bool)> = row
+            .chips
+            .iter()
+            .map(|c| (c.text.as_ref(), c.tooltip.as_ref(), c.color.is_some()))
+            .collect();
+        assert_eq!(
+            chips,
+            vec![
+                ("Invoices", "Clients/Acme/Invoices", true),
+                ("receipts", "receipts", false),
+            ]
+        );
+        // Two more known user labels; the unknown id is ignored.
+        assert_eq!(row.more_chips.as_ref(), "+2");
+    }
+
+    #[test]
+    fn the_viewed_label_is_left_out_and_shared_labels_win() {
+        let shared = shared();
+        let labels = labels();
+        let trips_color = hex_color("#fb4c2f");
+
+        // Viewing "receipts": no chip for it. "Travel" is linked to the
+        // shared label "Trips", whose name and colour are used.
+        let view = MailboxView::label("L_b");
+        let cx = RowContext {
+            now: Timestamp::from_millis(0),
+            show_account: true,
+            view: &view,
+            shared: &shared,
+        };
+        let account: Account = serde_json::from_value(serde_json::json!({
+            "id": 1, "email": "ada@example.com", "display_name": "Ada",
+            "position": 0, "color_index": 0, "signature": "", "alias": "Work",
+            "authenticated": true, "created_at": 0,
+        }))
+        .expect("account fixture");
+        let color = hex_color("#1a73e8");
+        let row = RowDisplay::build(
+            &thread(&["L_b", "L_c"]),
+            Some(&account),
+            color,
+            &labels,
+            &cx,
+        );
+        assert_eq!(row.chips.len(), 1);
+        assert_eq!(row.chips[0].text.as_ref(), "Trips");
+        assert_eq!(row.chips[0].tooltip.as_ref(), "Shared label: Trips");
+        assert_eq!(row.chips[0].color, trips_color);
+        // "me" replaces the account's own address; alias and colour are set.
+        assert_eq!(row.who.as_ref(), "Maya, me");
+        assert_eq!(
+            row.account.as_ref().map(|(tag, _)| tag.as_ref()),
+            Some("Work")
+        );
+
+        // In the shared label's own merged view its chip is redundant.
+        let view = MailboxView::SharedLabel(SharedLabelId(3));
+        let cx = RowContext {
+            now: Timestamp::from_millis(0),
+            show_account: true,
+            view: &view,
+            shared: &shared,
+        };
+        let row = RowDisplay::build(&thread(&["L_b", "L_c"]), Some(&account), color, &labels, &cx);
+        let texts: Vec<&str> = row.chips.iter().map(|c| c.text.as_ref()).collect();
+        assert_eq!(texts, vec!["receipts"]);
+    }
+}
