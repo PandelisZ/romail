@@ -123,7 +123,10 @@ pub fn label_chips(
                 color: own_color,
             },
         };
-        if !chips.iter().any(|existing| existing.tooltip == chip.tooltip) {
+        if !chips
+            .iter()
+            .any(|existing| existing.tooltip == chip.tooltip)
+        {
             chips.push(chip);
         }
     }
@@ -162,7 +165,9 @@ impl RowDisplay {
             snippet: one_line(&thread.snippet),
             date: format::list_date(thread.last_date, cx.now).into(),
             account: match (cx.show_account, account, account_color) {
-                (true, Some(account), Some(color)) => Some((account.tag().to_owned().into(), color)),
+                (true, Some(account), Some(color)) => {
+                    Some((account.tag().to_owned().into(), color))
+                }
                 _ => None,
             },
             chips,
@@ -365,7 +370,13 @@ mod tests {
             view: &view,
             shared: &shared,
         };
-        let row = RowDisplay::build(&thread(&["L_b", "L_c"]), Some(&account), color, &labels, &cx);
+        let row = RowDisplay::build(
+            &thread(&["L_b", "L_c"]),
+            Some(&account),
+            color,
+            &labels,
+            &cx,
+        );
         let texts: Vec<&str> = row.chips.iter().map(|c| c.text.as_ref()).collect();
         assert_eq!(texts, vec!["receipts"]);
     }

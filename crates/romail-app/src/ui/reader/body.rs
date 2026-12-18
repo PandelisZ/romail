@@ -192,8 +192,14 @@ fn is_hidden_control(c: char) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedBlock {
     Paragraph(PreparedText),
-    Heading { level: u8, text: PreparedText },
-    Quote { depth: u8, text: PreparedText },
+    Heading {
+        level: u8,
+        text: PreparedText,
+    },
+    Quote {
+        depth: u8,
+        text: PreparedText,
+    },
     ListItem {
         depth: u8,
         marker: SharedString,
@@ -290,7 +296,9 @@ impl PreparedBody {
         let mut blocks = Vec::with_capacity(body.blocks.len());
         for block in &body.blocks {
             let prepared = match block {
-                BodyBlock::Paragraph { spans } => PreparedBlock::Paragraph(PreparedText::new(spans)),
+                BodyBlock::Paragraph { spans } => {
+                    PreparedBlock::Paragraph(PreparedText::new(spans))
+                }
                 BodyBlock::Heading { level, spans } => PreparedBlock::Heading {
                     level: (*level).clamp(1, 6),
                     text: PreparedText::new(spans),
@@ -530,7 +538,11 @@ fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
             .gap(space::S1_5)
             .text_size(text::SM)
             .text_color(theme.text_faint)
-            .child(Icon::new(IconName::File).size(px(12.)).color(theme.text_faint))
+            .child(
+                Icon::new(IconName::File)
+                    .size(px(12.))
+                    .color(theme.text_faint),
+            )
             .child(label.clone())
             .into_any_element(),
     }
@@ -591,7 +603,11 @@ pub fn render_prepared(
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
                         .on_click(move |event, window, cx| on_toggle(event, window, cx))
-                        .child(Icon::new(IconName::More).size(px(12.)).color(theme.text_faint))
+                        .child(
+                            Icon::new(IconName::More)
+                                .size(px(12.))
+                                .color(theme.text_faint),
+                        )
                         .child(label),
                 ),
             );
@@ -700,9 +716,18 @@ mod tests {
 
     #[test]
     fn hosts_and_mismatched_links() {
-        assert_eq!(link_host("https://www.Example.com/a/b?c").as_deref(), Some("example.com"));
-        assert_eq!(link_host("example.com/login").as_deref(), Some("example.com"));
-        assert_eq!(link_host("http://example.com:8080").as_deref(), Some("example.com"));
+        assert_eq!(
+            link_host("https://www.Example.com/a/b?c").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            link_host("example.com/login").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            link_host("http://example.com:8080").as_deref(),
+            Some("example.com")
+        );
         // User info is not the host.
         assert_eq!(
             link_host("https://paypal.com@evil.example/x").as_deref(),
@@ -712,16 +737,36 @@ mod tests {
         assert_eq!(link_host("click here"), None);
         assert_eq!(link_host("ftp://example.com"), None);
 
-        assert!(link_mismatch("paypal.com", "https://evil.example/paypal.com"));
-        assert!(link_mismatch("https://bank.example/login", "http://bank.example.evil.test/"));
-        assert!(!link_mismatch("www.example.com", "https://example.com/welcome"));
+        assert!(link_mismatch(
+            "paypal.com",
+            "https://evil.example/paypal.com"
+        ));
+        assert!(link_mismatch(
+            "https://bank.example/login",
+            "http://bank.example.evil.test/"
+        ));
+        assert!(!link_mismatch(
+            "www.example.com",
+            "https://example.com/welcome"
+        ));
         assert!(!link_mismatch("Click here", "https://example.com"));
-        assert!(!link_mismatch("see example.com today", "https://other.example"));
+        assert!(!link_mismatch(
+            "see example.com today",
+            "https://other.example"
+        ));
 
         let tip = link_tooltip("paypal.com", "https://evil.example/x");
-        assert!(tip.starts_with("Careful: this link goes to evil.example"), "{tip}");
-        assert_eq!(link_tooltip("the doc", "https://example.com/d"), "https://example.com/d");
-        assert!(link_tooltip("x", &format!("https://example.com/{}", "a".repeat(400))).ends_with('…'));
+        assert!(
+            tip.starts_with("Careful: this link goes to evil.example"),
+            "{tip}"
+        );
+        assert_eq!(
+            link_tooltip("the doc", "https://example.com/d"),
+            "https://example.com/d"
+        );
+        assert!(
+            link_tooltip("x", &format!("https://example.com/{}", "a".repeat(400))).ends_with('…')
+        );
     }
 
     #[test]
@@ -782,7 +827,9 @@ mod tests {
 
     #[test]
     fn attribution_lines_are_recognised() {
-        assert!(is_attribution("On Mon, 2 Mar 2026 at 10:00 Jonas <j@example.com> wrote:"));
+        assert!(is_attribution(
+            "On Mon, 2 Mar 2026 at 10:00 Jonas <j@example.com> wrote:"
+        ));
         assert!(is_attribution("Am 02.03.2026 um 10:00 schrieb Jonas:"));
         assert!(is_attribution("-----Original Message-----"));
         assert!(is_attribution("---------- Forwarded message ---------"));
@@ -819,7 +866,9 @@ mod tests {
                     text: "let x = 1;\n".into(),
                 },
                 BodyBlock::Rule,
-                BodyBlock::ImagePlaceholder { alt: " logo ".into() },
+                BodyBlock::ImagePlaceholder {
+                    alt: " logo ".into(),
+                },
                 quote(2, "earlier\ntext"),
             ],
             blocked_remote_images: 0,
@@ -838,7 +887,10 @@ mod tests {
         );
         assert_eq!(prepared.links.len(), 1);
         assert_eq!(prepared.links[0].0.as_ref(), "the notes");
-        assert_eq!(prepared.links[0].1.url.as_ref(), "https://example.com/notes");
+        assert_eq!(
+            prepared.links[0].1.url.as_ref(),
+            "https://example.com/notes"
+        );
         assert!(!prepared.links[0].1.mismatch);
     }
 }

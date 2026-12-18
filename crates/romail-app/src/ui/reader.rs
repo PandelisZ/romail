@@ -535,8 +535,7 @@ impl Reader {
                         tracing::warn!(%error, "loading the thread failed");
                         // Keep a thread that is merely being refreshed.
                         let same = this.thread.as_ref().is_some_and(|thread| {
-                            Some(&thread.detail.summary.key)
-                                == this.mailbox.read(cx).open_thread()
+                            Some(&thread.detail.summary.key) == this.mailbox.read(cx).open_thread()
                         });
                         if !same {
                             this.thread = None;
@@ -695,7 +694,10 @@ impl Reader {
         if let Some(open) = self.expanded.get_mut(index) {
             *open = !*open;
             self.message_cursor = index;
-            if self.attachment_cursor.is_some_and(|(message, _)| message == index) {
+            if self
+                .attachment_cursor
+                .is_some_and(|(message, _)| message == index)
+            {
                 self.attachment_cursor = None;
             }
             cx.notify();
@@ -889,11 +891,13 @@ impl Reader {
         }
         // Ask where to save before downloading: the dialog is the user's
         // answer to the key press, the download can run behind it.
-        let destination = (intent == AttachmentIntent::Save).then(|| {
-            cx.prompt_for_new_path(&attachments::default_save_dir(), Some(name.as_ref()))
-        });
-        let (service, opener, cancel) =
-            (self.service.clone(), self.opener.clone(), self.cancel.clone());
+        let destination = (intent == AttachmentIntent::Save)
+            .then(|| cx.prompt_for_new_path(&attachments::default_save_dir(), Some(name.as_ref())));
+        let (service, opener, cancel) = (
+            self.service.clone(),
+            self.opener.clone(),
+            self.cancel.clone(),
+        );
         let (account, message_id, part_id) = (
             entry.message.account_id,
             entry.message.id.clone(),
@@ -980,8 +984,8 @@ impl Reader {
             return;
         };
         let summary = thread.detail.summary.clone();
-        let view =
-            cx.new(|cx| LabelPicker::new(kind, vec![summary.key.clone()], vec![summary], window, cx));
+        let view = cx
+            .new(|cx| LabelPicker::new(kind, vec![summary.key.clone()], vec![summary], window, cx));
         let subscription =
             cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
                 this.close_pickers(window, cx);
@@ -1224,10 +1228,13 @@ impl Reader {
         let message = &thread.detail.messages[index].message;
         let chips = display.attachments.iter().enumerate().map(|(chip, item)| {
             let selected = self.attachment_cursor == Some((index, chip));
-            let busy = message.attachments.get(item.index).is_some_and(|attachment| {
-                self.busy_attachments
-                    .contains(&(message.id.clone(), attachment.part_id.clone()))
-            });
+            let busy = message
+                .attachments
+                .get(item.index)
+                .is_some_and(|attachment| {
+                    self.busy_attachments
+                        .contains(&(message.id.clone(), attachment.part_id.clone()))
+                });
             let hover = theme.surface_hover;
             div()
                 .id(("attachment", index * 1_000 + chip))
@@ -1547,7 +1554,11 @@ impl Reader {
                 .gap(space::S1_5)
                 .text_size(text::XS)
                 .text_color(theme.text_faint)
-                .child(Icon::new(IconName::Info).size(px(12.)).color(theme.text_faint))
+                .child(
+                    Icon::new(IconName::Info)
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                )
                 .child(format!(
                     "{} not loaded. Romail never loads remote content.",
                     format::count_noun(
@@ -1651,13 +1662,22 @@ impl Reader {
             .text_color(theme.text_faint);
         if let Some(error) = &self.error {
             return frame
-                .child(Icon::new(IconName::Warning).size(px(26.)).color(theme.danger))
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(px(26.))
+                        .color(theme.danger),
+                )
                 .child(
                     div()
                         .text_color(theme.text_muted)
                         .child("Could not load this conversation"),
                 )
-                .child(div().max_w(px(380.)).text_size(text::SM).child(error.clone()))
+                .child(
+                    div()
+                        .max_w(px(380.))
+                        .text_size(text::SM)
+                        .child(error.clone()),
+                )
                 .child(
                     Button::new("reader-retry", "Retry")
                         .key(display_keys("enter"))
@@ -1788,11 +1808,16 @@ impl Render for Reader {
                 .ok();
         };
         let picker = if let Some(hosted) = &self.label_picker {
-            Some(picker::window_layer(hosted.view.clone(), dismiss, window, cx))
+            Some(picker::window_layer(
+                hosted.view.clone(),
+                dismiss,
+                window,
+                cx,
+            ))
         } else {
-            self.link_picker.as_ref().map(|hosted| {
-                picker::window_layer(hosted.view.clone(), dismiss, window, cx)
-            })
+            self.link_picker
+                .as_ref()
+                .map(|hosted| picker::window_layer(hosted.view.clone(), dismiss, window, cx))
         };
         // The outer element carries no key context: a picker's text field
         // must not sit inside `MailNav`.
@@ -1942,7 +1967,11 @@ mod tests {
         assert_eq!(display.recipients.as_ref(), "to me, Jonas, Priya +1");
         assert!(display.unread && !display.draft && !display.body_missing);
         // No snippet from the server: the first line of the body stands in.
-        assert!(display.snippet.starts_with("Launch checklist"), "{}", display.snippet);
+        assert!(
+            display.snippet.starts_with("Launch checklist"),
+            "{}",
+            display.snippet
+        );
         assert!(!display.snippet.contains('\n'));
         let labels: Vec<&str> = display.details.iter().map(|(l, _)| l.as_ref()).collect();
         assert_eq!(labels, ["From", "To", "Cc", "Reply-To", "Date", "Subject"]);

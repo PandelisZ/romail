@@ -267,13 +267,7 @@ fn compose_reply_send_and_draft_autosave() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].subject, "Weekend");
     assert_eq!(sent[0].to[0].email, "grace.okafor@example.org");
-    assert!(
-        sent[0]
-            .plain
-            .as_deref()
-            .unwrap()
-            .contains("Sunday instead")
-    );
+    assert!(sent[0].plain.as_deref().unwrap().contains("Sunday instead"));
     assert!(mock.drafts(HOME).is_empty(), "the draft became the message");
     assert!(wait_until(WAIT, || app
         .store()
@@ -302,17 +296,32 @@ fn compose_reply_send_and_draft_autosave() {
         .unwrap();
     assert_eq!(reply.to, vec![sender()]);
     assert_eq!(reply.subject, "Re: Offsite agenda");
-    assert!(reply.quoted.as_deref().unwrap().contains("> Here is the plan."));
+    assert!(
+        reply
+            .quoted
+            .as_deref()
+            .unwrap()
+            .contains("> Here is the plan.")
+    );
     reply.body = "Looks good to me.".into();
     app.service().save_draft(&reply).unwrap();
     app.service().send_draft(&reply).unwrap();
-    assert!(wait_until(WAIT, || mock.thread(HOME, &thread).len() == 2));
+    assert!(wait_until(WAIT, || {
+        let messages = mock.thread(HOME, &thread);
+        messages.len() == 2 && messages[1].has_label("SENT") && mock.drafts(HOME).is_empty()
+    }));
     let in_thread = mock.thread(HOME, &thread);
     let answer = in_thread.last().unwrap();
     assert!(answer.has_label("SENT"));
     assert_eq!(answer.to[0].email, sender().email);
     assert!(answer.in_reply_to.is_some());
-    assert!(answer.plain.as_deref().unwrap().starts_with("Looks good to me."));
+    assert!(
+        answer
+            .plain
+            .as_deref()
+            .unwrap()
+            .starts_with("Looks good to me.")
+    );
     // The conversation in the cache grows to two messages.
     app.service().sync_now(Some(id));
     assert!(wait_until(WAIT, || {
@@ -351,7 +360,10 @@ fn search_local_and_remote() {
     assert_eq!(hits[0].subject, "Quarterly zeppelin maintenance");
     let hits = app.list(scope, MailboxView::Search("hangar roof".into()));
     assert_eq!(hits.len(), 1, "body words are indexed");
-    let from = app.list(scope, MailboxView::Search("from:priya.raman zeppelin".into()));
+    let from = app.list(
+        scope,
+        MailboxView::Search("from:priya.raman zeppelin".into()),
+    );
     assert_eq!(from.len(), 1);
     assert!(
         app.list(scope, MailboxView::Search("zeppelin is:starred".into()))
@@ -365,7 +377,9 @@ fn search_local_and_remote() {
     );
 
     // Remote search finds mail the cache does not hold, and caches it.
-    let cached_before = app.list(scope, MailboxView::label(system_labels::ALL_MAIL)).len();
+    let cached_before = app
+        .list(scope, MailboxView::label(system_labels::ALL_MAIL))
+        .len();
     assert!(cached_before < mock.thread_count(HOME));
     let known: Vec<String> = app
         .list(scope, MailboxView::label(system_labels::ALL_MAIL))
@@ -415,8 +429,11 @@ fn offline_mutations_are_queued_then_replayed() {
         let mut threads = Vec::new();
         for n in 0..3 {
             threads.push(
-                mock.deliver(HOME, IncomingMail::new(sender(), &format!("Item {n}"), "Text"))
-                    .1,
+                mock.deliver(
+                    HOME,
+                    IncomingMail::new(sender(), &format!("Item {n}"), "Text"),
+                )
+                .1,
             );
         }
         app.sync(id);
@@ -531,16 +548,25 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
     let work_travel = mock.create_label(WORK, "Travel");
     let (_, h1) = mock.deliver(
         HOME,
-        IncomingMail::new(sender(), "Flight to Lisbon", "Boarding pass attached")
-            .labels(&["INBOX", "UNREAD", &home_travel]),
+        IncomingMail::new(sender(), "Flight to Lisbon", "Boarding pass attached").labels(&[
+            "INBOX",
+            "UNREAD",
+            &home_travel,
+        ]),
     );
     let (_, h2) = mock.deliver(HOME, IncomingMail::new(sender(), "Dinner?", "Friday"));
     let (_, w1) = mock.deliver(
         WORK,
-        IncomingMail::new(sender(), "Offsite in Porto", "Agenda")
-            .labels(&["INBOX", "UNREAD", &work_travel]),
+        IncomingMail::new(sender(), "Offsite in Porto", "Agenda").labels(&[
+            "INBOX",
+            "UNREAD",
+            &work_travel,
+        ]),
     );
-    let (_, w2) = mock.deliver(WORK, IncomingMail::new(sender(), "Budget review", "Numbers"));
+    let (_, w2) = mock.deliver(
+        WORK,
+        IncomingMail::new(sender(), "Budget review", "Numbers"),
+    );
     app.sync(home.id);
     app.sync(work.id);
 
@@ -566,10 +592,7 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
         2
     );
     // Per-account sync state and unread counts are separate.
-    assert_ne!(
-        app.store().sync_state(home.id).unwrap().history_id,
-        None
-    );
+    assert_ne!(app.store().sync_state(home.id).unwrap().history_id, None);
     let unread = |account| {
         app.store()
             .get_label(account, &LabelId::new("INBOX"))
@@ -631,7 +654,11 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
 
     // ---- label colours (B) ----
     let home_label = LabelId::new(home_travel.clone());
-    let synced = app.store().get_label(home.id, &home_label).unwrap().unwrap();
+    let synced = app
+        .store()
+        .get_label(home.id, &home_label)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         synced.color.as_ref().map(|c| c.background.as_str()),
         Some("#16a765"),
@@ -646,10 +673,18 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
         .set_label_color(home.id, &home_label, Some(&local), ColorTarget::Local)
         .unwrap();
     app.sync(home.id);
-    let shown = app.store().get_label(home.id, &home_label).unwrap().unwrap();
+    let shown = app
+        .store()
+        .get_label(home.id, &home_label)
+        .unwrap()
+        .unwrap();
     assert_eq!(shown.effective_color().unwrap().background, "#123456");
     assert_eq!(
-        mock.label_named(HOME, "Travel").unwrap().color.map(|c| c.0).as_deref(),
+        mock.label_named(HOME, "Travel")
+            .unwrap()
+            .color
+            .map(|c| c.0)
+            .as_deref(),
         Some("#16a765"),
         "a local override does not change Gmail"
     );
@@ -669,7 +704,11 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
         .unwrap();
     app.flush(work.id);
     assert_eq!(
-        mock.label_named(WORK, "Travel").unwrap().color.map(|c| c.0).as_deref(),
+        mock.label_named(WORK, "Travel")
+            .unwrap()
+            .color
+            .map(|c| c.0)
+            .as_deref(),
         Some("#4986e7")
     );
 
@@ -679,7 +718,10 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
         .iter()
         .find(|s| s.name == "Travel")
         .expect("same-named labels are offered for merging");
-    let shared = app.service().accept_shared_label_suggestion(travel).unwrap();
+    let shared = app
+        .service()
+        .accept_shared_label_suggestion(travel)
+        .unwrap();
     assert_eq!(shared.links.len(), 2);
     // One merged list across both accounts.
     let merged = app.list(AccountScope::All, MailboxView::SharedLabel(shared.id));
@@ -693,8 +735,11 @@ fn two_accounts_tags_label_colours_and_shared_labels() {
     assert_eq!(merged_ids, expected);
     // label:name spans accounts in the unified scope.
     assert_eq!(
-        app.list(AccountScope::All, MailboxView::Search("label:travel".into()))
-            .len(),
+        app.list(
+            AccountScope::All,
+            MailboxView::Search("label:travel".into())
+        )
+        .len(),
         2
     );
     // Applying it to a thread applies the linked Gmail label in that

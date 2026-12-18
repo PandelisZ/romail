@@ -712,7 +712,14 @@ mod tests {
         // A shared label goes to every target; the service links accounts.
         let travel = Choice::Shared(SharedLabelId(7));
         assert_eq!(
-            plan(PickerKind::Label, &travel, Mark::None, &targets, &data, &inbox),
+            plan(
+                PickerKind::Label,
+                &travel,
+                Mark::None,
+                &targets,
+                &data,
+                &inbox
+            ),
             vec![MailAction::ModifySharedLabels {
                 threads: targets.clone(),
                 add: vec![SharedLabelId(7)],
@@ -720,7 +727,14 @@ mod tests {
             }]
         );
         assert_eq!(
-            plan(PickerKind::Label, &travel, Mark::All, &targets, &data, &inbox),
+            plan(
+                PickerKind::Label,
+                &travel,
+                Mark::All,
+                &targets,
+                &data,
+                &inbox
+            ),
             vec![MailAction::ModifySharedLabels {
                 threads: targets.clone(),
                 add: vec![],
@@ -772,7 +786,14 @@ mod tests {
         );
         // Back to the Inbox.
         assert_eq!(
-            plan(PickerKind::Move, &Choice::Inbox, Mark::Hidden, &one, &data, &clients),
+            plan(
+                PickerKind::Move,
+                &Choice::Inbox,
+                Mark::Hidden,
+                &one,
+                &data,
+                &clients
+            ),
             vec![MailAction::Move {
                 threads: one.clone(),
                 from: Some(LabelId::new("L_cli")),
@@ -780,13 +801,27 @@ mod tests {
             }]
         );
         assert_eq!(
-            plan(PickerKind::Move, &Choice::Inbox, Mark::Hidden, &one, &data, &starred),
+            plan(
+                PickerKind::Move,
+                &Choice::Inbox,
+                Mark::Hidden,
+                &one,
+                &data,
+                &starred
+            ),
             vec![MailAction::Unarchive {
                 threads: one.clone()
             }]
         );
         assert_eq!(
-            plan(PickerKind::Move, &Choice::Trash, Mark::Hidden, &one, &data, &inbox),
+            plan(
+                PickerKind::Move,
+                &Choice::Trash,
+                Mark::Hidden,
+                &one,
+                &data,
+                &inbox
+            ),
             vec![MailAction::Trash {
                 threads: one.clone()
             }]
@@ -800,7 +835,14 @@ mod tests {
         let travel = Choice::Shared(SharedLabelId(7));
         let inbox = MailboxView::inbox();
         assert_eq!(
-            plan(PickerKind::Move, &travel, Mark::Hidden, &targets, &data, &inbox),
+            plan(
+                PickerKind::Move,
+                &travel,
+                Mark::Hidden,
+                &targets,
+                &data,
+                &inbox
+            ),
             vec![
                 // Linked in account 1: an ordinary move.
                 MailAction::Move {

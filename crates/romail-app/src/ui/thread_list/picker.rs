@@ -16,9 +16,9 @@ use crate::theme::{Theme, space, text};
 use crate::ui::components::{Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global, Hsla,
-    KeyBinding, MouseButton, ScrollHandle, SharedString, Subscription, Window, actions, anchored,
-    deferred, div, point, prelude::*, px,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
+    Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, Subscription, Window, actions,
+    anchored, deferred, div, point, prelude::*, px,
 };
 
 actions!(
@@ -487,7 +487,10 @@ mod tests {
                 .collect()
         };
         assert_eq!(titles("").len(), 4);
-        assert_eq!(titles("tra"), vec!["Travel", "Projects/Travel", "Extravagant"]);
+        assert_eq!(
+            titles("tra"),
+            vec!["Travel", "Projects/Travel", "Extravagant"]
+        );
         // The detail column is searchable, and every word must match.
         assert_eq!(titles("work"), vec!["Receipts", "Projects/Travel"]);
         assert_eq!(titles("travel shared"), vec!["Travel"]);

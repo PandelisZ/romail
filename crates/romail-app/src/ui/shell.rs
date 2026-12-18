@@ -484,7 +484,10 @@ impl Shell {
                 .map(|account| account.id)
         };
         let unknown = |cx: &mut Context<Self>| {
-            toast::show(Toast::new("That link names an account that is not signed in"), cx);
+            toast::show(
+                Toast::new("That link names an account that is not signed in"),
+                cx,
+            );
         };
         match link {
             DeepLink::Inbox { account } => {
@@ -504,7 +507,8 @@ impl Shell {
             }
             DeepLink::Thread { account, thread_id } => match account_id(&account, cx) {
                 Some(id) => {
-                    let key = romail_core::ThreadKey::new(id, romail_core::ThreadId::new(thread_id));
+                    let key =
+                        romail_core::ThreadKey::new(id, romail_core::ThreadId::new(thread_id));
                     self.open_thread(key, false, window, cx);
                 }
                 None => unknown(cx),
@@ -575,9 +579,8 @@ impl Shell {
             _ => None,
         };
         let composer = cx.new(|cx| Composer::new(intent, window, cx));
-        let view = cx.new(|cx| {
-            crate::ui::ai_panel::compose::AiComposer::wrap(composer, thread, window, cx)
-        });
+        let view = cx
+            .new(|cx| crate::ui::ai_panel::compose::AiComposer::wrap(composer, thread, window, cx));
         self.open_overlay(
             OverlayKind::Composer,
             ModalPlacement::Center,

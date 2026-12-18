@@ -11,7 +11,8 @@
 //! (the model the view renders, also what the tests assert on).
 
 use crate::keymap::{
-    CollapseItem, ExpandItem, OpenSelected, SelectFirst, SelectLast, SelectNext, SelectPrev, context,
+    CollapseItem, ExpandItem, OpenSelected, SelectFirst, SelectLast, SelectNext, SelectPrev,
+    context,
 };
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
@@ -22,8 +23,8 @@ use gpui::{
 };
 use romail_core::labels::{LabelTreeNode, build_label_tree};
 use romail_core::query::{AccountScope, MailboxView};
-use std::collections::HashSet;
 use romail_core::{AccountId, LabelId, SharedLabelId, system_label_display_name, system_labels};
+use std::collections::HashSet;
 
 /// The mailboxes shown for every scope, in order.
 pub const MAILBOXES: [(&str, IconName); 7] = [
@@ -269,8 +270,7 @@ impl Sidebar {
                 {
                     let key = path.to_lowercase();
                     if paths.iter().filter(|p| **p == key).count() > 1 {
-                        *account_tag =
-                            mailbox.account(*account).map(|a| a.tag().to_owned().into());
+                        *account_tag = mailbox.account(*account).map(|a| a.tag().to_owned().into());
                     }
                 }
             }
@@ -359,12 +359,7 @@ impl Sidebar {
     }
 
     /// Expand or collapse a parent row; returns whether anything changed.
-    pub fn set_expanded(
-        &mut self,
-        row: &SidebarRow,
-        expand: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn set_expanded(&mut self, row: &SidebarRow, expand: bool, cx: &mut Context<Self>) -> bool {
         let (account, path, expanded) = match row {
             SidebarRow::Label {
                 account,

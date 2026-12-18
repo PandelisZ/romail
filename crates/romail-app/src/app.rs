@@ -15,12 +15,12 @@
 //! [`init`] is everything that does not need a window; tests call it on a
 //! `TestAppContext` and then build a `Shell` themselves.
 
-use crate::keymap::{self, Quit};
-use crate::persist::{self, UiState};
 use crate::integration::{
     self,
     backend::{Backend, BackendParts, DemoOptions},
 };
+use crate::keymap::{self, Quit};
+use crate::persist::{self, UiState};
 use crate::state::{AppState, Services};
 use crate::theme::{Theme, ThemeMode};
 use crate::ui::components::icon::Assets;
@@ -157,14 +157,17 @@ impl LaunchOptions {
                         text.parse::<usize>()
                             .ok()
                             .filter(|n| *n > 0)
-                            .ok_or_else(|| format!("--demo-threads expects a number, got `{text}`"))?,
+                            .ok_or_else(|| {
+                                format!("--demo-threads expects a number, got `{text}`")
+                            })?,
                     );
                 }
                 "--demo-code-after" => {
                     let text = value("seconds")?;
-                    options.demo_code_after = Some(text.parse::<u64>().map_err(|_| {
-                        format!("--demo-code-after expects seconds, got `{text}`")
-                    })?);
+                    options.demo_code_after =
+                        Some(text.parse::<u64>().map_err(|_| {
+                            format!("--demo-code-after expects seconds, got `{text}`")
+                        })?);
                 }
                 _ if inline.is_some() => return Err(format!("unknown argument `{arg}`")),
                 "--demo" => options.demo = true,
@@ -573,9 +576,33 @@ fn capture(_window: &mut gpui::Window, _cx: &mut App) -> anyhow::Result<Capture>
     )
 }
 
+/// Third-party log targets that would print mail text or HTTP traffic below
+/// `warn`.
+pub const QUIET_LOG_TARGETS: [&str; 9] = [
+    "html5ever",
+    "markup5ever",
+    "ureq",
+    "ureq_proto",
+    "rustls",
+    "tiny_http",
+    "selectors",
+    "mail_parser",
+    "rusqlite",
+];
+
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_env("ROMAIL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let mut filter =
+        EnvFilter::try_from_env("ROMAIL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // Libraries that log what passes through them at debug level (the HTML
+    // parser prints mail text, the HTTP client prints requests) are capped
+    // whatever ROMAIL_LOG says: mail content, one-time codes and tokens must
+    // not reach the log.
+    for target in QUIET_LOG_TARGETS {
+        if let Ok(directive) = format!("{target}=warn").parse() {
+            filter = filter.add_directive(directive);
+        }
+    }
     // `try_init` so a second call (tests) is harmless.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)

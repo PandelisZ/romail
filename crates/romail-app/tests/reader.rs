@@ -135,7 +135,9 @@ impl MailService for TestService {
         cancel: &CancelToken,
     ) -> Result<PathBuf> {
         let Some(dir) = &self.attachments_dir else {
-            return self.inner.fetch_attachment(account, message, part_id, cancel);
+            return self
+                .inner
+                .fetch_attachment(account, message, part_id, cancel);
         };
         self.fetched.lock().unwrap().push(part_id.to_owned());
         let path = dir.join(format!("part-{part_id}.bin"));
@@ -172,7 +174,12 @@ impl MailService for TestService {
     fn new_draft(&self, account: AccountId) -> Result<Draft> {
         self.inner.new_draft(account)
     }
-    fn new_reply(&self, thread: &ThreadKey, message: &MessageId, mode: ComposeMode) -> Result<Draft> {
+    fn new_reply(
+        &self,
+        thread: &ThreadKey,
+        message: &MessageId,
+        mode: ComposeMode,
+    ) -> Result<Draft> {
         self.inner.new_reply(thread, message, mode)
     }
     fn save_draft(&self, draft: &Draft) -> Result<()> {
@@ -284,7 +291,10 @@ fn focused_pane(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<Pan
 /// Inbox threads with their details, newest first.
 fn inbox_details(provider: &DemoProvider) -> Vec<ThreadDetail> {
     provider
-        .list_threads(&ThreadQuery::inbox(AccountScope::All), &PageRequest::top(200))
+        .list_threads(
+            &ThreadQuery::inbox(AccountScope::All),
+            &PageRequest::top(200),
+        )
         .unwrap()
         .threads
         .iter()
@@ -295,14 +305,16 @@ fn inbox_details(provider: &DemoProvider) -> Vec<ThreadDetail> {
 /// Show `key` in the reader and put the keyboard there.
 fn read_thread(fixture: &Fixture, key: &ThreadKey, cx: &mut VisualTestContext) {
     fixture.shell.update_in(cx, |shell, window, cx| {
-        shell
-            .mailbox()
-            .update(cx, |mailbox, cx| mailbox.set_open_thread(Some(key.clone()), cx));
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_open_thread(Some(key.clone()), cx)
+        });
         shell.focus_pane(Pane::Reader, window, cx);
     });
     cx.run_until_parked();
     let shown = fixture.reader.read_with(cx, |reader, _| {
-        reader.thread().map(|thread| thread.detail.summary.key.clone())
+        reader
+            .thread()
+            .map(|thread| thread.detail.summary.key.clone())
     });
     assert_eq!(shown.as_ref(), Some(key), "the reader shows the thread");
     assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::Reader));
@@ -399,7 +411,10 @@ fn read_messages_start_collapsed_and_n_p_walk_the_conversation(cx: &mut TestAppC
             reader.thread().unwrap().detail.summary.starred,
             detail.summary.starred
         );
-        assert_eq!((reader.expanded().to_vec(), reader.message_cursor()), before);
+        assert_eq!(
+            (reader.expanded().to_vec(), reader.message_cursor()),
+            before
+        );
     });
 }
 
@@ -415,13 +430,16 @@ fn unread_messages_open_expanded_and_reading_marks_the_thread_read(cx: &mut Test
 
     // Shown in the preview without focus: still unread.
     fixture.shell.update(cx, |shell, cx| {
-        shell
-            .mailbox()
-            .update(cx, |mailbox, cx| mailbox.set_open_thread(Some(key.clone()), cx));
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_open_thread(Some(key.clone()), cx)
+        });
     });
     cx.run_until_parked();
     assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
-    assert!(summary_unread(&fixture.provider, &key), "previewing does not mark read");
+    assert!(
+        summary_unread(&fixture.provider, &key),
+        "previewing does not mark read"
+    );
     fixture.reader.read_with(cx, |reader, _| {
         assert_eq!(reader.expanded(), default_expanded(&detail).as_slice());
         let first_unread = detail
@@ -430,7 +448,11 @@ fn unread_messages_open_expanded_and_reading_marks_the_thread_read(cx: &mut Test
             .position(|m| m.message.is_unread())
             .unwrap();
         assert!(reader.expanded()[first_unread]);
-        assert_eq!(reader.message_cursor(), first_unread, "starts at the first new message");
+        assert_eq!(
+            reader.message_cursor(),
+            first_unread,
+            "starts at the first new message"
+        );
     });
 
     // Moving into the reader marks it read, without an undo toast.
@@ -478,7 +500,10 @@ fn details_quotes_links_and_copy_work_from_the_keyboard(cx: &mut TestAppContext)
 
     // `cmd-c` copies the message as text, quoted part included.
     keys(cx, "cmd-c");
-    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
     assert!(copied.contains("Launch checklist"), "{copied}");
     assert!(copied.contains("cargo test --workspace"));
     assert!(copied.contains("> "), "quotes are marked: {copied}");
@@ -492,7 +517,11 @@ fn details_quotes_links_and_copy_work_from_the_keyboard(cx: &mut TestAppContext)
     let picker = reader
         .read_with(cx, |reader, _| reader.link_picker().cloned())
         .expect("`w` opens the link picker");
-    assert_eq!(focused_pane(&fixture.shell, cx), None, "focus is in the picker");
+    assert_eq!(
+        focused_pane(&fixture.shell, cx),
+        None,
+        "focus is in the picker"
+    );
     let items = picker.read_with(cx, |picker, _| {
         picker
             .items()
@@ -504,7 +533,10 @@ fn details_quotes_links_and_copy_work_from_the_keyboard(cx: &mut TestAppContext)
         items,
         vec![
             ("the rollout doc".to_owned(), "docs.example.com".to_owned()),
-            ("status.example.com".to_owned(), "status.example.com".to_owned()),
+            (
+                "status.example.com".to_owned(),
+                "status.example.com".to_owned()
+            ),
             (
                 "accounts.example.com".to_owned(),
                 "goes to login.example-accounts.test".to_owned()
@@ -581,7 +613,10 @@ fn attachments_are_previewed_opened_and_saved_on_request(cx: &mut TestAppContext
     );
     keys(cx, "enter");
     let fetched_path = files.join(format!("part-{}.bin", real.part_id));
-    assert_eq!(*fixture.opener.previewed.lock().unwrap(), vec![fetched_path.clone()]);
+    assert_eq!(
+        *fixture.opener.previewed.lock().unwrap(),
+        vec![fetched_path.clone()]
+    );
     assert!(fixture.opener.opened.lock().unwrap().is_empty());
     assert!(
         reader.read_with(cx, |reader, _| reader.expanded()[last]),
@@ -590,7 +625,10 @@ fn attachments_are_previewed_opened_and_saved_on_request(cx: &mut TestAppContext
 
     // `shift-o` opens it in its default application.
     keys(cx, "shift-o");
-    assert_eq!(*fixture.opener.opened.lock().unwrap(), vec![fetched_path.clone()]);
+    assert_eq!(
+        *fixture.opener.opened.lock().unwrap(),
+        vec![fetched_path.clone()]
+    );
 
     // `d` asks where to save, then copies the file there.
     cx.simulate_keystrokes("d");
@@ -691,13 +729,20 @@ fn a_failed_download_is_reported_and_nothing_is_opened(cx: &mut TestAppContext) 
     // A message without attachments says so.
     let bare = inbox_details(&fixture.provider)
         .into_iter()
-        .find(|detail| detail.messages.iter().all(|m| m.message.attachments.is_empty()))
+        .find(|detail| {
+            detail
+                .messages
+                .iter()
+                .all(|m| m.message.attachments.is_empty())
+        })
         .expect("a conversation without attachments");
     read_thread(&fixture, &bare.summary.key, cx);
     keys(cx, "d .");
     assert!(!cx.did_prompt_for_new_path());
     assert_eq!(
-        fixture.reader.read_with(cx, |reader, _| reader.attachment_cursor()),
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.attachment_cursor()),
         None
     );
 }
@@ -719,12 +764,18 @@ fn space_and_shift_space_scroll_the_conversation(cx: &mut TestAppContext) {
 
     keys(cx, "space");
     let one_page = top(cx);
-    assert!(one_page > 150., "space scrolls most of a screen, got {one_page}");
+    assert!(
+        one_page > 150.,
+        "space scrolls most of a screen, got {one_page}"
+    );
     keys(cx, "space");
     let two_pages = top(cx);
     assert!(two_pages > one_page);
     keys(cx, "shift-space");
-    assert!((top(cx) - one_page).abs() < 1., "shift-space goes back a page");
+    assert!(
+        (top(cx) - one_page).abs() < 1.,
+        "shift-space goes back a page"
+    );
 
     // `j` / `k` nudge by a few lines.
     keys(cx, "j");
@@ -776,7 +827,11 @@ fn l_and_v_act_on_the_open_conversation(cx: &mut TestAppContext) {
         assert_eq!(picker.rows(cx)[0].0, "Travel", "shared labels first");
     });
     keys(cx, "escape");
-    assert!(fixture.reader.read_with(cx, |reader, _| reader.label_picker().is_none()));
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.label_picker().is_none())
+    );
     assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::Reader));
 
     // `v` then "trash": the conversation leaves the inbox; `z` restores it.
@@ -785,10 +840,17 @@ fn l_and_v_act_on_the_open_conversation(cx: &mut TestAppContext) {
         .reader
         .read_with(cx, |reader, _| reader.label_picker().cloned())
         .expect("`v` opens the move picker");
-    assert_eq!(picker.read_with(cx, |picker, _| picker.kind()), PickerKind::Move);
+    assert_eq!(
+        picker.read_with(cx, |picker, _| picker.kind()),
+        PickerKind::Move
+    );
     type_text(cx, "trash");
     keys(cx, "enter");
-    assert!(fixture.reader.read_with(cx, |reader, _| reader.label_picker().is_none()));
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.label_picker().is_none())
+    );
     assert_eq!(
         fixture
             .provider
@@ -818,7 +880,10 @@ fn reply_keys_open_the_composer_for_the_conversation(cx: &mut TestAppContext) {
         let (fixture, cx) = open_with(|_| {}, cx);
         let detail = inbox_details(&fixture.provider).remove(2);
         read_thread(&fixture, &detail.summary.key, cx);
-        assert_eq!(fixture.shell.read_with(cx, |shell, _| shell.overlay()), None);
+        assert_eq!(
+            fixture.shell.read_with(cx, |shell, _| shell.overlay()),
+            None
+        );
         keys(cx, key);
         assert_eq!(
             fixture.shell.read_with(cx, |shell, _| shell.overlay()),
@@ -835,16 +900,23 @@ fn a_thread_that_cannot_be_loaded_shows_an_error_and_retries(cx: &mut TestAppCon
     let key = details[4].summary.key.clone();
     fixture.service.fail_loads.store(true, Ordering::SeqCst);
     fixture.shell.update_in(cx, |shell, window, cx| {
-        shell
-            .mailbox()
-            .update(cx, |mailbox, cx| mailbox.set_open_thread(Some(key.clone()), cx));
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_open_thread(Some(key.clone()), cx)
+        });
         shell.focus_pane(Pane::Reader, window, cx);
     });
     cx.run_until_parked();
     fixture.reader.read_with(cx, |reader, _| {
-        assert!(reader.thread().is_none(), "the previous thread is not shown as this one");
+        assert!(
+            reader.thread().is_none(),
+            "the previous thread is not shown as this one"
+        );
         assert!(!reader.is_loading());
-        assert!(reader.error().is_some_and(|error| error.contains("unreachable")));
+        assert!(
+            reader
+                .error()
+                .is_some_and(|error| error.contains("unreachable"))
+        );
     });
     // Keys that need a thread do nothing harmful.
     keys(cx, "n p q i . d w space cmd-c");
@@ -852,13 +924,19 @@ fn a_thread_that_cannot_be_loaded_shows_an_error_and_retries(cx: &mut TestAppCon
 
     // `enter` retries.
     keys(cx, "enter");
-    assert!(fixture.reader.read_with(cx, |reader, _| reader.error().is_some()));
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.error().is_some())
+    );
     fixture.service.fail_loads.store(false, Ordering::SeqCst);
     keys(cx, "enter");
     fixture.reader.read_with(cx, |reader, _| {
         assert!(reader.error().is_none());
         assert_eq!(
-            reader.thread().map(|thread| thread.detail.summary.key.clone()),
+            reader
+                .thread()
+                .map(|thread| thread.detail.summary.key.clone()),
             Some(key.clone())
         );
     });
@@ -867,7 +945,10 @@ fn a_thread_that_cannot_be_loaded_shows_an_error_and_retries(cx: &mut TestAppCon
     fixture.service.fail_loads.store(true, Ordering::SeqCst);
     keys(cx, "s");
     fixture.reader.read_with(cx, |reader, _| {
-        assert!(reader.thread().is_some(), "stale content beats a blank pane");
+        assert!(
+            reader.thread().is_some(),
+            "stale content beats a blank pane"
+        );
         assert!(reader.error().is_some());
     });
 }

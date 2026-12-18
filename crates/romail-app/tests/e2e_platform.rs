@@ -84,7 +84,9 @@ fn code_mail() -> IncomingMail {
 }
 
 /// A stack with one signed-in, fully synced account and running workers.
-fn live(tweak: impl FnOnce(&mut romail_core::config::AppConfig)) -> (Stack, AccountId, tempfile::TempDir) {
+fn live(
+    tweak: impl FnOnce(&mut romail_core::config::AppConfig),
+) -> (Stack, AccountId, tempfile::TempDir) {
     logs();
     let mock = Stack::mock(0);
     let dir = tempfile::tempdir().unwrap();
@@ -100,7 +102,12 @@ fn platform_events(app: &Stack) -> async_channel::Receiver<PlatformEvent> {
 }
 
 /// Deliver and wait until the sync engine announced it.
-fn deliver_live(app: &Stack, account: AccountId, email: &str, mail: IncomingMail) -> (String, String) {
+fn deliver_live(
+    app: &Stack,
+    account: AccountId,
+    email: &str,
+    mail: IncomingMail,
+) -> (String, String) {
     let events = app.events();
     let ids = app.mock.deliver(email, mail);
     app.service().sync_now(Some(account));
@@ -134,7 +141,10 @@ fn a_two_factor_mail_is_detected_copied_and_announced() {
     let shown = position(|e| matches!(e, PlatformEvent::NotchShown { .. })).expect("notch");
     let posted =
         position(|e| matches!(e, PlatformEvent::CodeNotificationPosted { .. })).expect("posted");
-    assert!(detected < copied && copied < shown && shown < posted, "{seen:?}");
+    assert!(
+        detected < copied && copied < shown && shown < posted,
+        "{seen:?}"
+    );
     match &seen[detected] {
         PlatformEvent::CodeDetected {
             account_id,
@@ -175,14 +185,17 @@ fn a_two_factor_mail_is_detected_copied_and_announced() {
     let codes = app.fakes.notifier.codes();
     assert_eq!(codes.len(), 1);
     assert_eq!(codes[0].service, "GitHub");
-    assert_eq!(codes[0].code, None, "the code is not shown unless asked for");
+    assert_eq!(
+        codes[0].code, None,
+        "the code is not shown unless asked for"
+    );
     assert!(codes[0].copied);
     assert!(app.fakes.notifier.mail().is_empty());
 
     // ---- the widget never sees the code ----
-    assert!(wait_until(WAIT, || app.fakes.widget.last().is_some_and(|s| {
-        s.accounts.iter().any(|a| !a.threads.is_empty())
-    })));
+    assert!(wait_until(WAIT, || app.fakes.widget.last().is_some_and(
+        |s| { s.accounts.iter().any(|a| !a.threads.is_empty()) }
+    )));
     let json = app.fakes.widget.last_json().unwrap();
     assert!(!json.contains(CODE), "{json}");
     let snapshot = app.fakes.widget.last().unwrap();
@@ -221,7 +234,10 @@ fn a_two_factor_mail_is_detected_copied_and_announced() {
     // ---- nothing was logged, by any crate, at any level ----
     let logged = log_text();
     assert!(!logged.contains(CODE), "the code leaked into the logs");
-    assert!(!format!("{seen:?}").contains(CODE), "events carry no code text");
+    assert!(
+        !format!("{seen:?}").contains(CODE),
+        "events carry no code text"
+    );
     // The audit trail has nothing either (no agent was involved).
     assert!(app.store().list_mcp_audit(None, 100).unwrap().is_empty());
 }
@@ -268,7 +284,11 @@ fn a_code_mail_already_there_during_the_first_sync_triggers_nothing() {
     assert!(wait_until(WAIT, || mock.request_count("/history") > requests));
     std::thread::sleep(Duration::from_millis(300));
 
-    assert_eq!(app.label_ids(account.id, "INBOX").len(), 1, "the mail is cached");
+    assert_eq!(
+        app.label_ids(account.id, "INBOX").len(),
+        1,
+        "the mail is cached"
+    );
     assert!(
         !drain(&service_events)
             .iter()
@@ -346,7 +366,11 @@ fn code_settings_are_honoured() {
     app.backend.reconfigure(&config);
     deliver_live(&app, id, HOME, code_mail());
     assert!(wait_until(WAIT, || app.fakes.notifier.mail().len() == 1));
-    assert_eq!(app.fakes.notifier.codes().len(), 1, "no second code notification");
+    assert_eq!(
+        app.fakes.notifier.codes().len(),
+        1,
+        "no second code notification"
+    );
     assert_eq!(app.fakes.notch.shown().len(), 1, "no second popup");
     assert_eq!(app.fakes.clipboard.write_count(), 0);
 }
@@ -383,7 +407,9 @@ fn notifications_follow_rules_quiet_hours_and_batching() {
     assert_eq!(posted.message_id.as_str(), message);
     assert_eq!(posted.group_identifier(), format!("{home}/{thread}"));
     let notch = app.fakes.notch.shown();
-    assert!(matches!(&notch[0].content, NotchContent::NewMail { sender, .. } if sender == "Priya Raman"));
+    assert!(
+        matches!(&notch[0].content, NotchContent::NewMail { sender, .. } if sender == "Priya Raman")
+    );
     assert!(wait_until(WAIT, || app.fakes.notifier.badge() == 1));
 
     // ---- reading it elsewhere withdraws the notification, clears the badge ----
@@ -404,13 +430,15 @@ fn notifications_follow_rules_quiet_hours_and_batching() {
         IncomingMail::new(sender(), "Invoice", "Attached."),
     );
     assert!(wait_until(WAIT, || app.fakes.notifier.mail().len() == 2));
-    app.fakes.events.publish(PlatformEvent::NotificationActivated {
-        response: NotificationResponse {
-            action: NotificationAction::Archive,
-            thread: app.key(home, &second),
-            message_id: None,
-        },
-    });
+    app.fakes
+        .events
+        .publish(PlatformEvent::NotificationActivated {
+            response: NotificationResponse {
+                action: NotificationAction::Archive,
+                thread: app.key(home, &second),
+                message_id: None,
+            },
+        });
     assert!(wait_until(WAIT, || !app.mock.thread(HOME, &second)[0]
         .has_label("INBOX")));
 
@@ -425,7 +453,11 @@ fn notifications_follow_rules_quiet_hours_and_batching() {
         IncomingMail::new(sender(), "Status", "All green."),
     );
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(app.fakes.notifier.mail().len(), 2, "no notification for work");
+    assert_eq!(
+        app.fakes.notifier.mail().len(),
+        2,
+        "no notification for work"
+    );
 
     // ---- mail that skips the inbox is not announced under "inbox only" ----
     deliver_live(
@@ -459,7 +491,11 @@ fn notifications_follow_rules_quiet_hours_and_batching() {
     assert!(wait_until(WAIT, || app.fakes.notifier.mail().len() == 3));
     let summary = &app.fakes.notifier.mail()[2];
     assert_eq!(summary.sender, "5 new messages");
-    assert!(summary.subject.starts_with("From Sender"), "{}", summary.subject);
+    assert!(
+        summary.subject.starts_with("From Sender"),
+        "{}",
+        summary.subject
+    );
 
     // ---- quiet hours (all day): nothing is posted, but codes still pop up ----
     let mut config = app.backend.config();
@@ -475,15 +511,30 @@ fn notifications_follow_rules_quiet_hours_and_batching() {
     );
     deliver_live(&app, home, HOME, code_mail());
     assert!(wait_until(WAIT, || app.fakes.clipboard.text().as_deref() == Some(CODE)));
-    assert_eq!(app.fakes.notifier.mail().len(), 3, "quiet hours hold mail back");
-    assert!(app.fakes.notifier.codes().is_empty(), "and the code notification");
     assert!(
-        app.fakes
+        wait_until(WAIT, || app
+            .fakes
             .notch
             .shown()
             .iter()
-            .any(|r| matches!(r.content, NotchContent::OneTimeCode { .. })),
+            .any(|r| matches!(r.content, NotchContent::OneTimeCode { .. }))),
         "the popup ignores quiet hours"
+    );
+    // The pipeline is past its notification step once the code is kept for
+    // "copy again"; only then does "nothing was posted" mean something.
+    assert!(wait_until(WAIT, || app
+        .backend
+        .pipeline
+        .copy_last_code()
+        .is_ok_and(|code| code.is_some())));
+    assert_eq!(
+        app.fakes.notifier.mail().len(),
+        3,
+        "quiet hours hold mail back"
+    );
+    assert!(
+        app.fakes.notifier.codes().is_empty(),
+        "and the code notification"
     );
 
     // ---- an action applied by the user is reflected in the widget ----

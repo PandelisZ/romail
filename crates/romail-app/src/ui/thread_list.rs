@@ -469,8 +469,7 @@ impl ThreadList {
                         // Pages past the new end no longer exist.
                         let total = this.total;
                         let last_page = total.saturating_sub(1) / PAGE_SIZE;
-                        this.pages
-                            .retain(|page, _| total > 0 && *page <= last_page);
+                        this.pages.retain(|page, _| total > 0 && *page <= last_page);
                         this.stale.retain(|page| this.pages.contains_key(page));
                         this.selected = this.selected.min(this.total.saturating_sub(1));
                     }
@@ -663,7 +662,12 @@ impl ThreadList {
             (account.id, &account.email, &account.alias, &account.color).hash(&mut hasher);
             account.color_index.hash(&mut hasher);
             for label in mailbox.labels(account.id) {
-                (&label.id, &label.name, &label.color, &label.local.color_override)
+                (
+                    &label.id,
+                    &label.name,
+                    &label.color,
+                    &label.local.color_override,
+                )
                     .hash(&mut hasher);
             }
         }
@@ -800,7 +804,14 @@ impl ThreadList {
 
     fn rows_per_page(&self, window: &Window, cx: &App) -> usize {
         let row = Theme::get(cx).row_height;
-        let list_height = self.scroll_handle.0.borrow().base_handle.bounds().size.height;
+        let list_height = self
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .bounds()
+            .size
+            .height;
         let height = if list_height > px(0.) {
             list_height
         } else {

@@ -127,11 +127,11 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
 /// Register the main window and replay links that arrived before it.
 pub fn main_window_ready(window: WindowHandle<Shell>, cx: &mut App) {
     cx.set_global(MainWindow(window));
-    let pending = cx
-        .try_global::<Integration>()
-        .is_some()
-        .then(|| std::mem::take(&mut cx.global_mut::<Integration>().pending_links))
-        .unwrap_or_default();
+    let pending = if cx.try_global::<Integration>().is_some() {
+        std::mem::take(&mut cx.global_mut::<Integration>().pending_links)
+    } else {
+        Vec::new()
+    };
     for link in pending {
         open_link(link, cx);
     }
@@ -218,7 +218,10 @@ pub fn copy_last_code(cx: &mut App) {
                 toast::show(Toast::new("No one-time code has arrived yet"), cx);
             }
             Err(error) => {
-                toast::show(Toast::error(format!("Could not copy the code: {error}")), cx);
+                toast::show(
+                    Toast::error(format!("Could not copy the code: {error}")),
+                    cx,
+                );
             }
         });
     })
@@ -241,7 +244,6 @@ pub fn copy_mcp_secret(config: bool, cx: &mut App) {
                     snippets(&token)
                         .into_iter()
                         .next()
-                        .map(|(title, text)| (title, text))
                         .ok_or_else(|| "no client configuration is available".to_owned())
                 } else {
                     Ok(("Access token".to_owned(), token))

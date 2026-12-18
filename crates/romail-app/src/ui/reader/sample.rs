@@ -85,7 +85,10 @@ pub fn rich_body() -> RenderedBody {
             BodyBlock::Paragraph {
                 spans: vec![
                     plain("One odd thing: this link says "),
-                    link("accounts.example.com", "https://login.example-accounts.test/reset"),
+                    link(
+                        "accounts.example.com",
+                        "https://login.example-accounts.test/reset",
+                    ),
                     plain(" but goes elsewhere; hover it."),
                 ],
             },

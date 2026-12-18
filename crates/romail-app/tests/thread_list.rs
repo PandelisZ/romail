@@ -239,7 +239,10 @@ fn label_chips_follow_labels_and_shared_labels(cx: &mut TestAppContext) {
         for index in 0..list.len().min(PAGE_SIZE) {
             let display = list.row_display(index).unwrap();
             assert!(
-                display.chips.iter().all(|chip| chip.text.as_ref() != "Travel"),
+                display
+                    .chips
+                    .iter()
+                    .all(|chip| chip.text.as_ref() != "Travel"),
                 "row {index} repeats the viewed shared label"
             );
             // The merged list spans accounts and says whose each row is.
@@ -308,7 +311,10 @@ fn cmd_a_checks_the_whole_view_not_just_the_loaded_pages(cx: &mut TestAppContext
     let total = inbox_count(&provider);
     assert!(total > 3 * PAGE_SIZE, "need several pages, got {total}");
     let loaded = shell.read_with(cx, |shell, cx| shell.thread_list().read(cx).loaded_pages());
-    assert!(loaded * PAGE_SIZE < total, "only part of the view is loaded");
+    assert!(
+        loaded * PAGE_SIZE < total,
+        "only part of the view is loaded"
+    );
 
     keys(cx, "cmd-a");
     let checked = selection(&shell, cx);
@@ -380,7 +386,11 @@ fn l_opens_the_label_picker_and_applies_a_shared_label(cx: &mut TestAppContext) 
     assert_eq!(inbox_count(&provider), before, "nothing was archived");
     let visible = picker.read_with(cx, |picker, cx| picker.picker().read(cx).visible_titles());
     assert_eq!(visible.first().map(String::as_str), Some("Travel"));
-    assert!(visible.iter().all(|title| title.to_lowercase().contains("trave")));
+    assert!(
+        visible
+            .iter()
+            .all(|title| title.to_lowercase().contains("trave"))
+    );
 
     keys(cx, "enter");
     assert!(
@@ -389,7 +399,11 @@ fn l_opens_the_label_picker_and_applies_a_shared_label(cx: &mut TestAppContext) 
     );
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
     let after = summary(&provider, &thread.key);
-    assert_eq!(has_shared(&provider, &after, travel), !had, "the label was toggled");
+    assert_eq!(
+        has_shared(&provider, &after, travel),
+        !had,
+        "the label was toggled"
+    );
     assert_eq!(inbox_count(&provider), before, "labelling does not archive");
 
     // It went through the mailbox, so `z` undoes it.
@@ -536,8 +550,14 @@ fn the_cursor_follows_its_conversation_when_rows_shift(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(selected(&shell, cx), 2);
     assert_eq!(cursor_thread(&shell, cx).key, reading.key);
-    let open = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).open_thread().cloned());
-    assert_eq!(open, Some(reading.key.clone()), "the reader was not switched");
+    let open = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
+    assert_eq!(
+        open,
+        Some(reading.key.clone()),
+        "the reader was not switched"
+    );
 
     // New mail arrives above it: still the same conversation, one row down.
     provider.undo(&receipt).unwrap();
@@ -559,14 +579,20 @@ fn switching_mailboxes_restores_the_cursor_from_the_view_cache(cx: &mut TestAppC
     let reading = cursor_thread(&shell, cx);
 
     keys(cx, "g s");
-    assert_eq!(selected(&shell, cx), 0, "a view seen for the first time starts at the top");
+    assert_eq!(
+        selected(&shell, cx),
+        0,
+        "a view seen for the first time starts at the top"
+    );
     keys(cx, "j");
     let starred = cursor_thread(&shell, cx);
 
     keys(cx, "g i");
     assert_eq!(selected(&shell, cx), 5);
     assert_eq!(cursor_thread(&shell, cx).key, reading.key);
-    let open = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).open_thread().cloned());
+    let open = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
     assert_eq!(open, Some(reading.key), "the reader shows the restored row");
 
     keys(cx, "g s");
@@ -679,7 +705,10 @@ fn loading_errors_are_shown_and_can_be_retried(cx: &mut TestAppContext) {
         assert_eq!(list.state(), ListState::Rows, "stale rows stay visible");
         assert_eq!(list.len(), total);
         assert!(list.error().is_some_and(|error| error.contains("locked")));
-        assert_eq!(list.row(0).map(|row| row.key.clone()), Some(first.key.clone()));
+        assert_eq!(
+            list.row(0).map(|row| row.key.clone()),
+            Some(first.key.clone())
+        );
     });
     source.failing.store(false, Ordering::SeqCst);
     list.update(cx, |list, cx| list.retry(cx));
@@ -704,7 +733,9 @@ fn empty_views_say_so(cx: &mut TestAppContext) {
         assert_eq!(list.state(), ListState::Empty);
         assert!(list.is_empty() && !list.is_loading());
     });
-    let open = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).open_thread().cloned());
+    let open = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
     assert_eq!(open, None, "nothing to preview");
     // Keys on an empty list do nothing harmful.
     keys(cx, "j k x enter shift-j cmd-a l");

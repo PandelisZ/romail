@@ -126,9 +126,12 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Tuned for launch time and scrolling: cross-crate inlining (thin LTO), few
+# codegen units, symbols stripped so less is paged in at launch.
 [profile.release]
+opt-level = 3
 lto = "thin"
-codegen-units = 16
+codegen-units = 4
 debug = false
 strip = true
 

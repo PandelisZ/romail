@@ -17,12 +17,12 @@ use romail_core::event::{EventBus, ServiceEvent};
 use romail_core::ids::{AccountId, LabelId, MessageId, ThreadId, ThreadKey};
 use romail_core::model::{Account, Message, system_labels};
 use romail_core::mutation::MailAction;
+use romail_core::notify::NotificationAuthorization;
 use romail_core::notify::{CodeNotification, MailNotification, NotifyRule, should_notify};
 use romail_core::otp::{OneTimeCode, OneTimeCodeScanner, OtpInput, OtpPostAction};
-use romail_core::notify::NotificationAuthorization;
 use romail_core::platform::{
-    Clipboard, ClipboardToken, NotchContent, NotchPresenter, NotchRequest, Notifier, PlatformEvent, WidgetSnapshot,
-    WidgetWriter,
+    Clipboard, ClipboardToken, NotchContent, NotchPresenter, NotchRequest, Notifier, PlatformEvent,
+    WidgetSnapshot, WidgetWriter,
 };
 use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
 use romail_core::service::MailService;

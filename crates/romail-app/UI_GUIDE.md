@@ -49,10 +49,12 @@ including account tags, label colours and preferences, nested rename, shared
 labels (one, "Travel", is seeded and linked in two accounts; "Finance"
 exists in two accounts so a merge suggestion is offered) and the MCP audit
 trail. What it does not have: an outbox (changes apply immediately, ids are
-never `local:`), Gmail's colour palette check, sync, OAuth and attachments. The real store, Gmail service and Roder engine are
-optional dependencies behind the `backends` cargo feature and get wired in
-`app::compose_services` (the one integration point). The demo provider stays
-as the fake for tests.
+never `local:`), Gmail's colour palette check, sync, OAuth and attachments. The app itself never runs on it: the
+binary always composes the real store, Gmail service, Roder engine, platform
+pipeline and MCP server in `integration::backend::Backend` (`romail --demo`
+points that same stack at an in-process mock Gmail server). The sample
+provider stays as the fake for `#[gpui::test]` view tests
+(`Services::sample()`).
 
 ## 2. Map of the crate
 

@@ -825,7 +825,11 @@ fn nested_labels_form_a_tree_that_collapses_from_the_keyboard(cx: &mut TestAppCo
     }
     assert_eq!(cursor(cx), child_ix);
     keys(cx, "left");
-    assert_eq!(cursor(cx), child_ix - 1, "left on a child goes to its parent");
+    assert_eq!(
+        cursor(cx),
+        child_ix - 1,
+        "left on a child goes to its parent"
+    );
     keys(cx, "left");
     let collapsed = tree(cx);
     assert_eq!(collapsed.len(), before.len() - 1);

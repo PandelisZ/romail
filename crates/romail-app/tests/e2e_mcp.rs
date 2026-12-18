@@ -308,7 +308,22 @@ async fn an_agent_lists_searches_labels_drafts_and_sends_after_approval() {
         "the confirmation shows what will be sent: {shown:?}"
     );
     assert_eq!(sent["status"], "queued");
-    assert!(wait_until(WAIT, || app.mock.thread(WORK, &question).len() == 2));
+    // The uploaded draft is already a message of the thread: wait until it
+    // has been replaced by the sent message and the draft is gone.
+    let delivered = wait_until(WAIT, || {
+        let thread = app.mock.thread(WORK, &question);
+        thread.len() == 2 && thread[1].has_label("SENT") && app.mock.drafts(WORK).is_empty()
+    });
+    assert!(
+        delivered,
+        "thread labels {:?}, drafts left {}",
+        app.mock
+            .thread(WORK, &question)
+            .iter()
+            .map(|m| m.labels.clone())
+            .collect::<Vec<_>>(),
+        app.mock.drafts(WORK).len()
+    );
     let reply = app.mock.thread(WORK, &question).pop().unwrap();
     assert!(reply.has_label("SENT"));
     assert_eq!(reply.from.email, WORK);
@@ -318,8 +333,17 @@ async fn an_agent_lists_searches_labels_drafts_and_sends_after_approval() {
 
     // ---- every call left an audit entry, without bodies, tokens or codes ----
     let audit = app.store().list_mcp_audit(None, 200).unwrap();
-    for tool in ["list_accounts", "search_threads", "modify_labels", "create_draft", "send_draft"] {
-        assert!(audit.iter().any(|e| e.tool == tool), "no audit entry for {tool}");
+    for tool in [
+        "list_accounts",
+        "search_threads",
+        "modify_labels",
+        "create_draft",
+        "send_draft",
+    ] {
+        assert!(
+            audit.iter().any(|e| e.tool == tool),
+            "no audit entry for {tool}"
+        );
     }
     let audit_text = format!("{audit:?}");
     assert!(!audit_text.contains(&token));
@@ -347,7 +371,10 @@ async fn an_agent_lists_searches_labels_drafts_and_sends_after_approval() {
     config.mcp.enabled = false;
     app.backend.reconfigure(&config);
     assert_eq!(app.backend.mcp.status(), McpServerStatus::Stopped);
-    assert!(try_connect(port, &token).await.is_err(), "the port is closed");
+    assert!(
+        try_connect(port, &token).await.is_err(),
+        "the port is closed"
+    );
     let _ = client.cancel().await;
 }
 

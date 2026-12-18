@@ -6,9 +6,9 @@
 //! SQLite, the network or Roder.
 //!
 //! This is **not** the `romail --demo` of `ARCHITECTURE.md` §10 (mock Gmail
-//! server + real OAuth/sync/SQLite); that arrives with the `backends`
-//! feature. Until then every launch uses this provider, and afterwards it
-//! stays as the fake for `#[gpui::test]` view tests.
+//! server + real OAuth/sync/SQLite); that one lives in
+//! `crate::integration::backend`. This provider is the fake for
+//! `#[gpui::test]` view tests and is never used by the running app.
 //!
 //! What is real: thread/label membership rules (trash/spam, All Mail),
 //! newest-first ordering and all three paging modes, label counts, optimistic
@@ -1434,9 +1434,7 @@ impl MailService for DemoProvider {
 
     fn begin_add_account(&self) -> Result<AuthFlow> {
         Err(Error::Config(
-            "Signing in with Google is not available yet: this build runs on demo data. \
-             The Gmail backend arrives with the `backends` feature."
-                .into(),
+            "Signing in with Google is not available on the in-memory demo data.".into(),
         ))
     }
 

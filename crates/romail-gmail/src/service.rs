@@ -1458,8 +1458,9 @@ impl MailService for GmailService {
         self.inner.cancel_draft_mutations(account, &draft.id, |m| {
             matches!(m, Mutation::SaveDraft { .. } | Mutation::SendDraft { .. })
         })?;
-        let sends_at =
-            Timestamp::now().plus(Duration::from_secs(self.inner.config.read().sync.undo_send_secs));
+        let sends_at = Timestamp::now().plus(Duration::from_secs(
+            self.inner.config.read().sync.undo_send_secs,
+        ));
         let result = self.inner.store.apply_local_mutation(
             account,
             &Mutation::SendDraft {
