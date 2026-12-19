@@ -198,6 +198,11 @@ cat > "$PLIST" <<PLIST_END
             <key>CFBundleURLSchemes</key><array><string>mailto</string></array>
         </dict>
     </array>
+    <!-- Sender pictures from the Contacts card (romail-avatars); asked the
+         first time a picture is looked up, and only while Settings >
+         General > "Use pictures from Contacts" is on. -->
+    <key>NSContactsUsageDescription</key>
+    <string>Romail shows the pictures of people you know next to their mail.</string>
 </dict>
 </plist>
 PLIST_END
@@ -260,20 +265,23 @@ else
     codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
         --identifier "$BUNDLE_ID.clipboard-watchdog" \
         "$APP/Contents/MacOS/romail-clipboard-watchdog"
-    ENTITLEMENTS=()
+    # The hardened runtime blocks Contacts unless the app asks for it.
+    GROUPS_ENTRY=""
     if [[ -n "$TEAM_ID" ]]; then
-        cat > "$WORK/app.entitlements" <<ENT_END
+        GROUPS_ENTRY="<key>com.apple.security.application-groups</key>
+    <array><string>$TEAM_ID.$BUNDLE_ID</string></array>"
+    fi
+    cat > "$WORK/app.entitlements" <<ENT_END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>com.apple.security.application-groups</key>
-    <array><string>$TEAM_ID.$BUNDLE_ID</string></array>
+    <key>com.apple.security.personal-information.addressbook</key><true/>
+    $GROUPS_ENTRY
 </dict>
 </plist>
 ENT_END
-        ENTITLEMENTS=(--entitlements "$WORK/app.entitlements")
-    fi
+    ENTITLEMENTS=(--entitlements "$WORK/app.entitlements")
     codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
         ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} "$APP"
 fi

@@ -9,6 +9,7 @@
 use super::{ComposeIntent, Composer};
 use crate::keymap::context;
 use crate::state::AppState;
+use crate::ui::components::motion::Flourish;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::shell::Shell;
 use gpui::{App, AppContext as _, Global, KeyBinding, WeakEntity, actions};
@@ -143,6 +144,8 @@ pub(super) fn sent(receipt: SendReceipt, cx: &mut App) {
     cx.global_mut::<ComposerGlobal>().last_send = Some(receipt);
     toast::show(
         Toast::success("Message sent")
+            .icon(Flourish::Send.icon())
+            .flourish(Flourish::Send)
             .action(
                 "Undo",
                 crate::keymap::display_keys(keys::UNDO_SEND),

@@ -70,6 +70,13 @@ impl Toast {
             .icon(Flourish::icon_for_action(action))
             .flourish(Flourish::for_action(action))
     }
+    /// Something went to the clipboard (a code, a link, an address): the
+    /// check pops with sparks.
+    pub fn copied(message: impl Into<SharedString>) -> Self {
+        Self::new(message)
+            .icon(Flourish::Copied.icon())
+            .flourish(Flourish::Copied)
+    }
     /// Show this glyph instead of the tone's.
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);

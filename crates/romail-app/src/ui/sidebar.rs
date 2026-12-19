@@ -61,6 +61,14 @@ pub const MAILBOXES: [(&str, IconName); 7] = [
 pub enum SidebarRow {
     /// Section title; not selectable.
     Header(SharedString),
+    /// **(Round 4)** The Canvas, pinned above the accounts, with its badge
+    /// ("3 need you").
+    Canvas {
+        title: SharedString,
+        badge: Option<SharedString>,
+        /// The agent is writing.
+        running: bool,
+    },
     /// "All accounts" or one account.
     Scope {
         scope: AccountScope,
@@ -158,6 +166,20 @@ impl SidebarRow {
         }
         let text = match self {
             SidebarRow::Header(title) => title.to_string(),
+            SidebarRow::Canvas {
+                title,
+                badge,
+                running,
+            } => {
+                let mut text = title.to_string();
+                if let Some(badge) = badge {
+                    text.push_str(&format!(", {badge}"));
+                }
+                if *running {
+                    text.push_str(", the agent is writing");
+                }
+                text
+            }
             SidebarRow::Scope {
                 title,
                 subtitle,
@@ -327,6 +349,26 @@ pub fn sync_footer<'a>(statuses: impl Iterator<Item = &'a SyncStatus>) -> Option
     })
 }
 
+/// What the sidebar asks the shell for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarEvent {
+    /// The Canvas row was chosen.
+    OpenCanvas,
+    /// A mailbox, view, label or account was chosen: the mail panes.
+    ShowMail,
+}
+
+impl gpui::EventEmitter<SidebarEvent> for Sidebar {}
+
+/// Whether the canvas stands in place of the list (the shell keeps it).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CanvasShown(pub bool);
+impl Global for CanvasShown {}
+
+pub fn canvas_shown(cx: &App) -> bool {
+    cx.try_global::<CanvasShown>().is_some_and(|shown| shown.0)
+}
+
 /// Whether the user hid the sidebar (`cmd-ctrl-s`, A8). The shell leaves the
 /// sidebar pane out while this is set (integrator: `visible_panes`) and
 /// persists it with the other pane state.
@@ -348,10 +390,11 @@ pub fn set_sidebar_hidden(hidden: bool, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// `cmd-ctrl-s`: show or hide the sidebar.
+/// `cmd-ctrl-s`: show or hide the sidebar (remembered across launches).
 pub fn toggle_sidebar(cx: &mut App) {
     let hidden = !sidebar_hidden(cx);
     set_sidebar_hidden(hidden, cx);
+    crate::persist::update(cx, |state| state.sidebar_hidden = hidden);
 }
 
 impl SidebarRow {
@@ -363,6 +406,7 @@ impl SidebarRow {
     fn identity(&self) -> Option<RowId> {
         Some(match self {
             SidebarRow::Header(_) => return None,
+            SidebarRow::Canvas { .. } => RowId::Canvas,
             SidebarRow::Scope { scope, .. } => RowId::Scope(*scope),
             SidebarRow::Mailbox { id, .. } => RowId::Mailbox(id),
             SidebarRow::View { view, .. } => RowId::View(*view),
@@ -380,6 +424,7 @@ impl SidebarRow {
 /// are added, removed or recounted around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RowId {
+    Canvas,
     Scope(AccountScope),
     Mailbox(&'static str),
     View(SideView),
@@ -461,6 +506,13 @@ impl Sidebar {
         let mailbox = self.mailbox.read(cx);
         let accounts = mailbox.accounts();
         let mut rows = Vec::new();
+        if let Some(entry) = crate::ui::canvas::sidebar_entry(cx) {
+            rows.push(SidebarRow::Canvas {
+                title: entry.title,
+                badge: entry.badge,
+                running: entry.running,
+            });
+        }
         if accounts.len() > 1 {
             rows.push(SidebarRow::Scope {
                 scope: AccountScope::All,
@@ -691,13 +743,18 @@ impl Sidebar {
         self.cursor
     }
 
-    fn is_current(&self, row: &SidebarRow, cx: &App) -> bool {
+    pub fn is_current(&self, row: &SidebarRow, cx: &App) -> bool {
         let mailbox = self.mailbox.read(cx);
         // While the list pane shows the Outbox, Scheduled or Contacts, no
         // mailbox is "where you are".
         let aux = self.views.read(cx).kind();
+        let canvas = canvas_shown(cx);
         match row {
             SidebarRow::Header(_) => false,
+            SidebarRow::Canvas { .. } => canvas,
+            // While the canvas is open, no mailbox or account is "where you
+            // are".
+            _ if canvas => false,
             SidebarRow::Scope { scope, .. } => *scope == mailbox.scope(),
             SidebarRow::View { view, .. } => match view.aux() {
                 Some(kind) => aux == Some(kind),
@@ -804,6 +861,14 @@ impl Sidebar {
 
     /// Show what the row stands for.
     pub fn activate(&mut self, row: &SidebarRow, cx: &mut Context<Self>) {
+        match row {
+            SidebarRow::Canvas { .. } => {
+                cx.emit(SidebarEvent::OpenCanvas);
+                return;
+            }
+            SidebarRow::Folder { .. } | SidebarRow::AccountGroup { .. } => {}
+            _ => cx.emit(SidebarEvent::ShowMail),
+        }
         if let SidebarRow::Folder { expanded, .. } | SidebarRow::AccountGroup { expanded, .. } = row
         {
             self.set_expanded(row, !expanded, cx);
@@ -828,6 +893,7 @@ impl Sidebar {
         }
         self.mailbox.update(cx, |mailbox, cx| match row {
             SidebarRow::Header(_)
+            | SidebarRow::Canvas { .. }
             | SidebarRow::Folder { .. }
             | SidebarRow::AccountGroup { .. }
             | SidebarRow::View { .. } => {}
@@ -992,6 +1058,24 @@ impl Sidebar {
             }));
         match row {
             SidebarRow::Header(_) => div().into_any_element(),
+            SidebarRow::Canvas { title, badge, .. } => base
+                .leading(crate::ui::canvas::sidebar_icon(current, cx))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(weight)
+                        .text_color(label_color)
+                        .child(title),
+                )
+                .when_some(badge, |row, badge| {
+                    row.trailing(Badge::new(badge).tone(if current {
+                        BadgeTone::Accent
+                    } else {
+                        BadgeTone::Neutral
+                    }))
+                })
+                .into_any_element(),
             SidebarRow::Scope {
                 title,
                 color,
@@ -1000,6 +1084,8 @@ impl Sidebar {
                 ..
             } => base
                 .leading(match color {
+                    // The account's colour is its identity everywhere
+                    // (row stripes, tags): no picture here.
                     Some(color) => Avatar::new(title.clone())
                         .size(px(18.))
                         .color(color)

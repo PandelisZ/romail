@@ -234,6 +234,66 @@ impl Settings {
             )
             .help("Show the plain-text version of a message when it has one."),
         );
+        // A18 / avatars: where sender pictures come from.
+        rows.push(Row::header("Sender pictures"));
+        rows.push(
+            Row::toggle(
+                RowId::AvatarsRemote,
+                "Look up pictures online",
+                config.avatars.remote_lookups,
+            )
+            .help(
+                "Brand logos (BIMI), Gravatar and website icons. Only the sender's address \
+                 (hashed for Gravatar) or domain leaves this Mac; never the mail itself.",
+            ),
+        );
+        rows.push(
+            Row::toggle(
+                RowId::AvatarsContacts,
+                "Use pictures from Contacts",
+                config.avatars.contacts,
+            )
+            .help("macOS asks for permission the first time."),
+        );
+        rows.push(Row::button(RowId::AvatarsClear, "Clear saved pictures"));
+        // A2: start-up.
+        rows.push(Row::header("Start-up"));
+        let login = super::login_item_state(cx);
+        rows.push(match &login {
+            Some(romail_platform::login_item::LoginItemStatus::Unavailable { reason }) => {
+                Row::info("Open at login", reason.clone())
+            }
+            Some(status) => {
+                let row = Row::toggle(RowId::OpenAtLogin, "Open at login", status.is_on());
+                if *status == romail_platform::login_item::LoginItemStatus::RequiresApproval {
+                    row.help(
+                        "Waiting for your approval in System Settings > General > Login Items.",
+                    )
+                } else {
+                    row.help("Romail opens in the background when you log in.")
+                }
+            }
+            None => Row::info("Open at login", "Checking…"),
+        });
+        // Updates (Sparkle; see `crate::updates`).
+        rows.push(Row::header("Updates"));
+        if let Some(status) = crate::updates::status_text(cx) {
+            rows.push(Row::info("Status", status));
+        }
+        rows.push(Row::toggle(
+            RowId::UpdatesAutoCheck,
+            "Check for updates automatically",
+            config.updates.automatically_check,
+        ));
+        rows.push(
+            Row::toggle(
+                RowId::UpdatesAutoDownload,
+                "Download updates automatically",
+                config.updates.automatically_download,
+            )
+            .help("A downloaded update installs when you quit Romail."),
+        );
+        rows.push(Row::button(RowId::UpdatesCheckNow, "Check for updates…"));
         rows.push(Row::header("Desktop widget"));
         rows.push(Row::art(
             Illustration::WidgetPlaceholder,

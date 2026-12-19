@@ -24,6 +24,7 @@
 
 use crate::demo::{DemoAi, DemoProvider};
 use crate::keymap::Undo;
+use crate::ui::components::motion::Flourish;
 use crate::ui::components::toast::{self, Toast};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use romail_core::ai::{AiEngine, AiStatus};
@@ -176,6 +177,9 @@ pub struct Loading {
 }
 
 pub struct Mailbox {
+    /// A18: the display names of people whose mail was opened from
+    /// Contacts (the title of `MailboxView::Contact`).
+    contact_names: HashMap<String, String>,
     store: Arc<dyn MailStore>,
     service: Arc<dyn MailService>,
     ai: Arc<dyn AiEngine>,
@@ -245,6 +249,7 @@ impl Mailbox {
             shared_labels: Vec::new(),
             query: ThreadQuery::inbox(AccountScope::All),
             open_thread: None,
+            contact_names: HashMap::new(),
             cursor: None,
             selection: Vec::new(),
             sync: HashMap::new(),
@@ -506,8 +511,20 @@ impl Mailbox {
                 .shared_label(*id)
                 .map_or_else(|| "Shared label".to_owned(), |s| s.name.clone()),
             MailboxView::Reserved(which) => which.title().to_owned(),
-            MailboxView::Contact(email) => email.clone(),
+            MailboxView::Contact(email) => self
+                .contact_names
+                .get(email)
+                .cloned()
+                .unwrap_or_else(|| email.clone()),
             MailboxView::Waiting { .. } => "Waiting".to_owned(),
+        }
+    }
+
+    /// Remember `email`'s display name for the per-person title.
+    pub fn set_contact_name(&mut self, email: &str, name: &str) {
+        if !name.trim().is_empty() {
+            self.contact_names
+                .insert(email.to_ascii_lowercase(), name.trim().to_owned());
         }
     }
 
@@ -704,6 +721,7 @@ impl Mailbox {
         let service = self.service.clone();
         self.loading.actions += 1;
         cx.notify();
+        let shown = action.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { service.apply(&action) })
@@ -729,7 +747,8 @@ impl Mailbox {
                         }
                         // The checked threads have been dealt with.
                         this.set_selection(Vec::new(), cx);
-                        let toast = Toast::new(message);
+                        // A14: the action's own glyph and flourish.
+                        let toast = Toast::for_action(&shown, message);
                         toast::show(
                             if undoable {
                                 toast.action("Undo", "z", Box::new(Undo))
@@ -837,7 +856,12 @@ impl Mailbox {
                 .await;
             cx.update(|cx| match result {
                 Ok(()) => {
-                    toast::show(Toast::new(format!("Undone: {description}")), cx);
+                    toast::show(
+                        Toast::new(format!("Undone: {description}"))
+                            .icon(Flourish::Undo.icon())
+                            .flourish(Flourish::Undo),
+                        cx,
+                    );
                 }
                 Err(error) => {
                     toast::show(Toast::error(format!("Could not undo: {error}")), cx);

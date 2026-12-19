@@ -1105,8 +1105,28 @@ pub fn apply_overrides(overrides: &KeymapOverrides, cx: &mut App) {
         .filter(|binding| binding.meta() != Some(KEYMAP_META))
         .cloned()
         .collect();
-    let mine: Vec<KeyBinding> = effective_shortcuts()
+    // A key the user gave to one action wins over a default that used it
+    // in the same context (`check_binding` reports that as "shadows"): the
+    // shadowed default is not bound at all, and the user's keys are bound
+    // last, which GPUI gives precedence.
+    let effective = effective_shortcuts();
+    let canonical = |s: &EffectiveShortcut| {
+        (
+            keys::normalize_keys(&s.keys).unwrap_or_else(|_| s.keys.clone()),
+            s.context,
+        )
+    };
+    let taken: std::collections::HashSet<(String, Option<&'static str>)> = effective
         .iter()
+        .filter(|s| s.customized && !s.keys.is_empty())
+        .map(canonical)
+        .collect();
+    let (customized, defaults): (Vec<&EffectiveShortcut>, Vec<&EffectiveShortcut>) =
+        effective.iter().partition(|s| s.customized);
+    let mine: Vec<KeyBinding> = defaults
+        .into_iter()
+        .filter(|s| !taken.contains(&canonical(s)))
+        .chain(customized)
         .filter_map(|shortcut| key_binding(shortcut, cx))
         .collect();
     cx.clear_key_bindings();

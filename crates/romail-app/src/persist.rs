@@ -36,6 +36,8 @@ pub struct UiState {
     pub list_width: Option<f32>,
     pub ai_panel_width: Option<f32>,
     pub ai_panel_open: bool,
+    /// The user hid the sidebar (A8).
+    pub sidebar_hidden: bool,
     /// `"system"`, `"light"` or `"dark"`; `None` = use the config file.
     pub theme: Option<String>,
 }

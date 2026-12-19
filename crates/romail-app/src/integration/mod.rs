@@ -16,7 +16,9 @@
 //! Nothing here runs on the UI thread except [`ui`]; the rest lives on plain
 //! OS threads owned by this layer or by the service crates.
 
+pub mod avatars;
 pub mod backend;
+pub mod canvas;
 pub mod drafts;
 pub mod mcp;
 pub mod pipeline;

@@ -422,11 +422,11 @@ impl Reader {
             Choice::Unblock { account, email } => self.unblock_now(account, email, cx),
             Choice::ShowConversations { email } => {
                 MailViews::leave(cx);
-                views::open_contact(&self.mailbox, &email, cx);
+                views::open_contact(&self.mailbox, &email, None, cx);
             }
             Choice::CopyAddress { email } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(email));
-                toast::show(Toast::new("Address copied"), cx);
+                toast::show(Toast::copied("Address copied"), cx);
             }
         }
     }

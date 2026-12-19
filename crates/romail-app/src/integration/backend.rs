@@ -18,6 +18,7 @@
 //! mock Gmail server; see [`Demo`].
 
 use super::SharedConfig;
+use super::canvas::{self as canvas_stack, CanvasHandle, DemoCanvas};
 use super::mcp::McpRuntime;
 use super::pipeline::{Pipeline, PlatformDeps};
 use crate::state::Services;
@@ -569,6 +570,12 @@ pub fn imap_state_dir(paths: &Paths) -> std::path::PathBuf {
     paths.data_dir.join("imap")
 }
 
+/// The canvas, handed over once [`Backend::start`] has opened it.
+type CanvasReady = (
+    async_channel::Sender<Arc<dyn romail_canvas::Canvas>>,
+    async_channel::Receiver<Arc<dyn romail_canvas::Canvas>>,
+);
+
 pub struct Backend {
     pub store: Arc<SqliteStore>,
     pub service: GmailService,
@@ -577,6 +584,13 @@ pub struct Backend {
     pub pipeline: Arc<Pipeline>,
     pub mcp: Arc<McpRuntime>,
     pub demo: Option<Arc<Demo>>,
+    /// Which canvas `--demo` shows (ignored outside the demo).
+    pub demo_canvas: DemoCanvas,
+    /// The canvas, once [`Backend::start`] has opened it.
+    canvas: parking_lot::Mutex<Option<CanvasHandle>>,
+    /// Hands the opened canvas to the UI (one message).
+    canvas_ready: CanvasReady,
+    scanner: Arc<dyn romail_core::otp::OneTimeCodeScanner>,
     started: AtomicBool,
     ready: AtomicBool,
 }
@@ -655,7 +669,7 @@ impl Backend {
             service_dyn,
             shared.clone(),
             parts.secrets,
-            scanner,
+            scanner.clone(),
         ));
         Ok(Backend {
             store,
@@ -665,6 +679,10 @@ impl Backend {
             pipeline,
             mcp,
             demo,
+            demo_canvas: DemoCanvas::default(),
+            canvas: parking_lot::Mutex::new(None),
+            canvas_ready: async_channel::bounded(1),
+            scanner,
             started: AtomicBool::new(false),
             ready: AtomicBool::new(false),
         })
@@ -695,6 +713,8 @@ impl Backend {
             .spawn()
             .map_err(|e| Error::Internal(format!("cannot start the platform thread: {e}")))?;
         self.service.start()?;
+        // The listener first: the canvas agent's endpoint has to be known
+        // before the engine's schedule can start a briefing.
         self.mcp.apply();
         if let Some(demo) = &self.demo {
             demo.sign_in_all(&self.service)?;
@@ -702,11 +722,65 @@ impl Backend {
             demo.seed_features(&self.service);
             self.ready.store(true, Ordering::SeqCst);
             self.pipeline.request_notification_permission();
+            // A briefing needs the demo mail, which the first sync brings.
+            self.wait_settled(Duration::from_secs(30));
+            self.open_canvas();
             demo.run_extras();
+        } else {
+            self.open_canvas();
         }
         self.ready.store(true, Ordering::SeqCst);
         self.pipeline.request_notification_permission();
         Ok(())
+    }
+
+    fn wait_settled(&self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.is_settled() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Open the canvas (when `[canvas] enabled`) and hand it to the MCP
+    /// listener and to the UI. Blocking; part of [`Backend::start`].
+    fn open_canvas(&self) {
+        let config = self.config();
+        if !config.canvas.enabled || self.canvas.lock().is_some() {
+            return;
+        }
+        let scripted = self.demo.is_some()
+            && (self.demo_canvas == DemoCanvas::Scripted || !canvas_stack::agent_ready(&config));
+        let handle = if scripted {
+            CanvasHandle::Scripted(canvas_stack::scripted_demo(self.store.as_ref()))
+        } else {
+            match canvas_stack::open_engine(
+                &config,
+                Arc::new(self.service.clone()),
+                Some(self.scanner.clone()),
+                self.mcp.local_url(),
+            ) {
+                Ok(engine) => CanvasHandle::Engine(engine),
+                Err(error) => {
+                    tracing::error!(%error, "canvas: the engine could not open");
+                    return;
+                }
+            }
+        };
+        let canvas = handle.canvas();
+        self.mcp.set_canvas(Some(canvas.clone()));
+        *self.canvas.lock() = Some(handle);
+        let _ = self.canvas_ready.0.try_send(canvas);
+    }
+
+    /// The canvas, once open.
+    pub fn canvas(&self) -> Option<CanvasHandle> {
+        self.canvas.lock().clone()
+    }
+
+    /// Resolves with the canvas once [`Backend::start`] has opened it
+    /// (never, when the Canvas is off or the engine failed to open).
+    pub fn canvas_ready(&self) -> async_channel::Receiver<Arc<dyn romail_canvas::Canvas>> {
+        self.canvas_ready.1.clone()
     }
 
     /// Demo only: once every account has its labels, merge the labels that
@@ -777,12 +851,25 @@ impl Backend {
         }
         self.service.reconfigure(config);
         self.ai.reconfigure(&config.ai);
+        let canvas = self.canvas();
+        if let Some(engine) = canvas.as_ref().and_then(CanvasHandle::engine)
+            && let Err(error) =
+                romail_canvas::Canvas::set_config(engine.as_ref(), config.canvas.clone())
+        {
+            tracing::warn!(%error, "canvas: settings not applied");
+        }
         if self.started.load(Ordering::SeqCst) {
             self.mcp.apply();
+            if let Some(engine) = canvas.as_ref().and_then(CanvasHandle::engine) {
+                engine.set_mcp_endpoint(canvas_stack::endpoint(self.mcp.local_url()));
+            }
         }
     }
 
     pub fn shutdown(&self) {
+        if let Some(canvas) = self.canvas() {
+            canvas.canvas().shutdown();
+        }
         self.mcp.stop();
         self.pipeline.stop();
         self.service.shutdown();

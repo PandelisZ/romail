@@ -421,7 +421,12 @@ impl Render for RecipientField {
                     .selected(index == self.highlighted)
                     .label(spoken_address(address))
                     .pane_focused(true)
-                    .leading(Avatar::new(address.display().to_owned()).size(px(18.)))
+                    .leading(
+                        Avatar::new(address.display().to_owned())
+                            .email(address.email.clone())
+                            .slot(romail_avatars::AvatarSlot::Chip)
+                            .size(px(18.)),
+                    )
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| this.accept(index, cx));
                     })

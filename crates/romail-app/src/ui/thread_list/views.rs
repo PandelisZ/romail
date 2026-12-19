@@ -435,7 +435,7 @@ impl MailViews {
                 let Some(contact) = self.contacts.get(self.cursor).cloned() else {
                     return;
                 };
-                open_contact(&self.mailbox, &contact.email, cx);
+                open_contact(&self.mailbox, &contact.email, Some(contact.display()), cx);
             }
             Some(AuxKind::Scheduled) => {
                 if let Some(row) = self.selected_entry()
@@ -602,10 +602,15 @@ pub fn navigation<E: InteractiveElement>(element: E, mailbox: &Entity<Mailbox>) 
         .on_action(|_: &GoToTrash, _, cx| leave(cx))
 }
 
-/// Show every conversation with `email` (the per-contact list).
-pub fn open_contact(mailbox: &Entity<Mailbox>, email: &str, cx: &mut App) {
+/// Show every conversation with `email` (the per-contact list), titled
+/// with `name` when it is known (A18).
+pub fn open_contact(mailbox: &Entity<Mailbox>, email: &str, name: Option<&str>, cx: &mut App) {
     let email = email.trim().to_ascii_lowercase();
+    let name = name.map(str::to_owned);
     mailbox.update(cx, |mailbox, cx| {
+        if let Some(name) = &name {
+            mailbox.set_contact_name(&email, name);
+        }
         let scope = mailbox.scope();
         mailbox.set_query(ThreadQuery::new(scope, MailboxView::Contact(email)), cx);
     });
@@ -895,7 +900,12 @@ fn contact_row(
         format::list_date(contact.last_seen, now)
     );
     row_frame(ix, spoken, selected, focused, on_click, theme)
-        .child(Avatar::new(name.clone()).size(px(26.)))
+        .child(
+            Avatar::new(name.clone())
+                .email(contact.email.clone())
+                .slot(romail_avatars::AvatarSlot::ListRow)
+                .size(px(26.)),
+        )
         .child(
             div()
                 .flex_1()

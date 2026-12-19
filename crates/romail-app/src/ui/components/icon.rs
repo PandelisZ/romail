@@ -65,6 +65,8 @@ pub enum IconName {
     AllMail,
     SharedLabel,
     Copy,
+    /// The sidebar toggle (A8).
+    Sidebar,
 }
 
 impl IconName {
@@ -117,10 +119,11 @@ impl IconName {
             IconName::AllMail => "All mail",
             IconName::SharedLabel => "Shared label",
             IconName::Copy => "Copy",
+            IconName::Sidebar => "Sidebar",
         }
     }
 
-    pub const ALL: [IconName; 47] = [
+    pub const ALL: [IconName; 48] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -168,6 +171,7 @@ impl IconName {
         IconName::AllMail,
         IconName::SharedLabel,
         IconName::Copy,
+        IconName::Sidebar,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -221,6 +225,7 @@ impl IconName {
             IconName::AllMail => "icons/all-mail.svg",
             IconName::SharedLabel => "icons/shared-label.svg",
             IconName::Copy => "icons/copy.svg",
+            IconName::Sidebar => "icons/sidebar.svg",
         }
     }
 
@@ -345,6 +350,9 @@ impl IconName {
             }
             IconName::Copy => {
                 r#"<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+            }
+            IconName::Sidebar => {
+                r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#
             }
         }
     }
@@ -515,6 +523,7 @@ mod tests {
                 AllMail => 44,
                 SharedLabel => 45,
                 Copy => 46,
+                Sidebar => 47,
             }
         }
         for (ix, name) in IconName::ALL.into_iter().enumerate() {

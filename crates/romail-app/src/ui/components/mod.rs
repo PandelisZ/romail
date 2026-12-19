@@ -40,6 +40,7 @@ pub mod perf;
 pub mod scroll;
 pub mod split;
 pub mod toast;
+pub mod toolbar_overflow;
 pub mod tooltip;
 
 pub use avatar::Avatar;

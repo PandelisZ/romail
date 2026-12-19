@@ -5,10 +5,20 @@
 //! up live in the UI. [`McpRuntime`] starts and stops the listener as the
 //! `[mcp]` settings change; permissions (read-only, per-action policies) are
 //! re-read from the live configuration on every request.
+//!
+//! **Canvas profile** (round 4, `docs/CANVAS.md` section 3): the canvas
+//! engine mints its own bearer tokens; [`AppMcpHost::canvas_principal`] and
+//! [`AppMcpHost::canvas_tools`] delegate to the installed engine. The server
+//! runs whenever the user's MCP server is on **or** the Canvas is on; with
+//! only the Canvas on it listens on a free loopback port and refuses every
+//! other client (the user's token is checked against `enabled`, which stays
+//! false).
 
 use super::SharedConfig;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
+use romail_canvas::Canvas;
 use romail_core::Result;
+use romail_core::canvas::{CanvasPrincipal, CanvasToolHost};
 use romail_core::mcp::{
     ConfirmationBroker, McpConfig, McpEvent, McpHost, McpServerStatus, SecretStore,
 };
@@ -24,6 +34,16 @@ pub struct AppMcpHost {
     secrets: Arc<dyn SecretStore>,
     broker: Arc<ConfirmationBroker>,
     scanner: Arc<dyn OneTimeCodeScanner>,
+    /// The canvas engine, once it is open.
+    canvas: RwLock<Option<Arc<dyn Canvas>>>,
+}
+
+impl AppMcpHost {
+    /// The engine while the Canvas is switched on.
+    fn live_canvas(&self) -> Option<Arc<dyn Canvas>> {
+        let canvas = self.canvas.read().clone()?;
+        self.config.read().canvas.enabled.then_some(canvas)
+    }
 }
 
 impl McpHost for AppMcpHost {
@@ -45,6 +65,14 @@ impl McpHost for AppMcpHost {
 
     fn code_scanner(&self) -> Option<Arc<dyn OneTimeCodeScanner>> {
         Some(self.scanner.clone())
+    }
+
+    fn canvas_principal(&self, presented_token: &str) -> Option<CanvasPrincipal> {
+        self.live_canvas()?.principal_for_token(presented_token)
+    }
+
+    fn canvas_tools(&self) -> Option<Arc<dyn CanvasToolHost>> {
+        Some(self.live_canvas()?.tool_host())
     }
 }
 
@@ -73,10 +101,25 @@ impl McpRuntime {
                 secrets,
                 broker: Arc::new(ConfirmationBroker::new()),
                 scanner,
+                canvas: RwLock::new(None),
             }),
             running: Mutex::new(None),
             status: Mutex::new(McpServerStatus::Stopped),
         }
+    }
+
+    /// Serve (or stop serving) the canvas agent's tokens. Call
+    /// [`Self::apply`] afterwards: the listener runs for the canvas too.
+    pub fn set_canvas(&self, canvas: Option<Arc<dyn Canvas>>) {
+        *self.host.canvas.write() = canvas;
+    }
+
+    /// Whether the listener has to run for the canvas agent alone. It starts
+    /// before the engine opens (the engine is given its address), and
+    /// refuses canvas calls until [`McpRuntime::set_canvas`] (no principal).
+    fn canvas_only(&self) -> bool {
+        let config = self.host.config.read();
+        !config.mcp.enabled && config.canvas.enabled
     }
 
     /// Confirmation requests, status changes and audit notices for the UI.
@@ -92,6 +135,17 @@ impl McpRuntime {
     /// was 0, as in tests).
     pub fn port(&self) -> Option<u16> {
         self.running.lock().as_ref().map(|running| running.port)
+    }
+
+    /// Where the canvas agent reaches the server, while it listens.
+    pub fn local_url(&self) -> Option<String> {
+        self.port().map(|port| {
+            format!(
+                "http://{}:{port}{}",
+                romail_core::mcp::MCP_BIND_ADDR,
+                romail_core::mcp::MCP_HTTP_PATH
+            )
+        })
     }
 
     pub fn url(&self) -> String {
@@ -121,11 +175,15 @@ impl McpRuntime {
     /// thread.
     pub fn apply(&self) {
         let config = self.host.config();
+        let canvas_only = self.canvas_only();
         let mut running = self.running.lock();
-        let wanted = config.enabled;
+        let wanted = config.enabled || canvas_only;
+        // Only for the canvas: any free port, so it never competes with the
+        // port the user chose (or another Romail) for nothing.
+        let port = if config.enabled { config.port } else { 0 };
         let rebind = running
             .as_ref()
-            .is_some_and(|r| config.port != 0 && r.port != config.port);
+            .is_some_and(|r| port != 0 && r.port != port);
         if (!wanted || rebind)
             && let Some(mut old) = running.take()
         {
@@ -140,16 +198,26 @@ impl McpRuntime {
                 });
                 return;
             }
-            match McpServer::start(self.host.clone()) {
+            match McpServer::start_on_port(self.host.clone(), port) {
                 Ok(server) => {
                     let port = server.port();
                     *running = Some(Running { server, port });
-                    self.set_status(McpServerStatus::Listening { port });
+                    // Settings reports the user's server, not the canvas's.
+                    if config.enabled {
+                        self.set_status(McpServerStatus::Listening { port });
+                    }
                 }
-                Err(error) => self.set_status(McpServerStatus::Failed {
+                Err(error) if config.enabled => self.set_status(McpServerStatus::Failed {
                     message: error.to_string(),
                 }),
+                Err(error) => {
+                    tracing::warn!(%error, "canvas: the MCP listener could not start");
+                }
             }
+        }
+        if !config.enabled && running.is_some() {
+            // Serving the canvas only: the user's server is off.
+            self.set_status(McpServerStatus::Stopped);
         }
     }
 

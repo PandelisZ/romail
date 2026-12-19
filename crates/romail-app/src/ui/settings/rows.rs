@@ -142,6 +142,14 @@ pub enum RowId {
     // ---- general: mail app and reading (A3, R1) ----
     MakeDefaultMailApp,
     PreferPlainText,
+    // ---- general: start-up, updates, sender pictures (round 4) ----
+    OpenAtLogin,
+    UpdatesAutoCheck,
+    UpdatesAutoDownload,
+    UpdatesCheckNow,
+    AvatarsRemote,
+    AvatarsContacts,
+    AvatarsClear,
     // ---- agents (MCP) ----
     McpEnabled,
     McpPort,

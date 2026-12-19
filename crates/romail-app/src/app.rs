@@ -28,8 +28,8 @@ use crate::ui::components::toast::ToastStack;
 use crate::ui::shell::Shell;
 use crate::ui::text_input;
 use gpui::{
-    App, AppContext as _, Bounds, Keystroke, Pixels, QuitMode,
-    Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    App, AppContext as _, Bounds, Keystroke, Pixels, QuitMode, Task, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 use romail_core::config::{AppConfig, Paths};
 use std::path::PathBuf;
@@ -260,7 +260,15 @@ pub fn open_backend(options: &LaunchOptions) -> romail_core::Result<Backend> {
             threads: options.demo_threads,
             code_after: options.demo_code_after.map(Duration::from_secs),
         };
-        Backend::open_demo(config, &demo, BackendParts::native)
+        let mut backend = Backend::open_demo(config, &demo, BackendParts::native)?;
+        // Automation needs the same canvas every time: the scripted one.
+        let automation = options.screenshot.is_some()
+            || options.perf_report.is_some()
+            || !options.keys.is_empty()
+            || options.startup_trace.is_some();
+        backend.demo_canvas =
+            integration::canvas::DemoCanvas::from_env(automation, |name| std::env::var(name).ok());
+        Ok(backend)
     } else {
         let parts = BackendParts::native(&config);
         Backend::open(config, parts)
@@ -298,9 +306,16 @@ pub fn run(options: LaunchOptions) {
             .map(|paths| paths.data_dir.join(persist::FILE_NAME)),
     };
     let saved = state_file.as_deref().map(UiState::load).unwrap_or_default();
+    // A2: closing the window keeps Romail running (sync, notifications,
+    // the one-time-code popup, the canvas schedule); the Dock icon, a link
+    // or a notification brings the window back, and cmd-q quits.
     let application = gpui_platform::application()
         .with_assets(Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed);
+        .with_quit_mode(QuitMode::Explicit);
+    {
+        let reopen = options.clone();
+        application.on_reopen(move |cx| reopen_main_window(&reopen, cx));
+    }
     crate::startup::mark("gpui_created");
     // `romail://` links (widget rows, other apps) arrive here.
     let link_events = backend.pipeline.events().clone();
@@ -315,6 +330,11 @@ pub fn run(options: LaunchOptions) {
         init(&options, cx);
         crate::startup::mark("init_done");
         integration::ui::install(backend.clone(), cx);
+        crate::updates::install(&options, cx);
+        {
+            let reopen = options.clone();
+            integration::ui::set_reopen(move |cx| reopen_main_window(&reopen, cx), cx);
+        }
         crate::startup::mark(crate::startup::APP_INIT);
         let open = open_main_window(&options, cx);
         cx.spawn(async move |cx| match open.await {
@@ -352,6 +372,8 @@ pub fn run(options: LaunchOptions) {
                     integration::ui::main_window_ready(window, cx);
                     let events = backend.pipeline.events().clone();
                     romail_platform::urls::dispatch(&options.links, &events);
+                    integration::avatars::install(backend.clone(), cx);
+                    install_canvas_when_ready(&backend, cx);
                     automate(&options, window, Some(backend.clone()), cx);
                 })
             }
@@ -380,17 +402,18 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
         // No backend was composed (tests): the in-memory sample provider.
         AppState::install(Services::sample(), cx);
     }
-    cx.on_action(|_: &Quit, cx: &mut App| {
-        persist::flush(cx);
-        cx.quit();
-    });
-    // However the app ends (menu, cmd-q, last window closed), a one-time
-    // code must not stay on the clipboard and the popup must not linger.
+    cx.on_action(|_: &Quit, cx: &mut App| quit(cx));
+    // However the app ends (menu, cmd-q, a signal), a one-time code must not
+    // stay on the clipboard and the popup must not linger; the canvas agent
+    // stops with the app.
     cx.on_app_quit(|cx| {
         let backend = integration::ui::backend(cx);
         async move {
             if let Some(backend) = backend {
                 backend.pipeline.stop();
+                if let Some(canvas) = backend.canvas() {
+                    canvas.canvas().shutdown();
+                }
             }
         }
     })
@@ -398,6 +421,70 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
     if !crate::startup::launching() {
         install_menus(cx);
     }
+}
+
+/// How long cmd-q waits for queued changes (sends, archive, labels) to
+/// reach the server before quitting anyway; the rest is sent at the next
+/// launch.
+pub const QUIT_FLUSH_BUDGET: Duration = Duration::from_secs(5);
+
+/// cmd-q (A2): save the UI state, give the outbox a few seconds to deliver
+/// what is queued (off the UI thread), then quit.
+fn quit(cx: &mut App) {
+    persist::flush(cx);
+    let Some(backend) = integration::ui::backend(cx) else {
+        cx.quit();
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let flushed = cx
+            .background_spawn(async move {
+                use romail_core::service::MailService as _;
+                backend.service.flush_before_quit(QUIT_FLUSH_BUDGET)
+            })
+            .await;
+        if let Err(error) = flushed {
+            tracing::warn!(%error, "quit: the outbox was not flushed");
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// The Dock icon (or a link, a notification) with no window open: open the
+/// main window again on the running app.
+fn reopen_main_window(options: &LaunchOptions, cx: &mut App) {
+    if let Some(window) = integration::ui::main_window(cx)
+        && window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return;
+    }
+    let open = open_main_window(options, cx);
+    cx.spawn(async move |cx| {
+        if let Ok(window) = open.await {
+            cx.update(|cx| {
+                cx.activate(true);
+                integration::ui::main_window_ready(window, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+/// Install the canvas in the UI once [`Backend::start`] has opened it.
+fn install_canvas_when_ready(backend: &Arc<Backend>, cx: &mut App) {
+    let ready = backend.canvas_ready();
+    cx.spawn(async move |cx| {
+        if let Ok(canvas) = ready.recv().await {
+            cx.update(|cx| {
+                crate::ui::canvas::install(canvas, cx);
+                integration::ui::with_main_shell(cx, |shell, _, cx| shell.canvas_installed(cx));
+            });
+        }
+    })
+    .detach();
 }
 
 /// Build the menu bar. Costs 20 to 30 ms in AppKit, so at launch it waits

@@ -432,20 +432,11 @@ fn discover(dir: &Path) {
     let Some((url, auth)) = mcp_config() else {
         return;
     };
-    let init = post(
+    let (init, session) = open_session(&url, &auth);
+    let list = post_in(
         &url,
         &auth,
-        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "roder", "version": "0.7.6"}}}),
-    );
-    let _ = post(
-        &url,
-        &auth,
-        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    );
-    let list = post(
-        &url,
-        &auth,
+        session.as_deref(),
         &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
     );
     let names: Vec<String> = list
@@ -469,16 +460,23 @@ fn mcp_call(_dir: &Path, token: Option<&str>, tool: &str, args: Value) -> (bool,
     let Some((url, configured)) = mcp_config() else {
         return (true, "no MCP server configured".into());
     };
-    // Roder sends the thread's token when it has one.
+    // Roder sends the thread's token when it has one, in an MCP session it
+    // opens with it (Romail's server requires `initialize` first).
     let auth = token.map(|t| format!("Bearer {t}")).unwrap_or(configured);
-    let (status, body) = post(
+    let (_, session) = open_session(&url, &auth);
+    let (status, body) = post_in(
         &url,
         &auth,
+        session.as_deref(),
         &json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": {"name": tool, "arguments": args}}),
     );
     if status != 200 {
         return (true, format!("HTTP {status}"));
+    }
+    // An unknown tool is a JSON-RPC error, not a tool result.
+    if let Some(message) = body["error"]["message"].as_str() {
+        return (true, message.to_owned());
     }
     let result = &body["result"];
     (
@@ -490,21 +488,59 @@ fn mcp_call(_dir: &Path, token: Option<&str>, tool: &str, args: Value) -> (bool,
     )
 }
 
+/// `initialize` + `notifications/initialized`, like an MCP client: the
+/// `initialize` status and the session id the server gave (if any).
+fn open_session(url: &str, auth: &str) -> ((u16, Value), Option<String>) {
+    let (status, body, session) = exchange(
+        url,
+        auth,
+        None,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "roder", "version": "0.7.6"}}}),
+    );
+    let _ = post_in(
+        url,
+        auth,
+        session.as_deref(),
+        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    ((status, body), session)
+}
+
 /// Minimal HTTP/1.1 POST (the test server closes after each response).
 pub fn post(url: &str, auth: &str, body: &Value) -> (u16, Value) {
+    post_in(url, auth, None, body)
+}
+
+/// [`post`] inside an MCP session.
+pub fn post_in(url: &str, auth: &str, session: Option<&str>, body: &Value) -> (u16, Value) {
+    let (status, json, _) = exchange(url, auth, session, body);
+    (status, json)
+}
+
+/// One request: status, JSON body and the `mcp-session-id` header.
+fn exchange(
+    url: &str,
+    auth: &str,
+    session: Option<&str>,
+    body: &Value,
+) -> (u16, Value, Option<String>) {
     let rest = url.strip_prefix("http://").unwrap_or(url);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     let Ok(mut stream) = TcpStream::connect(host) else {
-        return (0, Value::Null);
+        return (0, Value::Null, None);
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let body = body.to_string();
     let request = format!(
-        "POST /{path} HTTP/1.1\r\nhost: {host}\r\nauthorization: {auth}\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "POST /{path} HTTP/1.1\r\nhost: {host}\r\nauthorization: {auth}\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\n{}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        session
+            .map(|s| format!("mcp-session-id: {s}\r\n"))
+            .unwrap_or_default(),
         body.len()
     );
     if stream.write_all(request.as_bytes()).is_err() {
-        return (0, Value::Null);
+        return (0, Value::Null, None);
     }
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
@@ -513,9 +549,18 @@ pub fn post(url: &str, auth: &str, body: &Value) -> (u16, Value) {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let json = response
-        .split_once("\r\n\r\n")
-        .and_then(|(_, b)| serde_json::from_str(b).ok())
-        .unwrap_or(Value::Null);
-    (status, json)
+    let (head, rest) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let session = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("mcp-session-id")
+            .then(|| value.trim().to_owned())
+    });
+    // A JSON body, or one server-sent event carrying it.
+    let json = serde_json::from_str(rest).ok().or_else(|| {
+        rest.lines()
+            .find_map(|l| l.strip_prefix("data:"))
+            .and_then(|d| serde_json::from_str(d.trim()).ok())
+    });
+    (status, json.unwrap_or(Value::Null), session)
 }

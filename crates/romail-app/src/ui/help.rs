@@ -20,10 +20,6 @@
 pub mod local;
 pub mod menu;
 pub mod shortcut_keys;
-/// The overflow toolbar (A8 leftover) lives with the components; it is
-/// compiled from here until `components/mod.rs` (motion's) declares it.
-#[path = "components/toolbar_overflow.rs"]
-pub mod toolbar_overflow;
 
 use crate::keymap::{self, Section, SelectNext, SelectPrev, display_keys};
 use crate::theme::{Theme, space, text};

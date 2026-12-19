@@ -1593,7 +1593,7 @@ impl Reader {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(message.body.to_plain_text()));
-        toast::show(Toast::new("Copied the message text"), cx);
+        toast::show(Toast::copied("Copied the message text"), cx);
     }
 
     // ---- attachments ----
@@ -2099,8 +2099,10 @@ impl Reader {
     /// Labels of the actions behind the "…" button (tests).
     pub fn hidden_toolbar_actions(&self) -> Vec<&'static str> {
         let actions = Self::toolbar_actions(false);
-        let shown =
-            crate::ui::help::toolbar_overflow::visible_count(actions.len(), self.toolbar_room());
+        let shown = crate::ui::components::toolbar_overflow::visible_count(
+            actions.len(),
+            self.toolbar_room(),
+        );
         actions[shown..]
             .iter()
             .map(|(item, _)| item.label)
@@ -2115,8 +2117,10 @@ impl Reader {
         let theme = Theme::get(cx).clone();
         let divider = || div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border);
         let mut actions = Self::toolbar_actions(starred);
-        let shown =
-            crate::ui::help::toolbar_overflow::visible_count(actions.len(), self.toolbar_room());
+        let shown = crate::ui::components::toolbar_overflow::visible_count(
+            actions.len(),
+            self.toolbar_room(),
+        );
         let hidden: Vec<(ToolbarItem, bool)> = actions.split_off(shown);
         let back = self.list_hidden.then(|| {
             let title = self.mailbox.read(cx).title();
@@ -2780,7 +2784,12 @@ impl Reader {
                             window.focus(&this.focus_handle, cx);
                             this.toggle_expanded(index, cx);
                         }))
-                        .child(Avatar::new(display.from_name.clone()).size(px(22.)))
+                        .child(
+                            Avatar::new(display.from_name.clone())
+                                .email(display.from_email.clone())
+                                .slot(romail_avatars::AvatarSlot::ListRow)
+                                .size(px(22.)),
+                        )
                         .child(
                             div()
                                 .flex_none()
@@ -2844,7 +2853,12 @@ impl Reader {
                 window.focus(&this.focus_handle, cx);
                 this.toggle_expanded(index, cx);
             }))
-            .child(Avatar::new(display.from_name.clone()).size(px(30.)))
+            .child(
+                Avatar::new(display.from_name.clone())
+                    .email(display.from_email.clone())
+                    .slot(romail_avatars::AvatarSlot::ReaderHeader)
+                    .size(px(30.)),
+            )
             .child(
                 div()
                     .flex_1()

@@ -1093,10 +1093,18 @@ fn highlight(style: RunStyle, theme: &Theme) -> HighlightStyle {
 }
 
 /// Open `link` if it is still safe: the only way a body opens anything.
-fn open_link(url: &str, cx: &mut App) {
-    if is_safe_link(url) {
-        cx.open_url(url);
+/// A3: `mailto:` opens Romail's own composer (from the account in view);
+/// web links go to the system browser.
+fn open_link(url: &str, window: &mut gpui::Window, cx: &mut App) {
+    if !is_safe_link(url) {
+        return;
     }
+    if url.trim_start().to_ascii_lowercase().starts_with("mailto:")
+        && crate::ui::composer::open_mailto(url.trim(), None, window, cx)
+    {
+        return;
+    }
+    cx.open_url(url);
 }
 
 /// `id` must be unique among the texts on screen.
@@ -1128,11 +1136,11 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
     let ranges: Vec<Range<usize>> = prepared.links.iter().map(|l| l.range.clone()).collect();
     let (click_links, hover_links) = (prepared.links.clone(), prepared.links.clone());
     let text = InteractiveText::new(("body-text", id), styled)
-        .on_click(ranges, move |index, _window, cx| {
+        .on_click(ranges, move |index, window, cx| {
             // An explicit click on a link that the sanitiser and
             // `is_safe_link` both accepted: hand it to the system.
             if let Some(link) = click_links.get(index) {
-                open_link(&link.url, cx);
+                open_link(&link.url, window, cx);
             }
         })
         .tooltip(move |index, window, cx| {
@@ -1157,8 +1165,8 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
             .aria_description(link.tooltip.clone())
             .absolute()
             .inset_0()
-            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                open_link(&url, cx);
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                open_link(&url, window, cx);
             })
     });
     div()
@@ -1376,7 +1384,7 @@ fn render_picture(
             .cursor_pointer()
             .border_1()
             .border_color(theme.border)
-            .on_click(move |_, _, cx| open_link(&url, cx))
+            .on_click(move |_, window, cx| open_link(&url, window, cx))
             .tooltip(tooltip::text(link.tooltip.clone(), None));
     } else if image.has_alt {
         frame = frame.tooltip(tooltip::text(label, None));
@@ -1479,7 +1487,7 @@ fn render_images(
                 .aria_label(label)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .on_click(move |_, _, cx| open_link(&url, cx));
+                .on_click(move |_, window, cx| open_link(&url, window, cx));
         }
         chip.into_any_element()
     });
@@ -1506,7 +1514,7 @@ fn render_buttons(buttons: &[PreparedButton], id: usize, cx: &App) -> AnyElement
                     IconName::Link
                 })
                 .tooltip(button.link.tooltip.clone(), None)
-                .on_click(move |_, _, cx| open_link(&url, cx))
+                .on_click(move |_, window, cx| open_link(&url, window, cx))
         }))
         .into_any_element()
 }

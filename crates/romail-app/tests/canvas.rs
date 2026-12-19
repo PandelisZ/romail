@@ -729,3 +729,94 @@ fn the_demo_seed_is_valid_agent_output(cx: &mut TestAppContext) {
     demo::seed(&fake, store.as_ref(), canvas::model::today())
         .expect("the demo briefing passes the engine's agent rules");
 }
+
+// ---- the canvas in the shell (integration) ---------------------------------
+
+/// `g b` shows the canvas in place of the list and the reader, with its
+/// row pinned and highlighted in the sidebar; choosing a mailbox (or `g i`)
+/// gives the window back to the mail; an embed opens its conversation in
+/// the reader.
+#[gpui::test]
+fn the_shell_shows_the_canvas_from_the_sidebar_and_keys_and_leaves_it_for_mail(
+    cx: &mut TestAppContext,
+) {
+    use romail_app::ui::shell::{Pane, Shell};
+    use romail_app::ui::sidebar::SidebarRow;
+    install_app(cx);
+    cx.update(demo::install_demo_blocking);
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| shell.canvas_installed(cx));
+    cx.run_until_parked();
+
+    // The sidebar's first row is the Canvas, with its badge.
+    let first = shell.read_with(cx, |shell, cx| shell.sidebar().read(cx).rows(cx)[0].clone());
+    match first {
+        SidebarRow::Canvas { title, badge, .. } => {
+            assert_eq!(title.as_ref(), "Canvas");
+            assert!(badge.is_some_and(|b| b.contains("need you")));
+        }
+        other => panic!("the Canvas row is first, got {other:?}"),
+    }
+
+    keys(cx, "escape");
+    keys(cx, "g b");
+    let (open, title, focus, panes) = shell.update_in(cx, |shell, window, cx| {
+        (
+            shell.is_canvas_open(),
+            shell.header_title(cx),
+            shell.focused_pane(window, cx),
+            shell.panes_shown(window, cx),
+        )
+    });
+    assert!(open, "g b opens the canvas");
+    assert_eq!(title, "Canvas");
+    assert_eq!(focus, Some(Pane::Canvas));
+    assert!(panes.contains(&Pane::Canvas));
+    assert!(!panes.contains(&Pane::ThreadList) && !panes.contains(&Pane::Reader));
+    let doc = shell.read_with(cx, |shell, cx| {
+        shell
+            .canvas()
+            .and_then(|canvas| canvas.read(cx).doc().map(|d| d.id.clone()))
+    });
+    assert!(doc.is_some(), "on today's briefing");
+    let current = shell.read_with(cx, |shell, cx| {
+        let sidebar = shell.sidebar().read(cx);
+        sidebar
+            .rows(cx)
+            .iter()
+            .filter(|row| sidebar.is_current(row, cx))
+            .count()
+    });
+    assert_eq!(current, 1, "only the Canvas row is highlighted");
+
+    // A mailbox key gives the window back to the mail.
+    keys(cx, "g i");
+    let (open, panes) = shell.update_in(cx, |shell, window, cx| {
+        (shell.is_canvas_open(), shell.panes_shown(window, cx))
+    });
+    assert!(!open);
+    assert!(panes.contains(&Pane::ThreadList));
+
+    // Back to the canvas, then an embedded conversation opens in the reader.
+    keys(cx, "g b");
+    let canvas = shell.read_with(cx, |shell, _| shell.canvas().cloned().unwrap());
+    let thread = shell.read_with(cx, |shell, cx| {
+        shell.thread_list().read(cx).row(0).map(|t| t.key.clone())
+    });
+    let thread = thread.expect("the demo inbox has mail");
+    {
+        canvas.update(cx, |_, cx| {
+            cx.emit(CanvasViewEvent::OpenThread(thread.clone()))
+        });
+        cx.run_until_parked();
+        let (open, reader) = shell.read_with(cx, |shell, cx| {
+            (
+                shell.is_canvas_open(),
+                AppState::mailbox(cx).read(cx).open_thread().cloned(),
+            )
+        });
+        assert!(!open, "the reader takes over");
+        assert_eq!(reader, Some(thread));
+    }
+}

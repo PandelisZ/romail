@@ -884,6 +884,15 @@ impl ThreadList {
     }
 
     fn build_displays(&self, rows: &[ThreadSummary], cx: &App) -> Vec<RowDisplay> {
+        // Warm the sender pictures the reader is about to show for this page
+        // (lowest priority, off the UI thread; a no-op without a resolver).
+        crate::ui::components::avatar::prefetch(
+            cx,
+            rows.iter()
+                .flat_map(|thread| thread.participants.iter().rev().take(2))
+                .map(|address| address.email.as_str()),
+            romail_avatars::AvatarSlot::ReaderHeader,
+        );
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let context = RowContext {
@@ -1994,6 +2003,60 @@ impl ThreadList {
             .into_any_element()
     }
 
+    /// A18: a person's mail starts with their card (picture, addresses,
+    /// counts, Compose / Search / Copy).
+    fn render_contact_card(&self, cx: &App) -> Option<AnyElement> {
+        let MailboxView::Contact(email) = &self.query.view else {
+            return None;
+        };
+        let known = self
+            .views
+            .read(cx)
+            .contacts()
+            .iter()
+            .find(|c| c.email.eq_ignore_ascii_case(email))
+            .cloned();
+        let name = known
+            .as_ref()
+            .map(|c| c.display().to_owned())
+            .unwrap_or_else(|| email.clone());
+        let mut card =
+            crate::ui::components::avatar::ContactCard::new(name, vec![email.clone().into()]);
+        if let Some(contact) = &known {
+            card = card
+                .counts(contact.sent_count as u64, contact.received_count as u64)
+                .last_exchange(format!(
+                    "Last mail {}",
+                    crate::format::list_date(contact.last_seen, self.now)
+                ));
+        }
+        let (to, search, copy) = (email.clone(), email.clone(), email.clone());
+        let mailbox = self.mailbox.clone();
+        Some(
+            div()
+                .flex_none()
+                .border_b_1()
+                .border_color(Theme::get(cx).border)
+                .child(
+                    card.on_compose(move |_, window, cx| {
+                        crate::ui::composer::open_mailto(&format!("mailto:{to}"), None, window, cx);
+                    })
+                    .on_search(move |_, _, cx| {
+                        let query = ThreadQuery::new(
+                            AccountScope::All,
+                            MailboxView::Search(format!("from:{search} OR to:{search}")),
+                        );
+                        mailbox.update(cx, |mailbox, cx| mailbox.set_query(query, cx));
+                    })
+                    .on_copy(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                        toast::show(Toast::copied("Address copied"), cx);
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_header(&self, cx: &App) -> AnyElement {
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
@@ -2593,6 +2656,7 @@ impl Render for ThreadList {
                     .flex_col()
                     .bg(theme.surface)
                     .child(self.render_header(cx))
+                    .children(self.render_contact_card(cx))
                     .children(banner)
                     .child(body),
             )

@@ -143,6 +143,10 @@ impl Stack {
             ..Default::default()
         };
         config.sync.undo_send_secs = 0;
+        // The Canvas opens its engine at start and may begin a briefing at
+        // once with whatever Roder is installed: off unless a test turns it
+        // on with the scripted fake Roder (`tests/e2e_canvas.rs`).
+        config.canvas.enabled = false;
         tweak(&mut config);
 
         let events = Arc::new(EventBus::new());

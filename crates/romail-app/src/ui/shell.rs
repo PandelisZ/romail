@@ -40,6 +40,7 @@ use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _, Announcer};
 use crate::ui::accounts::AddAccountFlow;
 use crate::ui::ai_panel::{AiCommand, AiPanel};
+use crate::ui::canvas::{CanvasView, CanvasViewEvent};
 use crate::ui::command_palette::CommandPalette;
 use crate::ui::components::modal::modal_layer;
 use crate::ui::components::perf::PerfMonitor;
@@ -55,7 +56,7 @@ use crate::ui::search::SearchBar;
 use crate::ui::settings::mcp_confirm::McpConfirm;
 use crate::ui::settings::rows::RowId as SettingsRow;
 use crate::ui::settings::{Page as SettingsPage, Settings, set_theme_mode};
-use crate::ui::sidebar::Sidebar;
+use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -75,6 +76,9 @@ pub enum Pane {
     /// Not part of the `tab` cycle (its text field owns `tab`); reached with
     /// `cmd-j`, left with `escape`.
     AiPanel,
+    /// **(Round 4)** The Canvas (`g b`): takes the place of the list and the
+    /// reader while it is open and keeps the sidebar (and the assistant).
+    Canvas,
 }
 
 impl Pane {
@@ -82,14 +86,24 @@ impl Pane {
         match self {
             Pane::Sidebar => Pane::ThreadList,
             Pane::ThreadList => Pane::Reader,
-            Pane::Reader | Pane::AiPanel => Pane::Sidebar,
+            Pane::Reader | Pane::AiPanel | Pane::Canvas => Pane::Sidebar,
         }
     }
     pub fn prev(self) -> Pane {
         match self {
             Pane::Sidebar => Pane::Reader,
-            Pane::ThreadList => Pane::Sidebar,
+            Pane::ThreadList | Pane::Canvas => Pane::Sidebar,
             Pane::Reader | Pane::AiPanel => Pane::ThreadList,
+        }
+    }
+
+    /// The pane `self` stands for while the canvas is open (the list and
+    /// the reader are the canvas then) or closed (the canvas is the list).
+    pub fn in_layout(self, canvas: bool) -> Pane {
+        match (self, canvas) {
+            (Pane::ThreadList | Pane::Reader, true) => Pane::Canvas,
+            (Pane::Canvas, false) => Pane::ThreadList,
+            (pane, _) => pane,
         }
     }
 }
@@ -97,6 +111,9 @@ impl Pane {
 /// Narrowest the reader is shown at; below that it gives way to the panes
 /// with more claim to the space (see [`visible_panes`]).
 pub const READER_MIN_WIDTH: f32 = 340.;
+
+/// Narrowest the canvas is shown beside other panes.
+pub const CANVAS_MIN_WIDTH: f32 = 420.;
 
 /// Room the toolbar leaves at its leading edge for the traffic lights when
 /// no sidebar column carries them (see `app::TRAFFIC_LIGHTS`).
@@ -110,6 +127,16 @@ pub struct PaneWidths {
     pub ai: f32,
 }
 
+/// What the window is arranged around, besides its width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    /// The canvas replaces the list and the reader.
+    pub canvas: bool,
+    /// The user hid the sidebar (A8, `cmd-ctrl-s`); it is still shown while
+    /// it has the keyboard.
+    pub sidebar_hidden: bool,
+}
+
 /// The panes a window `width` wide has room for, in layout order. A wide
 /// window shows them all. A narrower one drops panes, keeping the one with
 /// keyboard focus and then those it is used with: from the list that is the
@@ -117,16 +144,36 @@ pub struct PaneWidths {
 /// assistant the reader. The narrowest window shows the focused pane alone,
 /// so `tab`, `enter`, `u` and `escape` walk between full-width panes.
 pub fn visible_panes(width: f32, focus: Pane, ai_open: bool, widths: PaneWidths) -> Vec<Pane> {
-    let priority = match focus {
-        Pane::Sidebar => [Pane::Sidebar, Pane::ThreadList, Pane::Reader, Pane::AiPanel],
-        Pane::ThreadList => [Pane::ThreadList, Pane::Reader, Pane::Sidebar, Pane::AiPanel],
-        Pane::Reader => [Pane::Reader, Pane::ThreadList, Pane::Sidebar, Pane::AiPanel],
-        Pane::AiPanel => [Pane::AiPanel, Pane::Reader, Pane::ThreadList, Pane::Sidebar],
+    layout_panes(width, focus, ai_open, widths, Layout::default())
+}
+
+/// [`visible_panes`] for a [`Layout`]: with the canvas open it stands where
+/// the list and the reader were; a hidden sidebar is left out unless it has
+/// the keyboard.
+pub fn layout_panes(
+    width: f32,
+    focus: Pane,
+    ai_open: bool,
+    widths: PaneWidths,
+    layout: Layout,
+) -> Vec<Pane> {
+    let focus = focus.in_layout(layout.canvas);
+    let priority: &[Pane] = match (focus, layout.canvas) {
+        (Pane::Sidebar, false) => &[Pane::Sidebar, Pane::ThreadList, Pane::Reader, Pane::AiPanel],
+        (Pane::ThreadList, _) => &[Pane::ThreadList, Pane::Reader, Pane::Sidebar, Pane::AiPanel],
+        (Pane::Reader, _) => &[Pane::Reader, Pane::ThreadList, Pane::Sidebar, Pane::AiPanel],
+        (Pane::AiPanel, false) => &[Pane::AiPanel, Pane::Reader, Pane::ThreadList, Pane::Sidebar],
+        (Pane::Sidebar, true) => &[Pane::Sidebar, Pane::Canvas, Pane::AiPanel],
+        (Pane::Canvas, _) => &[Pane::Canvas, Pane::Sidebar, Pane::AiPanel],
+        (Pane::AiPanel, true) => &[Pane::AiPanel, Pane::Canvas, Pane::Sidebar],
     };
     let mut shown: Vec<Pane> = Vec::new();
     let mut used = 0.;
-    for pane in priority {
+    for &pane in priority {
         if pane == Pane::AiPanel && !ai_open {
+            continue;
+        }
+        if pane == Pane::Sidebar && layout.sidebar_hidden && focus != Pane::Sidebar {
             continue;
         }
         // One more pixel for the divider.
@@ -136,6 +183,7 @@ pub fn visible_panes(width: f32, focus: Pane, ai_open: bool, widths: PaneWidths)
                 Pane::ThreadList => widths.list,
                 Pane::Reader => READER_MIN_WIDTH,
                 Pane::AiPanel => widths.ai,
+                Pane::Canvas => CANVAS_MIN_WIDTH,
             };
         if !shown.is_empty() && used + needs > width {
             break;
@@ -146,7 +194,7 @@ pub fn visible_panes(width: f32, focus: Pane, ai_open: bool, widths: PaneWidths)
     let order = |pane: &Pane| match pane {
         Pane::Sidebar => 0,
         Pane::ThreadList => 1,
-        Pane::Reader => 2,
+        Pane::Reader | Pane::Canvas => 2,
         Pane::AiPanel => 3,
     };
     shown.sort_by_key(order);
@@ -187,6 +235,11 @@ pub struct Shell {
     list_split: Entity<SplitState>,
     ai_split: Entity<SplitState>,
     ai_open: bool,
+    /// The canvas pane, made the first time it is shown (`g b`).
+    canvas: Option<Entity<CanvasView>>,
+    /// The canvas is on screen in place of the list and the reader.
+    canvas_open: bool,
+    _canvas_subscriptions: Vec<Subscription>,
     /// The pane that had focus last (while an overlay has it, or nothing):
     /// a narrow window keeps showing that pane.
     last_pane: Pane,
@@ -237,12 +290,38 @@ impl Shell {
         let ai_split = cx.new(|_| split(saved.ai_panel_width, theme.ai_panel_width, 260., 520.));
 
         let list_views = crate::ui::thread_list::views::MailViews::global(cx);
+        if persist::get(cx).sidebar_hidden {
+            crate::ui::sidebar::set_sidebar_hidden(true, cx);
+        }
         let subscriptions = vec![
             cx.subscribe_in(&thread_list, window, Self::on_thread_list_event),
             cx.observe_in(&mailbox, window, Self::on_mailbox_changed),
+            // Another mailbox, label, search or account: the canvas gives
+            // way to the list.
+            cx.subscribe(
+                &mailbox,
+                |this, _, event: &crate::state::MailboxEvent, cx| {
+                    if matches!(event, crate::state::MailboxEvent::QueryChanged) {
+                        this.close_canvas(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &sidebar,
+                window,
+                |this, _, event: &SidebarEvent, window, cx| match event {
+                    SidebarEvent::OpenCanvas => this.open_canvas(true, window, cx),
+                    SidebarEvent::ShowMail => this.close_canvas(cx),
+                },
+            ),
             cx.observe(&toasts, |_, _, cx| cx.notify()),
             // The header names the list pane's view (Outbox, Contacts…).
-            cx.observe(&list_views, |_, _, cx| cx.notify()),
+            cx.observe(&list_views, |this, views, cx| {
+                if views.read(cx).kind().is_some() {
+                    this.close_canvas(cx);
+                }
+                cx.notify()
+            }),
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
             cx.observe(&sidebar_split, |this, _, cx| this.save_layout(cx)),
             cx.observe(&list_split, |this, _, cx| this.save_layout(cx)),
@@ -291,6 +370,9 @@ impl Shell {
             list_split,
             ai_split,
             ai_open: saved.ai_panel_open,
+            canvas: None,
+            canvas_open: false,
+            _canvas_subscriptions: Vec::new(),
             last_pane: Pane::ThreadList,
             ai_shown: false,
             overlay: None,
@@ -327,6 +409,14 @@ impl Shell {
     pub fn is_ai_panel_open(&self) -> bool {
         self.ai_open
     }
+    /// The canvas pane, once it has been shown.
+    pub fn canvas(&self) -> Option<&Entity<CanvasView>> {
+        self.canvas.as_ref()
+    }
+    /// Whether the canvas stands in place of the list and the reader.
+    pub fn is_canvas_open(&self) -> bool {
+        self.canvas_open
+    }
     pub fn is_perf_overlay_visible(&self) -> bool {
         self.perf_visible
     }
@@ -362,21 +452,44 @@ impl Shell {
             Some(Pane::Reader)
         } else if contains(self.ai_panel.focus_handle(cx)) {
             Some(Pane::AiPanel)
+        } else if self
+            .canvas
+            .as_ref()
+            .is_some_and(|canvas| canvas.read(cx).contains_focus(window, cx))
+        {
+            Some(Pane::Canvas)
         } else {
             None
         }
     }
 
-    pub fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = match pane {
+    /// The focus handle of a pane as the layout has it now (the list and
+    /// the reader stand for the canvas while it is open).
+    fn pane_handle(&mut self, pane: Pane, cx: &mut Context<Self>) -> FocusHandle {
+        match pane.in_layout(self.canvas_open) {
             Pane::Sidebar => self.sidebar.focus_handle(cx),
             Pane::ThreadList => self.thread_list.focus_handle(cx),
             Pane::Reader => self.reader.focus_handle(cx),
-            Pane::AiPanel => {
-                self.set_ai_panel_open(true, cx);
-                self.ai_panel.focus_handle(cx)
-            }
-        };
+            Pane::AiPanel => self.ai_panel.focus_handle(cx),
+            Pane::Canvas => match &self.canvas {
+                Some(canvas) => canvas.focus_handle(cx),
+                None => self.thread_list.focus_handle(cx),
+            },
+        }
+    }
+
+    pub fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        // Asking for the canvas opens it; asking for the list or the reader
+        // while it is open lands in the canvas (tab, escape): the mail
+        // panes come back through the sidebar or a go-to key.
+        if pane == Pane::Canvas && !self.canvas_open {
+            return self.open_canvas(false, window, cx);
+        }
+        if pane == Pane::AiPanel {
+            self.set_ai_panel_open(true, cx);
+        }
+        let pane = pane.in_layout(self.canvas_open);
+        let handle = self.pane_handle(pane, cx);
         // Remembered here as well: in a narrow window the pane may not be
         // on screen yet, and it is shown because it is the one asked for.
         self.last_pane = pane;
@@ -414,14 +527,9 @@ impl Shell {
         }
         let pane = match self.last_pane {
             Pane::AiPanel if !self.ai_open => Pane::ThreadList,
-            pane => pane,
+            pane => pane.in_layout(self.canvas_open),
         };
-        let handle = match pane {
-            Pane::Sidebar => self.sidebar.focus_handle(cx),
-            Pane::ThreadList => self.thread_list.focus_handle(cx),
-            Pane::Reader => self.reader.focus_handle(cx),
-            Pane::AiPanel => self.ai_panel.focus_handle(cx),
-        };
+        let handle = self.pane_handle(pane, cx);
         // Already there, only not drawn yet (a narrow window bringing the
         // pane on screen): the next frame settles it.
         if window.focused(cx).as_ref() == Some(&handle) {
@@ -434,7 +542,7 @@ impl Shell {
     /// wide enough): see [`visible_panes`].
     pub fn panes_shown(&self, window: &Window, cx: &App) -> Vec<Pane> {
         let focus = self.focused_pane(window, cx).unwrap_or(self.last_pane);
-        visible_panes(
+        layout_panes(
             f32::from(window.viewport_size().width),
             focus,
             self.ai_open,
@@ -443,7 +551,137 @@ impl Shell {
                 list: f32::from(self.list_split.read(cx).size()),
                 ai: f32::from(self.ai_split.read(cx).size()),
             },
+            Layout {
+                canvas: self.canvas_open,
+                sidebar_hidden: crate::ui::sidebar::sidebar_hidden(cx),
+            },
         )
+    }
+
+    // ---- the canvas ----
+
+    /// Show the canvas (`g b`, its sidebar row, the palette). With `today`,
+    /// on today's briefing (and the user's visit is recorded as "seen").
+    pub fn open_canvas(&mut self, today: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::ui::canvas::canvas(cx).is_none() {
+            let message = if crate::ui::canvas::hub(cx).is_none()
+                && crate::integration::ui::backend(cx).is_some_and(|b| b.config().canvas.enabled)
+            {
+                "The Canvas is still starting"
+            } else {
+                "The Canvas is off (Settings > Assistant)"
+            };
+            toast::show(Toast::new(message), cx);
+            return;
+        }
+        if self.overlay.is_some() {
+            self.close_overlay(window, cx);
+        }
+        let canvas = self.ensure_canvas(window, cx);
+        let first = !self.canvas_open;
+        self.canvas_open = true;
+        cx.set_global(crate::ui::sidebar::CanvasShown(true));
+        if today || first {
+            canvas.update(cx, |canvas, cx| canvas.show_today(cx));
+        }
+        self.last_pane = Pane::Canvas;
+        window.focus(&canvas.focus_handle(cx), cx);
+        self.sidebar.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// The list and the reader again (a mailbox was chosen).
+    pub fn close_canvas(&mut self, cx: &mut Context<Self>) {
+        if !self.canvas_open {
+            return;
+        }
+        self.canvas_open = false;
+        cx.set_global(crate::ui::sidebar::CanvasShown(false));
+        if self.last_pane == Pane::Canvas {
+            self.last_pane = Pane::ThreadList;
+        }
+        self.sidebar.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// The canvas engine was installed ([`crate::ui::canvas::install`]):
+    /// the sidebar follows its badge from now on.
+    pub fn canvas_installed(&mut self, cx: &mut Context<Self>) {
+        if let Some(hub) = crate::ui::canvas::hub(cx) {
+            let sidebar = self.sidebar.clone();
+            self._canvas_subscriptions
+                .push(cx.observe(&hub, move |_, _, cx| {
+                    sidebar.update(cx, |_, cx| cx.notify())
+                }));
+        }
+        self.sidebar.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn ensure_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<CanvasView> {
+        if let Some(canvas) = &self.canvas {
+            return canvas.clone();
+        }
+        let canvas = cx.new(|cx| CanvasView::new(window, cx));
+        self._canvas_subscriptions
+            .push(cx.subscribe_in(&canvas, window, Self::on_canvas_event));
+        self.canvas = Some(canvas.clone());
+        canvas
+    }
+
+    fn on_canvas_event(
+        &mut self,
+        _canvas: &Entity<CanvasView>,
+        event: &CanvasViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CanvasViewEvent::OpenThread(key) => {
+                self.close_canvas(cx);
+                self.open_thread(key.clone(), false, window, cx);
+            }
+            CanvasViewEvent::ThreadCommand { thread, action } => {
+                // Writing to the conversation keeps the canvas behind the
+                // composer; everything else (pickers, snooze) runs in the
+                // reader, which needs to be on screen.
+                let any = action.as_any();
+                let mode = if any.is::<km::Reply>() {
+                    Some(ComposeMode::Reply)
+                } else if any.is::<km::ReplyAll>() {
+                    Some(ComposeMode::ReplyAll)
+                } else if any.is::<km::Forward>() {
+                    Some(ComposeMode::Forward)
+                } else {
+                    None
+                };
+                if let Some(mode) = mode {
+                    let intent = ComposeIntent::Respond {
+                        thread: thread.clone(),
+                        mode,
+                    };
+                    self.open_composer(intent, window, cx);
+                    return;
+                }
+                self.close_canvas(cx);
+                self.open_thread(thread.clone(), false, window, cx);
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+            CanvasViewEvent::OpenContact(email) => {
+                self.close_canvas(cx);
+                let query = romail_core::query::ThreadQuery::new(
+                    AccountScope::All,
+                    MailboxView::Search(format!("from:{email} OR to:{email}")),
+                );
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.set_query(query, cx));
+                self.focus_pane(Pane::ThreadList, window, cx);
+            }
+            CanvasViewEvent::Back => {
+                self.close_canvas(cx);
+                self.focus_pane(Pane::ThreadList, window, cx);
+            }
+        }
     }
 
     fn has_accounts(&self, cx: &App) -> bool {
@@ -623,6 +861,7 @@ impl Shell {
         if self.overlay.is_some() && self.overlay() != Some(OverlayKind::McpConfirm) {
             self.close_overlay(window, cx);
         }
+        self.close_canvas(cx);
         self.mailbox.update(cx, |mailbox, cx| {
             // The thread must be in the list's scope for the cursor to follow.
             if !mailbox.scope().includes(key.account_id) {
@@ -688,6 +927,7 @@ impl Shell {
                     mailbox.set_scope(scope, cx);
                     mailbox.go_to_label(system_labels::INBOX, cx);
                 });
+                self.close_canvas(cx);
                 self.focus_pane(Pane::ThreadList, window, cx);
             }
             DeepLink::Thread { account, thread_id } => match account_id(&account, cx) {
@@ -705,6 +945,7 @@ impl Shell {
                         mailbox.set_scope(AccountScope::One(id), cx);
                         mailbox.go_to_label(&label_id, cx);
                     });
+                    self.close_canvas(cx);
                     self.focus_pane(Pane::ThreadList, window, cx);
                 }
                 None => unknown(cx),
@@ -1012,6 +1253,7 @@ impl Shell {
     // ---- action handlers ----
 
     fn go_to(&mut self, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_canvas(cx);
         self.mailbox
             .update(cx, |mailbox, cx| mailbox.go_to_label(label, cx));
         if self.overlay.is_none() && self.focused_pane(window, cx) != Some(Pane::Sidebar) {
@@ -1079,6 +1321,9 @@ impl Shell {
     /// Scheduled and Contacts lists take the place of the mailbox in the
     /// list pane, so they name the header while they are shown.
     pub fn header_title(&self, cx: &App) -> String {
+        if self.canvas_open {
+            return "Canvas".to_owned();
+        }
         let aux = crate::ui::thread_list::views::MailViews::try_global(cx)
             .and_then(|views| views.read(cx).kind());
         let mailbox = self.mailbox.read(cx);
@@ -1132,6 +1377,9 @@ impl Shell {
         } else {
             16.
         };
+        // A8: the sidebar toggle sits right after the traffic lights when
+        // the sidebar column does not carry them (hidden or narrow window).
+        let sidebar_toggle = leading_window_controls;
         let key = |keys: &str| km::display_keys(keys);
         // Before the first account (onboarding) there is no mailbox to name,
         // search or write from: the toolbar is empty but for Settings.
@@ -1157,6 +1405,25 @@ impl Shell {
                 if event.click_count() == 2 {
                     window.titlebar_double_click();
                 }
+            })
+            .when(sidebar_toggle && self.has_accounts(cx), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            IconButton::new("titlebar-sidebar", IconName::Sidebar)
+                                .tooltip(
+                                    if crate::ui::sidebar::sidebar_hidden(cx) {
+                                        "Show sidebar"
+                                    } else {
+                                        "Hide sidebar"
+                                    },
+                                    Some(&key("cmd-ctrl-s")),
+                                )
+                                .action(Box::new(km::ToggleSidebar)),
+                        ),
+                )
             })
             .child(
                 div()
@@ -1289,13 +1556,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = Theme::get(cx).clone();
+        // A9: one status area. The sidebar's footer shows it; this bar
+        // repeats it only when the sidebar is not on screen (hidden, or a
+        // narrow window), and always tells assistive technology.
+        let line = self.sidebar.read(cx).status_line(cx);
+        let sidebar_shown =
+            self.has_accounts(cx) && self.panes_shown(window, cx).contains(&Pane::Sidebar);
         let mailbox = self.mailbox.read(cx);
-        let summary = mailbox.sync_summary();
-        let dot = match summary.as_str() {
-            "Up to date" => theme.success,
-            "Offline" | "Sign-in required" => theme.danger,
-            "No accounts" => theme.text_faint,
-            _ => theme.warning,
+        let summary = line.text.clone();
+        let dot = {
+            use crate::ui::sidebar::status::{StatusKind, Tone};
+            match (line.kind, line.tone) {
+                (StatusKind::NoAccounts, _) => theme.text_faint,
+                (_, Tone::Calm) => theme.success,
+                (_, Tone::Failure) => theme.danger,
+                (_, Tone::Attention | Tone::Busy) => theme.warning,
+                (_, Tone::Quiet) => theme.text_faint,
+            }
         };
         let aux = crate::ui::thread_list::views::MailViews::try_global(cx)
             .and_then(|views| views.read(cx).kind());
@@ -1340,6 +1617,14 @@ impl Shell {
             ],
             Some(Pane::Sidebar) => &[("j", "next"), ("k", "previous"), ("enter", "show")],
             Some(Pane::AiPanel) => &[("enter", "ask"), ("escape", "back")],
+            Some(Pane::Canvas) => &[
+                ("j", "next"),
+                ("k", "previous"),
+                ("enter", "open"),
+                ("i", "ask here"),
+                ("/", "insert"),
+                ("[", "previous day"),
+            ],
             None => &[("cmd-k", "commands")],
         };
         let busy = mailbox.loading().actions > 0;
@@ -1370,9 +1655,17 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .gap(space::S1_5)
-                    .child(div().size(px(6.)).rounded_full().bg(dot))
-                    .child(summary)
-                    .when(busy, |el| el.child("· Saving…")),
+                    .when(!sidebar_shown, |el| {
+                        el.child(div().size(px(6.)).rounded_full().bg(dot))
+                            .child(summary)
+                    })
+                    .when(busy, |el| {
+                        el.child(if sidebar_shown {
+                            "Saving…"
+                        } else {
+                            "· Saving…"
+                        })
+                    }),
             )
             .when(!self.pending_keys.is_empty(), |el| {
                 el.child(
@@ -1479,6 +1772,21 @@ impl Shell {
         let mut rest: Option<AnyElement> = None;
         if has(Pane::AiPanel) {
             rest = Some(self.ai_panel.clone().into_any_element());
+        }
+        if has(Pane::Canvas)
+            && let Some(canvas) = &self.canvas
+        {
+            rest = Some(match rest {
+                Some(ai) => SplitPane::new(
+                    "ai-split",
+                    &self.ai_split,
+                    FixedSide::End,
+                    canvas.clone(),
+                    ai,
+                )
+                .into_any_element(),
+                None => canvas.clone().into_any_element(),
+            });
         }
         if has(Pane::Reader) {
             rest = Some(match rest {
@@ -1679,6 +1987,24 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &km::GoToTrash, window, cx| {
                 this.go_to(system_labels::TRASH, window, cx);
+            }))
+            // ---- the canvas (round 4) ----
+            .on_action(cx.listener(|this, _: &km::GoToCanvas, window, cx| {
+                this.open_canvas(true, window, cx);
+            }))
+            // From the palette while another pane has the keyboard (the
+            // canvas handles these itself while it has it).
+            .on_action(cx.listener(|this, _: &km::CanvasRegenerate, window, cx| {
+                this.open_canvas(false, window, cx);
+                if let Some(canvas) = this.canvas.clone() {
+                    canvas.update(cx, |canvas, cx| canvas.regenerate(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &km::CanvasNewPage, window, cx| {
+                this.open_canvas(false, window, cx);
+                if let Some(canvas) = this.canvas.clone() {
+                    canvas.update(cx, |canvas, cx| canvas.new_page(cx));
+                }
             }))
             .on_action(cx.listener(|this, action: &km::SwitchAccount, _, cx| {
                 let index = action.index;
@@ -1948,7 +2274,7 @@ mod tests {
                     Sidebar => WIDTHS.sidebar,
                     ThreadList => WIDTHS.list,
                     AiPanel => WIDTHS.ai,
-                    Reader => 0.,
+                    Reader | Canvas => 0.,
                 })
                 .sum();
             if shown.contains(&Reader) {
@@ -1958,5 +2284,53 @@ mod tests {
         assert_eq!(visible_panes(min, Reader, false, WIDTHS), [Reader]);
         // Whatever the size, something is shown.
         assert_eq!(visible_panes(10., Sidebar, false, WIDTHS), [Sidebar]);
+    }
+
+    /// Round 4: the canvas stands where the list and the reader were, keeps
+    /// the sidebar and the assistant, and a hidden sidebar (A8) comes back
+    /// only while it has the keyboard.
+    #[test]
+    fn the_canvas_replaces_the_list_and_the_reader() {
+        use Pane::*;
+        let canvas = Layout {
+            canvas: true,
+            sidebar_hidden: false,
+        };
+        assert_eq!(
+            layout_panes(1600., Canvas, true, WIDTHS, canvas),
+            [Sidebar, Canvas, AiPanel]
+        );
+        // Focus on the list or the reader means the canvas while it is open.
+        assert_eq!(
+            layout_panes(1600., ThreadList, false, WIDTHS, canvas),
+            [Sidebar, Canvas]
+        );
+        // Narrow: the canvas keeps the room.
+        let (min, _) = crate::app::MIN_WINDOW;
+        assert_eq!(
+            layout_panes(min, Canvas, false, WIDTHS, canvas)[..1],
+            [Canvas]
+        );
+        // Closed: a stale canvas focus means the list.
+        assert!(
+            layout_panes(1600., Canvas, false, WIDTHS, Layout::default()).contains(&ThreadList)
+        );
+        // A8: a hidden sidebar.
+        let hidden = Layout {
+            canvas: false,
+            sidebar_hidden: true,
+        };
+        assert_eq!(
+            layout_panes(1600., ThreadList, false, WIDTHS, hidden),
+            [ThreadList, Reader]
+        );
+        assert_eq!(
+            layout_panes(1600., Sidebar, false, WIDTHS, hidden)[0],
+            Sidebar,
+            "shown while it has the keyboard"
+        );
+        // Tab never lands on the canvas from the cycle; shift-tab leaves it.
+        assert_eq!(Canvas.next(), Sidebar);
+        assert_eq!(Canvas.prev(), Sidebar);
     }
 }

@@ -884,7 +884,7 @@ impl AddAccountFlow {
     fn copy_link(&mut self, cx: &mut Context<Self>) {
         if let FlowState::Waiting(flow) = &self.state {
             cx.write_to_clipboard(ClipboardItem::new_string(flow.authorize_url.clone()));
-            toast::show(Toast::new("Sign-in link copied"), cx);
+            toast::show(Toast::copied("Sign-in link copied"), cx);
         }
     }
 

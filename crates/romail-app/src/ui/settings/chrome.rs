@@ -15,7 +15,7 @@ use crate::keymap::{
     BringAllToFront, CopyThreadLink, CustomizeShortcuts, EditConnection, GoToContacts, GoToOutbox,
     GoToSnoozed, GoToWaiting, HideApp, HideOthers, MailToKeep, MakeDefaultMailApp,
     ManageBlockedSenders, ManageFilters, Minimize, RetryAllFailed, ShowAbout, ShowAll,
-    ToggleBackfillPaused, ToggleSidebar, VacationResponder, Zoom,
+    ToggleBackfillPaused, ToggleOpenAtLogin, ToggleSidebar, VacationResponder, Zoom,
 };
 use crate::state::AppState;
 use crate::ui::components::toast::{self, Toast};
@@ -197,6 +197,40 @@ pub fn make_default_mail_app(cx: &mut App) {
     .detach();
 }
 
+/// Turn "Open at login" on or off (A2), off the UI thread. Refused in the
+/// demo and outside Romail.app (the platform checks that too).
+pub fn set_open_at_login(on: bool, cx: &mut App) {
+    if AppState::get(cx).config.demo {
+        toast::show(Toast::new("Open at login is off in the demo"), cx);
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_spawn(async move { romail_platform::login_item::set_enabled(on) })
+            .await;
+        cx.update(|cx| {
+            let message = match &result {
+                Ok(status)
+                    if *status
+                        == romail_platform::login_item::LoginItemStatus::RequiresApproval =>
+                {
+                    romail_platform::login_item::open_login_items_settings();
+                    Toast::new("Approve Romail in System Settings > Login Items")
+                }
+                Ok(status) if status.is_on() => Toast::success("Romail opens at login"),
+                Ok(_) => Toast::new("Romail no longer opens at login"),
+                Err(error) => Toast::error(format!("Could not change Open at login: {error}")),
+            };
+            toast::show(message, cx);
+            if let Ok(status) = result {
+                cx.set_global(super::LoginItemState(Some(status)));
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 /// `romail://thread/<account>/<thread>` for the conversations the action
 /// would apply to (A6 "Copy link"); one per line.
 pub fn thread_links(cx: &App) -> Vec<String> {
@@ -258,6 +292,11 @@ pub fn install_global_actions(cx: &mut App) {
     });
     // ---- A3, A6, A8, A16 ----
     cx.on_action(|_: &MakeDefaultMailApp, cx| make_default_mail_app(cx));
+    cx.on_action(|_: &ToggleOpenAtLogin, cx| {
+        let on = super::login_item_state(cx).is_some_and(|status| status.is_on());
+        // Unknown yet: ask first, then flip.
+        set_open_at_login(!on, cx);
+    });
     cx.on_action(|_: &CopyThreadLink, cx| copy_thread_links(cx));
     cx.on_action(|_: &ToggleSidebar, cx| crate::ui::sidebar::toggle_sidebar(cx));
     cx.on_action(|_: &GoToWaiting, cx| {

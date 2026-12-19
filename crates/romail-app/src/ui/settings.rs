@@ -102,6 +102,36 @@ pub fn refresh_default_mail_app(cx: &mut App) {
     .detach();
 }
 
+/// Whether Romail opens at login, as macOS last said (A2). `None` until
+/// read.
+#[derive(Clone, Debug, Default)]
+pub struct LoginItemState(pub Option<romail_platform::login_item::LoginItemStatus>);
+impl Global for LoginItemState {}
+
+pub fn login_item_state(cx: &App) -> Option<romail_platform::login_item::LoginItemStatus> {
+    cx.try_global::<LoginItemState>().and_then(|s| s.0.clone())
+}
+
+/// Ask macOS (off the UI thread: `SMAppService` talks to a daemon).
+pub fn refresh_login_item(cx: &mut App) {
+    let demo = AppState::get(cx).config.demo;
+    cx.spawn(async move |cx| {
+        let status = if demo {
+            romail_platform::login_item::LoginItemStatus::Unavailable {
+                reason: "Not in the demo.".into(),
+            }
+        } else {
+            cx.background_spawn(async move { romail_platform::login_item::status() })
+                .await
+        };
+        cx.update(|cx| {
+            cx.set_global(LoginItemState(Some(status)));
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 /// The "Default mail app" value: "Romail", "Mail", "Checking…".
 pub fn default_mail_app_text(cx: &App) -> String {
     match cx.try_global::<DefaultMailAppState>() {
@@ -452,7 +482,10 @@ impl Settings {
             Page::Agents => self.load_agents(cx),
             Page::Data => self.load_stats(cx),
             Page::Assistant => self.load_roder_info(cx),
-            Page::General => refresh_default_mail_app(cx),
+            Page::General => {
+                refresh_default_mail_app(cx);
+                refresh_login_item(cx);
+            }
             _ => {}
         }
     }
@@ -697,7 +730,7 @@ impl Settings {
 
     fn copy(&mut self, text: String, what: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        toast::show(Toast::new(format!("{what} copied")), cx);
+        toast::show(Toast::copied(format!("{what} copied")), cx);
     }
 
     /// Close Settings, then run `action` in the shell.
@@ -1057,6 +1090,21 @@ impl Settings {
                 self.config(cx, |c| c.reading.prefer_plain_text = on);
             }
             (R::MakeDefaultMailApp, V::Press) => chrome::make_default_mail_app(cx),
+            (R::OpenAtLogin, V::Bool(on)) => chrome::set_open_at_login(on, cx),
+            (R::UpdatesAutoCheck, V::Bool(on)) => {
+                self.config(cx, |c| c.updates.automatically_check = on);
+            }
+            (R::UpdatesAutoDownload, V::Bool(on)) => {
+                self.config(cx, |c| c.updates.automatically_download = on);
+            }
+            (R::UpdatesCheckNow, V::Press) => {
+                window.dispatch_action(Box::new(crate::keymap::CheckForUpdates), cx);
+            }
+            (R::AvatarsRemote, V::Bool(on)) => {
+                self.config(cx, |c| c.avatars.remote_lookups = on);
+            }
+            (R::AvatarsContacts, V::Bool(on)) => self.config(cx, |c| c.avatars.contacts = on),
+            (R::AvatarsClear, V::Press) => crate::integration::avatars::clear(cx),
 
             // ---- agents ----
             (R::McpEnabled, V::Bool(on)) => {

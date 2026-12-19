@@ -22,14 +22,18 @@ use romail_core::deeplink::DeepLink;
 use romail_core::ids::ThreadKey;
 use romail_core::notify::NotificationAction;
 use romail_core::platform::{NotchInteraction, PlatformEvent};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The running backend and the tasks that connect it to the UI.
 pub struct Integration {
     pub backend: Arc<Backend>,
     /// Links that arrived before the window existed (the app was launched
-    /// by one).
+    /// by one, or the window was closed).
     pending_links: Vec<DeepLink>,
+    /// Conversations to open (a notification clicked) once the window is
+    /// back: `(thread, reply)`.
+    pending_threads: Vec<(ThreadKey, bool)>,
     _tasks: Vec<Task<()>>,
     /// Sleep/wake and network-path observers (adaptive polling); removed
     /// when dropped.
@@ -47,6 +51,36 @@ impl Global for Integration {}
 pub struct MainWindow(pub WindowHandle<Shell>);
 
 impl Global for MainWindow {}
+
+/// Opens the main window again (A2: the app keeps running without one).
+struct Reopen(Rc<dyn Fn(&mut App)>);
+
+impl Global for Reopen {}
+
+/// Set how the main window is reopened (`app::run`).
+pub fn set_reopen(reopen: impl Fn(&mut App) + 'static, cx: &mut App) {
+    cx.set_global(Reopen(Rc::new(reopen)));
+}
+
+/// The main window, if it is still open.
+pub fn main_window(cx: &mut App) -> Option<WindowHandle<Shell>> {
+    let MainWindow(window) = cx.try_global::<MainWindow>().copied()?;
+    window.update(cx, |_, _, _| ()).is_ok().then_some(window)
+}
+
+/// Bring the main window back if it was closed. Returns whether it is open
+/// now (`false`: it is being reopened, and work queued for it runs in
+/// [`main_window_ready`]).
+fn ensure_main_window(cx: &mut App) -> bool {
+    if main_window(cx).is_some() {
+        return true;
+    }
+    if let Some(Reopen(reopen)) = cx.try_global::<Reopen>() {
+        let reopen = reopen.clone();
+        reopen(cx);
+    }
+    false
+}
 
 /// The backend, when the app runs on the real stack (tests that use the
 /// in-memory sample provider have none).
@@ -135,6 +169,7 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
     cx.set_global(Integration {
         backend,
         pending_links: Vec::new(),
+        pending_threads: Vec::new(),
         _tasks: vec![platform_task, confirm_task],
         _activity: activity,
         _subscriptions: vec![input],
@@ -191,13 +226,24 @@ pub fn main_window_ready(window: WindowHandle<Shell>, cx: &mut App) {
         cx.global_mut::<Integration>()._subscriptions.push(focus);
         note_activity(romail_core::syncpolicy::ActivityEvent::Focused, cx);
     }
-    let pending = if cx.try_global::<Integration>().is_some() {
-        std::mem::take(&mut cx.global_mut::<Integration>().pending_links)
+    let (pending, threads) = if cx.try_global::<Integration>().is_some() {
+        let integration = cx.global_mut::<Integration>();
+        (
+            std::mem::take(&mut integration.pending_links),
+            std::mem::take(&mut integration.pending_threads),
+        )
     } else {
-        Vec::new()
+        Default::default()
     };
     for link in pending {
         open_link(link, cx);
+    }
+    for (thread, reply) in threads {
+        open_thread(thread, reply, cx);
+    }
+    // A canvas opened before this window existed.
+    if crate::ui::canvas::canvas(cx).is_some() {
+        with_main_shell(cx, |shell, _, cx| shell.canvas_installed(cx));
     }
 }
 
@@ -205,7 +251,8 @@ pub fn main_window_ready(window: WindowHandle<Shell>, cx: &mut App) {
 /// by address, so a link that arrives while they are still loading waits.
 pub fn open_link(link: DeepLink, cx: &mut App) {
     let loading = AppState::mailbox(cx).read(cx).loading().accounts;
-    if !cx.has_global::<MainWindow>() || loading {
+    let window = cx.has_global::<MainWindow>() && ensure_main_window(cx);
+    if !window || loading {
         if cx.has_global::<Integration>() {
             cx.global_mut::<Integration>().pending_links.push(link);
         }
@@ -237,6 +284,14 @@ pub fn open_link(link: DeepLink, cx: &mut App) {
 }
 
 fn open_thread(key: ThreadKey, reply: bool, cx: &mut App) {
+    if !ensure_main_window(cx) {
+        if cx.has_global::<Integration>() {
+            cx.global_mut::<Integration>()
+                .pending_threads
+                .push((key, reply));
+        }
+        return;
+    }
     cx.activate(true);
     with_main_shell(cx, |shell, window, cx| {
         window.activate_window();
@@ -265,7 +320,7 @@ fn on_platform_event(event: PlatformEvent, cx: &mut App) {
             cx.quit();
         }
         PlatformEvent::CodeCopied { .. } => {
-            toast::show(Toast::new("One-time code copied"), cx);
+            toast::show(Toast::copied("One-time code copied"), cx);
         }
         _ => {}
     }
@@ -323,7 +378,7 @@ pub fn copy_mcp_secret(config: bool, cx: &mut App) {
         cx.update(|cx| match result {
             Ok((title, text)) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                toast::show(Toast::new(format!("Copied: {title}")), cx);
+                toast::show(Toast::copied(format!("Copied: {title}")), cx);
             }
             Err(message) => {
                 toast::show(Toast::error(format!("Could not copy: {message}")), cx);

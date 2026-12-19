@@ -1792,3 +1792,77 @@ fn menu_key_equivalents_follow_the_keymap_and_rebinding(cx: &mut TestAppContext)
     );
     check(cx);
 }
+
+/// Updater wiring (the release/0.1 approach): "Check for Updates…" is in the
+/// app menu and the palette, Settings shows the updater's state, and in the
+/// demo (as in any unbundled run) the action explains why it is off instead
+/// of doing nothing.
+#[gpui::test]
+fn check_for_updates_is_wired_to_the_menu_palette_settings_and_says_why_it_is_off(
+    cx: &mut TestAppContext,
+) {
+    let provider = DemoProvider::with_size(4);
+    install_demo(&provider, cx);
+    cx.update(|cx| {
+        romail_app::updates::install(
+            &LaunchOptions {
+                demo: true,
+                ..LaunchOptions::default()
+            },
+            cx,
+        )
+    });
+    let menus = romail_app::ui::help::menu::menus();
+    let app_menu = &menus[0];
+    assert!(
+        app_menu.items.iter().any(|item| matches!(
+            item,
+            gpui::MenuItem::Action { name, action, .. }
+                if name.as_ref() == "Check for Updates…"
+                    && action.name() == keymap::CheckForUpdates.name()
+        )),
+        "the app menu has Check for Updates…"
+    );
+    assert!(
+        keymap::effective_commands()
+            .iter()
+            .any(|c| c.action == keymap::CheckForUpdates.name()),
+        "the palette lists it"
+    );
+    let status = cx.update(|cx| romail_app::updates::status_text(cx));
+    assert_eq!(status.as_deref(), Some("Updates are off in the demo"));
+
+    // Settings > General lists the updater's rows.
+    {
+        let (settings, vcx) = cx.add_window_view(Settings::new);
+        vcx.run_until_parked();
+        let rows = settings.read_with(vcx, |s, cx| s.rows(cx));
+        for id in [
+            RowId::UpdatesAutoCheck,
+            RowId::UpdatesAutoDownload,
+            RowId::UpdatesCheckNow,
+        ] {
+            assert!(rows.iter().any(|row| row.id == id), "{id:?}");
+        }
+    }
+
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.run_until_parked();
+    cx.dispatch_action(keymap::CheckForUpdates);
+    cx.run_until_parked();
+    let toasts: Vec<String> = shell.read_with(cx, |shell, cx| {
+        shell
+            .toasts()
+            .read(cx)
+            .messages()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    });
+    assert!(
+        toasts
+            .iter()
+            .any(|t| t == "Updates unavailable: Updates are off in the demo"),
+        "{toasts:?}"
+    );
+}
