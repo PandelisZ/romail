@@ -311,6 +311,13 @@ impl Shell {
     pub fn is_perf_overlay_visible(&self) -> bool {
         self.perf_visible
     }
+    /// Show or hide the performance overlay (`--perf-report`).
+    pub fn set_perf_overlay_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.perf_visible = visible;
+        self.perf.reset();
+        cx.notify();
+    }
+
     pub fn perf(&self) -> &PerfMonitor {
         &self.perf
     }
@@ -1375,6 +1382,9 @@ fn save_window_bounds(window: &Window, cx: &mut App) {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !crate::startup::reached(crate::startup::FIRST_FRAME) {
+            window.on_next_frame(|_, _| crate::startup::mark(crate::startup::FIRST_FRAME));
+        }
         self.perf.begin_frame();
         if let Some(pane) = self.focused_pane(window, cx) {
             self.last_pane = pane;

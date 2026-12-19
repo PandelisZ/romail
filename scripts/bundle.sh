@@ -13,8 +13,8 @@
 #                                    if the app dies (see PLATFORM.md)
 #   Contents/PlugIns/RomailWidget.appex        the WidgetKit extension
 #   Contents/Frameworks/libRomailWidgetBridge.dylib   widget reload bridge
-#   Contents/Resources/Romail.icns   assets/icon/AppIcon.icns, or built from
-#                                    assets/icon/AppIcon-1024.png, or (if
+#   Contents/Resources/Romail.icns   assets/app-icon/AppIcon.icns, or built from
+#                                    assets/app-icon/AppIcon-1024.png, or (if
 #                                    neither exists) a placeholder drawn here
 #   Contents/Resources/assets/       assets/ without source/ and prompts/
 #
@@ -99,14 +99,14 @@ cp "$TARGET_DIR/romail-clipboard-watchdog" "$APP/Contents/MacOS/romail-clipboard
 # ---- 2. icon and bundled assets -----------------------------------------------------
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-ICON_DIR="$ROOT/assets/icon"
+ICON_DIR="$ROOT/assets/app-icon"
 if [[ -f "$ICON_DIR/AppIcon.icns" ]]; then
     cp "$ICON_DIR/AppIcon.icns" "$APP/Contents/Resources/Romail.icns"
-    ICON_SOURCE="assets/icon/AppIcon.icns"
+    ICON_SOURCE="assets/app-icon/AppIcon.icns"
 else
     if [[ -f "$ICON_DIR/AppIcon-1024.png" ]]; then
         cp "$ICON_DIR/AppIcon-1024.png" "$WORK/icon.png"
-        ICON_SOURCE="assets/icon/AppIcon-1024.png"
+        ICON_SOURCE="assets/app-icon/AppIcon-1024.png"
     else
         python3 "$ROOT/scripts/make-icon.py" "$WORK/icon.png"
         ICON_SOURCE="placeholder"

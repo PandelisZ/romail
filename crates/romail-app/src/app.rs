@@ -53,6 +53,14 @@ Options:
   --keys <KEYSTROKES>    After start-up, type these keystrokes (GPUI syntax,
                          space separated, e.g. \"j j enter\" or \"cmd-k\")
   --perf                 Show the frame-time overlay (also cmd-alt-p)
+  --perf-report <SECS>   Move through the list for SECS seconds from the moment
+                         the window opens (so during the first sync and the
+                         download of older mail), print the frame build times
+                         and quit
+  --offline              Open the cached mail only: no sync, no MCP server
+  --startup-trace        Print how long each start-up stage took, up to the
+                         first painted page of mail (also ROMAIL_STARTUP_TRACE=1);
+                         --startup-trace=exit quits once it is printed
   --screenshot <PATH>    Render the window to a PNG at PATH, then quit
                          (needs a build with `--features screenshot`)
   -h, --help             Show this help
@@ -91,6 +99,14 @@ pub struct LaunchOptions {
     pub mcp: bool,
     /// `romail://` links given on the command line.
     pub links: Vec<String>,
+    /// Measure frame build times for this many seconds, then quit
+    /// (`--perf-report`).
+    pub perf_report: Option<u64>,
+    /// Do not start the sync workers or the MCP server (`--offline`).
+    pub offline: bool,
+    /// Print the start-up timings (`--startup-trace`); `Some(true)` = quit
+    /// afterwards (`--startup-trace=exit`).
+    pub startup_trace: Option<bool>,
 }
 
 fn parse_window_size(value: &str) -> Result<(f32, f32), String> {
@@ -171,7 +187,18 @@ impl LaunchOptions {
                             format!("--demo-code-after expects seconds, got `{text}`")
                         })?);
                 }
+                "--startup-trace" if inline.as_deref() == Some("exit") => {
+                    options.startup_trace = Some(true);
+                }
                 _ if inline.is_some() => return Err(format!("unknown argument `{arg}`")),
+                "--startup-trace" => options.startup_trace = Some(false),
+                "--offline" => options.offline = true,
+                "--perf-report" => {
+                    let text = value("a number of seconds")?;
+                    options.perf_report = Some(text.parse().map_err(|_| {
+                        format!("--perf-report expects a number of seconds, got `{text}`")
+                    })?);
+                }
                 "--demo" => options.demo = true,
                 "-h" | "--help" => options.help = true,
                 "--dark" => options.dark = Some(true),
@@ -243,6 +270,9 @@ pub fn open_backend(options: &LaunchOptions) -> romail_core::Result<Backend> {
 /// Start the GPUI application and block until it quits.
 pub fn run(options: LaunchOptions) {
     init_logging();
+    if let Some(quit) = options.startup_trace {
+        crate::startup::enable(quit);
+    }
     let backend = match open_backend(&options) {
         Ok(backend) => Arc::new(backend),
         Err(error) => {
@@ -250,6 +280,16 @@ pub fn run(options: LaunchOptions) {
             std::process::exit(1);
         }
     };
+    crate::startup::mark(crate::startup::BACKEND_OPEN);
+    {
+        // Read the first page of mail while AppKit and GPUI start.
+        let services = backend.services();
+        crate::startup::prefetch(
+            services.store,
+            services.service,
+            crate::ui::thread_list::PAGE_SIZE as u32,
+        );
+    }
     // A screenshot run must be reproducible: no saved bounds, nothing written.
     let state_file = match options.screenshot {
         Some(_) => None,
@@ -261,25 +301,44 @@ pub fn run(options: LaunchOptions) {
     let application = gpui_platform::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed);
+    crate::startup::mark("gpui_created");
     // `romail://` links (widget rows, other apps) arrive here.
     let link_events = backend.pipeline.events().clone();
     application.on_open_urls(move |urls| {
         romail_platform::urls::dispatch(&urls, &link_events);
     });
     application.run(move |cx: &mut App| {
+        crate::startup::mark(crate::startup::APP_READY);
         persist::install(state_file, saved, cx);
         AppState::install(backend.services(), cx);
+        crate::startup::mark("state_installed");
         init(&options, cx);
+        crate::startup::mark("init_done");
         integration::ui::install(backend.clone(), cx);
+        crate::startup::mark(crate::startup::APP_INIT);
         let open = open_main_window(&options, cx);
         cx.spawn(async move |cx| match open.await {
             Ok(window) => {
                 // The window has painted from the cache; only now start the
                 // sync workers and everything else that needs the network.
                 let starting = backend.clone();
+                let offline = options.offline;
                 let started = std::thread::Builder::new()
                     .name("romail-start".into())
                     .spawn(move || {
+                        if offline {
+                            tracing::info!("--offline: showing the cache, nothing is synced");
+                            return;
+                        }
+                        // Let the first page reach the screen before the
+                        // workers compete for the disk and the CPU (bounded:
+                        // an empty mailbox never paints a page).
+                        let deadline = std::time::Instant::now() + Duration::from_millis(400);
+                        while !crate::startup::reached(crate::startup::FIRST_PAGE_PRESENTED)
+                            && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                         if let Err(error) = starting.start() {
                             tracing::error!(%error, "background services failed to start");
                         }
@@ -289,6 +348,7 @@ pub fn run(options: LaunchOptions) {
                 }
                 cx.update(|cx| {
                     cx.activate(true);
+                    install_menus(cx);
                     integration::ui::main_window_ready(window, cx);
                     let events = backend.pipeline.events().clone();
                     romail_platform::urls::dispatch(&options.links, &events);
@@ -311,8 +371,10 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
     let saved = persist::get(cx);
     let mode = options.theme_mode(&saved);
     Theme::install(Theme::resolve(mode, cx.window_appearance()), cx);
+    crate::startup::mark("theme_installed");
     keymap::bind_default_keys(cx);
     text_input::bind_keys(cx);
+    crate::startup::mark("keys_bound");
     ToastStack::install(cx);
     if !cx.has_global::<AppState>() {
         // No backend was composed (tests): the in-memory sample provider.
@@ -333,6 +395,14 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
         }
     })
     .detach();
+    if !crate::startup::launching() {
+        install_menus(cx);
+    }
+}
+
+/// Build the menu bar. Costs 20 to 30 ms in AppKit, so at launch it waits
+/// until the window is open ([`run`]); everywhere else `init` does it.
+pub fn install_menus(cx: &mut App) {
     cx.set_menus(menus());
 }
 
@@ -455,14 +525,19 @@ fn open_main_window(
         (None, None) => (None, None),
     };
     crate::theme::follow_system(translucency, high_contrast, cx);
+    crate::startup::mark("system_theme_followed");
     let window_options = main_window_options(options, cx);
+    crate::startup::mark(crate::startup::WINDOW_REQUESTED);
     cx.open_window(window_options, |window, cx| {
+        crate::startup::mark(crate::startup::WINDOW_OPENED);
         window.on_window_should_close(cx, |_, cx| {
             persist::flush(cx);
             true
         });
         tracing::info!("main window opened");
-        cx.new(|cx| Shell::new(window, cx))
+        let shell = cx.new(|cx| Shell::new(window, cx));
+        crate::startup::mark("shell_built");
+        shell
     })
 }
 
@@ -476,6 +551,10 @@ fn automate(
     let keys = options.keys.clone();
     let perf = options.perf;
     let screenshot = options.screenshot.clone();
+    if let Some(seconds) = options.perf_report {
+        perf_report(seconds, window, cx);
+        return;
+    }
     if keys.is_empty() && !perf && screenshot.is_none() {
         return;
     }
@@ -533,6 +612,54 @@ fn automate(
             }
             cx.update(|cx| cx.quit());
         }
+    })
+    .detach();
+}
+
+/// `--perf-report`: with the overlay on (so every frame rebuilds the whole
+/// window), move the cursor through the list for `seconds` while whatever
+/// the backend is doing goes on, then print the distribution and quit.
+fn perf_report(seconds: u64, window: WindowHandle<Shell>, cx: &mut App) {
+    let any: gpui::AnyWindowHandle = window.into();
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        executor.timer(Duration::from_millis(300)).await;
+        let monitor = window
+            .update(cx, |shell, _, cx| {
+                shell.set_perf_overlay_visible(true, cx);
+                let monitor = shell.perf().clone();
+                monitor.keep_everything();
+                monitor
+            })
+            .ok();
+        let started = std::time::Instant::now();
+        let mut step = 0u64;
+        while started.elapsed() < Duration::from_secs(seconds) {
+            // Mostly down, sometimes back up, now and then another list.
+            let key = match step % 40 {
+                30..=37 => "k",
+                38 => "g s",
+                39 => "g i",
+                _ => "j",
+            };
+            for part in key.split(' ') {
+                if let Some(keystroke) = parse_keystroke(part) {
+                    any.update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(keystroke, cx);
+                    })
+                    .ok();
+                }
+            }
+            step += 1;
+            executor.timer(Duration::from_millis(40)).await;
+        }
+        if let Some(monitor) = monitor {
+            println!("frame build times, {seconds} s: {}", monitor.report());
+        }
+        cx.update(|cx| {
+            persist::flush(cx);
+            cx.quit();
+        });
     })
     .detach();
 }

@@ -823,9 +823,16 @@ fn round_three_commands_are_listed_with_their_keys_and_run(cx: &mut TestAppConte
         Some("Go to Outbox")
     );
     keys(cx, "enter");
-    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
-    keys(cx, "escape");
+    // The Outbox is a view of the list pane, not a dialog.
     assert_eq!(overlay(&shell, cx), None);
+    assert_eq!(
+        cx.update(|_, cx| {
+            romail_app::ui::thread_list::views::MailViews::global(cx)
+                .read(cx)
+                .kind()
+        }),
+        Some(romail_app::ui::thread_list::views::AuxKind::Outbox)
+    );
 
     let palette = open_palette(&shell, cx);
     type_text(cx, "gmail filters");

@@ -57,11 +57,14 @@ fn mail(from: &str, subject: &str, body: &str) -> MockMail {
 }
 
 fn find(app: &Stack, account: AccountId, subject: &str) -> Option<ThreadKey> {
-    app.list(AccountScope::One(account), MailboxView::label(romail_core::model::system_labels::ALL_MAIL))
-        .into_iter()
-        .chain(app.list(AccountScope::One(account), MailboxView::label("TRASH")))
-        .find(|thread| thread.subject == subject)
-        .map(|thread| thread.key)
+    app.list(
+        AccountScope::One(account),
+        MailboxView::label(romail_core::model::system_labels::ALL_MAIL),
+    )
+    .into_iter()
+    .chain(app.list(AccountScope::One(account), MailboxView::label("TRASH")))
+    .find(|thread| thread.subject == subject)
+    .map(|thread| thread.key)
 }
 
 fn subjects(app: &Stack, account: AccountId, label: &str) -> Vec<String> {
@@ -118,7 +121,10 @@ fn an_account_is_added_with_an_app_password_and_every_failure_is_named() {
     // ---- each way it can go wrong, with the stage and the precise kind ----
     assert_eq!(
         kind_of(Some("not the password")),
-        (ConnectionStage::ImapLogin, ConnectionErrorKind::WrongPassword)
+        (
+            ConnectionStage::ImapLogin,
+            ConnectionErrorKind::WrongPassword
+        )
     );
     for (server_says, kind) in [
         (
@@ -135,7 +141,11 @@ fn an_account_is_added_with_an_app_password_and_every_failure_is_named() {
         ),
     ] {
         imap.set_login_failure(Some(server_says));
-        assert_eq!(kind_of(None), (ConnectionStage::ImapLogin, kind), "{server_says}");
+        assert_eq!(
+            kind_of(None),
+            (ConnectionStage::ImapLogin, kind),
+            "{server_says}"
+        );
     }
     imap.set_login_failure(None);
     // The network: nothing listens on the port.
@@ -235,7 +245,11 @@ fn an_account_is_added_with_an_app_password_and_every_failure_is_named() {
         .map(|m| m.thread_id)
         .collect::<std::collections::BTreeSet<_>>()
         .len();
-    assert_eq!(inbox.len(), expected, "the cache mirrors the server's inbox");
+    assert_eq!(
+        inbox.len(),
+        expected,
+        "the cache mirrors the server's inbox"
+    );
     let id = account.id;
     drop(app);
 
@@ -248,7 +262,11 @@ fn an_account_is_added_with_an_app_password_and_every_failure_is_named() {
     assert_eq!(subjects(&app, id, "INBOX"), inbox, "served from the cache");
     app.backend.start().unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(subjects(&app, id, "INBOX"), inbox, "an outage loses nothing");
+    assert_eq!(
+        subjects(&app, id, "INBOX"),
+        inbox,
+        "an outage loses nothing"
+    );
     assert!(app.store().get_account(id).unwrap().unwrap().authenticated);
 
     // The server is back: mail that arrived meanwhile is picked up without
@@ -287,13 +305,15 @@ fn idle_delivers_new_mail_and_a_sign_in_code_reaches_the_clipboard() {
     let platform = app.fakes.events.subscribe();
     let service_events = app.events();
     let started = Instant::now();
-    imap.deliver(&MockMail::new(
-        ("GitHub", "noreply@github.com"),
-        imap.email(),
-        "[GitHub] Please verify your device",
-        &format!("Hey!\n\nVerification code: {CODE}\n\nThanks,\nThe GitHub Team\n"),
-    )
-    .at(Timestamp::now().as_secs()));
+    imap.deliver(
+        &MockMail::new(
+            ("GitHub", "noreply@github.com"),
+            imap.email(),
+            "[GitHub] Please verify your device",
+            &format!("Hey!\n\nVerification code: {CODE}\n\nThanks,\nThe GitHub Team\n"),
+        )
+        .at(Timestamp::now().as_secs()),
+    );
     let mut seen = Vec::new();
     wait_for(&platform, &mut seen, |event| {
         matches!(event, PlatformEvent::CodeCopied { .. }).then_some(())
@@ -478,7 +498,10 @@ fn compose_reply_send_and_drafts_over_smtp_and_imap() {
     draft.body = "Are you around on Saturday?".into();
     app.service().save_draft(&draft).unwrap();
     assert_eq!(
-        app.store().list_drafts(AccountScope::One(id)).unwrap().len(),
+        app.store()
+            .list_drafts(AccountScope::One(id))
+            .unwrap()
+            .len(),
         1
     );
     assert!(wait_until(WAIT, || imap.in_mailbox(DRAFTS_BOX).len() == 1
@@ -514,7 +537,10 @@ fn compose_reply_send_and_drafts_over_smtp_and_imap() {
         .into_iter()
         .filter(|m| m.has_label("\\Sent"))
         .count();
-    assert_eq!(sent_copies, 1, "Gmail files the copy; Romail does not APPEND another");
+    assert_eq!(
+        sent_copies, 1,
+        "Gmail files the copy; Romail does not APPEND another"
+    );
     app.service().sync_now(Some(id));
     assert!(wait_until(WAIT, || subjects(&app, id, "SENT") == ["Weekend"]));
     assert!(
@@ -647,7 +673,11 @@ fn snooze_uses_a_label_other_clients_see_and_wakes_after_a_restart() {
 fn search_is_local_first_and_asks_the_server_with_gmail_syntax() {
     let imap = MockServer::gmail();
     imap.seed(30, 5);
-    imap.deliver(&mail("Tomás", "Pelican migration", "The zanzibar route is confirmed."));
+    imap.deliver(&mail(
+        "Tomás",
+        "Pelican migration",
+        "The zanzibar route is confirmed.",
+    ));
     let dir = tempfile::tempdir().unwrap();
     let app = open(&imap, dir.path(), |config| {
         // Keep only part of the mailbox so the server has more than the cache.
@@ -692,7 +722,12 @@ fn search_is_local_first_and_asks_the_server_with_gmail_syntax() {
     imap.clear_log();
     let remote = app
         .service()
-        .search_remote(id, "subject:\"Quarterly plan\"", &PageRequest::top(20), None)
+        .search_remote(
+            id,
+            "subject:\"Quarterly plan\"",
+            &PageRequest::top(20),
+            None,
+        )
         .unwrap()
         .0;
     assert!(imap.count("UID SEARCH") >= 1 || imap.count("SEARCH") >= 1);
@@ -777,8 +812,7 @@ fn changes_made_offline_are_queued_and_replayed_once() {
     assert_eq!(imap.in_mailbox(TRASH_BOX).len(), 1);
     assert_eq!(imap.sent().len(), 1, "the message left exactly once");
     app.service().sync_now(Some(id));
-    assert!(wait_until(WAIT, || subjects(&app, id, "SENT")
-        == ["Written offline"]));
+    assert!(wait_until(WAIT, || subjects(&app, id, "SENT") == ["Written offline"]));
     assert_eq!(subjects(&app, id, "INBOX"), ["Offline 1"]);
     assert_eq!(app.service().sync_status(id).failed_mutations, 0);
 }
@@ -798,8 +832,12 @@ fn an_imap_account_and_a_gmail_api_account_share_a_label() {
     let api_travel = gmail.create_label(HOME, "Travel");
     gmail.deliver(
         HOME,
-        IncomingMail::new(stack::sender(), "Flight to Lisbon", "Boarding pass attached")
-            .labels(&["INBOX", "UNREAD", &api_travel]),
+        IncomingMail::new(
+            stack::sender(),
+            "Flight to Lisbon",
+            "Boarding pass attached",
+        )
+        .labels(&["INBOX", "UNREAD", &api_travel]),
     );
     gmail.deliver(
         HOME,

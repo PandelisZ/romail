@@ -280,6 +280,156 @@ impl Demo {
         )
     }
 
+    /// Give the demo something to show for each round-3 feature, through
+    /// the same service calls the UI makes: two snoozed conversations, a
+    /// message scheduled for tomorrow morning, a send the server refused
+    /// (in the Outbox, with Retry), and two Gmail filters. The seeded
+    /// newsletters already carry `List-Unsubscribe`. Blocking; waits
+    /// (bounded) for the first account's first sync.
+    fn seed_features(&self, service: &GmailService) {
+        use romail_core::Timestamp;
+        use romail_core::mutation::{MailAction, Mutation};
+        use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
+        use romail_core::service::MailService;
+        let store = service.store();
+        let Some(account) = self
+            .accounts
+            .first()
+            .and_then(|demo| store.find_account_by_email(&demo.email).ok().flatten())
+        else {
+            return;
+        };
+        let id = account.id;
+        let already = store
+            .list_snoozes(AccountScope::One(id))
+            .is_ok_and(|snoozes| !snoozes.is_empty());
+        if already {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline
+            && !store
+                .sync_state(id)
+                .is_ok_and(|state| state.initial_sync_done)
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let now = Timestamp::now();
+        let tomorrow_morning = {
+            use chrono::{Duration as Days, Local, TimeZone};
+            let day = Local::now().date_naive() + Days::days(1);
+            day.and_hms_opt(8, 0, 0)
+                .and_then(|time| Local.from_local_datetime(&time).single())
+                .map_or(now.plus(Duration::from_secs(86_400)), |time| {
+                    Timestamp::from_secs(time.timestamp())
+                })
+        };
+        let step = |what: &str, result: Result<()>| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "demo: could not seed {what}");
+            }
+        };
+
+        // Snoozed: the fourth and seventh conversations of the Inbox.
+        step(
+            "snoozed conversations",
+            (|| {
+                let inbox = store.list_threads(
+                    &ThreadQuery::inbox(AccountScope::One(id)),
+                    &PageRequest::top(8),
+                )?;
+                let threads: Vec<_> = inbox
+                    .threads
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| matches!(index, 3 | 6))
+                    .map(|(_, thread)| thread.key.clone())
+                    .collect();
+                if !threads.is_empty() {
+                    service.apply(&MailAction::Snooze {
+                        threads,
+                        wake_at: tomorrow_morning,
+                    })?;
+                }
+                Ok(())
+            })(),
+        );
+
+        // Scheduled: leaves tomorrow at eight.
+        step(
+            "a scheduled message",
+            (|| {
+                let mut draft = service.new_draft(id)?;
+                draft.to = vec![romail_core::Address::new(
+                    "Priya Raman",
+                    "priya.raman@northwind.example",
+                )];
+                draft.subject = "Notes from the planning session".into();
+                draft.body = "Hi Priya,\n\nHere are the notes we talked about. \
+                    I will send the numbers once finance has signed them off.\n\nAlex\n"
+                    .into();
+                service.schedule_send(&draft, tomorrow_morning)?;
+                Ok(())
+            })(),
+        );
+
+        // A send the server refused: listed in the Outbox with its reason;
+        // Retry sends it (the mock accepts it).
+        step(
+            "a failed outbox entry",
+            (|| {
+                let mut draft = service.new_draft(id)?;
+                draft.to = vec![romail_core::Address::new(
+                    "Jonas Weber",
+                    "jonas.weber@halden.example",
+                )];
+                draft.subject = "Contract draft, second round".into();
+                draft.body = "Jonas,\n\nthe marked-up contract is attached to the shared \
+                    folder. Two open points on page four.\n\nAlex\n"
+                    .into();
+                service.save_draft(&draft)?;
+                let queued = store.apply_local_mutation(
+                    id,
+                    &Mutation::SendScheduled {
+                        draft_id: draft.id.clone(),
+                        send_at: now.plus(Duration::from_secs(3600)),
+                    },
+                    now.plus(Duration::from_secs(3600)),
+                )?;
+                store.fail_mutation(
+                    queued.mutation_id,
+                    "The server refused the message (552: mailbox quota of the recipient exceeded).",
+                )?;
+                Ok(())
+            })(),
+        );
+
+        // Filters, as made in Gmail's own settings; Settings lists them.
+        if store
+            .list_filters(id)
+            .is_ok_and(|filters| filters.is_empty())
+        {
+            let receipts = self.mock.label_named(&account.email, "Receipts");
+            if let Some(label) = receipts {
+                self.mock.create_filter(
+                    &account.email,
+                    serde_json::json!({
+                        "criteria": {"subject": "receipt OR invoice"},
+                        "action": {"addLabelIds": [label.id]}
+                    }),
+                );
+            }
+            self.mock.create_filter(
+                &account.email,
+                serde_json::json!({
+                    "criteria": {"from": "newsletter@dispatch.example"},
+                    "action": {"removeLabelIds": ["INBOX"]}
+                }),
+            );
+            step("filters", service.refresh_mail_settings(id));
+        }
+    }
+
     fn run_extras(&self) {
         if let Some(delay) = self.code_after {
             std::thread::sleep(delay);
@@ -549,6 +699,7 @@ impl Backend {
         if let Some(demo) = &self.demo {
             demo.sign_in_all(&self.service)?;
             self.link_demo_shared_labels();
+            demo.seed_features(&self.service);
             self.ready.store(true, Ordering::SeqCst);
             self.pipeline.request_notification_permission();
             demo.run_extras();

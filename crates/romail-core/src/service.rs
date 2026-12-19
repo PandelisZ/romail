@@ -399,8 +399,10 @@ pub trait MailService: Send + Sync + 'static {
     /// cookies or credentials, redirects not followed), else a queued
     /// `mailto:` message, else the page is returned for the app to open.
     /// **Only ever called from an explicit user action** (the reader's
-    /// Unsubscribe button after its confirmation); never by sync, AI or
-    /// MCP. `Error::Invalid` when the message offers nothing.
+    /// Unsubscribe button after its confirmation, or the MCP `unsubscribe`
+    /// tool, which always asks the user in the app first and cannot be set
+    /// to "allow"); never by sync, the assistant or an agent on its own.
+    /// `Error::Invalid` when the message offers nothing.
     fn unsubscribe(
         &self,
         thread: &ThreadKey,

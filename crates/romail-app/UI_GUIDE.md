@@ -77,6 +77,33 @@ directory is the best documentation there is).
   marketing mail with heavy tables) with before/after screenshots in light
   and dark, and keep the sanitiser's guarantees intact.
 
+- **Real profile images (planned for the round after the current one; do not
+  start it unless it is in your task).** Avatars show real pictures where one
+  can be found, falling back to the existing initials avatar. The user's own
+  accounts: the Google profile picture when the account is connected through
+  OAuth (userinfo `picture`); for app-password accounts, the user's card in
+  macOS Contacts if permitted, else an image the user picks in account
+  settings. Other people, from the mail itself first: the `BIMI-Indicator`
+  header (embedded SVG, sanitised and rasterised locally) and `Face` headers;
+  then local sources: macOS Contacts (with the system permission prompt,
+  matching by email address). Remote lookups (BIMI via DNS + HTTPS, Gravatar,
+  sender-domain icon for company/automated mail) reveal who the user
+  corresponds with to third parties; the user decided (2026-12-19) that they
+  are **on by default**, with one clearly worded setting to turn them off,
+  and that they must be **heavily cached because performance is key**: one
+  rate-limited background fetcher (never from the render path, never with
+  cookies); a persistent on-disk cache keyed by address/domain holding
+  ready-to-draw bitmaps at the slot sizes, with long expiry (weeks),
+  stale-while-revalidate refresh, and negative results cached too so an
+  address is never looked up twice in a session; an in-memory LRU of decoded
+  textures in front of it so a row never decodes or hits disk while
+  scrolling; lookups are deduplicated and batched per domain, prefetched for
+  the visible page and the next one, and an avatar arriving late swaps in
+  without relayout. Cold start must not wait on avatars, and the frame-time
+  and idle-CPU budgets stay as they are. Images are decoded off the UI thread,
+  sized for their slots (list row, reader header, contacts view, composer
+  chips, notifications, widget) and must not cost scroll performance.
+
 ## 1. Run it, look at it, test it
 
 ```sh

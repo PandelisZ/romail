@@ -81,7 +81,7 @@ impl AccessTokenSource for OAuthTokenSource {
             .upgrade()
             .ok_or_else(|| Error::Internal("the mail service has shut down".into()))?;
         crate::client::TokenManager::new(email, inner.tokens.clone(), inner.oauth.read().clone())
-        .access_token()
+            .access_token()
     }
 }
 

@@ -45,8 +45,8 @@ use romail_core::{
     Account, AccountId, Address, Attachment, AttachmentId, BodyBlock, CancelToken, ComposeMode,
     Draft, DraftId, Error, EventBus, Label, LabelId, LabelKind, Message, MessageBody, MessageId,
     MessageWithBody, MutationId, NewAccount, RenderedBody, Result, ServiceEvent, SharedLabelId,
-    SyncState, SyncStatus, TextSpan, ThreadDetail, ThreadId, ThreadKey, ThreadSummary,
-    Timestamp, forward_subject, reply_recipients, reply_subject, system_labels,
+    SyncState, SyncStatus, TextSpan, ThreadDetail, ThreadId, ThreadKey, ThreadSummary, Timestamp,
+    forward_subject, reply_recipients, reply_subject, system_labels,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1021,10 +1021,7 @@ impl MailStore for DemoProvider {
         Ok(self.r3_reserved_label(account, which))
     }
 
-    fn list_snoozes(
-        &self,
-        scope: AccountScope,
-    ) -> Result<Vec<romail_core::snooze::SnoozedThread>> {
+    fn list_snoozes(&self, scope: AccountScope) -> Result<Vec<romail_core::snooze::SnoozedThread>> {
         Ok(self.r3_list_snoozes(scope))
     }
 

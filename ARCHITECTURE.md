@@ -786,10 +786,16 @@ screen, and text blocks are cut at 6,000 bytes so no single row is large.
 
 **(R3) open items against this table** (owners in section 20):
 
-* P1 cold start is 335-450 ms against 300 ms (about 130 ms before the window
-  is requested, about 120 ms between first frame and first page): integrator
-  (`main.rs`, `app.rs`, `integration/backend.rs`) with the store owner
-  (open + first page).
+* P1 cold start was 335-450 ms against 300 ms. **Done in round 3:** 212-334
+  ms, median 278, 9 of 10 runs under 300 on a 54,004-conversation cache
+  (README, "What was verified"). `startup.rs` records every stage
+  (`romail --startup-trace`); `startup::prefetch` reads the accounts and the
+  first inbox page on a background thread as soon as the store is open, and
+  `Mailbox::new` / `ThreadList::new` take them, so the first frame carries
+  mail; the menu bar, `Backend::start` (sync workers, MCP, notification
+  permission) and the Roder probe wait for `startup::launching()` to end.
+  What remains is AppKit and GPUI window creation and about 115 ms between
+  the first build and the first display-link frame, none of it ours.
 * P2 one- and two-letter and very common search terms take 80-130 ms against
   30 ms, and a running query could not be cancelled: store owner
   (`list_threads_cancellable`, bounded prefix queries) and search owner

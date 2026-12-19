@@ -18,10 +18,10 @@ use romail_app::demo::{DemoAi, DemoProvider};
 use romail_app::keymap;
 use romail_app::state::{AppState, Services};
 use romail_app::ui::accounts::{self, AddAccountFlow, FlowState};
-use romail_app::ui::thread_list::views::{AuxKind, MailViews};
 use romail_app::ui::settings::rows::{Control, Row, RowId};
 use romail_app::ui::settings::{Page, Settings};
 use romail_app::ui::shell::{OverlayKind, Shell};
+use romail_app::ui::thread_list::views::{AuxKind, MailViews};
 use romail_core::account::{
     Capabilities, Connection, ConnectionErrorKind, ConnectionFailure, ConnectionReport,
     ConnectionRequest, ConnectionStage, MailProvider, ServerSettings,
@@ -32,17 +32,14 @@ use romail_core::config::AppConfig;
 use romail_core::event::EventBus;
 use romail_core::filters::{Filter, FilterSpec, RemoteFilter, VacationSettings};
 use romail_core::ids::{FilterId, MutationId};
-use romail_core::mutation::{
-    ActionReceipt, MailAction,
-};
+use romail_core::mutation::{ActionReceipt, MailAction};
 use romail_core::query::{AccountScope, PageRequest, ThreadPage};
 use romail_core::service::{AuthFlow, BlockOutcome, ConnectionOutcome, MailService, SendReceipt};
 use romail_core::store::MailStore;
 use romail_core::syncpolicy::{BackfillPolicy, backfill_policy_key};
 use romail_core::{
     Account, AccountId, ComposeMode, Draft, DraftId, Error, Label, LabelId, MessageBody, MessageId,
-    NewAccount, RenderedBody, Result, ServiceEvent, SyncStatus, ThreadDetail, ThreadKey,
-    Timestamp,
+    NewAccount, RenderedBody, Result, ServiceEvent, SyncStatus, ThreadDetail, ThreadKey, Timestamp,
 };
 use romail_store::SqliteStore;
 use std::cell::RefCell;
@@ -1504,9 +1501,7 @@ fn outbox_and_contacts_open_from_the_keyboard(cx: &mut TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     let overlay = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.overlay());
-    let aux = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| MailViews::global(cx).read(cx).kind())
-    };
+    let aux = |cx: &mut VisualTestContext| cx.update(|_, cx| MailViews::global(cx).read(cx).kind());
     assert_eq!(overlay(cx), None);
     assert_eq!(aux(cx), None);
     // One surface each: the list pane, as from the sidebar rows.

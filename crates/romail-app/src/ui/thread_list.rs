@@ -93,6 +93,9 @@ use views::{AuxKind, MailViews, ViewsEvent};
 
 /// Rows fetched per store read.
 pub const PAGE_SIZE: usize = 100;
+/// How long built rows may be reused when a refresh finds the same data:
+/// their relative dates ("5 min") are at most this stale.
+const DISPLAY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Pages kept in memory; the ones furthest from the newest are dropped.
 pub const MAX_PAGES: usize = 12;
 /// Views whose first page and cursor are remembered for instant switching.
@@ -189,6 +192,8 @@ pub enum ListState {
 struct Page {
     rows: Arc<Vec<ThreadSummary>>,
     display: Arc<Vec<RowDisplay>>,
+    /// The clock the rows' relative dates were formatted against.
+    built_at: Timestamp,
 }
 
 /// What is remembered about a view that was left.
@@ -333,7 +338,29 @@ impl ThreadList {
             _subscriptions: subscriptions,
         };
         this.decor_signature = this.compute_decor_signature(cx);
-        this.reload(cx);
+        // Start-up: the first page was read while the window was being
+        // created (`startup::prefetch`); show it in the first frame. It is
+        // marked stale, so the first frame also asks for a fresh copy.
+        match crate::startup::take_page(&this.query) {
+            Some(first) => {
+                this.total = first.total as usize;
+                this.loading = false;
+                let rows = Arc::new(first.page.threads);
+                let display = Arc::new(this.build_displays(&rows, cx));
+                this.pages.insert(
+                    0,
+                    Page {
+                        rows,
+                        display,
+                        built_at: this.now,
+                    },
+                );
+                this.stale.insert(0);
+                this.sync_cursor(cx);
+                crate::startup::mark("list_page_loaded");
+            }
+            None => this.reload(cx),
+        }
         this
     }
 
@@ -506,7 +533,14 @@ impl ThreadList {
                 self.cursor_key = cached.cursor_key.clone();
             }
             let display = Arc::new(self.build_displays(&rows, cx));
-            self.pages.insert(0, Page { rows, display });
+            self.pages.insert(
+                0,
+                Page {
+                    rows,
+                    display,
+                    built_at: self.now,
+                },
+            );
             self.stale.insert(0);
         }
         self.scroll_handle
@@ -565,6 +599,7 @@ impl ThreadList {
                 }
                 match count {
                     Ok(count) => {
+                        crate::startup::mark("list_count_loaded");
                         this.total = count as usize;
                         // Pages past the new end no longer exist.
                         let total = this.total;
@@ -605,14 +640,35 @@ impl ThreadList {
                 this.in_flight.remove(&page);
                 match result {
                     Ok(result) => {
+                        crate::startup::mark("list_page_loaded");
                         let was_stale = this.stale.remove(&page);
                         this.failed.remove(&page);
                         if this.failed.is_empty() {
                             this.error = None;
                         }
                         let rows = Arc::new(result.threads);
-                        let display = Arc::new(this.build_displays(&rows, cx));
-                        this.pages.insert(page, Page { rows, display });
+                        // A refresh that found the same rows (the usual case
+                        // while older mail is downloaded: it lands far below
+                        // the loaded pages) keeps the rows already built.
+                        // Building a page costs a few milliseconds of the
+                        // frame it lands in; several accounts backfilling
+                        // made that a steady trickle of long frames (P1).
+                        let unchanged = this.pages.get(&page).filter(|loaded| {
+                            *loaded.rows == *rows
+                                && this.now.since(loaded.built_at) < DISPLAY_MAX_AGE
+                        });
+                        let (display, built_at) = match unchanged {
+                            Some(loaded) => (loaded.display.clone(), loaded.built_at),
+                            None => (Arc::new(this.build_displays(&rows, cx)), this.now),
+                        };
+                        this.pages.insert(
+                            page,
+                            Page {
+                                rows,
+                                display,
+                                built_at,
+                            },
+                        );
                         this.evict_far_pages(page);
                         if was_stale && page == this.selected / PAGE_SIZE {
                             this.follow_cursor();
@@ -2065,6 +2121,16 @@ pub fn first_sync_note<'a>(
 
 impl Render for ThreadList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // P1: the first frame that carries rows of cached mail.
+        if self.total > 0 && !crate::startup::reached(crate::startup::FIRST_PAGE) {
+            crate::startup::mark(crate::startup::FIRST_PAGE);
+            window.on_next_frame(|_, cx| {
+                crate::startup::mark(crate::startup::FIRST_PAGE_PRESENTED);
+                if crate::startup::finish() {
+                    cx.quit();
+                }
+            });
+        }
         let theme = Theme::get(cx).clone();
         let focused = self.focus_handle.is_focused(window);
         self.wanted.clear();

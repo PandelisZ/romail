@@ -219,6 +219,15 @@ impl Mailbox {
         });
         let ai = services.ai.clone();
         let ai_probe = cx.spawn(async move |this, cx| {
+            // Looking for Roder starts a process; at launch that waits for
+            // the first page of mail (bounded, for an empty mailbox).
+            let mut waited = 0;
+            while crate::startup::launching() && waited < 40 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(25))
+                    .await;
+                waited += 1;
+            }
             let status = cx.background_spawn(async move { ai.status() }).await;
             this.update(cx, |this, cx| {
                 this.ai_status = Some(status);
@@ -251,7 +260,19 @@ impl Mailbox {
             _event_pump: event_pump,
             _ai_probe: ai_probe,
         };
-        this.reload_accounts(cx);
+        // Start-up: the accounts were read while the window was being
+        // created (`startup::prefetch`), so the first frame has them.
+        match crate::startup::take_accounts() {
+            Some(first) => {
+                this.accounts = first.accounts;
+                this.labels = first.labels;
+                this.sync = first.sync;
+                this.shared_labels = first.shared;
+                this.loading.accounts = false;
+                crate::startup::mark("accounts_loaded");
+            }
+            None => this.reload_accounts(cx),
+        }
         this
     }
 
@@ -349,6 +370,7 @@ impl Mailbox {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                crate::startup::mark("accounts_loaded");
                 this.loading.accounts = false;
                 match loaded {
                     Ok((accounts, labels, sync, shared)) => {

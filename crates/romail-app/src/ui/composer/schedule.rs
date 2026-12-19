@@ -100,7 +100,9 @@ impl SendPreset {
             SendPreset::ThisEvening => clock.at(today, evening()),
             SendPreset::TomorrowMorning => clock.at(today + 1, morning()),
             SendPreset::TomorrowAfternoon => clock.at(today + 1, afternoon()),
-            SendPreset::MondayMorning => clock.at(today + days_until(clock.weekday(), 1), morning()),
+            SendPreset::MondayMorning => {
+                clock.at(today + days_until(clock.weekday(), 1), morning())
+            }
         }
     }
 

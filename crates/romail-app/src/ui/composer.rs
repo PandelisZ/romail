@@ -2182,12 +2182,16 @@ impl Render for Composer {
             .on_action(cx.listener(Self::toggle_plain_text))
             // The rebindable shortcuts of `keymap.rs` (help overlay,
             // palette, Settings > Shortcuts) run the editor's own actions.
-            .on_action(cx.listener(|this, _: &crate::keymap::SendLater, window, cx| {
-                this.send_later(&SendLater, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::keymap::InsertLink, window, cx| {
-                this.edit_link(&EditLink, window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::SendLater, window, cx| {
+                    this.send_later(&SendLater, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::InsertLink, window, cx| {
+                    this.edit_link(&EditLink, window, cx);
+                }),
+            )
             .on_action(|_: &crate::keymap::FormatBold, window, cx| {
                 window.dispatch_action(Box::new(crate::ui::text_input::Bold), cx);
             })

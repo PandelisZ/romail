@@ -17,6 +17,7 @@ pub mod format;
 pub mod integration;
 pub mod keymap;
 pub mod persist;
+pub mod startup;
 pub mod state;
 pub mod theme;
 pub mod ui;

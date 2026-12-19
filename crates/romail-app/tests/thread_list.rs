@@ -1404,9 +1404,13 @@ fn the_sidebar_opens_scheduled_and_enter_edits_while_hash_cancels(cx: &mut TestA
         vec![(account, DraftId::new("local:scheduled-1"))]
     );
     drop(subscription);
-
-    // `#` cancels the send; the draft stays a draft.
-    keys(cx, "#");
+    // The shell opens it in the composer, which takes it off the schedule
+    // first (a message being edited must not leave by itself); the draft
+    // stays a draft.
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.overlay()),
+        Some(romail_app::ui::shell::OverlayKind::Composer)
+    );
     views.read_with(cx, |views, _| {
         let rows = views.scheduled();
         assert_eq!(rows.len(), 1);
@@ -1417,6 +1421,25 @@ fn the_sidebar_opens_scheduled_and_enter_edits_while_hash_cancels(cx: &mut TestA
             .get_draft(account, &DraftId::new("local:scheduled-1"))
             .unwrap()
             .is_some(),
+        "editing a scheduled message keeps the draft"
+    );
+    shell.update_in(cx, |shell, window, cx| {
+        shell.close_overlay(window, cx);
+        shell.focus_pane(Pane::ThreadList, window, cx);
+    });
+    cx.run_until_parked();
+
+    // `#` cancels the other send; its draft stays a draft too.
+    keys(cx, "#");
+    views.read_with(cx, |views, _| assert!(views.scheduled().is_empty()));
+    assert_eq!(
+        provider
+            .list_drafts(AccountScope::One(account))
+            .unwrap()
+            .iter()
+            .filter(|draft| draft.subject == "Happy new year")
+            .count(),
+        1,
         "cancelling a scheduled send keeps the draft"
     );
     assert!(

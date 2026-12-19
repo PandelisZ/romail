@@ -35,6 +35,58 @@ struct PerfState {
     build_ms: VecDeque<f32>,
     interval_ms: VecDeque<f32>,
     frames: u64,
+    /// Every frame since [`PerfMonitor::keep_everything`] (`--perf-report`).
+    everything: Option<Vec<f32>>,
+}
+
+/// The distribution of frame build times over a whole measuring run.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PerfReport {
+    pub frames: usize,
+    pub median_ms: f32,
+    pub p95_ms: f32,
+    pub p99_ms: f32,
+    pub max_ms: f32,
+    /// Frames over the 120 Hz budget ([`BUDGET_MS`]).
+    pub over_budget: usize,
+    /// Frames over 16.7 ms: visible as a hitch even at 60 Hz.
+    pub over_16ms: usize,
+}
+
+impl PerfReport {
+    pub fn from_samples(samples: &[f32]) -> Self {
+        if samples.is_empty() {
+            return Self::default();
+        }
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let at = |q: f32| sorted[((sorted.len() as f32 * q) as usize).min(sorted.len() - 1)];
+        Self {
+            frames: sorted.len(),
+            median_ms: at(0.5),
+            p95_ms: at(0.95),
+            p99_ms: at(0.99),
+            max_ms: sorted[sorted.len() - 1],
+            over_budget: sorted.iter().filter(|ms| **ms > BUDGET_MS).count(),
+            over_16ms: sorted.iter().filter(|ms| **ms > 16.7).count(),
+        }
+    }
+}
+
+impl std::fmt::Display for PerfReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} frames: median {:.1} ms, p95 {:.1}, p99 {:.1}, max {:.1}; {} over {BUDGET_MS:.1} ms, {} over 16.7 ms",
+            self.frames,
+            self.median_ms,
+            self.p95_ms,
+            self.p99_ms,
+            self.max_ms,
+            self.over_budget,
+            self.over_16ms
+        )
+    }
 }
 
 /// Aggregates over the last [`HISTORY`] frames.
@@ -79,6 +131,9 @@ impl PerfMonitor {
         if let Some(started) = state.frame_started.take() {
             let build = now.duration_since(started).as_secs_f32() * 1000.;
             push(&mut state.build_ms, build);
+            if let Some(everything) = &mut state.everything {
+                everything.push(build);
+            }
             state.frames += 1;
         }
     }
@@ -111,6 +166,18 @@ impl PerfMonitor {
 
     pub fn reset(&self) {
         *self.0.borrow_mut() = PerfState::default();
+    }
+
+    /// Start keeping every frame's build time (from now), for
+    /// [`PerfMonitor::report`].
+    pub fn keep_everything(&self) {
+        self.0.borrow_mut().everything = Some(Vec::new());
+    }
+
+    /// The distribution since [`PerfMonitor::keep_everything`].
+    pub fn report(&self) -> PerfReport {
+        let state = self.0.borrow();
+        PerfReport::from_samples(state.everything.as_deref().unwrap_or(&[]))
     }
 
     /// The overlay element. Add it as the **last** child of the root so its
@@ -210,6 +277,14 @@ mod tests {
         assert!((s.avg_ms - 5.5).abs() < 0.01);
         assert!((s.max_ms - 10.).abs() < 0.01);
         assert!((s.p95_ms - 10.).abs() < 0.01);
+        let samples: Vec<f32> = (1..=100).map(|ms| ms as f32 / 5.).collect();
+        let report = PerfReport::from_samples(&samples);
+        assert_eq!(report.frames, 100);
+        assert!((report.median_ms - 10.2).abs() < 0.01, "{report}");
+        assert!((report.max_ms - 20.).abs() < 0.01);
+        assert_eq!(report.over_budget, 59);
+        assert_eq!(report.over_16ms, 17);
+        assert_eq!(PerfReport::from_samples(&[]), PerfReport::default());
         assert!((s.fps - 100.).abs() < 0.5, "10 ms interval = 100 fps");
 
         // An end without a begin is ignored.

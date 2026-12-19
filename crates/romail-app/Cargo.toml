@@ -28,6 +28,8 @@ screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
 workspace = true
 
 [dependencies]
+# Process start time for the cold-start trace (`startup.rs`).
+libc = "0.2"
 romail-core.workspace = true
 romail-store.workspace = true
 # `mock`: the in-process Gmail server behind `romail --demo` and the tests.

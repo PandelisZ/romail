@@ -5173,6 +5173,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "parking_lot 0.13.0",
  "rmcp",
  "romail-ai",

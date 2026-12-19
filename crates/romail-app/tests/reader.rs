@@ -1010,6 +1010,39 @@ fn reply_keys_open_the_composer_for_the_conversation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn shift_r_replies_inline_below_the_conversation(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let details = inbox_details(&fixture.provider);
+    let detail = &details[2];
+    read_thread(&fixture, &detail.summary.key, cx);
+    assert!(
+        !fixture
+            .reader
+            .read_with(cx, |reader, _| reader.has_inline_reply())
+    );
+
+    keys(cx, "shift-r");
+    // Docked in the reader, not the overlay; the conversation stays.
+    assert_eq!(
+        fixture.shell.read_with(cx, |shell, _| shell.overlay()),
+        None
+    );
+    fixture.reader.read_with(cx, |reader, _| {
+        assert!(reader.has_inline_reply());
+        assert!(reader.thread().is_some());
+    });
+
+    // Another conversation: the half-written reply does not follow it.
+    let other = details[4].summary.key.clone();
+    read_thread(&fixture, &other, cx);
+    assert!(
+        !fixture
+            .reader
+            .read_with(cx, |reader, _| reader.has_inline_reply())
+    );
+}
+
+#[gpui::test]
 fn a_thread_that_cannot_be_loaded_shows_an_error_and_retries(cx: &mut TestAppContext) {
     let (fixture, cx) = open_with(|_| {}, cx);
     let details = inbox_details(&fixture.provider);

@@ -735,7 +735,9 @@ impl Reader {
 
     /// The docked composer, for tests.
     pub fn inline_composer(&self) -> Option<Entity<crate::ui::composer::Composer>> {
-        self.inline_reply.as_ref().map(|reply| reply.composer.clone())
+        self.inline_reply
+            .as_ref()
+            .map(|reply| reply.composer.clone())
     }
 
     fn rebuild_header_chips(&mut self, cx: &App) {
