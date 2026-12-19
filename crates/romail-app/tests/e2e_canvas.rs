@@ -510,6 +510,13 @@ fn a_briefing_from_mock_mail_with_actions_that_reach_the_server_and_undo() {
     for action in &mail {
         assert!(w.engine.undo_action(action.id).is_err(), "undo works once");
     }
+    // The user's MCP server is off: serving the canvas created no MCP
+    // access token in the secret store (the Keychain in the app).
+    let secrets = std::fs::read_to_string(w.data.join("secrets.json")).unwrap_or_default();
+    assert!(
+        !secrets.contains(romail_mcp::token::TOKEN_PREFIX),
+        "no MCP token was stored"
+    );
     let _ = &t.injection;
 }
 

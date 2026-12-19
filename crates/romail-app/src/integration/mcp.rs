@@ -36,6 +36,8 @@ pub struct AppMcpHost {
     scanner: Arc<dyn OneTimeCodeScanner>,
     /// The canvas engine, once it is open.
     canvas: RwLock<Option<Arc<dyn Canvas>>>,
+    /// The stand-in token while the user's server is off.
+    closed_token: std::sync::OnceLock<String>,
 }
 
 impl AppMcpHost {
@@ -56,6 +58,16 @@ impl McpHost for AppMcpHost {
     }
 
     fn bearer_token(&self) -> Result<String> {
+        if !self.config.read().mcp.enabled {
+            // Serving the canvas alone: no external client is let in, so
+            // the user's token is neither needed nor created (the Keychain
+            // is not touched). A random in-memory value nobody knows stands
+            // in for it.
+            return Ok(self
+                .closed_token
+                .get_or_init(romail_mcp::token::generate_token)
+                .clone());
+        }
         romail_mcp::token::load_or_create_token(self.secrets.as_ref())
     }
 
@@ -99,6 +111,7 @@ impl McpRuntime {
                 service,
                 config,
                 secrets,
+                closed_token: std::sync::OnceLock::new(),
                 broker: Arc::new(ConfirmationBroker::new()),
                 scanner,
                 canvas: RwLock::new(None),
@@ -191,8 +204,12 @@ impl McpRuntime {
             self.set_status(McpServerStatus::Stopped);
         }
         if wanted && running.is_none() {
-            // The token must exist before the first request is checked.
-            if let Err(error) = self.host.bearer_token() {
+            // The token must exist before the first request is checked. Only
+            // the user's server needs it (Keychain): serving the canvas alone
+            // refuses every external client and never creates one.
+            if config.enabled
+                && let Err(error) = self.host.bearer_token()
+            {
                 self.set_status(McpServerStatus::Failed {
                     message: format!("The access token could not be stored: {error}"),
                 });
