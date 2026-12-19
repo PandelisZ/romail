@@ -11,8 +11,10 @@ use romail_core::error::{Error, Result};
 use romail_core::ids::ThreadKey;
 use romail_core::notify::{CodeNotification, MailNotification, NotificationAuthorization};
 use romail_core::platform::{
-    Clipboard, ClipboardToken, NotchPresenter, NotchRequest, Notifier, WidgetSnapshot, WidgetWriter,
+    AppearanceSource, Clipboard, ClipboardToken, NotchPresenter, NotchRequest, Notifier,
+    PrintDocument, Printer, SystemAppearance, WidgetSnapshot, WidgetWriter,
 };
+use romail_core::time::Timestamp;
 use std::fmt;
 
 // ---------------------------------------------------------------------------
@@ -43,6 +45,10 @@ struct ClipboardState {
     writes: usize,
     clears: usize,
     fail_next: bool,
+    /// The armed watchdog: the watched copy and its deadline.
+    watch: Option<(ClipboardToken, Timestamp)>,
+    arms: usize,
+    disarms: usize,
 }
 
 /// An in-memory clipboard with `NSPasteboard`'s change-count semantics.
@@ -83,6 +89,37 @@ impl FakeClipboard {
     /// Number of times `clear_if_unchanged` actually cleared.
     pub fn clear_count(&self) -> usize {
         self.state.lock().clears
+    }
+
+    /// The watchdog armed right now: the watched copy and its deadline.
+    pub fn watchdog(&self) -> Option<(ClipboardToken, Timestamp)> {
+        self.state.lock().watch
+    }
+
+    /// How often `arm_watchdog` succeeded.
+    pub fn arm_count(&self) -> usize {
+        self.state.lock().arms
+    }
+
+    /// How often `disarm_watchdog` was called (directly or through
+    /// `clear_on_exit`).
+    pub fn disarm_count(&self) -> usize {
+        self.state.lock().disarms
+    }
+
+    /// What the real watchdog does when the app dies: clear the watched
+    /// copy if it is still on the clipboard. Returns whether it cleared.
+    pub fn simulate_app_death(&self) -> bool {
+        let mut state = self.state.lock();
+        match state.watch.take() {
+            Some((token, _)) if state.change_count == token.0 => {
+                state.change_count += 1;
+                state.clears += 1;
+                state.content = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Simulate the user (or another app) copying something.
@@ -143,6 +180,26 @@ impl Clipboard for FakeClipboard {
         state.clears += 1;
         state.content = None;
         Ok(true)
+    }
+
+    fn arm_watchdog(&self, token: ClipboardToken, clear_at: Timestamp) -> Result<()> {
+        let mut state = self.state.lock();
+        let watchable =
+            state.change_count == token.0 && state.content.as_ref().is_some_and(|c| c.concealed);
+        if !watchable {
+            return Err(Error::Invalid(
+                "the clipboard watchdog can only watch the latest concealed copy".into(),
+            ));
+        }
+        state.watch = Some((token, clear_at));
+        state.arms += 1;
+        Ok(())
+    }
+
+    fn disarm_watchdog(&self) {
+        let mut state = self.state.lock();
+        state.watch = None;
+        state.disarms += 1;
     }
 }
 
@@ -540,5 +597,74 @@ mod tests {
         writer.write(&snapshot).unwrap();
         assert_eq!(writer.last(), Some(snapshot));
         assert!(writer.last_json().unwrap().contains("\"total_unread\":2"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Printer
+// ---------------------------------------------------------------------------
+
+/// Records the documents handed to it instead of showing a print panel.
+#[derive(Default)]
+pub struct FakePrinter {
+    printed: Mutex<Vec<PrintDocument>>,
+    fail_next: Mutex<bool>,
+}
+
+impl FakePrinter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn printed(&self) -> Vec<PrintDocument> {
+        self.printed.lock().clone()
+    }
+    pub fn last(&self) -> Option<PrintDocument> {
+        self.printed.lock().last().cloned()
+    }
+    /// Make the next `print` fail (no printer, panel could not open).
+    pub fn fail_next(&self) {
+        *self.fail_next.lock() = true;
+    }
+}
+
+impl Printer for FakePrinter {
+    fn print(&self, document: &PrintDocument) -> Result<()> {
+        if std::mem::take(&mut *self.fail_next.lock()) {
+            return Err(Error::Io("printing failed (injected)".into()));
+        }
+        if document.messages.is_empty() {
+            return Err(Error::Invalid("there is nothing to print".into()));
+        }
+        self.printed.lock().push(document.clone());
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// System appearance
+// ---------------------------------------------------------------------------
+
+/// A settable [`AppearanceSource`]. `set` only stores the value; a test that
+/// wants the app to react publishes `PlatformEvent::AppearanceChanged`
+/// itself, as the real source does.
+#[derive(Default)]
+pub struct FakeAppearance {
+    current: Mutex<SystemAppearance>,
+}
+
+impl FakeAppearance {
+    pub fn new(appearance: SystemAppearance) -> Self {
+        Self {
+            current: Mutex::new(appearance),
+        }
+    }
+    pub fn set(&self, appearance: SystemAppearance) {
+        *self.current.lock() = appearance;
+    }
+}
+
+impl AppearanceSource for FakeAppearance {
+    fn appearance(&self) -> SystemAppearance {
+        self.current.lock().clone()
     }
 }

@@ -10,7 +10,8 @@
 
 use romail_core::error::{Error, Result};
 use romail_core::event::EventBus;
-use romail_core::platform::{Clipboard, ClipboardToken, PlatformEvent};
+use romail_core::platform::{Clipboard, ClipboardToken, ClipboardWatch, PlatformEvent};
+use romail_core::time::Timestamp;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,26 +20,136 @@ pub const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
 /// Marker type: the item is short-lived; clipboard managers must not store it.
 pub const TRANSIENT_TYPE: &str = "org.nspasteboard.TransientType";
 
-/// [`Clipboard`] on an `NSPasteboard`.
-#[derive(Clone, Debug)]
+/// [`Clipboard`] on an `NSPasteboard`. Cheap to clone; clones share the
+/// watchdog state.
+#[derive(Clone)]
 pub struct Pasteboard {
     /// `None` = the general (system) pasteboard.
     name: Option<String>,
+    /// Where the watchdog helper is; `None` = look it up (see
+    /// [`Pasteboard::watchdog_helper`]).
+    helper: Option<WatchdogHelper>,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    /// Token and SHA-256 of the latest concealed copy. The digest, not the
+    /// text: this struct must never hold a code.
+    concealed: parking_lot::Mutex<Option<(ClipboardToken, String)>>,
+    /// The running helper: the token it watches, its pid, its stdin.
+    watch: parking_lot::Mutex<Option<(ClipboardToken, u32, std::process::ChildStdin)>>,
+}
+
+impl std::fmt::Debug for Pasteboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pasteboard")
+            .field("name", &self.name)
+            .field("watching", &self.shared.watch.lock().is_some())
+            .finish()
+    }
+}
+
+/// How to start the clipboard watchdog helper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchdogHelper {
+    pub program: std::path::PathBuf,
+    /// Arguments. Never anything secret: argv is world-readable.
+    pub args: Vec<String>,
+}
+
+impl WatchdogHelper {
+    /// The stand-alone helper binary at `program` (no arguments).
+    pub fn standalone(program: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+        }
+    }
+
+    /// The app's own binary, run with `--clipboard-watchdog`.
+    pub fn app_binary(program: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            args: vec![romail_core::platform::CLIPBOARD_WATCHDOG_FLAG.to_owned()],
+        }
+    }
+
+    /// The helper for the running executable `exe`:
+    ///
+    /// 1. `romail-clipboard-watchdog` in the same directory (the bundle's
+    ///    `Contents/MacOS`, or `target/<profile>` under `cargo run`);
+    /// 2. else `exe` itself with `--clipboard-watchdog`, but only when it is
+    ///    the app (`romail`): a test binary or another host would not
+    ///    understand the flag;
+    /// 3. else none: nothing is armed and the in-process timer is all there
+    ///    is.
+    pub fn locate(exe: &std::path::Path) -> Option<Self> {
+        let sibling = exe.with_file_name(crate::watchdog::HELPER_BINARY);
+        if sibling.is_file() {
+            return Some(Self::standalone(sibling));
+        }
+        (exe.file_name().is_some_and(|name| name == "romail")).then(|| Self::app_binary(exe))
+    }
 }
 
 impl Pasteboard {
     /// The system clipboard.
     pub fn general() -> Self {
-        Self { name: None }
+        Self {
+            name: None,
+            helper: None,
+            shared: Arc::default(),
+        }
     }
 
     /// A private, uniquely named pasteboard: behaves like the clipboard but
     /// is invisible to the user and other apps. For tests and demos that
     /// must not clobber the real clipboard.
     pub fn private() -> Self {
+        Self::named(imp::unique_name())
+    }
+
+    /// The pasteboard called `name` (shared between processes that use the
+    /// same name). For tests: a second process inspects what the first
+    /// wrote.
+    pub fn named(name: impl Into<String>) -> Self {
         Self {
-            name: Some(imp::unique_name()),
+            name: Some(name.into()),
+            helper: None,
+            shared: Arc::default(),
         }
+    }
+
+    /// The pasteboard's name; `None` for the general pasteboard.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Use this helper for [`Clipboard::arm_watchdog`] instead of looking
+    /// one up.
+    pub fn with_watchdog_helper(mut self, helper: WatchdogHelper) -> Self {
+        self.helper = Some(helper);
+        self
+    }
+
+    /// The helper `arm_watchdog` would start, if any.
+    pub fn watchdog_helper(&self) -> Option<WatchdogHelper> {
+        self.helper.clone().or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| WatchdogHelper::locate(&exe))
+        })
+    }
+
+    /// Whether a watchdog is currently armed by this handle (or a clone).
+    pub fn watchdog_armed(&self) -> bool {
+        self.shared.watch.lock().is_some()
+    }
+
+    /// Process id of the armed watchdog helper, if one is running.
+    pub fn watchdog_pid(&self) -> Option<u32> {
+        self.shared.watch.lock().as_ref().map(|(_, pid, _)| *pid)
     }
 
     /// The plain-text content, if any. **Only for private pasteboards in
@@ -46,6 +157,11 @@ impl Pasteboard {
     /// macOS versions and Romail never needs to.
     pub fn read_text(&self) -> Option<String> {
         imp::read_text(self.name.as_deref())
+    }
+
+    /// `NSPasteboard.changeCount`. Does not read the content.
+    pub fn change_count(&self) -> i64 {
+        imp::change_count(self.name.as_deref())
     }
 
     /// The type identifiers currently on the pasteboard.
@@ -59,20 +175,141 @@ impl Pasteboard {
             imp::release(name);
         }
     }
+
+    fn disarm(&self) {
+        use std::io::Write;
+        if let Some((_, _, mut stdin)) = self.shared.watch.lock().take() {
+            // The helper exits on this line; a helper that is already gone
+            // gives a broken pipe, which is just as good.
+            let _ = writeln!(
+                stdin,
+                "{}",
+                romail_core::platform::CLIPBOARD_WATCHDOG_DISARM
+            );
+            let _ = stdin.flush();
+        }
+    }
 }
 
 impl Clipboard for Pasteboard {
     fn copy_concealed(&self, text: &str) -> Result<ClipboardToken> {
-        imp::write(self.name.as_deref(), text, true)
+        // A new copy supersedes the watched one: its helper would find a
+        // different change count and exit on its own, but tell it now.
+        self.disarm();
+        let token = imp::write(self.name.as_deref(), text, true)?;
+        *self.shared.concealed.lock() = Some((token, crate::watchdog::sha256_hex(text)));
+        Ok(token)
     }
 
     fn copy_text(&self, text: &str) -> Result<ClipboardToken> {
+        self.disarm();
+        *self.shared.concealed.lock() = None;
         imp::write(self.name.as_deref(), text, false)
     }
 
     fn clear_if_unchanged(&self, token: ClipboardToken) -> Result<bool> {
         imp::clear_if_unchanged(self.name.as_deref(), token)
     }
+
+    fn arm_watchdog(&self, token: ClipboardToken, clear_at: Timestamp) -> Result<()> {
+        let digest = match &*self.shared.concealed.lock() {
+            Some((copied, digest)) if *copied == token => digest.clone(),
+            _ => {
+                return Err(Error::Invalid(
+                    "the clipboard watchdog can only watch the latest concealed copy".into(),
+                ));
+            }
+        };
+        self.disarm();
+        let Some(helper) = self.watchdog_helper() else {
+            // Not the app and no helper next to the executable (a test
+            // binary, an example): the in-process timer is all there is.
+            tracing::debug!("no clipboard watchdog helper; nothing armed");
+            return Ok(());
+        };
+        let watch = ClipboardWatch {
+            parent_pid: std::process::id(),
+            change_count: token.0,
+            content_sha256: digest,
+            clear_at,
+        };
+        let (pid, stdin) = spawn_watchdog(&helper, self.name.as_deref(), &watch)?;
+        *self.shared.watch.lock() = Some((token, pid, stdin));
+        Ok(())
+    }
+
+    fn disarm_watchdog(&self) {
+        self.disarm();
+    }
+
+    fn clear_on_exit(&self, token: ClipboardToken) -> Result<bool> {
+        // Clear first: if the process is killed between the two steps the
+        // watchdog is still armed and finishes the job.
+        let cleared = imp::clear_if_unchanged(self.name.as_deref(), token);
+        self.disarm();
+        cleared
+    }
+}
+
+/// Start the helper detached (own session, no inherited terminal, stdout and
+/// stderr to `/dev/null`) and hand it the watch on stdin. Returns the pipe
+/// that disarms it. The child is reaped by a small thread so it never stays
+/// behind as a zombie while the app runs.
+fn spawn_watchdog(
+    helper: &WatchdogHelper,
+    pasteboard: Option<&str>,
+    watch: &ClipboardWatch,
+) -> Result<(u32, std::process::ChildStdin)> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut command = Command::new(&helper.program);
+    command
+        .args(&helper.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir("/");
+    match pasteboard {
+        Some(name) => command.env(crate::watchdog::PASTEBOARD_ENV, name),
+        None => command.env_remove(crate::watchdog::PASTEBOARD_ENV),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs between fork and exec and only calls
+        // `setsid`, which is async-signal-safe. A new session detaches the
+        // helper from the app's process group and terminal, so a signal
+        // sent to the group (ctrl-c in a terminal, `kill -TERM -<pgid>`)
+        // does not take the helper down with the app.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| Error::Io(format!("could not start the clipboard watchdog: {e}")))?;
+    let pid = child.id();
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| Error::Io("the clipboard watchdog has no stdin".into()))?;
+    let line = serde_json::to_string(watch)
+        .map_err(|e| Error::Io(format!("could not encode the clipboard watch: {e}")))?;
+    let written = writeln!(stdin, "{line}").and_then(|()| stdin.flush());
+    let reaper = std::thread::Builder::new()
+        .name("romail-watchdog-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    if let Err(error) = reaper {
+        tracing::debug!(%error, "could not start the watchdog reaper thread");
+    }
+    written.map_err(|e| Error::Io(format!("could not arm the clipboard watchdog: {e}")))?;
+    Ok((pid, stdin))
 }
 
 /// Clear the clipboard after `delay` if it still holds what `token` wrote,
@@ -107,6 +344,9 @@ pub fn auto_clear(
                 std::thread::sleep((deadline - now).min(Duration::from_millis(200)));
             }
             let cleared = clipboard.clear_if_unchanged(token).unwrap_or(false);
+            // The in-process timer got there first (or the user copied
+            // something else): the watchdog has nothing left to do.
+            clipboard.disarm_watchdog();
             if let Some(events) = events {
                 events.publish(PlatformEvent::ClipboardAutoClear { cleared });
             }
@@ -189,6 +429,10 @@ mod imp {
         Ok(true)
     }
 
+    pub fn change_count(name: Option<&str>) -> i64 {
+        pasteboard(name).changeCount() as i64
+    }
+
     pub fn read_text(name: Option<&str>) -> Option<String> {
         // SAFETY: the constant is a valid static NSString.
         let string_type = unsafe { NSPasteboardTypeString };
@@ -226,6 +470,9 @@ mod imp {
     }
     pub fn read_text(_: Option<&str>) -> Option<String> {
         None
+    }
+    pub fn change_count(_: Option<&str>) -> i64 {
+        0
     }
     pub fn types(_: Option<&str>) -> Vec<String> {
         Vec::new()

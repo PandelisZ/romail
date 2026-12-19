@@ -14,7 +14,16 @@
 //!   --badge <n>           set the Dock badge (only visible when bundled)
 //!   --widget              write a sample widget snapshot and ask for a reload
 //!   --widget-out <path>   write the sample snapshot to this file instead
+//!   --regular             run as a regular (Dock) app like Romail, not an accessory
+//!   --watchdog            arm the clipboard watchdog and the termination handling:
+//!                         `kill -9` or `kill -TERM` the demo and the code is cleared
+//!   --print-pdf <path>    write a sample conversation to a PDF (no panel)
 //! ```
+//!
+//! While the popup is up the demo prints `focus:` lines: whether this
+//! process is active, has a key window, is the frontmost app, and what the
+//! panel's window properties are. Start it with another app in front to see
+//! that the popup leaves keyboard focus where it was.
 //!
 //! What it does: detects the code in a fake verification mail with the real
 //! extractor, copies it (concealed) to the clipboard, shows the notch popup,
@@ -39,7 +48,7 @@ use romail_core::platform::{
 };
 use romail_core::time::Timestamp;
 use romail_platform::clipboard::{Pasteboard, auto_clear};
-use romail_platform::notch::{NotchPanel, Placement};
+use romail_platform::notch::{NotchPanel, Placement, panel_facts};
 use romail_platform::notifications::UserNotifier;
 use romail_platform::otp::Extractor;
 use romail_platform::widget::{AccountFeed, SnapshotWriter, build_snapshot};
@@ -58,6 +67,9 @@ struct Options {
     badge: Option<u32>,
     widget: bool,
     widget_out: Option<String>,
+    regular: bool,
+    watchdog: bool,
+    print_pdf: Option<String>,
 }
 
 fn options() -> Options {
@@ -73,6 +85,9 @@ fn options() -> Options {
         badge: None,
         widget: false,
         widget_out: None,
+        regular: false,
+        watchdog: false,
+        print_pdf: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -93,6 +108,9 @@ fn options() -> Options {
             "--no-notification" => o.notifications = false,
             "--widget" => o.widget = true,
             "--widget-out" => o.widget_out = args.next(),
+            "--regular" => o.regular = true,
+            "--watchdog" => o.watchdog = true,
+            "--print-pdf" => o.print_pdf = args.next(),
             // macOS passes -psn_… or -NS… arguments to bundled apps.
             other if other.starts_with('-') && !other.starts_with("--") => {}
             other => panic!("unknown option {other}"),
@@ -108,7 +126,7 @@ fn main() {
     let mtm = MainThreadMarker::new().expect("the demo starts on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     // No Dock icon, no menu bar takeover, and never frontmost.
-    app.setActivationPolicy(if options.badge.is_some() {
+    app.setActivationPolicy(if options.badge.is_some() || options.regular {
         NSApplicationActivationPolicy::Regular
     } else {
         NSApplicationActivationPolicy::Accessory
@@ -156,6 +174,29 @@ fn main() {
         token.0,
         pasteboard.types()
     );
+    if let Some(name) = pasteboard.name() {
+        // A pasteboard name is not a secret; it lets another process look
+        // at what this demo wrote.
+        println!("clipboard: private pasteboard {name}");
+    }
+    if options.watchdog {
+        // What the app does for every copied code: a detached helper that
+        // clears it if this process dies, and a handler for SIGTERM/SIGINT.
+        let clear_at = Timestamp::now().plus(Duration::from_secs(options.clear_after.max(1)));
+        let armed = clipboard.arm_watchdog(token, clear_at);
+        println!(
+            "watchdog: armed -> {armed:?}, helper {:?}, pid {:?}",
+            pasteboard.watchdog_helper().map(|h| h.program),
+            pasteboard.watchdog_pid()
+        );
+        match romail_platform::signals::install(events.clone()) {
+            Ok(termination) => {
+                termination.guard_clipboard(clipboard.clone(), token);
+                println!("signals: installed (pid {})", std::process::id());
+            }
+            Err(error) => println!("signals: {error}"),
+        }
+    }
     if options.clear_after > 0 {
         auto_clear(
             clipboard.clone(),
@@ -202,6 +243,39 @@ fn main() {
         notch.show(&mail_request).expect("show");
     } else {
         notch.show(&code_request).expect("show");
+    }
+    // Focus report: before the popup is on screen, while it is up, and after
+    // it closed. `frontmost` is the system's frontmost application.
+    let focus_report = move |when: &'static str| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let frontmost = objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|a| {
+                (
+                    a.processIdentifier(),
+                    a.localizedName().map(|n| n.to_string()).unwrap_or_default(),
+                )
+            });
+        println!(
+            "focus ({when}): own pid {}, app active={}, has key window={}, frontmost={frontmost:?}, panel={:?}",
+            std::process::id(),
+            app.isActive(),
+            app.keyWindow().is_some(),
+            panel_facts(mtm)
+        );
+    };
+    focus_report("before");
+    for (when, at_ms) in [
+        ("during", options.hold_ms / 2),
+        ("after", options.hold_ms + 1200),
+    ] {
+        let _ = DispatchQueue::main().after(
+            DispatchTime::try_from(Duration::from_millis(at_ms)).unwrap_or(DispatchTime::NOW),
+            move || focus_report(when),
+        );
     }
     if options.both {
         let notch = notch.clone();
@@ -284,13 +358,55 @@ fn main() {
         let result = writer.write(&sample_snapshot());
         println!("widget: wrote {} -> {result:?}", writer.path().display());
     } else if options.widget {
-        match SnapshotWriter::for_current_bundle() {
-            Ok(writer) => {
+        // Sample data goes where the widget reads, but never over a real
+        // account's snapshot.
+        match SnapshotWriter::for_demo() {
+            Ok(Some(writer)) => {
                 let result = writer.write(&sample_snapshot());
                 println!("widget: wrote {} -> {result:?}", writer.path().display());
             }
+            Ok(None) => println!("widget: a real snapshot is in place; sample data not written"),
             Err(error) => println!("widget: {error}"),
         }
+    }
+
+    // ---- 6. Print to PDF (optional) -----------------------------------------
+    if let Some(path) = &options.print_pdf {
+        use romail_core::model::{BodyBlock, RenderedBody, TextSpan};
+        use romail_core::platform::{PrintDocument, PrintMessage};
+        let document = PrintDocument {
+            title: "Lunch on Thursday?".into(),
+            account: "ada@example.com".into(),
+            messages: vec![PrintMessage {
+                from: "Grace Hopper <grace@example.com>".into(),
+                recipients: vec!["To: Ada Lovelace <ada@example.com>".into()],
+                date: "19 Dec 2026, 10:04".into(),
+                body: RenderedBody {
+                    blocks: vec![
+                        BodyBlock::Paragraph {
+                            spans: vec![
+                                TextSpan::plain("Are you free at noon? I booked a table at "),
+                                TextSpan {
+                                    text: "the place on Alder Street".into(),
+                                    link: Some("https://example.com/alder".into()),
+                                    ..TextSpan::default()
+                                },
+                                TextSpan::plain("."),
+                            ],
+                        },
+                        BodyBlock::Quote {
+                            depth: 1,
+                            spans: vec![TextSpan::plain("Shall we have lunch this week?")],
+                        },
+                    ],
+                    blocked_remote_images: 1,
+                },
+                attachments: vec!["menu.pdf (84 KB)".into()],
+            }],
+        };
+        let result = romail_platform::print::AppKitPrinter::new()
+            .write_pdf(&document, std::path::Path::new(path));
+        println!("print: wrote {path} -> {result:?}");
     }
 
     // ---- quit ---------------------------------------------------------------

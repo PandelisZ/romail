@@ -1,14 +1,19 @@
 //! Thread and message reads, plus whole-mailbox maintenance.
 
 use romail_core::ids::{AccountId, MessageId, ThreadKey};
-use romail_core::model::{Message, MessageBody, MessageWithBody, ThreadDetail};
-use romail_core::store::StoreStats;
+use romail_core::model::{Message, MessageBody, MessageWithBody, ThreadDetail, system_labels};
+use romail_core::mutation::Mutation;
+use romail_core::store::{ChangeSet, StoreStats};
+use romail_core::syncpolicy::BackfillPolicy;
+use romail_core::time::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::codec::{
-    MESSAGE_COL_COUNT, MESSAGE_COLS, get_summary, load_attachments, row_to_message,
+    MESSAGE_COL_COUNT, MESSAGE_COLS, get_summary, label_needle, load_attachments, row_to_message,
+    to_json,
 };
 use crate::db::R;
+use crate::write::Tracker;
 
 pub(crate) fn get_thread(conn: &Connection, key: &ThreadKey) -> R<Option<ThreadDetail>> {
     let Some(summary) = get_summary(conn, key.account_id, key.thread_id.as_str())? else {
@@ -98,11 +103,15 @@ pub(crate) fn clear_mailbox(conn: &Connection, account: AccountId) -> R<()> {
         "DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages WHERE account_id = ?1)",
         [account.0],
     )?;
+    // Contacts are derived from the cached messages and are rebuilt as the
+    // resync brings them back. `thread_local` is deliberately not in this
+    // list: snoozed threads must still wake on time after a full resync.
     for table in [
         "messages",
         "threads",
         "thread_labels",
         "label_counts",
+        "contacts",
         "sync_state",
     ] {
         conn.execute(
@@ -111,6 +120,157 @@ pub(crate) fn clear_mailbox(conn: &Connection, account: AccountId) -> R<()> {
         )?;
     }
     Ok(())
+}
+
+/// Threads per `prune_mailbox` transaction: small enough that the writer is
+/// released every few milliseconds for the sync worker and user actions.
+pub(crate) const PRUNE_BATCH: usize = 200;
+
+/// The date below which `policy` keeps nothing, if it has one for this
+/// account right now: the policy's own cut-off, or (for a conversation cap)
+/// the date of the last conversation inside the cap.
+fn prune_cutoff(
+    conn: &Connection,
+    account: AccountId,
+    policy: BackfillPolicy,
+    now: Timestamp,
+) -> R<Option<i64>> {
+    if let Some(cutoff) = policy.cutoff(now) {
+        return Ok(Some(cutoff.0));
+    }
+    let Some(cap) = policy.max_conversations() else {
+        return Ok(None);
+    };
+    Ok(conn
+        .prepare_cached(
+            "SELECT last_date FROM thread_labels
+             WHERE account_id = ?1 AND label_id = ?2
+             ORDER BY last_date DESC, thread_id DESC LIMIT 1 OFFSET ?3",
+        )?
+        .query_row(
+            params![
+                account.0,
+                system_labels::ALL_MAIL,
+                cap.saturating_sub(1).min(i64::MAX as u64) as i64
+            ],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// One bounded step of `MailStore::prune_mailbox`: delete up to
+/// [`PRUNE_BATCH`] cached threads that fall outside `policy`. Returns the
+/// changes and whether more may be left.
+///
+/// Kept regardless of age: starred threads, threads with a draft, snoozed
+/// threads (a wake time, or the `Romail/Snoozed` label), and threads an
+/// outbox entry still refers to.
+pub(crate) fn prune_step(
+    conn: &Connection,
+    account: AccountId,
+    policy: BackfillPolicy,
+    now: Timestamp,
+) -> R<(ChangeSet, bool)> {
+    let Some(cutoff) = prune_cutoff(conn, account, policy, now)? else {
+        return Ok((ChangeSet::empty(account), false));
+    };
+    // Threads named by the outbox, directly or through one of their messages.
+    let mut busy: Vec<String> = Vec::new();
+    {
+        let mut stmt =
+            conn.prepare_cached("SELECT mutation FROM outbox WHERE account_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([account.0], |r| r.get::<_, String>(0))?;
+        let mut thread_of = conn
+            .prepare_cached("SELECT thread_id FROM messages WHERE account_id = ?1 AND id = ?2")?;
+        for json in rows {
+            let Ok(mutation) = serde_json::from_str::<Mutation>(&json?) else {
+                continue;
+            };
+            busy.extend(mutation.thread_ids().iter().map(|t| t.0.clone()));
+            for message in mutation.message_ids() {
+                let thread: Option<String> = thread_of
+                    .query_row(params![account.0, message.as_str()], |r| r.get(0))
+                    .optional()?;
+                busy.extend(thread);
+            }
+        }
+    }
+    let [snoozed_label, _] = crate::accounts::reserved_label_ids(conn, account)?;
+    // An empty needle never matches (`instr(x, '')` is 1, hence the guard).
+    let snoozed_needle = snoozed_label
+        .map(|id| label_needle(id.as_str()))
+        .unwrap_or_default();
+    let victims: Vec<String> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT t.id FROM thread_labels tl
+             JOIN threads t ON t.account_id = tl.account_id AND t.id = tl.thread_id
+             WHERE tl.account_id = ?1 AND tl.label_id = ?2 AND tl.last_date < ?3
+               AND t.starred = 0 AND t.has_draft = 0 AND t.snoozed_until IS NULL
+               AND (?4 = '' OR instr(t.label_ids, ?4) = 0)
+               AND NOT EXISTS (SELECT 1 FROM thread_local l
+                                WHERE l.account_id = t.account_id AND l.thread_id = t.id
+                                  AND l.snoozed_until IS NOT NULL)
+               AND t.id NOT IN (SELECT value FROM json_each(?5))
+             ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?6",
+        )?;
+        let busy_json = to_json(&busy);
+        let mut victims: Vec<String> = Vec::new();
+        // Every thread is listed under exactly one of All Mail, Trash and
+        // Spam, or under several when its messages are split between them.
+        for label in [
+            system_labels::ALL_MAIL,
+            system_labels::TRASH,
+            system_labels::SPAM,
+        ] {
+            let room = PRUNE_BATCH - victims.len();
+            if room == 0 {
+                break;
+            }
+            let rows = stmt.query_map(
+                params![
+                    account.0,
+                    label,
+                    cutoff,
+                    snoozed_needle,
+                    busy_json,
+                    room as i64
+                ],
+                |r| r.get::<_, String>(0),
+            )?;
+            for id in rows {
+                let id = id?;
+                if !victims.contains(&id) {
+                    victims.push(id);
+                }
+            }
+        }
+        victims
+    };
+    let more = victims.len() >= PRUNE_BATCH;
+    let mut tracker = Tracker::new(account);
+    for thread in &victims {
+        for (rowid, _) in crate::write::thread_message_ids(conn, account, thread)? {
+            crate::write::delete_message_row(conn, &mut tracker, rowid)?;
+        }
+        tracker.touch(thread);
+    }
+    Ok((tracker.finish(conn)?, more))
+}
+
+/// After a prune removed threads: make the backfill bookkeeping describe
+/// what is left. The resume token pointed into mail that is gone, so the
+/// walk starts over from the top (pages already cached cost a listing, not
+/// a download); how far back the walk once reached stays recorded, so a
+/// narrowed date policy counts as satisfied straight away.
+pub(crate) fn reset_backfill_after_prune(conn: &Connection, account: AccountId) -> R<()> {
+    let mut state = crate::accounts::sync_state(conn, account)?.backfill;
+    let left: i64 = conn
+        .prepare_cached("SELECT COUNT(*) FROM threads WHERE account_id = ?1")?
+        .query_row([account.0], |r| r.get(0))?;
+    state.page_token = None;
+    state.complete = false;
+    state.threads_synced = left.max(0) as u64;
+    crate::accounts::set_backfill_state(conn, account, &state)
 }
 
 /// Drop cached bodies, oldest messages first, until at most `max_bytes` of

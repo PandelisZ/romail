@@ -22,7 +22,12 @@
 //!   preferences, label edits and id rebinding
 //! * `shared`     shared labels (one label per account, merged views)
 //! * `audit`      the MCP audit trail
-//! * `outbox`     pending mutations, drafts, contacts
+//! * `local`      per-thread state only this Mac knows: snooze wake times
+//!   and the resurfaced sort boost
+//! * `rules`      caches of Gmail filters and the vacation responder, and
+//!   the local block rules
+//! * `contacts`   the contacts view (aggregation and ranking)
+//! * `outbox`     pending mutations, drafts, composer autocomplete
 //! * `store`      the `MailStore` impl (one read or one write transaction
 //!   per method)
 //! * [`blob`]     attachment file cache with a size cap
@@ -32,10 +37,13 @@ mod accounts;
 mod audit;
 pub mod blob;
 mod codec;
+mod contacts;
 pub mod db;
+mod local;
 mod mail;
 mod outbox;
 mod query;
+mod rules;
 mod schema;
 mod shared;
 mod store;

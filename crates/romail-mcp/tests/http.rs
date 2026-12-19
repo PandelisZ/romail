@@ -22,6 +22,7 @@ use romail_core::mutation::MailAction;
 use romail_core::otp::REDACTED_CODE;
 use romail_core::time::Timestamp;
 use romail_mcp::McpServer;
+use romail_mcp::tools::catalog;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -135,8 +136,15 @@ async fn initialize_and_list_tools() {
 
     let listed = client.list_all_tools().await.expect("tools/list");
     let listed_names: Vec<&str> = listed.iter().map(|t| t.name.as_ref()).collect();
-    let expected: Vec<&str> = tools::ALL.iter().map(|(n, _)| *n).collect();
+    let expected: Vec<&str> = catalog::all().map(|(n, _)| n).collect();
     assert_eq!(listed_names, expected);
+    // Core's table is a prefix of it.
+    assert!(
+        tools::ALL
+            .iter()
+            .zip(&listed_names)
+            .all(|((name, _), listed)| name == listed)
+    );
     for tool in &listed {
         let schema = serde_json::to_value(&*tool.input_schema).unwrap();
         assert_eq!(schema["type"], "object", "{}", tool.name);
@@ -1989,6 +1997,39 @@ fn write_calls() -> Vec<(&'static str, Value)> {
             "delete_label",
             json!({"account": "Work", "label": "Receipts"}),
         ),
+        (
+            "snooze",
+            json!({"account": "Work", "thread_ids": ["t-invoice"], "for_minutes": 90}),
+        ),
+        (
+            "unsnooze",
+            json!({"account": "Work", "thread_ids": ["t-invoice"]}),
+        ),
+        (
+            "mute",
+            json!({"account": "Work", "thread_ids": ["t-apollo"]}),
+        ),
+        (
+            "cancel_scheduled",
+            json!({"account": "Work", "draft_id": "local:draft-1"}),
+        ),
+        ("retry_mutation", json!({"mutation_id": 1})),
+        (
+            "schedule_send",
+            json!({"account": "Work", "draft_id": "local:draft-1", "send_at": "2099-01-01T08:00:00Z"}),
+        ),
+        (
+            "unsubscribe",
+            json!({"account": "Work", "message_id": "m-news-00"}),
+        ),
+        (
+            "create_filter",
+            json!({"account": "Work", "from": "digest@news.example", "archive": true}),
+        ),
+        (
+            "delete_filter",
+            json!({"account": "Work", "filter_id": "f-1"}),
+        ),
     ]
 }
 
@@ -2011,6 +2052,9 @@ fn read_calls() -> Vec<(&'static str, Value)> {
             json!({"account": "Work", "message_id": "m-invoice", "part_id": "3", "include_content": true}),
         ),
         ("sync_now", json!({})),
+        ("list_contacts", json!({})),
+        ("list_outbox", json!({})),
+        ("list_filters", json!({"account": "Work"})),
     ]
 }
 
@@ -2020,7 +2064,10 @@ async fn read_only_mode_allows_reads_and_refuses_everything_else() {
     let server = start(&host);
     let client = connect(&server).await;
     // Every tool is covered by one of the two lists.
-    assert_eq!(read_calls().len() + write_calls().len(), tools::ALL.len());
+    assert_eq!(
+        read_calls().len() + write_calls().len(),
+        catalog::all().count()
+    );
 
     // A draft exists before read-only is switched on, mid-session.
     ok(
@@ -2821,7 +2868,7 @@ async fn nothing_returned_contains_the_bearer_token() {
     assert!(!everything.contains("romail_mcp_"));
     assert!(!everything.to_lowercase().contains("refresh_token"));
     assert!(!everything.to_lowercase().contains("access_token"));
-    // There is no tool that could: the tool list is exactly the core table.
+    // There is no tool that could: the tool list is exactly the table.
     let listed = client.list_all_tools().await.unwrap();
-    assert!(listed.iter().all(|t| tools::access(&t.name).is_some()));
+    assert!(listed.iter().all(|t| catalog::access(&t.name).is_some()));
 }

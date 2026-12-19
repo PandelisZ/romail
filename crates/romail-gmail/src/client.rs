@@ -202,6 +202,12 @@ impl TokenManager {
     pub fn invalidate(&self) {
         *self.cached.lock() = None;
     }
+
+    /// The space-separated scopes of the stored grant; `None` when there is
+    /// no saved sign-in. Never touches the network.
+    pub fn granted_scope(&self) -> Option<String> {
+        self.current().ok().map(|tokens| tokens.scope)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +272,12 @@ pub struct GmailClient {
     tokens: Arc<TokenManager>,
     options: ClientOptions,
     limiter: Option<RateLimiter>,
+    /// Google refused a settings call for lack of `gmail.settings.basic`.
+    settings_denied: std::sync::atomic::AtomicBool,
 }
+
+#[path = "client_settings.rs"]
+mod settings;
 
 impl GmailClient {
     /// A client for `email`, whose tokens are in `token_store`.
@@ -299,6 +310,7 @@ impl GmailClient {
             tokens,
             limiter: options.quota_units_per_second.map(RateLimiter::new),
             options,
+            settings_denied: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -779,6 +791,36 @@ pub(crate) fn flatten_history(json: &Value) -> Vec<HistoryChange> {
 impl MailBackend for GmailClient {
     fn account_id(&self) -> AccountId {
         self.account_id
+    }
+
+    fn capabilities(&self) -> romail_core::account::Capabilities {
+        self.scoped_capabilities()
+    }
+
+    fn list_filters(&self) -> Result<Vec<romail_core::filters::RemoteFilter>> {
+        self.filters_list()
+    }
+
+    fn create_filter(
+        &self,
+        spec: &romail_core::filters::FilterSpec,
+    ) -> Result<romail_core::filters::RemoteFilter> {
+        self.filter_create(spec)
+    }
+
+    fn delete_filter(&self, id: &romail_core::ids::FilterId) -> Result<()> {
+        self.filter_delete(id)
+    }
+
+    fn get_vacation(&self) -> Result<romail_core::filters::VacationSettings> {
+        self.vacation_get()
+    }
+
+    fn set_vacation(
+        &self,
+        settings: &romail_core::filters::VacationSettings,
+    ) -> Result<romail_core::filters::VacationSettings> {
+        self.vacation_set(settings)
     }
 
     fn profile(&self) -> Result<Profile> {

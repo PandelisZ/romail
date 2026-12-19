@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use romail_core::Error;
 use romail_core::backend::{RemoteLabel, RemoteMessage, RemoteThread};
-use romail_core::ids::{AccountId, DraftId, HistoryId, LabelId, MessageId, ThreadId, ThreadKey};
+use romail_core::ids::{
+    AccountId, DraftId, HistoryId, LabelId, MessageId, MutationId, ThreadId, ThreadKey,
+};
 use romail_core::model::{
     Address, Draft, LabelColor, LabelKind, MessageBody, NewAccount, SyncState, ThreadSummary,
 };
@@ -238,13 +240,50 @@ fn check_invariants(store: &SqliteStore) {
                 assert_eq!(m.any_visible, m.membership.contains("ROMAIL_ALL"));
             }
 
-            // thread_labels == expansion of the model
+            // Local state: the list's copy equals `thread_local`, a boost
+            // never outlives a newer message, and the sort key is the later
+            // of the two dates.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT t.account_id, t.id, t.last_date, t.sort_date, t.snoozed_until,
+                            t.resurfaced_at, l.snoozed_until, l.resurfaced_at
+                     FROM threads t LEFT JOIN thread_local l
+                       ON l.account_id = t.account_id AND l.thread_id = t.id",
+                )
+                .unwrap();
+            type LocalCheck = (i64, String, i64, i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
+            let local: Vec<LocalCheck> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let mut sort_dates: BTreeMap<(i64, String), i64> = BTreeMap::new();
+            for (account, id, last_date, sort_date, snoozed, resurfaced, l_snoozed, l_resurfaced) in local {
+                assert_eq!((snoozed, resurfaced), (l_snoozed, l_resurfaced), "thread_local of {id}");
+                assert!(resurfaced.is_none_or(|at| at > last_date), "stale boost on {id}");
+                assert_eq!(sort_date, resurfaced.map_or(last_date, |at| at.max(last_date)), "sort_date of {id}");
+                sort_dates.insert((account, id), sort_date);
+            }
+
+            // thread_labels == expansion of the model, keyed by the sort date
             let expected_rows: BTreeSet<(i64, String, i64, String)> = models
                 .iter()
                 .flat_map(|((account, thread), m)| {
+                    let sort_date = sort_dates[&(*account, thread.clone())];
                     m.membership
                         .iter()
-                        .map(move |l| (*account, l.clone(), m.last_date, thread.clone()))
+                        .map(move |l| (*account, l.clone(), sort_date, thread.clone()))
                 })
                 .collect();
             let mut stmt = conn
@@ -281,7 +320,7 @@ fn check_invariants(store: &SqliteStore) {
                 .query_row(
                     "SELECT COUNT(*) FROM messages m JOIN threads t
                        ON t.account_id = m.account_id AND t.id = m.thread_id
-                     WHERE m.thread_date <> t.last_date",
+                     WHERE m.thread_date <> t.sort_date",
                     [],
                     |r| r.get(0),
                 )
@@ -301,6 +340,72 @@ fn check_invariants(store: &SqliteStore) {
                 )
                 .unwrap();
             assert_eq!(orphans, 0, "bodies/attachments without a message");
+
+            // contacts == an independent recount over the cached messages:
+            // sent mail counts for each recipient, other mail for its
+            // sender; drafts and the account's own address for nobody.
+            let own: BTreeMap<i64, String> = conn
+                .prepare("SELECT id, email FROM accounts")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let mut expected_contacts: BTreeMap<(i64, String), (i64, i64)> = BTreeMap::new();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT account_id, from_email, to_json, cc_json, bcc_json, label_ids FROM messages",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })
+                .unwrap();
+            for row in rows {
+                let (account, from, to, cc, bcc, labels) = row.unwrap();
+                let labels: Vec<String> = serde_json::from_str(&labels).unwrap();
+                if labels.iter().any(|l| l == "DRAFT") {
+                    continue;
+                }
+                let sent = labels.iter().any(|l| l == "SENT");
+                let mut who: Vec<String> = Vec::new();
+                if sent {
+                    for list in [&to, &cc, &bcc] {
+                        let list: Vec<Address> = serde_json::from_str(list).unwrap();
+                        who.extend(list.into_iter().map(|a| a.email));
+                    }
+                } else {
+                    who.push(from);
+                }
+                for email in who {
+                    let email = email.trim().to_lowercase();
+                    if email.is_empty() || !email.contains('@') || email == own[&account] {
+                        continue;
+                    }
+                    let entry = expected_contacts.entry((account, email)).or_default();
+                    if sent {
+                        entry.0 += 1;
+                    } else {
+                        entry.1 += 1;
+                    }
+                }
+            }
+            let actual_contacts: BTreeMap<(i64, String), (i64, i64)> = conn
+                .prepare("SELECT account_id, email, sent_count, received_count FROM contacts")
+                .unwrap()
+                .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?))))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(actual_contacts, expected_contacts, "contacts");
             Ok(())
         })
         .unwrap();
@@ -2724,6 +2829,7 @@ fn derived_data_stays_consistent_under_random_operations() {
 
 /// Account tags, label preferences and edits, shared labels, the MCP audit
 /// trail and the v3 migration.
+mod round3;
 mod tags_and_shared;
 
 #[test]

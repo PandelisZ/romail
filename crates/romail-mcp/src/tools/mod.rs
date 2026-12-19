@@ -8,7 +8,10 @@
 //! may proceed. Tools never see the HTTP request, the bearer token or a
 //! token store.
 
+pub mod catalog;
+mod outbox;
 mod read;
+mod rules;
 pub mod schema;
 mod write;
 
@@ -16,6 +19,7 @@ use crate::redact::Redactor;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use parking_lot::Mutex;
+use romail_core::account::{Availability, Feature};
 use romail_core::ids::{AccountId, DraftId, LabelId, SharedLabelId, ThreadId, ThreadKey};
 use romail_core::labels::label_names_match;
 use romail_core::mcp::{ConfirmationDetail, McpConfig, tools as names};
@@ -182,6 +186,18 @@ pub(crate) fn plan(ctx: &Ctx, tool: &str, args: Value) -> ToolResult<Plan> {
         names::REPLY => write::reply(ctx, args),
         names::TRASH => write::trash(ctx, args),
         names::DELETE_LABEL => write::delete_label(ctx, args),
+        catalog::LIST_CONTACTS => read::list_contacts(ctx, args),
+        catalog::SNOOZE => write::snooze(ctx, args),
+        catalog::UNSNOOZE => write::unsnooze(ctx, args),
+        catalog::MUTE => write::mute(ctx, args),
+        catalog::LIST_OUTBOX => outbox::list_outbox(ctx, args),
+        catalog::RETRY_MUTATION => outbox::retry_mutation(ctx, args),
+        catalog::SCHEDULE_SEND => outbox::schedule_send(ctx, args),
+        catalog::CANCEL_SCHEDULED => outbox::cancel_scheduled(ctx, args),
+        catalog::LIST_FILTERS => rules::list_filters(ctx, args),
+        catalog::CREATE_FILTER => rules::create_filter(ctx, args),
+        catalog::DELETE_FILTER => rules::delete_filter(ctx, args),
+        catalog::UNSUBSCRIBE => rules::unsubscribe(ctx, args),
         other => Err(ToolError::invalid(format!("unknown tool: {other}"))),
     }
 }
@@ -282,6 +298,90 @@ pub(crate) fn check_body(body: &str) -> ToolResult<()> {
     Ok(())
 }
 
+/// An absolute time given by the client: RFC 3339 with an explicit UTC
+/// offset (`2026-12-24T08:30:00+01:00`, `2026-12-24T07:30:00Z`). A time
+/// without an offset is refused rather than guessed at: the server does not
+/// know which zone the agent means.
+pub(crate) fn parse_time(what: &str, text: &str) -> ToolResult<Timestamp> {
+    parse_rfc3339(text.trim()).ok_or_else(|| {
+        ToolError::invalid(format!(
+            "{what} must be an RFC 3339 date-time with a UTC offset, e.g. \"2026-12-24T08:30:00+01:00\" or \"2026-12-24T07:30:00Z\""
+        ))
+    })
+}
+
+fn parse_rfc3339(t: &str) -> Option<Timestamp> {
+    if !t.is_ascii() || t.len() > 40 {
+        return None;
+    }
+    let b = t.as_bytes();
+    let num = |from: usize, to: usize| -> Option<i64> {
+        let digits = t.get(from..to)?;
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    let at = |i: usize, c: u8| b.get(i) == Some(&c);
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (hour, minute) = (num(11, 13)?, num(14, 16)?);
+    if !(at(4, b'-') && at(7, b'-') && at(13, b':'))
+        || !matches!(b.get(10), Some(b'T' | b't' | b' '))
+    {
+        return None;
+    }
+    let mut i = 16;
+    let mut second = 0;
+    if at(16, b':') {
+        second = num(17, 19)?;
+        i = 19;
+        if at(19, b'.') {
+            i = 20;
+            while b.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            if i == 20 {
+                return None;
+            }
+        }
+    }
+    let offset_secs = match t.get(i..)? {
+        "Z" | "z" => 0,
+        rest => {
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            if rest.len() != 6 || rest.as_bytes()[3] != b':' {
+                return None;
+            }
+            let (h, m) = (num(i + 1, i + 3)?, num(i + 4, i + 6)?);
+            if h > 23 || m > 59 {
+                return None;
+            }
+            sign * (h * 3600 + m * 60)
+        }
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    // A leap second is accepted and read as the last second of the minute.
+    let second = match second {
+        0..=59 => second,
+        60 => 59,
+        _ => return None,
+    };
+    let (month, day) = (month as u32, day as u32);
+    let days = romail_core::search::days_from_civil(year, month, day);
+    if romail_core::search::civil_from_days(days) != (year, month, day) {
+        return None;
+    }
+    Some(Timestamp::from_secs(
+        days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Accounts
 // ---------------------------------------------------------------------------
@@ -328,6 +428,28 @@ pub(crate) fn resolve_account(ctx: &Ctx, spec: Option<&str>) -> ToolResult<Accou
                 "\"account\" is required when more than one account exists (see list_accounts)",
             )),
         },
+    }
+}
+
+/// Refuse, with the reason the app itself shows, a tool the account's
+/// backend cannot serve (filters on an IMAP account, an OAuth grant without
+/// the settings scope). Checked while planning, so nothing is asked of the
+/// user for a call that could not run.
+pub(crate) fn require_feature(ctx: &Ctx, account: &Account, feature: Feature) -> ToolResult<()> {
+    match ctx
+        .service
+        .account_capabilities(account.id)?
+        .availability(feature)
+    {
+        Availability::Available => Ok(()),
+        Availability::NeedsReauthorization => Err(ToolError::invalid(format!(
+            "{} has to be re-authorised in Romail (Settings > Accounts) before this is available: it was connected before Romail asked Google for permission to manage mail settings.",
+            account.email
+        ))),
+        Availability::Unsupported { reason } => Err(ToolError::invalid(format!(
+            "Not available for {}: {reason}",
+            account.email
+        ))),
     }
 }
 
@@ -638,6 +760,43 @@ mod tests {
             "2026-12-18T13:20:00Z"
         );
         assert_eq!(iso(Timestamp::from_millis(-1)), "1969-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn rfc3339_times() {
+        let secs = |t: &str| parse_time("until", t).unwrap().as_secs();
+        assert_eq!(secs("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(secs("2026-12-18T13:20:00Z"), 1_797_600_000);
+        assert_eq!(secs("2026-12-18T14:20:00+01:00"), 1_797_600_000);
+        assert_eq!(secs("2026-12-18T08:20:00-05:00"), 1_797_600_000);
+        assert_eq!(secs(" 2026-12-18t13:20z "), 1_797_600_000);
+        assert_eq!(secs("2026-12-18 13:20:00.250Z"), 1_797_600_000);
+        assert_eq!(
+            secs("2028-02-29T00:00:00Z"),
+            secs("2028-03-01T00:00:00Z") - 86_400
+        );
+        // What it prints, it reads back.
+        let now = Timestamp::from_secs(Timestamp::now().as_secs());
+        assert_eq!(parse_time("t", &iso(now)).unwrap(), now);
+        for bad in [
+            "",
+            "tomorrow",
+            "2026-12-18",
+            "2026-12-18T13:20:00",
+            "2026-12-18T13:20:00+0100",
+            "2026-02-30T10:00:00Z",
+            "2026-13-01T10:00:00Z",
+            "2026-12-18T24:00:00Z",
+            "2026-12-18T13:60:00Z",
+            "2026-12-18T13:20:00.Z",
+            "2026-12-18T13:20:00+25:00",
+            "2026-12-18T13:20:00Zjunk",
+            "２０２６-12-18T13:20:00Z",
+            "1797600000",
+        ] {
+            let e = parse_time("send_at", bad).unwrap_err();
+            assert!(e.message().contains("send_at must be"), "{bad:?}");
+        }
     }
 
     #[test]

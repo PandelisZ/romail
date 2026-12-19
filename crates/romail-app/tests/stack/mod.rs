@@ -124,6 +124,13 @@ impl Stack {
         };
         mock.configure(&mut config);
         config.sync.poll_interval_secs = 1;
+        config.sync.polling = romail_core::syncpolicy::PollingPolicy {
+            active_secs: 1,
+            recent_secs: 1,
+            idle_secs: 1,
+            max_idle_secs: 1,
+            ..Default::default()
+        };
         config.sync.undo_send_secs = 0;
         tweak(&mut config);
 

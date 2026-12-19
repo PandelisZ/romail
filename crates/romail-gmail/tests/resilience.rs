@@ -706,11 +706,14 @@ fn old_mail_downloaded_late_is_not_announced_as_new() {
     let rig = Rig::new(60);
     let engine = rig.engine_with(
         SyncConfig {
-            initial_sync_max_threads: 10,
+            page_size: 10,
+            initial_sync_threads: 10,
             ..SyncConfig::default()
         },
         fast_tuning(),
     );
+    // Older mail stays on the server for this test.
+    engine.set_backfill_paused(true).unwrap();
     engine.sync_once().unwrap();
     drain(&rig.rx);
 
@@ -933,4 +936,112 @@ fn a_refused_send_can_be_retried_and_an_edited_draft_is_a_new_message() {
         == 1));
     assert_ne!(sent("Agenda v2")[0].message_id, format!("<{first_id}>"));
     assert_eq!(sent("Agenda").len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Scheduled send
+// ---------------------------------------------------------------------------
+
+fn schedule(rig: &Rig, draft: &Draft, send_at: Timestamp) -> MutationId {
+    rig.store
+        .apply_local_mutation(
+            rig.id(),
+            &Mutation::SendScheduled {
+                draft_id: draft.id.clone(),
+                send_at,
+            },
+            send_at,
+        )
+        .unwrap()
+        .mutation_id
+}
+
+/// A scheduled send stays in the outbox until its time, through a restart,
+/// and then leaves exactly once.
+#[test]
+fn a_scheduled_send_leaves_at_its_time_and_only_once() {
+    let rig = Rig::new(0);
+    let line = Line::new(rig.client());
+    let engine = engine_on(&rig, &line, fast_tuning());
+    engine.sync_once().unwrap();
+    drain(&rig.rx);
+
+    let draft = outgoing(&rig, "local:later-1", "Quarterly numbers");
+    let send_at = Timestamp::now().plus(Duration::from_millis(1200));
+    schedule(&rig, &draft, send_at);
+    // However often the outbox runs, it does not leave early.
+    for _ in 0..4 {
+        assert_eq!(engine.outbox_once().unwrap().completed, 0);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    assert!(sent_copies(&rig, "Quarterly numbers").is_empty());
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 0);
+    assert_eq!(engine.next_outbox_due(), Some(send_at));
+    let entry = &outbox(&rig)[0];
+    assert!(entry.shows_in_outbox() && entry.mutation.is_send());
+    assert_eq!(entry.mutation.sends_at(), Some(send_at));
+    assert!(rig.store.get_draft(rig.id(), &draft.id).unwrap().is_some());
+
+    // Quit and relaunch before it is due: still queued, still not sent.
+    drop(engine);
+    let engine = engine_on(&rig, &line, fast_tuning());
+    engine.sync_once().unwrap();
+    assert!(Timestamp::now() < send_at, "the test ran too slowly");
+    assert!(sent_copies(&rig, "Quarterly numbers").is_empty());
+    assert_eq!(outbox(&rig).len(), 1);
+
+    assert!(wait_until(Duration::from_secs(5), || {
+        engine.outbox_once().unwrap();
+        outbox(&rig).is_empty()
+    }));
+    assert!(Timestamp::now() >= send_at);
+    let delivered = sent_copies(&rig, "Quarterly numbers");
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 1);
+    assert!(rig.store.get_draft(rig.id(), &draft.id).unwrap().is_none());
+    assert!(drain(&rig.rx).iter().any(|e| matches!(
+        e,
+        ServiceEvent::MessageSent { message_id, .. } if message_id.as_str() == delivered[0].id
+    )));
+    // Running on changes nothing.
+    engine.sync_once().unwrap();
+    assert_eq!(sent_copies(&rig, "Quarterly numbers").len(), 1);
+}
+
+/// The duplicate-send protection of ordinary sends covers scheduled ones:
+/// an overdue message (the Mac was off) whose answer is lost is looked up,
+/// not sent again, also across a crash.
+#[test]
+fn an_overdue_scheduled_send_whose_answer_was_lost_is_not_repeated() {
+    let rig = Rig::new(0);
+    let line = Line::new(rig.client());
+    let draft = outgoing(&rig, "local:later-2", "Overdue report");
+    let overdue = Timestamp::now().minus(Duration::from_secs(3600));
+    let entry = schedule(&rig, &draft, overdue);
+
+    // First start after the scheduled time: it is sent right away.
+    let engine = engine_on(&rig, &line, fast_tuning());
+    line.lose_send_answer.store(true, Ordering::SeqCst);
+    // (The cycle itself succeeds or reports the lost answer; either way the
+    // message reached Gmail.)
+    let _ = engine.sync_once();
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 1);
+    assert_eq!(sent_copies(&rig, "Overdue report").len(), 1);
+    let marked = rig.store.get_draft(rig.id(), &draft.id).unwrap().unwrap();
+    assert!(marked.send_message_id.is_some(), "marked before sending");
+
+    // A crash right then: the entry is back as it was queued.
+    drop(engine);
+    rig.store.cancel_mutation(entry).unwrap();
+    schedule(&rig, &draft, overdue);
+    assert_eq!(outbox(&rig)[0].attempts, 0);
+
+    let engine = engine_on(&rig, &line, fast_tuning());
+    assert!(wait_until(Duration::from_secs(5), || {
+        engine.outbox_once().unwrap();
+        outbox(&rig).is_empty()
+    }));
+    assert_eq!(sent_copies(&rig, "Overdue report").len(), 1, "sent once");
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 1);
+    assert!(rig.store.get_draft(rig.id(), &draft.id).unwrap().is_none());
 }

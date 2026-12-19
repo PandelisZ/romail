@@ -4,21 +4,29 @@
 #   scripts/bundle.sh [--out <dir>] [--version <x.y.z>] [--build <n>]
 #                     [--team-id <TEAMID>] [--sign <identity>]
 #                     [--arch <arm64|x86_64>] [--no-widget] [--skip-build]
-#                     [--register]
+#                     [--no-timestamp] [--register]
 #
 # Produces <dir>/Romail.app (default dir: dist/) containing
 #   Contents/MacOS/romail            the app
 #   Contents/MacOS/romail-mcp        stdio bridge for MCP clients
+#   Contents/MacOS/romail-clipboard-watchdog   clears a copied one-time code
+#                                    if the app dies (see PLATFORM.md)
 #   Contents/PlugIns/RomailWidget.appex        the WidgetKit extension
 #   Contents/Frameworks/libRomailWidgetBridge.dylib   widget reload bridge
-#   Contents/Resources/Romail.icns   placeholder icon, drawn locally
+#   Contents/Resources/Romail.icns   assets/icon/AppIcon.icns, or built from
+#                                    assets/icon/AppIcon-1024.png, or (if
+#                                    neither exists) a placeholder drawn here
+#   Contents/Resources/assets/       assets/ without source/ and prompts/
 #
 # Signing: ad-hoc ("-") by default. Notifications, the notch popup, the
 # clipboard and the romail:// scheme work with an ad-hoc signature; the
 # widget then reads its snapshot through a sandbox exception for one file.
 # With --team-id and --sign "Developer ID Application: ... (<TEAMID>)" the
-# app and the widget share the App Group <TEAMID>.sh.roder.romail instead
-# (not tested here, see crates/romail-platform/PLATFORM.md).
+# app and the widget share the App Group <TEAMID>.sh.roder.romail instead,
+# everything is signed with the hardened runtime and a secure timestamp
+# (--no-timestamp for offline builds), and macOS keeps the notification and
+# Keychain decisions across rebuilds. Local use only: this script does not
+# notarise. See crates/romail-platform/PLATFORM.md for what was verified.
 #
 # The app is signed last and never with --deep: --deep would re-sign the
 # widget extension without its sandbox, and WidgetKit would ignore it.
@@ -39,6 +47,7 @@ ARCH=""
 WIDGET=1
 CARGO_BUILD=1
 REGISTER=0
+TIMESTAMP="--timestamp"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -50,8 +59,9 @@ while [[ $# -gt 0 ]]; do
         --arch) ARCH="$2"; shift 2 ;;
         --no-widget) WIDGET=0; shift ;;
         --skip-build) CARGO_BUILD=0; shift ;;
+        --no-timestamp) TIMESTAMP="--timestamp=none"; shift ;;
         --register) REGISTER=1; shift ;;
-        -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) echo "bundle.sh: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -62,7 +72,7 @@ fi
 
 # ---- 1. binaries ------------------------------------------------------------
 TARGET_DIR="$ROOT/target/release"
-CARGO_ARGS=(build --release -p romail-app -p romail-mcp)
+CARGO_ARGS=(build --release -p romail-app -p romail-mcp -p romail-platform --bins)
 if [[ -n "$ARCH" ]]; then
     case "$ARCH" in
         arm64) TRIPLE="aarch64-apple-darwin" ;;
@@ -75,7 +85,7 @@ fi
 if [[ "$CARGO_BUILD" == 1 ]]; then
     (cd "$ROOT" && cargo "${CARGO_ARGS[@]}")
 fi
-for binary in romail romail-mcp; do
+for binary in romail romail-mcp romail-clipboard-watchdog; do
     [[ -x "$TARGET_DIR/$binary" ]] || { echo "bundle.sh: $TARGET_DIR/$binary is missing" >&2; exit 1; }
 done
 
@@ -84,19 +94,37 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/PlugIns" "$APP/Contents/Frameworks"
 cp "$TARGET_DIR/romail" "$APP/Contents/MacOS/romail"
 cp "$TARGET_DIR/romail-mcp" "$APP/Contents/MacOS/romail-mcp"
+cp "$TARGET_DIR/romail-clipboard-watchdog" "$APP/Contents/MacOS/romail-clipboard-watchdog"
 
-# ---- 2. icon (placeholder, generated here) -------------------------------------
+# ---- 2. icon and bundled assets -----------------------------------------------------
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-python3 "$ROOT/scripts/make-icon.py" "$WORK/icon.png"
-ICONSET="$WORK/Romail.iconset"
-mkdir -p "$ICONSET"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$WORK/icon.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-    double=$((size * 2))
-    sips -z "$double" "$double" "$WORK/icon.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Romail.icns"
+ICON_DIR="$ROOT/assets/icon"
+if [[ -f "$ICON_DIR/AppIcon.icns" ]]; then
+    cp "$ICON_DIR/AppIcon.icns" "$APP/Contents/Resources/Romail.icns"
+    ICON_SOURCE="assets/icon/AppIcon.icns"
+else
+    if [[ -f "$ICON_DIR/AppIcon-1024.png" ]]; then
+        cp "$ICON_DIR/AppIcon-1024.png" "$WORK/icon.png"
+        ICON_SOURCE="assets/icon/AppIcon-1024.png"
+    else
+        python3 "$ROOT/scripts/make-icon.py" "$WORK/icon.png"
+        ICON_SOURCE="placeholder"
+    fi
+    ICONSET="$WORK/Romail.iconset"
+    mkdir -p "$ICONSET"
+    for size in 16 32 128 256 512; do
+        sips -s format png -z "$size" "$size" "$WORK/icon.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+        double=$((size * 2))
+        sips -s format png -z "$double" "$double" "$WORK/icon.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Romail.icns"
+fi
+# Everything the app loads at run time, minus the masters and the prompts.
+if [[ -d "$ROOT/assets" ]]; then
+    rsync -a --exclude 'source/' --exclude 'prompts/' --exclude '*.md' --exclude '.DS_Store' \
+        --prune-empty-dirs "$ROOT/assets/" "$APP/Contents/Resources/assets/"
+fi
 
 # ---- 3. Info.plist -----------------------------------------------------------------
 PLIST="$APP/Contents/Info.plist"
@@ -155,10 +183,18 @@ fi
 # ---- 5. sign: nested code first, the app last, never --deep ------------------------
 if [[ "$SIGN" == "-" ]]; then
     codesign --force --sign - --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/romail-mcp"
+    codesign --force --sign - --identifier "$BUNDLE_ID.clipboard-watchdog" \
+        "$APP/Contents/MacOS/romail-clipboard-watchdog"
     codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 else
-    codesign --force --options runtime --timestamp --sign "$SIGN" \
+    # Hardened runtime throughout. No runtime exceptions are needed: nothing
+    # is JIT-compiled, no unsigned library is loaded (the widget bridge is
+    # signed by the same team), and the helpers need no entitlement at all.
+    codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
         --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/romail-mcp"
+    codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
+        --identifier "$BUNDLE_ID.clipboard-watchdog" \
+        "$APP/Contents/MacOS/romail-clipboard-watchdog"
     ENTITLEMENTS=()
     if [[ -n "$TEAM_ID" ]]; then
         cat > "$WORK/app.entitlements" <<ENT_END
@@ -173,12 +209,15 @@ else
 ENT_END
         ENTITLEMENTS=(--entitlements "$WORK/app.entitlements")
     fi
-    codesign --force --options runtime --timestamp --sign "$SIGN" \
+    codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
         ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} "$APP"
 fi
 
 # ---- 6. verify ---------------------------------------------------------------------
 codesign --verify --strict "$APP"
+for helper in romail-mcp romail-clipboard-watchdog; do
+    codesign --verify --strict "$APP/Contents/MacOS/$helper"
+done
 if [[ "$WIDGET" == 1 ]]; then
     if ! codesign -d --entitlements - "$APP/Contents/PlugIns/RomailWidget.appex" 2>/dev/null \
         | grep -q "com.apple.security.app-sandbox"; then
@@ -194,5 +233,5 @@ if [[ "$REGISTER" == 1 ]]; then
     [[ "$WIDGET" == 1 ]] && pluginkit -m -A -D -v -i "$BUNDLE_ID.widget" || true
 fi
 
-echo "built $APP ($VERSION build $BUILD, signed with ${SIGN/#-/ad-hoc})"
+echo "built $APP ($VERSION build $BUILD, signed with ${SIGN/#-/ad-hoc}, icon: $ICON_SOURCE)"
 du -sh "$APP" | awk '{print "size: " $1}'

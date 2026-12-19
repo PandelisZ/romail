@@ -3,7 +3,7 @@
 use romail_core::Error;
 use romail_core::ids::{AccountId, DraftId, MutationId};
 use romail_core::model::{Address, Draft};
-use romail_core::mutation::{Mutation, MutationState, PendingMutation};
+use romail_core::mutation::{Mutation, MutationKind, MutationState, PendingMutation};
 use romail_core::query::AccountScope;
 use romail_core::store::LocalMutationResult;
 use romail_core::time::Timestamp;
@@ -61,16 +61,24 @@ pub(crate) fn apply_local_mutation(
     mutation: &Mutation,
     next_attempt_at: Timestamp,
 ) -> R<LocalMutationResult> {
+    let now = Timestamp::now();
+    // Mutations that write rows of their own: checked first so a missing
+    // account is reported as such rather than as a foreign-key failure.
+    let writes_rows = !matches!(mutation.kind(), MutationKind::Labels | MutationKind::Trash)
+        && mutation.draft_id().is_none();
+    if writes_rows && crate::accounts::get_account(conn, account)?.is_none() {
+        return Err(Error::not_found(format!("account {account}")).into());
+    }
     let changes = if mutation.is_label_edit() {
-        // Checked first so a missing account is reported as such rather than
-        // as a foreign-key failure on the label row.
-        if crate::accounts::get_account(conn, account)?.is_none() {
-            return Err(Error::not_found(format!("account {account}")).into());
-        }
         crate::accounts::apply_label_edit(conn, account, mutation)?
             .unwrap_or_else(|| romail_core::store::ChangeSet::empty(account))
+    } else if crate::rules::apply_rule_edit(conn, account, mutation)? {
+        // Filters and the vacation responder are not mail: no thread or
+        // label changes to report.
+        romail_core::store::ChangeSet::empty(account)
     } else {
         let mut tracker = Tracker::new(account);
+        crate::local::apply_snooze_effect(conn, &mut tracker, account, mutation, now)?;
         apply_mutation_effect(conn, &mut tracker, mutation)?;
         tracker.finish(conn)?
     };
@@ -81,7 +89,7 @@ pub(crate) fn apply_local_mutation(
     .execute(params![
         account.0,
         to_json(mutation),
-        Timestamp::now().0,
+        now.0,
         next_attempt_at.0
     ])
     .map_err(|e| match e {
@@ -125,6 +133,14 @@ pub(crate) fn list_mutations(conn: &Connection, scope: AccountScope) -> R<Vec<Pe
     ))?;
     let rows = stmt.query_map([account], row_to_pending)?;
     collect_pending(rows)
+}
+
+pub(crate) fn get_mutation(conn: &Connection, id: MutationId) -> R<Option<PendingMutation>> {
+    Ok(conn
+        .prepare_cached(&format!("SELECT {OUTBOX_COLS} FROM outbox WHERE id = ?1"))?
+        .query_row([id.0], row_to_pending)
+        .optional()?
+        .flatten())
 }
 
 pub(crate) fn complete_mutation(conn: &Connection, id: MutationId) -> R<bool> {
@@ -262,6 +278,12 @@ pub(crate) fn rebind_draft(
                 draft_id: remote_id.clone(),
                 not_before,
             },
+            Mutation::SendScheduled { draft_id, send_at } if &draft_id == local_id => {
+                Mutation::SendScheduled {
+                    draft_id: remote_id.clone(),
+                    send_at,
+                }
+            }
             _ => continue,
         };
         conn.prepare_cached("UPDATE outbox SET mutation = ?2 WHERE id = ?1")?
@@ -274,7 +296,7 @@ pub(crate) fn rebind_draft(
 // Contacts
 // ---------------------------------------------------------------------------
 
-fn escape_like(text: &str) -> String {
+pub(crate) fn escape_like(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '%' | '_' | '\\') {
@@ -287,7 +309,7 @@ fn escape_like(text: &str) -> String {
 
 /// Whether `haystack` contains a word that starts with `prefix` (both
 /// lower-case). Words are runs of letters and digits.
-fn has_word_with_prefix(haystack: &str, prefix: &str) -> bool {
+pub(crate) fn has_word_with_prefix(haystack: &str, prefix: &str) -> bool {
     let mut search_from = 0;
     while let Some(found) = haystack[search_from..].find(prefix) {
         let at = search_from + found;

@@ -12,7 +12,8 @@ workspace = true
 [dependencies]
 romail-core.workspace = true
 parking_lot.workspace = true
-rusqlite.workspace = true
+# "hooks": the progress handler that makes a running search cancellable.
+rusqlite = { workspace = true, features = ["hooks"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

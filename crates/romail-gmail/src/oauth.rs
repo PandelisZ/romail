@@ -26,10 +26,19 @@ pub const SCOPE_USERINFO_EMAIL: &str = "https://www.googleapis.com/auth/userinfo
 /// The account's display name (for the From header).
 pub const SCOPE_USERINFO_PROFILE: &str = "https://www.googleapis.com/auth/userinfo.profile";
 
+/// Filters and the vacation responder (`users.settings.*`).
+pub const SCOPE_GMAIL_SETTINGS: &str = romail_core::config::GMAIL_SETTINGS_SCOPE;
+
 /// What Romail asks for when the configuration does not override the scopes.
-pub const DEFAULT_SCOPES: [&str; 4] = [
+///
+/// `gmail.settings.basic` joined in round 3. Accounts authorised earlier
+/// hold a grant without it: `GmailClient::capabilities` reports
+/// `needs_reauthorization`, settings calls answer `Error::MissingScope`, and
+/// `MailService::begin_reauthorize` runs the consent flow again.
+pub const DEFAULT_SCOPES: [&str; 5] = [
     SCOPE_GMAIL_MODIFY,
     SCOPE_GMAIL_SEND,
+    SCOPE_GMAIL_SETTINGS,
     SCOPE_USERINFO_EMAIL,
     SCOPE_USERINFO_PROFILE,
 ];

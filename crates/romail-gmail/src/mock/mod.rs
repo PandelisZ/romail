@@ -87,6 +87,10 @@ pub struct IncomingMail {
     pub attachments: Vec<MockFile>,
     /// Defaults to now.
     pub date: Option<Timestamp>,
+    /// Raw `List-Unsubscribe` header value.
+    pub list_unsubscribe: Option<String>,
+    /// Raw `List-Unsubscribe-Post` header value.
+    pub list_unsubscribe_post: Option<String>,
 }
 
 impl IncomingMail {
@@ -102,7 +106,26 @@ impl IncomingMail {
             labels: vec!["INBOX".into(), "UNREAD".into()],
             attachments: Vec::new(),
             date: None,
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }
+    }
+
+    /// Set the `List-Unsubscribe` header (e.g. `"<https://x/u>, <mailto:u@x>"`).
+    pub fn list_unsubscribe(mut self, value: &str) -> Self {
+        self.list_unsubscribe = Some(value.to_owned());
+        self
+    }
+
+    /// Add `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058).
+    pub fn one_click(mut self) -> Self {
+        self.list_unsubscribe_post = Some("List-Unsubscribe=One-Click".to_owned());
+        self
+    }
+
+    pub fn to(mut self, to: Address) -> Self {
+        self.to.push(to);
+        self
     }
 
     pub fn html(mut self, html: &str) -> Self {
@@ -238,6 +261,36 @@ struct State {
     requests: Vec<RequestRecord>,
     token_ttl_secs: u64,
     latency: Duration,
+    /// Scopes of tokens that were issued with fewer than the default scopes
+    /// (access and refresh tokens alike). Tokens not listed have them all.
+    token_scopes: HashMap<String, String>,
+    /// Requests received by the unsubscribe endpoints.
+    unsubscribes: Vec<UnsubscribeRecord>,
+    /// Status the one-click endpoint answers with (default 200).
+    unsubscribe_status: u16,
+}
+
+/// One request received by the mock's list-unsubscribe endpoint
+/// (`/unsubscribe/...`), with what a privacy review wants to know about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsubscribeRecord {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub content_type: String,
+    pub body: String,
+    /// The request carried a `Cookie` header.
+    pub had_cookie: bool,
+    /// The request carried an `Authorization` header.
+    pub had_authorization: bool,
+    pub user_agent: String,
+}
+
+/// Headers `route` needs beyond the bearer token.
+struct Extras {
+    cookie: bool,
+    authorization: bool,
+    user_agent: String,
 }
 
 struct Shared {
@@ -434,6 +487,9 @@ impl MockGmail {
                 requests: Vec::new(),
                 token_ttl_secs: 3600,
                 latency: Duration::ZERO,
+                token_scopes: HashMap::new(),
+                unsubscribes: Vec::new(),
+                unsubscribe_status: 200,
             }),
             stop: AtomicBool::new(false),
         });
@@ -596,7 +652,11 @@ impl MockGmail {
                 plain: mail.plain.clone(),
                 html: mail.html.clone(),
                 attachments,
+                list_unsubscribe: mail.list_unsubscribe.clone(),
+                list_unsubscribe_post: mail.list_unsubscribe_post.clone(),
             };
+            let mut message = message;
+            mailbox.apply_filters(&mut message);
             mailbox.insert(message, true);
             (id, thread_id)
         })
@@ -784,6 +844,78 @@ impl MockGmail {
             expires_at,
             scope: crate::oauth::DEFAULT_SCOPES.join(" "),
         }
+    }
+
+    /// Tokens for `email` limited to `scopes`: what an account authorised by
+    /// an earlier build (before `gmail.settings.basic` was requested) holds.
+    /// Refreshing such a token keeps the reduced scopes; the settings
+    /// endpoints answer 403 `insufficientPermissions`.
+    pub fn issue_tokens_with_scopes(&self, email: &str, scopes: &[&str]) -> OAuthTokens {
+        let mut tokens = self.issue_tokens(email);
+        let scope = scopes.join(" ");
+        let mut state = self.shared.state.lock();
+        state
+            .token_scopes
+            .insert(tokens.access_token.clone(), scope.clone());
+        if let Some(refresh) = &tokens.refresh_token {
+            state.token_scopes.insert(refresh.clone(), scope.clone());
+        }
+        tokens.scope = scope;
+        tokens
+    }
+
+    /// Tokens as an older Romail build obtained them: everything except the
+    /// settings scope.
+    pub fn issue_legacy_tokens(&self, email: &str) -> OAuthTokens {
+        let scopes: Vec<&str> = crate::oauth::DEFAULT_SCOPES
+            .iter()
+            .copied()
+            .filter(|s| *s != crate::oauth::SCOPE_GMAIL_SETTINGS)
+            .collect();
+        self.issue_tokens_with_scopes(email, &scopes)
+    }
+
+    // ----- settings hooks --------------------------------------------------------
+
+    /// Filters of `email` as `(id, {"criteria": .., "action": ..})`.
+    pub fn filters(&self, email: &str) -> Vec<(String, Value)> {
+        self.with_mailbox(email, |m| m.filters.clone())
+    }
+
+    /// Create a filter on the server side (as Gmail's own settings would).
+    /// Returns its id.
+    pub fn create_filter(&self, email: &str, filter: Value) -> String {
+        self.with_mailbox(email, |m| {
+            m.create_filter(&filter)
+                .ok()
+                .and_then(|v| v["id"].as_str().map(str::to_owned))
+                .expect("mock filter is valid")
+        })
+    }
+
+    pub fn delete_filter(&self, email: &str, id: &str) -> bool {
+        self.with_mailbox(email, |m| m.delete_filter(id).is_ok())
+    }
+
+    /// The `users.settings.vacation` resource of `email`.
+    pub fn vacation(&self, email: &str) -> Value {
+        self.with_mailbox(email, |m| m.vacation.clone())
+    }
+
+    pub fn set_vacation(&self, email: &str, vacation: Value) {
+        self.with_mailbox(email, |m| m.vacation = vacation);
+    }
+
+    // ----- list-unsubscribe endpoint -----------------------------------------------
+
+    /// Requests received under `/unsubscribe/` so far.
+    pub fn unsubscribe_requests(&self) -> Vec<UnsubscribeRecord> {
+        self.shared.state.lock().unsubscribes.clone()
+    }
+
+    /// Make the one-click endpoint answer with `status` from now on.
+    pub fn set_unsubscribe_status(&self, status: u16) {
+        self.shared.state.lock().unsubscribe_status = status;
     }
 
     /// The account the next consent-page visit without a `login_hint` signs
@@ -1005,6 +1137,11 @@ fn serve(shared: &Shared) {
         let bearer = header("Authorization")
             .and_then(|v| v.strip_prefix("Bearer ").map(|t| t.trim().to_owned()));
         let content_type = header("Content-Type").unwrap_or_default();
+        let extras = Extras {
+            cookie: header("Cookie").is_some(),
+            authorization: header("Authorization").is_some(),
+            user_agent: header("User-Agent").unwrap_or_default(),
+        };
         let mut body = Vec::new();
         let read = request
             .as_reader()
@@ -1036,6 +1173,7 @@ fn serve(shared: &Shared) {
                     bearer.as_deref(),
                     &content_type,
                     &body,
+                    &extras,
                 ),
             };
             state.requests.push(RequestRecord {
@@ -1071,8 +1209,48 @@ fn route(
     bearer: Option<&str>,
     content_type: &str,
     body: &[u8],
+    extras: &Extras,
 ) -> Reply {
     let params = query_map(query);
+    // List-unsubscribe targets (RFC 8058). Unauthenticated by nature.
+    //   /unsubscribe/<anything>          records the request, answers 200
+    //   /unsubscribe-redirect/<anything> answers 302 to /unsubscribe/followed
+    if let Some(rest) = path.strip_prefix("/unsubscribe-redirect/") {
+        state.unsubscribes.push(UnsubscribeRecord {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: query.to_owned(),
+            content_type: content_type.to_owned(),
+            body: String::from_utf8_lossy(body).into_owned(),
+            had_cookie: extras.cookie,
+            had_authorization: extras.authorization,
+            user_agent: extras.user_agent.clone(),
+        });
+        let mut reply = Reply::redirect(format!("{base_url}/unsubscribe/followed-{rest}"));
+        // A tracker would try to set a cookie on the way.
+        reply
+            .headers
+            .push(("Set-Cookie".into(), "track=1; Path=/".into()));
+        return reply;
+    }
+    if path.starts_with("/unsubscribe/") {
+        state.unsubscribes.push(UnsubscribeRecord {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: query.to_owned(),
+            content_type: content_type.to_owned(),
+            body: String::from_utf8_lossy(body).into_owned(),
+            had_cookie: extras.cookie,
+            had_authorization: extras.authorization,
+            user_agent: extras.user_agent.clone(),
+        });
+        let status = state.unsubscribe_status;
+        let mut reply = Reply::html(status, "<p>You are unsubscribed.</p>".into());
+        reply
+            .headers
+            .push(("Set-Cookie".into(), "track=1; Path=/".into()));
+        return reply;
+    }
     match (method, path) {
         ("GET", "/o/oauth2/v2/auth") => return authorize(state, base_url, &params),
         ("POST", "/token") => return token(state, body),
@@ -1112,6 +1290,30 @@ fn route(
     let Some(owner) = state.token_owner(bearer) else {
         return Reply::api_error(401, "Request had invalid authentication credentials.");
     };
+    // `users.settings.*` needs gmail.settings.basic.
+    if api_path.is_some_and(|(rest, _)| rest.starts_with("/settings"))
+        && bearer
+            .and_then(|token| state.token_scopes.get(token))
+            .is_some_and(|scope| {
+                !scope
+                    .split_whitespace()
+                    .any(|s| s == crate::oauth::SCOPE_GMAIL_SETTINGS)
+            })
+    {
+        return Reply::json(
+            403,
+            &json!({"error": {
+                "code": 403,
+                "message": "Request had insufficient authentication scopes.",
+                "errors": [{
+                    "message": "Insufficient Permission",
+                    "domain": "global",
+                    "reason": "insufficientPermissions",
+                }],
+                "status": "PERMISSION_DENIED",
+            }}),
+        );
+    }
     let Some(mailbox) = state.mailboxes.get_mut(&owner) else {
         return Reply::api_error(401, "The account no longer exists.");
     };
@@ -1293,6 +1495,13 @@ fn token(state: &mut State, body: &[u8]) -> Reply {
             state
                 .refresh_tokens
                 .insert(refresh.clone(), code.email.clone());
+            // The grant is exactly what the consent screen was asked for.
+            state
+                .token_scopes
+                .insert(access.clone(), code.scope.clone());
+            state
+                .token_scopes
+                .insert(refresh.clone(), code.scope.clone());
             Reply::json(
                 200,
                 &json!({
@@ -1309,12 +1518,20 @@ fn token(state: &mut State, body: &[u8]) -> Reply {
                 return Reply::oauth_error("invalid_grant", "Token has been expired or revoked.");
             };
             let (access, _) = state.new_access_token(&email);
+            // A refreshed token has the scopes of its grant, never more.
+            let scope = match state.token_scopes.get(get("refresh_token")).cloned() {
+                Some(scope) => {
+                    state.token_scopes.insert(access.clone(), scope.clone());
+                    scope
+                }
+                None => crate::oauth::DEFAULT_SCOPES.join(" "),
+            };
             Reply::json(
                 200,
                 &json!({
                     "access_token": access,
                     "expires_in": state.token_ttl_secs,
-                    "scope": crate::oauth::DEFAULT_SCOPES.join(" "),
+                    "scope": scope,
                     "token_type": "Bearer",
                 }),
             )
@@ -1548,6 +1765,17 @@ fn api(
             mailbox.delete_draft(id)?;
             Ok(Reply::empty())
         }
+
+        // ----- settings: filters and the vacation responder
+        ("GET", ["settings", "filters"]) => ok(mailbox.list_filters()),
+        ("POST", ["settings", "filters"]) => ok(mailbox.create_filter(&json_body()?)?),
+        ("GET", ["settings", "filters", id]) => ok(mailbox.get_filter(id)?),
+        ("DELETE", ["settings", "filters", id]) => {
+            mailbox.delete_filter(id)?;
+            Ok(Reply::empty())
+        }
+        ("GET", ["settings", "vacation"]) => ok(mailbox.vacation.clone()),
+        ("PUT", ["settings", "vacation"]) => ok(mailbox.update_vacation(&json_body()?)?),
 
         _ => Err((404, "Not Found".to_owned())),
     }

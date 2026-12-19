@@ -9,7 +9,8 @@ use serde_json::json;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     /// Stable identifier (`claude-code-http`, `claude-code-stdio`,
-    /// `mcp-json-http`, `mcp-json-stdio`, `roder`, `curl`).
+    /// `codex-stdio`, `codex-http`, `mcp-json-http`, `mcp-json-stdio`,
+    /// `roder`, `curl`).
     pub id: &'static str,
     pub title: &'static str,
     /// What to do with it.
@@ -66,6 +67,33 @@ pub fn client_snippets(url: &str, token: &str, bridge_path: &str) -> Vec<Snippet
                 MCP_ENV_TOKEN,
                 shell_quote(token),
                 shell_quote(bridge_path)
+            ),
+        },
+        Snippet {
+            id: "codex-stdio",
+            title: "Codex (stdio bridge)",
+            hint: "Run in a terminal. Codex stores it in ~/.codex/config.toml.",
+            language: "shell",
+            text: format!(
+                "codex mcp add romail --env {}={} --env {}={} -- {}",
+                MCP_ENV_URL,
+                shell_quote(url),
+                MCP_ENV_TOKEN,
+                shell_quote(token),
+                shell_quote(bridge_path)
+            ),
+        },
+        Snippet {
+            id: "codex-http",
+            title: "Codex (HTTP)",
+            hint: "Codex reads the token from the environment variable each time it starts, so the export belongs in your shell profile.",
+            language: "shell",
+            text: format!(
+                "export {}={}\ncodex mcp add romail --url {} --bearer-token-env-var {}",
+                MCP_ENV_TOKEN,
+                shell_quote(token),
+                shell_quote(url),
+                MCP_ENV_TOKEN,
             ),
         },
         Snippet {
@@ -127,7 +155,11 @@ mod tests {
         let token = "romail_mcp_abc";
         let bridge = "/Applications/Romail.app/Contents/MacOS/romail-mcp";
         let all = client_snippets(url, token, bridge);
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 8);
+        let mut ids: Vec<&str> = all.iter().map(|s| s.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 8, "ids are unique");
         for s in &all {
             assert!(s.text.contains(url), "{}", s.id);
             assert!(s.text.contains(token), "{}", s.id);
@@ -145,6 +177,20 @@ mod tests {
         assert_eq!(
             parsed["mcpServers"]["romail"]["env"]["ROMAIL_MCP_TOKEN"],
             token
+        );
+        let codex = all.iter().find(|s| s.id == "codex-stdio").unwrap();
+        assert_eq!(
+            codex.text,
+            "codex mcp add romail --env ROMAIL_MCP_URL='http://127.0.0.1:47800/mcp' \
+             --env ROMAIL_MCP_TOKEN='romail_mcp_abc' \
+             -- '/Applications/Romail.app/Contents/MacOS/romail-mcp'"
+        );
+        let codex = all.iter().find(|s| s.id == "codex-http").unwrap();
+        assert_eq!(
+            codex.text,
+            "export ROMAIL_MCP_TOKEN='romail_mcp_abc'\n\
+             codex mcp add romail --url 'http://127.0.0.1:47800/mcp' \
+             --bearer-token-env-var ROMAIL_MCP_TOKEN"
         );
         let roder = all.iter().find(|s| s.id == "roder").unwrap();
         assert!(

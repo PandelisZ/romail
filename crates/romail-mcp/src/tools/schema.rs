@@ -1,11 +1,12 @@
 //! `tools/list`: names, descriptions, JSON Schemas and annotations.
 //!
 //! The set of tools and their access class come from
-//! [`romail_core::mcp::tools::ALL`]; this module adds what a client needs to
-//! call them. Schemas are strict (`additionalProperties: false`) and match
+//! [`super::catalog`] (core's table plus the later additions); this module
+//! adds what a client needs to call them. Schemas are strict (`additionalProperties: false`) and match
 //! the `deny_unknown_fields` argument structs in the sibling modules (a test
 //! checks every schema against the real parser).
 
+use super::catalog;
 use romail_core::mcp::{GuardedAction, ToolAccess, tools as names};
 use serde_json::{Map, Value, json};
 
@@ -75,6 +76,8 @@ fn object(properties: Value, required: &[&str]) -> Value {
 
 const GUARDED_NOTE: &str = " Depending on the user's settings this needs the user's approval in the Romail app: the call waits for the answer and, if none comes in time, returns {\"status\":\"pending_confirmation\",\"confirmation_id\":...}; call the tool again with the same arguments plus that confirmation_id. Do not ask for approval again in other ways and do not retry after a denial.";
 
+const ALWAYS_ASKS_NOTE: &str = " The call waits for the user's answer in the Romail app and, if none comes in time, returns {\"status\":\"pending_confirmation\",\"confirmation_id\":...}; call the tool again with the same arguments plus that confirmation_id. Do not ask for approval again in other ways and do not retry after a denial.";
+
 struct Def {
     name: &'static str,
     title: &'static str,
@@ -87,7 +90,7 @@ fn defs() -> Vec<Def> {
         Def {
             name: names::LIST_ACCOUNTS,
             title: "List accounts",
-            description: "The mail accounts signed in to Romail: e-mail address, alias, colour, unread inbox count and sync state.",
+            description: "The mail accounts signed in to Romail: e-mail address, alias, colour, unread inbox count, sync state, how the account is connected (\"imap\" or \"gmail_api\") and which features that connection does not offer.",
             schema: object(json!({}), &[]),
         },
         Def {
@@ -106,13 +109,17 @@ fn defs() -> Vec<Def> {
         Def {
             name: names::LIST_THREADS,
             title: "List threads",
-            description: "Conversations under a label, newest first (default: Inbox). Rows carry subject, snippet, participants, date, flags and labels; read a conversation with get_thread.",
+            description: "Conversations under a label, with a correspondent, or snoozed/muted, newest first (default: Inbox). Rows carry subject, snippet, participants, date, flags and labels; read a conversation with get_thread.",
             schema: object(
                 json!({
                     "account": scope_account(),
                     "label": {
                         "type": "string",
-                        "description": "Label id or name (e.g. \"INBOX\", \"STARRED\", \"SENT\", \"Work/Invoices\"), or a shared label name. Default \"INBOX\"."
+                        "description": "Label id or name (e.g. \"INBOX\", \"STARRED\", \"SENT\", \"Work/Invoices\"), a shared label name, or \"Snoozed\" / \"Muted\". Default \"INBOX\"."
+                    },
+                    "contact": {
+                        "type": "string",
+                        "description": "An e-mail address from list_contacts: every conversation with that correspondent. Not together with \"label\" or \"shared_label\"."
                     },
                     "shared_label": {
                         "type": "string",
@@ -400,6 +407,188 @@ fn defs() -> Vec<Def> {
                 &["label"],
             ),
         },
+        Def {
+            name: catalog::LIST_CONTACTS,
+            title: "List contacts",
+            description: "The people the user corresponds with, derived from the synced mail: address, name, how many messages were sent to and received from them, and when they were last seen. Most frequent first by default. Read the conversations with one of them with list_threads and \"contact\".",
+            schema: object(
+                json!({
+                    "account": scope_account(),
+                    "query": {
+                        "type": "string", "maxLength": 200,
+                        "description": "Only contacts whose name or address has a word starting with this."
+                    },
+                    "order": {
+                        "type": "string", "enum": ["frequency", "recent", "name"],
+                        "description": "Default \"frequency\"."
+                    },
+                    "include_automated": {
+                        "type": "boolean",
+                        "description": "Also list machine senders (no-reply, notifications...) the user never wrote to. Default false."
+                    },
+                    "limit": limit(50, 200),
+                    "cursor": cursor(),
+                }),
+                &[],
+            ),
+        },
+        Def {
+            name: catalog::LIST_OUTBOX,
+            title: "List the outbox",
+            description: "Changes and messages Romail has not delivered to the mail server yet: pending ones, scheduled sends and failed ones (with the server's error). A failed entry can be queued again with retry_mutation.",
+            schema: object(
+                json!({
+                    "account": scope_account(),
+                    "failed_only": { "type": "boolean", "description": "Default false." },
+                    "limit": limit(50, 100),
+                    "cursor": cursor(),
+                }),
+                &[],
+            ),
+        },
+        Def {
+            name: catalog::LIST_FILTERS,
+            title: "List Gmail filters",
+            description: "The account's Gmail filters: what each matches and what it does to matching mail. Only for accounts connected with the Gmail API (see list_accounts).",
+            schema: object(json!({ "account": account() }), &[]),
+        },
+        Def {
+            name: catalog::SNOOZE,
+            title: "Snooze",
+            description: "Hide conversations until a time: they leave the Inbox and return to its top then. Snoozing a snoozed conversation changes its time.",
+            schema: object(
+                json!({
+                    "account": account(),
+                    "thread_ids": thread_ids(),
+                    "until": {
+                        "type": "string",
+                        "description": "When to bring them back: RFC 3339 with a UTC offset, e.g. \"2026-12-24T08:00:00+01:00\". Exactly one of until / for_minutes."
+                    },
+                    "for_minutes": {
+                        "type": "integer", "minimum": 1, "maximum": 1_054_080,
+                        "description": "Bring them back this many minutes from now."
+                    },
+                }),
+                &["thread_ids"],
+            ),
+        },
+        Def {
+            name: catalog::UNSNOOZE,
+            title: "Unsnooze",
+            description: "Bring snoozed conversations back to the Inbox now.",
+            schema: object(
+                json!({ "account": account(), "thread_ids": thread_ids() }),
+                &["thread_ids"],
+            ),
+        },
+        Def {
+            name: catalog::MUTE,
+            title: "Mute or unmute",
+            description: "Mute conversations: they leave the Inbox and later replies skip it and are not announced. muted: false unmutes (the conversations stay archived).",
+            schema: object(
+                json!({
+                    "account": account(),
+                    "thread_ids": thread_ids(),
+                    "muted": { "type": "boolean", "description": "Default true." },
+                }),
+                &["thread_ids"],
+            ),
+        },
+        Def {
+            name: catalog::CANCEL_SCHEDULED,
+            title: "Cancel a scheduled send",
+            description: "Take back a message scheduled with schedule_send (or \"Send later\" in Romail) before it leaves. The draft is kept.",
+            schema: object(
+                json!({ "account": account(), "draft_id": { "type": "string" } }),
+                &["draft_id"],
+            ),
+        },
+        Def {
+            name: catalog::RETRY_MUTATION,
+            title: "Retry a failed outbox entry",
+            description: "Queue a failed outbox entry again (see list_outbox). Retrying a failed send makes the message leave at once, so that case is treated like sending: depending on the user's settings it needs approval in the Romail app and may return {\"status\":\"pending_confirmation\",\"confirmation_id\":...}; call again with the same arguments plus that confirmation_id.",
+            schema: object(
+                json!({
+                    "mutation_id": { "type": "integer", "description": "mutation_id of a failed entry from list_outbox." },
+                    "confirmation_id": confirmation_id(),
+                }),
+                &["mutation_id"],
+            ),
+        },
+        Def {
+            name: catalog::SCHEDULE_SEND,
+            title: "Send a draft later",
+            description: "Schedule an existing draft to be sent at a time between one minute and two years from now. It is sent by Romail on this Mac when the app is running at or after that time. Scheduling a scheduled draft moves it.",
+            schema: object(
+                json!({
+                    "account": account(),
+                    "draft_id": { "type": "string" },
+                    "send_at": {
+                        "type": "string",
+                        "description": "RFC 3339 with a UTC offset, e.g. \"2026-12-24T08:00:00+01:00\"."
+                    },
+                    "confirmation_id": confirmation_id(),
+                }),
+                &["draft_id", "send_at"],
+            ),
+        },
+        Def {
+            name: catalog::UNSUBSCRIBE,
+            title: "Unsubscribe",
+            description: "Unsubscribe from a mailing list using what the message itself offers (see \"unsubscribe\" in get_message: \"one_click\" or \"mail\"). This contacts the sender, so it is always approved by the user in the Romail app first, whatever the settings. Only do this when the user asked for it.",
+            schema: object(
+                json!({
+                    "account": account(),
+                    "message_id": { "type": "string", "description": "A message from the list." },
+                    "confirmation_id": confirmation_id(),
+                }),
+                &["message_id"],
+            ),
+        },
+        Def {
+            name: catalog::CREATE_FILTER,
+            title: "Create a Gmail filter",
+            description: "Create a Gmail filter: a standing rule applied to mail that arrives from now on. Needs at least one condition and one action. Forwarding filters cannot be created. Only for accounts connected with the Gmail API.",
+            schema: object(
+                json!({
+                    "account": account(),
+                    "from": { "type": "string", "description": "Sender: address, name or domain." },
+                    "to": { "type": "string", "description": "Any recipient." },
+                    "subject": { "type": "string", "description": "Words in the subject." },
+                    "query": { "type": "string", "description": "\"Has the words\": a Gmail search query." },
+                    "negated_query": { "type": "string", "description": "\"Doesn't have\": a Gmail search query that must not match." },
+                    "has_attachment": { "type": "boolean" },
+                    "exclude_chats": { "type": "boolean" },
+                    "larger_than_bytes": { "type": "integer", "minimum": 1 },
+                    "smaller_than_bytes": { "type": "integer", "minimum": 1 },
+                    "add_labels": {
+                        "type": "array", "items": { "type": "string" }, "maxItems": 20,
+                        "description": "User labels (by name or id) or categories to apply."
+                    },
+                    "archive": { "type": "boolean", "description": "Skip the Inbox." },
+                    "mark_read": { "type": "boolean" },
+                    "star": { "type": "boolean" },
+                    "trash": { "type": "boolean", "description": "Delete matching mail (move it to Trash)." },
+                    "never_spam": { "type": "boolean" },
+                    "mark_important": { "type": "boolean", "description": "true: always mark as important; false: never." },
+                    "confirmation_id": confirmation_id(),
+                }),
+                &[],
+            ),
+        },
+        Def {
+            name: catalog::DELETE_FILTER,
+            title: "Delete a Gmail filter",
+            description: "Delete one of the account's Gmail filters (filter_id from list_filters). Mail it already handled is not changed.",
+            schema: object(
+                json!({
+                    "account": account(),
+                    "filter_id": { "type": "string" },
+                    "confirmation_id": confirmation_id(),
+                }),
+                &["filter_id"],
+            ),
+        },
     ]
 }
 
@@ -409,7 +598,9 @@ fn annotations(name: &str, access: ToolAccess) -> Value {
         access,
         ToolAccess::Guarded(GuardedAction::Trash | GuardedAction::DeleteLabel)
     );
-    let outbound = matches!(access, ToolAccess::Guarded(GuardedAction::Send));
+    // Retrying a failed send sends.
+    let outbound = matches!(access, ToolAccess::Guarded(GuardedAction::Send))
+        || catalog::escalation(name) == Some(GuardedAction::Send);
     let idempotent = read_only
         || matches!(
             name,
@@ -421,6 +612,10 @@ fn annotations(name: &str, access: ToolAccess) -> Value {
                 | names::SET_LABEL_COLOR
                 | names::UPDATE_DRAFT
                 | names::TRASH
+                | catalog::UNSNOOZE
+                | catalog::MUTE
+                | catalog::CANCEL_SCHEDULED
+                | catalog::DELETE_FILTER
         );
     json!({
         "readOnlyHint": read_only,
@@ -433,23 +628,26 @@ fn annotations(name: &str, access: ToolAccess) -> Value {
 }
 
 /// The `tools` array of a `tools/list` result, in the order of
-/// [`romail_core::mcp::tools::ALL`].
+/// [`catalog::all`].
 pub fn definitions() -> Vec<Value> {
     let defs = defs();
-    names::ALL
-        .iter()
+    catalog::all()
         .filter_map(|(name, access)| {
-            let def = defs.iter().find(|d| d.name == *name)?;
+            let def = defs.iter().find(|d| d.name == name)?;
             let mut description = def.description.to_owned();
             if matches!(access, ToolAccess::Guarded(_)) {
-                description.push_str(GUARDED_NOTE);
+                description.push_str(if catalog::always_asks(name) {
+                    ALWAYS_ASKS_NOTE
+                } else {
+                    GUARDED_NOTE
+                });
             }
             let mut tool = Map::new();
             tool.insert("name".into(), json!(def.name));
             tool.insert("title".into(), json!(def.title));
             tool.insert("description".into(), json!(description));
             tool.insert("inputSchema".into(), def.schema.clone());
-            tool.insert("annotations".into(), annotations(name, *access));
+            tool.insert("annotations".into(), annotations(name, access));
             Some(Value::Object(tool))
         })
         .collect()
@@ -460,15 +658,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_core_tool_is_defined_exactly_once() {
+    fn every_tool_is_defined_exactly_once() {
         let tools = definitions();
-        assert_eq!(tools.len(), names::ALL.len());
-        assert_eq!(
-            defs().len(),
-            names::ALL.len(),
-            "a definition has no core entry"
-        );
-        for ((name, access), tool) in names::ALL.iter().zip(&tools) {
+        let all: Vec<(&str, ToolAccess)> = catalog::all().collect();
+        assert_eq!(tools.len(), all.len());
+        assert_eq!(defs().len(), all.len(), "a definition has no table entry");
+        for ((name, access), tool) in all.iter().zip(&tools) {
             assert_eq!(tool["name"], *name);
             let schema = &tool["inputSchema"];
             assert_eq!(schema["type"], "object", "{name}");
@@ -480,16 +675,21 @@ mod tests {
                     "{name}: {required}"
                 );
             }
-            // Exactly the guarded tools take a confirmation id and explain
-            // the pending flow.
-            let guarded = matches!(access, ToolAccess::Guarded(_));
-            assert_eq!(props.contains_key("confirmation_id"), guarded, "{name}");
+            // Exactly the tools that may need the user's approval take a
+            // confirmation id and explain the pending flow.
+            let confirms = catalog::takes_confirmation(name);
+            assert_eq!(
+                confirms,
+                matches!(access, ToolAccess::Guarded(_)) || *name == catalog::RETRY_MUTATION,
+                "{name}"
+            );
+            assert_eq!(props.contains_key("confirmation_id"), confirms, "{name}");
             assert_eq!(
                 tool["description"]
                     .as_str()
                     .unwrap()
                     .contains("pending_confirmation"),
-                guarded,
+                confirms,
                 "{name}"
             );
             assert_eq!(
@@ -500,19 +700,55 @@ mod tests {
             let n = name.len();
             assert!((1..=128).contains(&n));
         }
-        assert_eq!(
+        let hinted = |hint: &str| -> Vec<String> {
             tools
                 .iter()
-                .filter(|t| t["annotations"]["destructiveHint"] == true)
-                .count(),
-            2
+                .filter(|t| t["annotations"][hint] == true)
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            hinted("destructiveHint"),
+            ["trash", "delete_label", "create_filter", "delete_filter"]
         );
         assert_eq!(
-            tools
-                .iter()
-                .filter(|t| t["annotations"]["openWorldHint"] == true)
-                .count(),
-            3
+            hinted("openWorldHint"),
+            [
+                "send_draft",
+                "send_message",
+                "reply",
+                "retry_mutation",
+                "schedule_send",
+                "unsubscribe"
+            ]
         );
+        // The tool that always asks says so instead of "depending on the
+        // user's settings".
+        let unsubscribe = tools
+            .iter()
+            .find(|t| t["name"] == catalog::UNSUBSCRIBE)
+            .unwrap();
+        let text = unsubscribe["description"].as_str().unwrap();
+        assert!(text.contains("always approved by the user"));
+        assert!(!text.contains("Depending on the user's settings"));
+    }
+
+    /// No tool exists whose purpose is to hand out a secret, and no schema
+    /// has a switch for one.
+    #[test]
+    fn no_tool_or_argument_is_about_secrets_or_codes() {
+        for tool in definitions() {
+            let name = tool["name"].as_str().unwrap();
+            for word in ["password", "token", "secret", "credential", "otp", "code"] {
+                assert!(!name.contains(word), "{name}");
+                for arg in tool["inputSchema"]["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                {
+                    assert!(!arg.contains(word), "{name}.{arg}");
+                }
+            }
+        }
     }
 }

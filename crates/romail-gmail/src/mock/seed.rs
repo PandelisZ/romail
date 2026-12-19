@@ -340,6 +340,8 @@ fn blank(mailbox: &mut Mailbox, thread_id: Option<&str>, date: i64) -> MockMessa
         plain: None,
         html: None,
         attachments: Vec::new(),
+        list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 
@@ -393,6 +395,15 @@ pub(crate) fn populate(mailbox: &mut Mailbox, options: &SeedOptions) {
             message.plain = (!rng.chance(35)).then_some(plain);
             message.html = Some(html);
             message.label_ids.push(sender.category.to_owned());
+            // Marketing mail offers a way out. A `mailto:` target keeps the
+            // demo self-contained: unsubscribing queues a message inside the
+            // mock instead of contacting a host on the real internet.
+            if sender.category == "CATEGORY_PROMOTIONS"
+                && let Some(domain) = sender.email.split('@').nth(1)
+            {
+                message.list_unsubscribe =
+                    Some(format!("<mailto:unsubscribe@{domain}?subject=unsubscribe>"));
+            }
             if rng.chance(62) {
                 message.label_ids.push("INBOX".into());
             }

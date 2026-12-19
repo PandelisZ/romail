@@ -199,8 +199,42 @@ pub fn bundle_app_group() -> Option<String> {
 /// the bundle has one, else the fallback.
 pub fn default_snapshot_path() -> Option<PathBuf> {
     bundle_app_group()
-        .and_then(|group| group_snapshot_path(&group))
+        .and_then(|group| {
+            // Validate the id first (it becomes a path component), then let
+            // the system hand out the container.
+            let by_hand = group_snapshot_path(&group)?;
+            Some(
+                group_container(&group)
+                    .map(|dir| dir.join(WIDGET_SNAPSHOT_FILE))
+                    .unwrap_or(by_hand),
+            )
+        })
         .or_else(fallback_snapshot_path)
+}
+
+/// The App Group's container directory as the system hands it out
+/// (`-[NSFileManager containerURLForSecurityApplicationGroupIdentifier:]`).
+///
+/// Asking the system matters: the call makes `containermanagerd` create and
+/// register the container for this app. Creating
+/// `~/Library/Group Containers/<group>` by hand instead fails with
+/// "Operation not permitted" on current macOS, even for an app that is
+/// signed with the group's entitlement (verified, see `PLATFORM.md`).
+/// `None` when the process has no right to the group.
+pub fn group_container(group: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSFileManager, NSString};
+        let url = NSFileManager::defaultManager()
+            .containerURLForSecurityApplicationGroupIdentifier(&NSString::from_str(group))?;
+        let path = url.path()?.to_string();
+        (!path.is_empty()).then(|| PathBuf::from(path))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = group;
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -231,6 +265,17 @@ pub struct SnapshotWriter {
     reloader: Box<dyn TimelineReloader>,
     /// The last snapshot written, to skip identical rewrites.
     last: parking_lot::Mutex<Option<WidgetSnapshot>>,
+    /// Writes sample data (`--demo`); see [`SnapshotWriter::for_demo`].
+    demo: bool,
+}
+
+/// The marker a demo writer leaves next to its snapshot
+/// (`widget-snapshot.json.demo`): "this file holds sample data, a later demo
+/// run may replace it". A real writer removes it.
+fn demo_marker(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".demo");
+    path.with_file_name(name)
 }
 
 impl SnapshotWriter {
@@ -251,7 +296,37 @@ impl SnapshotWriter {
             path: path.into(),
             reloader,
             last: parking_lot::Mutex::new(None),
+            demo: false,
         }
+    }
+
+    /// A writer for `--demo` runs, so the widget can be seen with sample
+    /// data: [`default_snapshot_path`] again (the widget reads nowhere
+    /// else), but **only if that cannot replace a real account's data**.
+    /// `Ok(None)` when a snapshot written by a real (non-demo) run is
+    /// there: the demo must then leave the widget alone.
+    pub fn for_demo() -> Result<Option<Self>> {
+        let path = default_snapshot_path()
+            .ok_or_else(|| Error::Config("cannot determine the home directory".into()))?;
+        Ok(Self::demo_at(path, Box::new(BridgeReloader)))
+    }
+
+    /// [`SnapshotWriter::for_demo`] for an explicit path. `None` if `path`
+    /// holds a snapshot without the demo marker next to it.
+    pub fn demo_at(path: impl Into<PathBuf>, reloader: Box<dyn TimelineReloader>) -> Option<Self> {
+        let path = path.into();
+        if path.exists() && !demo_marker(&path).exists() {
+            return None;
+        }
+        Some(Self {
+            demo: true,
+            ..Self::with_reloader(path, reloader)
+        })
+    }
+
+    /// Whether this writer writes sample data.
+    pub fn is_demo(&self) -> bool {
+        self.demo
     }
 
     pub fn path(&self) -> &Path {
@@ -268,6 +343,7 @@ impl SnapshotWriter {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        let _ = std::fs::remove_file(demo_marker(&self.path));
         self.reloader.reload(WIDGET_KIND);
         Ok(())
     }
@@ -280,7 +356,23 @@ impl WidgetWriter for SnapshotWriter {
             return Ok(());
         }
         let json = serde_json::to_vec(snapshot).map_err(Error::internal)?;
+        let marker = demo_marker(&self.path);
+        if self.demo {
+            // Marker first: a snapshot without one counts as real data, and
+            // a crash between the two writes must not turn sample data into
+            // that.
+            if self.path.exists() && !marker.exists() {
+                return Err(Error::Invalid(
+                    "the widget shows a real account; demo data would replace it".into(),
+                ));
+            }
+            write_atomically(&marker, b"sample data written by romail --demo\n")?;
+        }
         write_atomically(&self.path, &json)?;
+        if !self.demo {
+            // Real data from here on: a later demo run must not replace it.
+            let _ = std::fs::remove_file(&marker);
+        }
         *last = Some(snapshot.clone());
         drop(last);
         self.reloader.reload(WIDGET_KIND);
@@ -649,6 +741,47 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(reloads.load(Ordering::SeqCst), 4);
         writer.clear().unwrap();
+    }
+
+    #[test]
+    fn demo_writer_never_replaces_real_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(WIDGET_SNAPSHOT_FILE);
+        let marker = dir.path().join("widget-snapshot.json.demo");
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let reloader = || Box::new(CountingReloader(reloads.clone())) as Box<dyn TimelineReloader>;
+
+        // Nothing there yet: the demo may write, and marks what it wrote.
+        let demo = SnapshotWriter::demo_at(&path, reloader()).expect("free to write");
+        assert!(demo.is_demo());
+        demo.write(&snapshot(7, 1)).unwrap();
+        assert!(path.exists() && marker.exists());
+        assert_eq!(reloads.load(Ordering::SeqCst), 1);
+        // A later demo run may replace its own sample data.
+        let again = SnapshotWriter::demo_at(&path, reloader()).expect("demo data is replaceable");
+        again.write(&snapshot(8, 2)).unwrap();
+        assert!(marker.exists());
+
+        // The real app writes: the marker goes, the data is now real.
+        let real = SnapshotWriter::with_reloader(&path, reloader());
+        assert!(!real.is_demo());
+        real.write(&snapshot(3, 3)).unwrap();
+        assert!(!marker.exists());
+        // From now on a demo gets no writer...
+        assert!(SnapshotWriter::demo_at(&path, reloader()).is_none());
+        // ...and a demo writer created earlier refuses rather than overwrite.
+        assert!(again.write(&snapshot(9, 4)).is_err());
+        let on_disk: WidgetSnapshot =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.total_unread, 3);
+        assert!(!marker.exists());
+
+        // Clearing (last account signed out) frees the place again.
+        real.clear().unwrap();
+        let demo = SnapshotWriter::demo_at(&path, reloader()).expect("free again");
+        demo.write(&snapshot(1, 5)).unwrap();
+        demo.clear().unwrap();
+        assert!(!path.exists() && !marker.exists());
     }
 
     #[test]

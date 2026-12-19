@@ -379,6 +379,9 @@ impl Backend {
         let demo = Demo::start(threads, options.code_after)?;
         demo.mock.configure(&mut config);
         config.sync.poll_interval_secs = config.sync.poll_interval_secs.min(5);
+        // The worker paces itself from the polling policy; keep the demo lively.
+        config.sync.polling.idle_secs = config.sync.polling.idle_secs.min(5);
+        config.sync.polling.max_idle_secs = config.sync.polling.max_idle_secs.min(5);
         config.paths.ensure()?;
         for file in ["romail.db", "romail.db-wal", "romail.db-shm", "tokens.json"] {
             let _ = std::fs::remove_file(config.paths.data_dir.join(file));

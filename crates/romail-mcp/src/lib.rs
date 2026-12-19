@@ -20,7 +20,7 @@
 //! | [`server`]   | [`McpServer`]: the Streamable HTTP endpoint on `tiny_http` (bound to `127.0.0.1` only), request checks ([`server::precheck`]), sessions (`Mcp-Session-Id`), JSON-RPC dispatch (`initialize`, `ping`, `tools/*`, `resources/*`) |
 //! | [`protocol`] | JSON-RPC 2.0 framing, supported MCP revisions, error codes |
 //! | `guard`      | the per-call pipeline: rate limit -> `McpConfig::verdict` -> validate/resolve -> confirmation -> run -> audit |
-//! | [`tools`]    | one planner per tool in [`romail_core::mcp::tools::ALL`], typed argument structs, JSON Schemas ([`tools::schema`]), pagination, compact results |
+//! | [`tools`]    | one planner per tool in [`tools::catalog`] (core's table plus snooze, mute, send later, outbox, filters, contacts, unsubscribe), typed argument structs, JSON Schemas ([`tools::schema`]), pagination, compact results |
 //! | `redact`     | one-time-code withholding for tool results |
 //! | [`limit`]    | token bucket |
 //! | [`token`]    | bearer token generation, constant-time comparison, load-or-create in a `SecretStore` |
@@ -71,10 +71,14 @@
 //! * Evaluate `McpConfig::verdict` for every `tools/call`, re-reading the
 //!   config each time. "Ask" goes through the `ConfirmationBroker`; the
 //!   confirmation text is built by the server from the real arguments.
+//!   `unsubscribe` is confirmed even under an `Allow` policy, and retrying
+//!   a failed send counts as sending.
 //! * Tools write only through `MailService` methods.
 //! * Results containing e-mail text carry
 //!   [`romail_core::mcp::UNTRUSTED_CONTENT_NOTICE`]; one-time codes are
-//!   withheld unless `expose_one_time_codes`.
+//!   withheld unless `expose_one_time_codes`. App passwords and server
+//!   settings are never part of a result (`list_accounts` reports only the
+//!   connection kind).
 //! * Every call is audited (`McpHost::audit`) without message content.
 //! * Never log the bearer token; never return OAuth tokens (there is no way
 //!   to reach them from here, keep it that way).

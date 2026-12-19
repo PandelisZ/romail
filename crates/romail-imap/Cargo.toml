@@ -48,8 +48,6 @@ rcgen = { workspace = true, optional = true }
 [dev-dependencies]
 # Self dev-dependency: turns the `mock` feature on for this crate's own tests.
 romail-imap = { workspace = true, features = ["mock"] }
-# End-to-end: the shared sync engine and outbox (romail-gmail) drive
-# `ImapBackend` against the mock servers into a real SQLite store.
-romail-gmail = { workspace = true, features = ["mock"] }
-romail-store.workspace = true
 tempfile.workspace = true
+# Captures every log line of a session to prove no credential is printed.
+tracing-subscriber.workspace = true

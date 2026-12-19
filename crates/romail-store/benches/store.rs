@@ -311,6 +311,20 @@ fn benches(c: &mut Criterion) {
         ("shared_label_only", "label:shared-bench".to_owned()),
         ("filename", "filename:pdf in:inbox".to_owned()),
         ("worst_case_common_word", COMMON_WORD.to_owned()),
+        // P2: what search-as-you-type sends first. One and two letters and
+        // very common words match most of the mailbox.
+        ("one_letter_most_mail", "w".to_owned()),
+        ("one_letter", "p".to_owned()),
+        ("two_letters_most_mail", "pe".to_owned()),
+        ("two_letters_common", "th".to_owned()),
+        ("two_letters_typical", "do".to_owned()),
+        ("two_letters_rare", "zy".to_owned()),
+        ("two_short_words", "w p".to_owned()),
+        ("common_long_prefix", "person".to_owned()),
+        ("common_word_and_letter", format!("{COMMON_WORD} m")),
+        ("from_one_letter", "from:p".to_owned()),
+        ("one_letter_in_inbox", "w in:inbox".to_owned()),
+        ("one_letter_unread", "w is:unread".to_owned()),
     ];
     for (name, text) in &cases {
         let query = search(AccountScope::All, text);

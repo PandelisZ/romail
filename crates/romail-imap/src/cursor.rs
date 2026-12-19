@@ -30,20 +30,31 @@ pub struct MailboxPosition {
     pub highest_modseq: u64,
     /// `UIDNEXT` when the cursor was taken: UIDs from here on are new.
     pub uid_next: u32,
+    /// Number of messages when the cursor was taken. Together with the new
+    /// UIDs it tells whether anything was expunged, on servers that do not
+    /// report removals (no QRESYNC; Gmail is one of them).
+    #[serde(default)]
+    pub exists: u32,
 }
 
 /// The decoded form of an IMAP account's [`SyncCursor`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImapCursor {
     pub v: u32,
+    /// Generation of the removals reported with this cursor (see
+    /// `crate::index`): once the engine comes back with it, those removals
+    /// are known to be committed.
+    #[serde(default, rename = "g")]
+    pub generation: u64,
     pub mailboxes: Vec<MailboxPosition>,
 }
 
 impl ImapCursor {
-    pub fn new(mut mailboxes: Vec<MailboxPosition>) -> Self {
+    pub fn new(mut mailboxes: Vec<MailboxPosition>, generation: u64) -> Self {
         mailboxes.sort_by(|a, b| a.mailbox.cmp(&b.mailbox));
         Self {
             v: CURSOR_VERSION,
+            generation,
             mailboxes,
         }
     }
@@ -86,19 +97,26 @@ mod tests {
             uid_validity,
             highest_modseq: 9_001,
             uid_next: 4_242,
+            exists: 17,
         }
     }
 
     #[test]
     fn cursor_round_trips_and_is_canonical() {
-        let a = ImapCursor::new(vec![
-            position("[Gmail]/Trash", 7),
-            position("[Gmail]/All Mail", 3),
-        ]);
-        let b = ImapCursor::new(vec![
-            position("[Gmail]/All Mail", 3),
-            position("[Gmail]/Trash", 7),
-        ]);
+        let a = ImapCursor::new(
+            vec![
+                position("[Gmail]/Trash", 7),
+                position("[Gmail]/All Mail", 3),
+            ],
+            4,
+        );
+        let b = ImapCursor::new(
+            vec![
+                position("[Gmail]/All Mail", 3),
+                position("[Gmail]/Trash", 7),
+            ],
+            4,
+        );
         assert_eq!(a.encode(), b.encode(), "order does not matter");
         let decoded = ImapCursor::decode(&a.encode()).unwrap();
         assert_eq!(decoded, a);
@@ -106,7 +124,15 @@ mod tests {
             decoded.position("[Gmail]/All Mail").unwrap().uid_next,
             4_242
         );
+        assert_eq!(decoded.generation, 4);
         assert!(decoded.position("INBOX").is_none());
+        // A cursor written before `exists` and the generation were added.
+        let old = SyncCursor(
+            r#"{"v":1,"mailboxes":[{"mailbox":"INBOX","uid_validity":1,"uid_next":5}]}"#.into(),
+        );
+        let decoded = ImapCursor::decode(&old).unwrap();
+        assert_eq!(decoded.generation, 0);
+        assert_eq!(decoded.position("INBOX").unwrap().exists, 0);
     }
 
     #[test]
@@ -114,7 +140,7 @@ mod tests {
         // A Gmail API history id is not an IMAP cursor, and vice versa.
         let api = SyncCursor::gmail_history(HistoryId(123));
         assert!(ImapCursor::decode(&api).is_none());
-        let imap = ImapCursor::new(vec![position("INBOX", 1)]).encode();
+        let imap = ImapCursor::new(vec![position("INBOX", 1)], 0).encode();
         assert_eq!(imap.as_gmail_history(), None);
         assert!(ImapCursor::decode(&SyncCursor("{\"v\":99,\"mailboxes\":[]}".into())).is_none());
         assert!(ImapCursor::decode(&SyncCursor(String::new())).is_none());
@@ -122,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_changed_uidvalidity_cannot_be_continued() {
-        let cursor = ImapCursor::new(vec![position("INBOX", 5)]);
+        let cursor = ImapCursor::new(vec![position("INBOX", 5)], 0);
         assert!(cursor.continues_to(&position("INBOX", 5)));
         assert!(!cursor.continues_to(&position("INBOX", 6)));
         assert!(!cursor.continues_to(&position("Archive", 5)));

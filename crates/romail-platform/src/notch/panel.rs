@@ -406,7 +406,7 @@ fn make_controller(mtm: MainThreadMarker) -> Controller {
     panel.setFloatingPanel(true);
     // Above the menu bar (24) and status items (25). Set after
     // `setFloatingPanel`, which resets the level to the floating one (3).
-    panel.setLevel(NSMainMenuWindowLevel + 3);
+    panel.setLevel(PANEL_LEVEL);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setMovable(false);
     panel.setExcludedFromWindowsMenu(true);
@@ -437,6 +437,59 @@ fn with_controller<R>(mtm: MainThreadMarker, f: impl FnOnce(&mut Controller) -> 
     CONTROLLER.with(|cell| {
         let mut slot = cell.borrow_mut();
         f(slot.get_or_insert_with(|| make_controller(mtm)))
+    })
+}
+
+/// The window level the popup is shown at: above the menu bar (24) and
+/// the status items (25), so it can cover the notch area.
+pub const PANEL_LEVEL: isize = NSMainMenuWindowLevel + 3;
+
+/// What the popup's window looks like to the window server right now. For
+/// tests and diagnostics: these are the properties that decide whether the
+/// popup can take keyboard focus away from the app the user is typing in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelFacts {
+    pub visible: bool,
+    /// `NSWindow.level`.
+    pub level: isize,
+    /// The style mask contains `NSWindowStyleMaskNonactivatingPanel`.
+    pub non_activating: bool,
+    pub borderless: bool,
+    pub can_become_key: bool,
+    pub can_become_main: bool,
+    /// The panel is the app's key window (must never be true).
+    pub is_key: bool,
+    pub is_main: bool,
+    pub hides_on_deactivate: bool,
+    /// Shown on every Space, including over full-screen apps.
+    pub on_all_spaces: bool,
+    pub frame: Rect,
+}
+
+/// The panel's current properties; `None` if no popup was ever shown in
+/// this process (the panel is created lazily).
+pub fn panel_facts(_mtm: MainThreadMarker) -> Option<PanelFacts> {
+    CONTROLLER.with(|cell| {
+        let slot = cell.borrow();
+        let controller = slot.as_ref()?;
+        let panel = &controller.panel;
+        let style = panel.styleMask();
+        let behavior = panel.collectionBehavior();
+        Some(PanelFacts {
+            visible: panel.isVisible(),
+            level: panel.level(),
+            non_activating: style.contains(NSWindowStyleMask::NonactivatingPanel),
+            // Borderless is the zero mask: no title bar bit.
+            borderless: !style.contains(NSWindowStyleMask::Titled),
+            can_become_key: panel.canBecomeKeyWindow(),
+            can_become_main: panel.canBecomeMainWindow(),
+            is_key: panel.isKeyWindow(),
+            is_main: panel.isMainWindow(),
+            hides_on_deactivate: panel.hidesOnDeactivate(),
+            on_all_spaces: behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces)
+                && behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary),
+            frame: rect_from(panel.frame()),
+        })
     })
 }
 

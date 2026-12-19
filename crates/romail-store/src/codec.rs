@@ -1,7 +1,7 @@
 //! Row <-> domain type mapping shared by the query modules.
 
 use romail_core::ids::{AccountId, HistoryId, LabelId, MessageId, ThreadId, ThreadKey};
-use romail_core::model::{Address, Attachment, Message, ThreadSummary, system_labels};
+use romail_core::model::{Address, Attachment, Message, ThreadLocal, ThreadSummary, system_labels};
 use romail_core::time::Timestamp;
 use rusqlite::{Connection, Row};
 use serde::Serialize;
@@ -64,7 +64,7 @@ pub(crate) fn label_needle(id: &str) -> String {
     to_json(id)
 }
 
-/// Maps a `threads` row selected in the column order used by [`get_summary`].
+/// Maps a `threads` row selected in the column order of [`SUMMARY_BY_KEY`].
 pub(crate) fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
     Ok(ThreadSummary {
         key: ThreadKey {
@@ -82,9 +82,13 @@ pub(crate) fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
         has_attachments: r.get(10)?,
         has_draft: r.get(11)?,
         label_ids: from_json(&r.get::<_, String>(12)?),
-        // STUB (store owner, v5): snooze wake time, resurfacing and mute are
-        // not stored yet; every thread reads as "nothing special".
-        local: Default::default(),
+        // Denormalised from `thread_local` and the reserved labels by the
+        // write path (`write::recompute_thread`).
+        local: ThreadLocal {
+            snoozed_until: r.get::<_, Option<i64>>(13)?.map(Timestamp),
+            resurfaced_at: r.get::<_, Option<i64>>(14)?.map(Timestamp),
+            muted: r.get(15)?,
+        },
     })
 }
 
@@ -93,11 +97,7 @@ pub(crate) fn get_summary(
     account: AccountId,
     thread: &str,
 ) -> R<Option<ThreadSummary>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT account_id, id, subject, snippet, participants, last_date, message_count, unread, \
-         starred, important, has_attachments, has_draft, label_ids \
-         FROM threads WHERE account_id = ?1 AND id = ?2",
-    )?;
+    let mut stmt = conn.prepare_cached(SUMMARY_BY_KEY)?;
     let mut rows = stmt.query((account.0, thread))?;
     Ok(match rows.next()? {
         Some(row) => Some(row_to_summary(row)?),
@@ -105,15 +105,20 @@ pub(crate) fn get_summary(
     })
 }
 
+/// The statement behind [`get_summary`] (one primary-key lookup).
+pub(crate) const SUMMARY_BY_KEY: &str = "SELECT account_id, id, subject, snippet, participants, \
+     last_date, message_count, unread, starred, important, has_attachments, has_draft, \
+     label_ids, snoozed_until, resurfaced_at, muted FROM threads WHERE account_id = ?1 AND id = ?2";
+
 /// Columns of `messages` (aliased `m`) that make up a [`Message`], in the
 /// order [`row_to_message`] expects. Column 0 is the rowid.
 pub(crate) const MESSAGE_COLS: &str = "m.rowid, m.account_id, m.id, m.thread_id, m.from_name, \
      m.from_email, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.subject, m.snippet, \
      m.date, m.label_ids, m.size_estimate, m.rfc822_message_id, m.in_reply_to, \
-     m.references_json, m.history_id";
+     m.references_json, m.history_id, m.unsubscribe";
 
 /// Number of columns in [`MESSAGE_COLS`]; extra columns start at this index.
-pub(crate) const MESSAGE_COL_COUNT: usize = 19;
+pub(crate) const MESSAGE_COL_COUNT: usize = 20;
 
 /// Maps a [`MESSAGE_COLS`] row; attachments are loaded separately.
 pub(crate) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<(i64, Message)> {
@@ -140,8 +145,9 @@ pub(crate) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<(i64, Message)> {
         references: from_json(&r.get::<_, String>(17)?),
         attachments: Vec::new(),
         history_id: r.get::<_, Option<i64>>(18)?.map(|h| HistoryId(h as u64)),
-        // STUB (store owner, v5): List-Unsubscribe data is not stored yet.
-        unsubscribe: None,
+        unsubscribe: r
+            .get::<_, Option<String>>(19)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
     };
     Ok((rowid, message))
 }

@@ -764,7 +764,8 @@ fn refused_changes_are_reported_reverted_and_dismissable() {
 #[test]
 fn threads_bodies_attachments_and_remote_search() {
     let app = App::new(150, |config| {
-        config.sync.initial_sync_max_threads = 30;
+        config.sync.initial_sync_threads = 30;
+        config.sync.backfill = romail_core::syncpolicy::BackfillPolicy::Conversations(100);
         config.sync.page_size = 20;
     });
     let account = app.sign_in(EMAIL);

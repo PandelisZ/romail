@@ -18,9 +18,24 @@
 //!   Also used for `label:name` searches that resolve to different label ids
 //!   in different accounts.
 //!
-//! A text search whose words match a large share of the mailbox switches
-//! from the FTS scan to a label scan / pair merge that probes the FTS hits
-//! ([`prefer_dense`]); both produce the same rows in the same order.
+//! A text search picks its execution by how much of the mailbox the text
+//! matches ([`choose_execution`]); all of them produce the same rows in the
+//! same order:
+//!
+//! * few hits: the FTS scan (cost grows with the number of hits);
+//! * many hits: a label scan / pair merge in display order that probes a
+//!   set of FTS hits materialised once per query;
+//! * most of the mailbox (one or two letters, very common words): the same
+//!   walk, but each candidate message is looked up in the FTS index by its
+//!   rowid, so nothing is materialised and the work is bounded by the page:
+//!   the walk stops after `limit` matching threads, which at this density
+//!   is a few hundred candidates.
+//!
+//! The point lookups rely on the index's prefix tables
+//! (`schema::FTS_MAX_INDEXED_PREFIX`): a prefix of up to three characters is
+//! a single index term. A longer prefix has to merge the posting lists of
+//! every term it covers before it can answer anything, so it is never
+//! probed per message.
 //!
 //! Search is message-level, like Gmail: a thread matches when one of its
 //! messages satisfies *all* terms.
@@ -37,6 +52,7 @@ use rusqlite::{Connection, params_from_iter};
 
 use crate::codec::{flag_for_label, flags, get_summary, label_needle};
 use crate::db::R;
+use crate::schema::FTS_MAX_INDEXED_PREFIX;
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -74,24 +90,47 @@ enum Source {
     Labels {
         labels: Vec<String>,
         filter: Option<Sql>,
+        /// Only threads whose sort date is at least this can match (from an
+        /// `after:` / `newer_than:` term: a thread is never older than its
+        /// messages), which ends the walk there instead of at the bottom.
+        since: Option<i64>,
     },
     /// Threads listed under any of these per-account labels, optionally
     /// restricted like [`Source::Labels`]. Never empty.
     Pairs {
         pairs: Vec<(AccountId, String)>,
         filter: Option<Sql>,
+        since: Option<i64>,
     },
     /// Messages matching the FTS expression and `filter`.
     Fts {
         expr: String,
         filter: Sql,
-        /// The same search as a label scan / pair merge that probes the FTS
-        /// hits per candidate thread. Cheaper when the text matches a large
-        /// share of the mailbox (the scan stops after one page, the FTS scan
-        /// has to visit every hit); see [`prefer_dense`]. `None` when no
-        /// label bounds the walk tightly enough to be safe.
-        dense: Option<Box<Source>>,
+        /// How the same search can run as a walk in display order instead;
+        /// see [`choose_execution`]. `None` when the query reaches into
+        /// Trash or Spam (no single ordered label covers those).
+        walk: Option<Walk>,
     },
+}
+
+/// The label scan / pair merge a text search can run as.
+struct Walk {
+    driver: Driver,
+    /// The driver bounds the walk well enough to use it from
+    /// [`DENSE_MIN_HITS`] on: it is the label a term names, or the query
+    /// has no structured predicate that could reject most candidates.
+    /// Otherwise the walk is used only once the text matches most mail.
+    tight: bool,
+    /// Every prefix in the expression has its own index, so one message can
+    /// be probed cheaply.
+    point_probe: bool,
+    since: Option<i64>,
+}
+
+#[derive(Clone)]
+enum Driver {
+    Label(String),
+    Pairs(Vec<(AccountId, String)>),
 }
 
 struct Plan {
@@ -108,6 +147,7 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
         MailboxView::Label(label) => Source::Labels {
             labels: vec![label.as_str().to_owned()],
             filter: None,
+            since: None,
         },
         MailboxView::Search(text) => plan_search(conn, query.scope, &SearchQuery::parse(text))?,
         MailboxView::SharedLabel(id) => {
@@ -118,28 +158,67 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
                 Source::Pairs {
                     pairs,
                     filter: None,
+                    since: None,
                 }
             }
         }
-        // STUB (store owner): `Romail/Snoozed` / `Romail/Muted` resolved per
-        // account by name, and the per-contact conversation list.
-        MailboxView::Reserved(_) => {
-            return Err(romail_core::Error::unimplemented(
-                "MailStore::list_threads(MailboxView::Reserved)",
-            )
-            .into());
+        // One label per account, found by name: the same merge as a shared
+        // label. Accounts that never used the feature contribute nothing.
+        MailboxView::Reserved(which) => {
+            let pairs = crate::accounts::reserved_pairs(conn, scope_account(query.scope), *which)?;
+            if pairs.is_empty() {
+                Source::Nothing
+            } else {
+                Source::Pairs {
+                    pairs,
+                    filter: None,
+                    since: None,
+                }
+            }
         }
-        MailboxView::Contact(_) => {
-            return Err(romail_core::Error::unimplemented(
-                "MailStore::list_threads(MailboxView::Contact)",
-            )
-            .into());
-        }
+        MailboxView::Contact(email) => plan_contact(email),
     };
     Ok(Plan {
         scope: query.scope,
         source,
     })
+}
+
+/// Every conversation with a correspondent: the address as a phrase in the
+/// sender and recipient columns finds the candidates, and an exact
+/// comparison on the stored addresses removes look-alikes (the phrase
+/// `ada example com` also matches `ada@example.com.au`).
+fn plan_contact(email: &str) -> Source {
+    let email = email.trim().to_lowercase();
+    let Some(phrase) = fts_string(&email) else {
+        return Source::Nothing;
+    };
+    // How the address appears inside the JSON address lists.
+    let needle = format!("\"email\":{}", crate::codec::to_json(&email));
+    let mut filter = Sql::default();
+    filter
+        .push("(lower(m.from_email) = ")
+        .bind(email.clone())
+        .push(" OR instr(lower(m.to_json), ")
+        .bind(needle.clone())
+        .push(") > 0 OR instr(lower(m.cc_json), ")
+        .bind(needle.clone())
+        .push(") > 0 OR instr(lower(m.bcc_json), ")
+        .bind(needle)
+        .push(") > 0) AND (m.flags & ")
+        .bind(flags::TRASH | flags::SPAM)
+        .push(") = 0");
+    Source::Fts {
+        expr: format!("{{sender recipients cc}} : {phrase}"),
+        filter,
+        walk: Some(Walk {
+            driver: Driver::Label(system_labels::ALL_MAIL.to_owned()),
+            tight: true,
+            // A phrase has no prefix to merge.
+            point_probe: true,
+            since: None,
+        }),
+    }
 }
 
 fn scope_account(scope: AccountScope) -> Option<AccountId> {
@@ -270,6 +349,31 @@ fn fts_string(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// Whether a prefix query for `text` is answered from one of the index's
+/// prefix tables: its last token (the one the `*` applies to) is at most
+/// [`FTS_MAX_INDEXED_PREFIX`] characters. Tokens are runs of letters and
+/// digits, as the tokenizer sees them.
+fn prefix_is_indexed(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .rfind(|token| !token.is_empty())
+        .is_some_and(|token| token.chars().count() <= FTS_MAX_INDEXED_PREFIX)
+}
+
+/// Whether every prefix `filter` puts into the FTS expression is indexed
+/// (see [`prefix_is_indexed`]); phrases have none.
+fn filter_prefixes_indexed(filter: &Filter) -> bool {
+    match filter {
+        Filter::Text(text)
+        | Filter::From(text)
+        | Filter::To(text)
+        | Filter::Cc(text)
+        | Filter::Bcc(text)
+        | Filter::Filename(text) => prefix_is_indexed(text),
+        Filter::Subject(text) => text.split_whitespace().all(prefix_is_indexed),
+        _ => true,
+    }
+}
+
 /// The FTS5 expression for one text-like filter, if it has one.
 fn fts_expr(filter: &Filter) -> Option<Option<String>> {
     let column =
@@ -317,6 +421,10 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
     // Structured predicates in `filter` (they make a walk over all mail
     // arbitrarily long when few threads satisfy them).
     let mut predicates = 0usize;
+    // Whether one message can be probed in the FTS index cheaply.
+    let mut point_probe = true;
+    // Lower bound on a matching thread's sort date.
+    let mut since: Option<i64> = None;
 
     for term in &query.terms {
         if let Some(expr) = fts_expr(&term.filter) {
@@ -329,6 +437,7 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
                     .bind(expr)
                     .push(")");
             } else {
+                point_probe &= filter_prefixes_indexed(&term.filter);
                 fts_terms.push(format!("({expr})"));
             }
             continue;
@@ -405,13 +514,19 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
             }
             Filter::After(t) => {
                 pred.push("m.date >= ").bind(t.0);
+                if !term.negated {
+                    since = since.max(Some(t.0));
+                }
             }
             Filter::OlderThanDays(days) => {
                 pred.push("m.date < ").bind(now - i64::from(*days) * DAY_MS);
             }
             Filter::NewerThanDays(days) => {
-                pred.push("m.date >= ")
-                    .bind(now - i64::from(*days) * DAY_MS);
+                let from = now - i64::from(*days) * DAY_MS;
+                pred.push("m.date >= ").bind(from);
+                if !term.negated {
+                    since = since.max(Some(from));
+                }
             }
             // Text-like filters were handled above.
             Filter::Text(_)
@@ -451,38 +566,27 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
         let expr = fts_terms.join(" AND ");
         // Trash/Spam threads are listed only under TRASH/SPAM, so there is
         // no single ordered label to walk when the query reaches into them.
-        let dense = if include_hidden {
+        let walk = if include_hidden {
             None
         } else {
-            let mut probing = filter.clone();
-            probing
-                .push(" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ")
-                .bind(expr.clone())
-                .push(")");
-            if let Some(pairs) = pair_driver {
-                Some(Source::Pairs {
-                    pairs,
-                    filter: Some(probing),
-                })
+            let (driver, tight) = if let Some(pairs) = pair_driver {
+                (Driver::Pairs(pairs), true)
             } else if let Some(label) = drivers.first() {
-                Some(Source::Labels {
-                    labels: vec![label.clone()],
-                    filter: Some(probing),
-                })
-            } else if predicates == 0 {
-                Some(Source::Labels {
-                    labels: vec![system_labels::ALL_MAIL.to_owned()],
-                    filter: Some(probing),
-                })
+                (Driver::Label(label.clone()), true)
             } else {
-                None
-            }
+                (
+                    Driver::Label(system_labels::ALL_MAIL.to_owned()),
+                    predicates == 0,
+                )
+            };
+            Some(Walk {
+                driver,
+                tight,
+                point_probe,
+                since,
+            })
         };
-        return Ok(Source::Fts {
-            expr,
-            filter,
-            dense: dense.map(Box::new),
-        });
+        return Ok(Source::Fts { expr, filter, walk });
     }
 
     // No free text: walk a label in display order and probe messages.
@@ -509,6 +613,7 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
             return Ok(Source::Pairs {
                 pairs,
                 filter: Some(filter),
+                since,
             });
         }
         vec![
@@ -521,6 +626,9 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
     Ok(Source::Labels {
         labels,
         filter: Some(filter),
+        // Not for Trash/Spam walks: they are short, and the bound is about
+        // the visible part of a thread.
+        since: if include_hidden { None } else { since },
     })
 }
 
@@ -539,8 +647,12 @@ struct Candidates {
     needs_distinct: bool,
 }
 
-/// Restrict `tl` rows to threads with a message satisfying `filter`.
-fn push_exists(sql: &mut Sql, filter: Option<&Sql>) {
+/// Restrict `tl` rows to threads with a message satisfying `filter`, no
+/// older than `since`.
+fn push_exists(sql: &mut Sql, filter: Option<&Sql>, since: Option<i64>) {
+    if let Some(since) = since {
+        sql.push(" AND tl.last_date >= ").bind(since);
+    }
     if let Some(filter) = filter {
         sql.push(
             " AND EXISTS (SELECT 1 FROM messages m WHERE m.account_id = tl.account_id \
@@ -570,6 +682,7 @@ fn pairs_page_sql(
     scope: AccountScope,
     pairs: &[(AccountId, String)],
     filter: Option<&Sql>,
+    since: Option<i64>,
     page: &PageRequest,
 ) -> Sql {
     let limit = i64::from(page.clamped_limit()) + 1;
@@ -616,7 +729,7 @@ fn pairs_page_sql(
                 }
             }
         }
-        push_exists(&mut sql, filter);
+        push_exists(&mut sql, filter, since);
         sql.push(" ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ")
             .bind(limit + offset)
             .push(")");
@@ -633,7 +746,11 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
     let mut sql = Sql::default();
     match &plan.source {
         Source::Nothing => None,
-        Source::Labels { labels, filter } => {
+        Source::Labels {
+            labels,
+            filter,
+            since,
+        } => {
             // Pin the index that already has the display order for the scope.
             sql.push(match plan.scope {
                 AccountScope::All => " FROM thread_labels tl INDEXED BY thread_labels_all WHERE ",
@@ -654,7 +771,7 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
                 }
                 sql.push(")");
             }
-            push_exists(&mut sql, filter.as_ref());
+            push_exists(&mut sql, filter.as_ref(), *since);
             Some(Candidates {
                 from_where: sql,
                 date: "tl.last_date",
@@ -663,7 +780,11 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
                 needs_distinct: labels.len() > 1,
             })
         }
-        Source::Pairs { pairs, filter } => {
+        Source::Pairs {
+            pairs,
+            filter,
+            since,
+        } => {
             // Only `count_threads` uses this form; pages are a merge of
             // per-pair scans (`pairs_page_sql`).
             sql.push(" FROM thread_labels tl WHERE (");
@@ -678,7 +799,7 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
                     .push(")");
             }
             sql.push(")");
-            push_exists(&mut sql, filter.as_ref());
+            push_exists(&mut sql, filter.as_ref(), *since);
             Some(Candidates {
                 from_where: sql,
                 date: "tl.last_date",
@@ -710,42 +831,87 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
     }
 }
 
-/// The SQL for one page of keys; tests inspect its query plan.
 /// Below this many FTS hits the FTS scan is always used.
 pub(crate) const DENSE_MIN_HITS: i64 = 2_000;
 
-/// Whether the text of a search matches so much of the mailbox that walking
-/// a label in display order and probing each thread beats visiting every
-/// hit. Measured on the 100k-message benchmark database: the FTS scan costs
-/// about 0.9 us per hit, the walk about 1 us per thread visited and visits
-/// about `page / hit density` threads, which puts the break-even near
-/// `11 * sqrt(messages)` hits; the threshold keeps a margin above that.
-fn prefer_dense(conn: &Connection, expr: &str) -> R<bool> {
+/// How a text search is executed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Strategy {
+    /// Pick by hit density ([`choose_execution`]).
+    Auto,
+    /// FTS drives; every hit is visited.
+    FtsScan,
+    /// Walk in display order, probing a set of hits materialised once.
+    Probe,
+    /// Walk in display order, probing the FTS index per message.
+    PointProbe,
+}
+
+/// Pick the execution of a text search from how many messages its text
+/// matches. Measured on the 100k-message benchmark database (release
+/// build):
+///
+/// * the FTS scan costs about 0.9 us per hit, whatever the page size;
+/// * a walk probing a materialised hit set costs about 0.3 us per hit to
+///   build the set, then about 1 us per thread visited, and visits about
+///   `page / hit density` threads: it wins from roughly `11 * sqrt(messages)`
+///   hits on (the threshold keeps a margin above that);
+/// * a walk probing the index per message costs 3 to 6 us per message
+///   visited and builds nothing: it wins once the text matches more than
+///   about a fifth of all messages, and from there on gets *cheaper* as the
+///   text gets more common. This is what one- and two-letter prefixes and
+///   words like "the" run as.
+///
+/// Counting the hits stops at the higher threshold, so the decision itself
+/// is cheap for rare text and bounded for common text.
+fn choose_execution(conn: &Connection, expr: &str, walk: Option<&Walk>) -> R<Strategy> {
+    let Some(walk) = walk else {
+        return Ok(Strategy::FtsScan);
+    };
     let messages: i64 = conn
         .prepare_cached("SELECT COALESCE(MAX(rowid), 0) FROM messages")?
         .query_row([], |r| r.get(0))?;
-    let threshold = DENSE_MIN_HITS.max((16.0 * (messages.max(0) as f64).sqrt()) as i64);
-    // Counting stops at the threshold, so this is cheap for rare text.
+    let dense = DENSE_MIN_HITS.max((16.0 * (messages.max(0) as f64).sqrt()) as i64);
+    let saturated = dense.max(messages / 5);
     let hits: i64 = conn
         .prepare_cached(
             "SELECT COUNT(*) FROM
                  (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1 LIMIT ?2)",
         )?
-        .query_row((expr, threshold), |r| r.get(0))?;
-    Ok(hits >= threshold)
+        .query_row((expr, saturated), |r| r.get(0))?;
+    Ok(if hits >= saturated {
+        if walk.point_probe {
+            Strategy::PointProbe
+        } else {
+            Strategy::Probe
+        }
+    } else if hits >= dense && walk.tight {
+        Strategy::Probe
+    } else {
+        Strategy::FtsScan
+    })
 }
 
-/// How a text search is executed (tests force each to compare them).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Strategy {
-    /// Pick by hit density.
-    Auto,
-    #[cfg_attr(not(test), allow(dead_code))]
-    FtsScan,
-    #[cfg_attr(not(test), allow(dead_code))]
-    Probe,
+/// `filter` restricted to messages matching `expr`, for a walk.
+fn probing_filter(filter: &Sql, expr: &str, point: bool) -> Sql {
+    let mut probing = filter.clone();
+    if point {
+        // Correlated: FTS5 seeks the one rowid in the term's posting list.
+        probing
+            .push(" AND EXISTS (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ")
+            .bind(expr.to_owned())
+            .push(" AND messages_fts.rowid = m.rowid)");
+    } else {
+        // Uncorrelated: SQLite runs the FTS query once and keeps the rowids.
+        probing
+            .push(" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ")
+            .bind(expr.to_owned())
+            .push(")");
+    }
+    probing
 }
 
+/// The SQL for one page of keys; tests inspect its query plan.
 #[cfg(test)]
 pub(crate) fn page_sql(
     conn: &Connection,
@@ -762,23 +928,34 @@ pub(crate) fn page_sql_with(
     strategy: Strategy,
 ) -> R<Option<(String, Vec<Value>)>> {
     let mut plan = plan(conn, query)?;
-    if let Source::Fts {
-        expr,
-        dense: Some(dense),
-        ..
-    } = &mut plan.source
-    {
-        let probe = match strategy {
-            Strategy::Auto => prefer_dense(conn, expr)?,
-            Strategy::FtsScan => false,
-            Strategy::Probe => true,
+    if let Source::Fts { expr, filter, walk } = &plan.source {
+        let strategy = match strategy {
+            Strategy::Auto => choose_execution(conn, expr, walk.as_ref())?,
+            forced => forced,
         };
-        if probe {
-            plan.source = std::mem::replace(&mut **dense, Source::Nothing);
+        if let (Some(walk), true) = (walk, strategy != Strategy::FtsScan) {
+            let probing = probing_filter(filter, expr, strategy == Strategy::PointProbe);
+            plan.source = match walk.driver.clone() {
+                Driver::Label(label) => Source::Labels {
+                    labels: vec![label],
+                    filter: Some(probing),
+                    since: walk.since,
+                },
+                Driver::Pairs(pairs) => Source::Pairs {
+                    pairs,
+                    filter: Some(probing),
+                    since: walk.since,
+                },
+            };
         }
     }
-    if let Source::Pairs { pairs, filter } = &plan.source {
-        let sql = pairs_page_sql(plan.scope, pairs, filter.as_ref(), page);
+    if let Source::Pairs {
+        pairs,
+        filter,
+        since,
+    } = &plan.source
+    {
+        let sql = pairs_page_sql(plan.scope, pairs, filter.as_ref(), *since, page);
         return Ok(Some((sql.text, sql.params)));
     }
     let Some(c) = candidates(&plan) else {
@@ -898,6 +1075,7 @@ pub(crate) fn count_threads(conn: &Connection, query: &ThreadQuery) -> R<u64> {
     if let Source::Pairs {
         pairs,
         filter: None,
+        since: None,
     } = &plan.source
         && !pairs_may_repeat(pairs)
     {

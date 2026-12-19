@@ -175,22 +175,28 @@ fn initial_sync_shows_priority_views_first_and_honours_the_cap() {
     let engine = rig.engine_with(
         SyncConfig {
             page_size: 20,
-            initial_sync_max_threads: 60,
+            initial_sync_threads: 60,
+            backfill: romail_core::syncpolicy::BackfillPolicy::Conversations(100),
             ..SyncConfig::default()
         },
         fast_tuning(),
     );
     engine.sync_once().unwrap();
 
+    // The initial sync stops at the newest 60; the same cycle's backfill
+    // step carries on to the policy's 100 and no further.
     let cached = rig.store.stats().unwrap().threads as usize;
     assert!(
-        cached >= 60,
-        "the newest 60 threads are cached, got {cached}"
+        cached >= 100,
+        "the newest 100 threads are cached, got {cached}"
     );
     assert!(
-        cached <= 60 + 4 * 20,
-        "the cap bounds the download, got {cached}"
+        cached <= 100 + 4 * 20,
+        "the policy bounds the download, got {cached}"
     );
+    let state = rig.store.sync_state(rig.id()).unwrap();
+    assert_eq!(state.backfill.threads_synced, 100);
+    assert!(!state.backfill.complete);
     assert!(cached < rig.mock.thread_count(EMAIL));
 
     // The newest page of each priority view is complete even though most
@@ -223,6 +229,15 @@ fn initial_sync_shows_priority_views_first_and_honours_the_cap() {
     assert!(lists[1].contains("labelIds=STARRED"));
     assert!(lists[4].contains("includeSpamTrash=true") && !lists[4].contains("labelIds"));
     assert!(rig.store.sync_state(rig.id()).unwrap().initial_sync_done);
+
+    rig.mock.clear_requests();
+    engine.sync_once().unwrap();
+    assert_eq!(
+        rig.mock.request_count("/threads$"),
+        0,
+        "a satisfied policy lists nothing more"
+    );
+    assert_eq!(rig.store.stats().unwrap().threads as usize, cached);
 }
 
 #[test]

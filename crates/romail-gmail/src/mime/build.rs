@@ -106,6 +106,16 @@ fn valid_message_id(id: &str) -> Option<&str> {
     ok.then_some(id)
 }
 
+/// The HTML alternative of a formatted draft: `richtext::draft_html` over the
+/// sanitised document, wrapped in a minimal body. `None` for plain drafts.
+pub fn html_alternative(draft: &Draft) -> Option<String> {
+    let rich = draft.rich.as_ref().filter(|r| !r.is_plain())?;
+    let mut clean = draft.clone();
+    clean.rich = Some(rich.sanitized());
+    let inner = romail_core::richtext::draft_html(&clean)?;
+    Some(format!("<!DOCTYPE html><html><body>{inner}</body></html>"))
+}
+
 /// Build the message for `draft`, sent by `from`.
 ///
 /// The `Message-ID` is `draft.send_message_id` when set (so every attempt
@@ -159,6 +169,14 @@ pub fn build_rfc822(draft: &Draft, from: &Address) -> Result<Vec<u8>> {
         .replace("\r\n", "\n")
         .replace('\n', "\r\n");
     builder = builder.text_body(text);
+    // A formatted draft also carries an HTML alternative; mail-builder then
+    // writes `multipart/alternative` (text first, HTML second). The HTML is
+    // generated from the structured document after `RichText::sanitized`,
+    // never taken from anywhere as markup: allow-listed tags, escaped text,
+    // safe links only. Unformatted drafts stay `text/plain` exactly as before.
+    if let Some(html) = html_alternative(draft) {
+        builder = builder.html_body(html);
+    }
     for attachment in &draft.attachments {
         let bytes = std::fs::read(&attachment.path).map_err(|e| {
             Error::Invalid(format!(

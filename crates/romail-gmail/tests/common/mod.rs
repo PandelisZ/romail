@@ -202,7 +202,16 @@ pub fn app_config(mock: &MockGmail, dir: &std::path::Path) -> AppConfig {
         ..AppConfig::default()
     };
     mock.configure(&mut config);
-    config.sync.poll_interval_secs = 1;
+    // Poll every second whatever the app is doing (the adaptive policy's
+    // floor), so tests need not simulate activity to see new mail.
+    config.sync.polling = romail_core::syncpolicy::PollingPolicy {
+        active_secs: 1,
+        recent_secs: 1,
+        idle_secs: 1,
+        max_idle_secs: 1,
+        ..Default::default()
+    };
+    config.sync.backfill_pause_ms = 50;
     config.sync.undo_send_secs = 0;
     config
 }

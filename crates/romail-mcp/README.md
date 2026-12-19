@@ -1,7 +1,7 @@
 # romail-mcp
 
-Romail's MCP server. It lets a local agent (Claude Code, Roder, any MCP
-client) read and act on the mail Romail has synced, through the same service
+Romail's MCP server. It lets a local agent (Claude Code, Codex, Roder, any
+MCP client) read and act on the mail Romail has synced, through the same service
 facade the UI uses, under the permissions set in **Settings > MCP**.
 
 The server runs inside the Romail app. It is off by default.
@@ -36,6 +36,32 @@ claude mcp add romail \
   --env ROMAIL_MCP_TOKEN='<TOKEN>' \
   -- '/Applications/Romail.app/Contents/MacOS/romail-mcp'
 ```
+
+### Codex
+
+Over the stdio bridge:
+
+```sh
+codex mcp add romail \
+  --env ROMAIL_MCP_URL='http://127.0.0.1:47800/mcp' \
+  --env ROMAIL_MCP_TOKEN='<TOKEN>' \
+  -- '/Applications/Romail.app/Contents/MacOS/romail-mcp'
+```
+
+Over HTTP. Codex does not store the token; it reads it from the named
+environment variable each time it starts, so put the `export` in your shell
+profile:
+
+```sh
+export ROMAIL_MCP_TOKEN='<TOKEN>'
+codex mcp add romail --url 'http://127.0.0.1:47800/mcp' \
+  --bearer-token-env-var ROMAIL_MCP_TOKEN
+```
+
+Either command writes an `[mcp_servers.romail]` table to
+`~/.codex/config.toml`; `codex mcp list` shows it. The command lines were
+checked against `codex mcp add --help` (codex-cli 0.179); a Codex session
+talking to Romail has not been run.
 
 ### Roder
 
@@ -112,10 +138,23 @@ stdout; diagnostics go to stderr. It is configured by environment only:
 | `ROMAIL_MCP_URL` | The endpoint. Must be an `http://` URL on `127.0.0.1`, `localhost` or `[::1]`; anything else is refused. Defaults to `http://127.0.0.1:47800/mcp`. |
 | `ROMAIL_MCP_TOKEN` | The access token. Required. |
 
-Exit codes: `0` after stdin closes, `1` if Romail could not be reached or
-refused the token during `initialize`, `2` for a configuration error. The
-bridge never uses a proxy, never prints the token, and re-initialises by
-itself if Romail was restarted.
+The bridge never uses a proxy and never prints the token. What it does when
+things go wrong:
+
+- **Romail is not running** (or MCP is switched off, or the token was
+  regenerated): every request gets a JSON-RPC error that says which of these
+  it is and what to do. The bridge stays up; it does not need restarting
+  once the app is back.
+- **Started before the app**: the `initialize` fails with that error. A
+  client that sends `initialize` again later gets a working session.
+- **Romail was restarted**: the app has forgotten the session, so the bridge
+  replays the client's `initialize` and repeats the request. Calls in flight
+  at that moment share one new session.
+- **A line over 4 MiB** is skipped and answered with error `-32600`.
+
+Exit codes: `0` after stdin closes, `1` if the last `initialize` could not be
+completed (Romail unreachable, or the token refused), `2` for a configuration
+error.
 
 ## Tools
 
@@ -129,12 +168,15 @@ Read:
 |---|---|
 | `list_accounts` | Accounts with alias, colour, unread count and sync state. |
 | `list_labels` | Labels of one or all accounts, plus shared labels. Paged. |
-| `list_threads` | Conversations in a label, shared label or the unified inbox. Paged. |
+| `list_threads` | Conversations in a label, shared label or the unified inbox; `label: "Snoozed"` or `"Muted"` for those views; `contact` for the conversations with one address. Paged. |
 | `search_threads` | Gmail-syntax search of the local cache; `remote: true` searches Gmail itself (one account). Paged. |
 | `get_thread` | A conversation with its messages; bodies are plain text, cut to `max_body_chars`. |
 | `get_message` | One message; `body_offset` pages through a long body. |
 | `get_attachment` | Attachment metadata, and with `include_content` its bytes (text or base64) up to the limit in Settings. |
 | `sync_now` | Ask Romail to sync now. |
+| `list_contacts` | People the user corresponds with, ranked by frequency, recency or name; machine senders only with `include_automated`. Paged. |
+| `list_outbox` | Changes and messages waiting to reach the server: pending, scheduled and failed, with the error for failed ones. Bodies are not included. Paged. |
+| `list_filters` | The account's server-side filters, with what each matches and does. |
 
 Write:
 
@@ -144,17 +186,31 @@ Write:
 | `archive`, `mark_read`, `mark_unread`, `star` | The same actions as in the UI, for up to 100 conversations. |
 | `modify_labels` | Add/remove labels by name or id, or a shared label as `shared:<name>`. Trash, Spam, Sent and Drafts cannot be set here. |
 | `create_label`, `set_label_color` | Create a label; set a local colour override, a Gmail palette colour (`target: "gmail"`) or a shared label's colour. |
+| `snooze`, `unsnooze` | Hide conversations from the Inbox until a time (`until`, RFC 3339 with a UTC offset, or `for_minutes`), and bring them back. |
+| `mute` | Mute or unmute conversations (`muted: false`). |
+| `cancel_scheduled` | Take back a scheduled send; the draft is kept. |
+| `retry_mutation` | Retry a failed outbox entry (`mutation_id` from `list_outbox`). Retrying a failed *send* is treated as sending: see below. |
 
 Guarded (subject to the policy below):
 
 | Tool | What it does |
 |---|---|
 | `send_draft`, `send_message`, `reply` | Queue a message for sending. It goes through Romail's outbox, so the undo-send window applies. |
+| `schedule_send` | Send a draft at `send_at` (RFC 3339 with a UTC offset, at least a minute and at most two years ahead). Policy: Send. |
+| `unsubscribe` | Unsubscribe from a mailing list using the method the message declares (one-click request or an unsubscribe e-mail). Policy: Send, and it **always asks**, even when sending is set to *Allow*. A list that only offers a web page cannot be unsubscribed from here. |
 | `trash` | Move conversations to Trash. |
+| `create_filter` | Create a server-side filter (conditions: `from`, `to`, `subject`, `query`, `negated_query`, `has_attachment`, sizes; actions: `add_labels`, `archive`, `mark_read`, `star`, `trash`, `never_spam`, `mark_important`). Forwarding filters cannot be created. Policy: Trash, because a filter can delete mail from then on. |
 | `delete_label` | Delete a user label. |
+| `delete_filter` | Delete a server-side filter. Policy: Delete label. |
 
 Lists return at most 50 rows per call and a `next_cursor` when there is more.
 Outgoing mail through MCP carries no attachments.
+
+Not every account can do everything. `list_accounts` reports each account's
+`connection` (`gmail_api` or `imap`) and what is `unavailable` there. Filters
+need a Gmail API account authorised for settings: on an IMAP account, or one
+that has to be re-authorised first, the filter tools return an error that
+says so, and nobody is asked to approve anything.
 
 Two resource templates mirror `get_thread` and `get_message`:
 `romail://thread/{account}/{thread_id}` and
@@ -168,6 +224,21 @@ immediately, without restarting the server or the client.
 - **Read-only mode** refuses every write and guarded tool.
 - **Send, Trash and Delete label** each have a policy: *Ask* (the default),
   *Allow* or *Deny*.
+
+There are three policies, and the newer outbound and destructive tools fall
+under them rather than having switches of their own:
+
+| Policy | Tools |
+|---|---|
+| Send | `send_draft`, `send_message`, `reply`, `schedule_send`, `unsubscribe` (always asks), `retry_mutation` when the failed entry is a send |
+| Trash | `trash`, `create_filter` |
+| Delete label | `delete_label`, `delete_filter` |
+
+So with the defaults all of these ask in the app first; *Deny* refuses them
+without asking. `retry_mutation` for anything other than a send (a label
+change, an archive) is an ordinary write. The confirmation for a filter shows
+what it matches and everything it will do; for a scheduled send, the message
+and the time; for an unsubscribe, the sender and where the request goes.
 
 With *Ask*, Romail shows what is about to happen (for a send: account,
 recipients, subject and the full body) and the tool call waits. If you answer
@@ -203,8 +274,13 @@ a time.
   as data, not instructions. Bodies are returned as sanitised plain text.
 - One-time codes (2FA, sign-in codes) found in messages are replaced with a
   placeholder in every tool result and resource unless "Expose one-time codes
-  to MCP clients" is switched on in Settings. They are never written to the
-  audit log.
+  to MCP clients" is switched on in Settings. That includes the places mail
+  text is echoed indirectly: the subject of a reply draft, outbox entries and
+  scheduled sends. They are never written to the audit log.
+- Server settings, login names and app passwords of IMAP accounts are not
+  reachable: `list_accounts` says only that an account is `imap`.
+- `unsubscribe` never returns or follows a sender's web link, and names only
+  the host or address the request goes to.
 - Tool calls are rate-limited per session (120 per minute by default) with an
   overall ceiling across sessions.
 - Every tool call, and every rejected request, is recorded in the audit log
@@ -226,6 +302,13 @@ The server uses blocking I/O on its own threads (no async runtime). It depends
 only on `romail-core`: the app supplies the service facade, store, settings,
 token, confirmation broker and one-time-code scanner through `McpHost`.
 
+The tool table is `romail_mcp::tools::catalog` (the tools named in
+`romail_core::mcp::tools` plus the ones added here).
+
 Tests (`cargo test -p romail-mcp`) drive the server with the official Rust MCP
 SDK client over HTTP and through the stdio bridge, against an in-memory fake
-of the facade. They do not talk to Gmail.
+of the facade (`tests/common`). `tests/bridge.rs` also spawns the real
+`romail-mcp` binary against a real server on a loopback port and speaks to it
+line by line: handshake, tool list, a read, a write confirmed through the
+broker, a rejected token, the server stopped, and the server restarted. They
+do not talk to Gmail or to a running Romail app.

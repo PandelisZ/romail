@@ -6,22 +6,100 @@
 //! consistent snapshot). In-memory databases use the writer for everything.
 
 use parking_lot::Mutex;
+use romail_core::cancel::CancelToken;
 use romail_core::{Error, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
+
+/// One schema step: SQL, then an optional Rust half for work SQL cannot
+/// express, both inside the same transaction.
+pub(crate) struct Migration {
+    pub sql: &'static str,
+    pub then: Option<fn(&Connection) -> R<()>>,
+}
+
+const fn sql(sql: &'static str) -> Migration {
+    Migration { sql, then: None }
+}
 
 /// Forward-only migrations; index `i` upgrades `user_version` from `i` to
 /// `i + 1`. Never edit a shipped migration: append a new one.
-pub(crate) const MIGRATIONS: &[&str] = &[
-    crate::schema::V1_SETTINGS,
-    crate::schema::V2_MAIL,
-    crate::schema::V3_TAGS_SHARED_AUDIT,
-    crate::schema::V4_CONNECTIONS_CURSOR,
-    // v5: reserved for the store owner (see schema.rs).
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    sql(crate::schema::V1_SETTINGS),
+    sql(crate::schema::V2_MAIL),
+    sql(crate::schema::V3_TAGS_SHARED_AUDIT),
+    sql(crate::schema::V4_CONNECTIONS_CURSOR),
+    Migration {
+        sql: crate::schema::V5_ROUND3,
+        then: Some(v5_rebuild),
+    },
 ];
+
+/// The Rust half of v5: recreate the full-text index with prefix indexes
+/// and refill it, after rewriting stored snippets that still start with or
+/// end in a quoted "On … wrote:" header (`model::clean_snippet`; new rows
+/// are cleaned on write). One pass over the cached messages: about 25 us
+/// per message, so a 100k-message cache upgrades in two to three seconds,
+/// once.
+fn v5_rebuild(conn: &Connection) -> R<()> {
+    use romail_core::model::clean_snippet;
+    conn.execute_batch(crate::schema::FTS_TABLE)?;
+
+    // Snippets first, so the rebuilt index is made from the cleaned text.
+    // `threads.snippet` is a copy of the newest message's snippet, so
+    // cleaning both gives the same result as recomputing the thread.
+    let dirty = |sql: &str| -> R<Vec<(i64, String, String)>> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    };
+    let mut cleaned = 0usize;
+    for (rowid, _, snippet) in
+        dirty("SELECT rowid, '', snippet FROM messages WHERE instr(snippet, ' wrote:') > 0")?
+    {
+        let clean = clean_snippet(&snippet);
+        if clean != snippet {
+            conn.execute(
+                "UPDATE messages SET snippet = ?2 WHERE rowid = ?1",
+                rusqlite::params![rowid, clean],
+            )?;
+            cleaned += 1;
+        }
+    }
+    for (account, thread, snippet) in
+        dirty("SELECT account_id, id, snippet FROM threads WHERE instr(snippet, ' wrote:') > 0")?
+    {
+        let clean = clean_snippet(&snippet);
+        if clean != snippet {
+            conn.execute(
+                "UPDATE threads SET snippet = ?3 WHERE account_id = ?1 AND id = ?2",
+                rusqlite::params![account, thread, clean],
+            )?;
+        }
+    }
+
+    let rowids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT rowid FROM messages ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let started = std::time::Instant::now();
+    for rowid in &rowids {
+        crate::write::reindex_message(conn, *rowid)?;
+    }
+    if !rowids.is_empty() {
+        tracing::info!(
+            messages = rowids.len(),
+            snippets_cleaned = cleaned,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "rebuilt the full-text index with prefix indexes"
+        );
+    }
+    Ok(())
+}
 
 /// Tunables that are not part of the on-disk format.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +142,13 @@ impl From<Error> for StoreError {
 impl From<StoreError> for Error {
     fn from(e: StoreError) -> Self {
         match e {
+            // The progress handler of a cancellable read stopped the
+            // statement (`SqliteStore::read_cancellable`).
+            StoreError::Sql(rusqlite::Error::SqliteFailure(f, _))
+                if f.code == rusqlite::ErrorCode::OperationInterrupted =>
+            {
+                Error::Cancelled
+            }
             StoreError::Sql(e) => Error::Storage(e.to_string()),
             StoreError::Core(e) => e,
         }
@@ -75,9 +160,15 @@ pub(crate) type R<T> = std::result::Result<T, StoreError>;
 
 /// The SQLite-backed store.
 pub struct SqliteStore {
-    writer: Mutex<Connection>,
     /// Idle read-only connections (empty for in-memory databases).
+    ///
+    /// Declared before `writer` so they are closed first: SQLite folds the
+    /// write-ahead log back into the database and deletes it when the
+    /// *last* connection closes, and only a read-write connection can do
+    /// that. With the order reversed every clean exit left the whole log
+    /// behind for the next start to replay.
     readers: Mutex<Vec<Connection>>,
+    writer: Mutex<Connection>,
     path: Option<PathBuf>,
     pub(crate) options: StoreOptions,
 }
@@ -100,7 +191,12 @@ impl SqliteStore {
         }
         let writer = Connection::open(&path).map_err(sql_err)?;
         configure(&writer, false)?;
-        migrate(&writer)?;
+        if migrate(&writer)? {
+            // A migration can write the whole database through the log
+            // (v5 rebuilds the search index). Fold it back now, or every
+            // start until the next large write replays it.
+            checkpoint(&writer, "TRUNCATE");
+        }
         Ok(SqliteStore {
             writer: Mutex::new(writer),
             readers: Mutex::new(Vec::new()),
@@ -138,26 +234,71 @@ impl SqliteStore {
     /// in-memory stores). Never blocks behind a write transaction on file
     /// databases.
     pub fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.with_reader_mut(|conn| f(conn))
+    }
+
+    fn with_reader_mut<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let Some(path) = &self.path else {
-            let conn = self.writer.lock();
-            return f(&conn);
+            let mut conn = self.writer.lock();
+            return f(&mut conn);
         };
         let pooled = self.readers.lock().pop();
-        let conn = match pooled {
+        let mut conn = match pooled {
             Some(conn) => conn,
-            None => {
-                let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-                let conn = Connection::open_with_flags(path, flags).map_err(sql_err)?;
-                configure(&conn, true)?;
-                conn
-            }
+            None => open_reader(path)?,
         };
-        let result = f(&conn);
+        let result = f(&mut conn);
         let mut readers = self.readers.lock();
         if readers.len() < MAX_IDLE_READERS {
             readers.push(conn);
         }
         result
+    }
+
+    /// One read that stops when `cancel` is set: SQLite calls a progress
+    /// handler every [`CANCEL_CHECK_OPS`] virtual-machine steps of whatever
+    /// statement is running on this connection, and the handler interrupts
+    /// it. The call then returns `Error::Cancelled`; the connection goes
+    /// back to the pool without the handler and is as usable as before.
+    pub(crate) fn read_cancellable<T>(
+        &self,
+        cancel: &CancelToken,
+        f: impl FnOnce(&Connection) -> R<T>,
+    ) -> Result<T> {
+        cancel.check()?;
+        self.with_reader_mut(|conn| {
+            let token = cancel.clone();
+            conn.progress_handler(CANCEL_CHECK_OPS, Some(move || token.is_cancelled()))
+                .map_err(sql_err)?;
+            let result = f(conn).map_err(Error::from);
+            conn.progress_handler(0, None::<fn() -> bool>)
+                .map_err(sql_err)?;
+            match result {
+                // A statement that finished just as the token was set still
+                // belongs to a superseded request.
+                Ok(_) if cancel.is_cancelled() => Err(Error::Cancelled),
+                other => other,
+            }
+        })
+    }
+
+    /// Open one pooled reader ahead of time. The first read otherwise pays
+    /// for opening the file, the pragmas and reading the schema (about a
+    /// third of a millisecond); the app calls this from a background thread
+    /// right after `open` so the first page query finds a warm connection.
+    pub fn warm_reader(&self) -> Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let conn = open_reader(path)?;
+        // Reading the schema is the expensive part of a new connection.
+        conn.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()))
+            .map_err(sql_err)?;
+        let mut readers = self.readers.lock();
+        if readers.len() < MAX_IDLE_READERS {
+            readers.push(conn);
+        }
+        Ok(())
     }
 
     /// One read on a pooled read-only connection.
@@ -224,6 +365,18 @@ impl SqliteStore {
 
 const MAX_IDLE_READERS: usize = 4;
 
+/// Virtual-machine steps between two looks at the cancel token. A step is
+/// well under a microsecond, so a cancelled query stops within a fraction of
+/// a millisecond while the check itself stays unmeasurable.
+const CANCEL_CHECK_OPS: std::ffi::c_int = 1_000;
+
+fn open_reader(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(sql_err)?;
+    configure(&conn, true)?;
+    Ok(conn)
+}
+
 /// Per-connection pragmas. See ARCHITECTURE.md for the reasoning.
 fn configure(conn: &Connection, read_only: bool) -> Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -242,11 +395,25 @@ fn configure(conn: &Connection, read_only: bool) -> Result<()> {
          PRAGMA mmap_size = 268435456;",
     )
     .map_err(sql_err)?;
+    if !read_only {
+        // Give the log's disk space back after a checkpoint instead of
+        // keeping the high-water mark of the largest sync forever.
+        conn.query_row("PRAGMA journal_size_limit = 16777216", [], |_| Ok(()))
+            .map_err(sql_err)?;
+    }
     conn.set_prepared_statement_cache_capacity(128);
     Ok(())
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
+/// Best-effort WAL checkpoint; a busy reader only means "later".
+fn checkpoint(conn: &Connection, mode: &str) {
+    if let Err(e) = conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |_| Ok(())) {
+        tracing::debug!(error = %e, "wal checkpoint skipped");
+    }
+}
+
+/// Bring the schema up to date. Returns whether anything was migrated.
+fn migrate(conn: &Connection) -> Result<bool> {
     let current: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(sql_err)?;
@@ -256,15 +423,26 @@ fn migrate(conn: &Connection) -> Result<()> {
             MIGRATIONS.len()
         )));
     }
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    for (index, migration) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = index as u32 + 1;
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;"
-        ))
-        .map_err(|e| Error::Storage(format!("migration to v{version} failed: {e}")))?;
+        let failed = |e: String| Error::Storage(format!("migration to v{version} failed: {e}"));
+        let run = || -> R<()> {
+            conn.execute_batch(&format!("BEGIN IMMEDIATE;\n{}", migration.sql))?;
+            if let Some(then) = migration.then {
+                then(conn)?;
+            }
+            conn.execute_batch(&format!("PRAGMA user_version = {version};\nCOMMIT;"))?;
+            Ok(())
+        };
+        if let Err(e) = run() {
+            // Leave the file exactly as it was (the transaction may or may
+            // not have been opened).
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(failed(Error::from(e).to_string()));
+        }
         tracing::info!(version, "applied database migration");
     }
-    Ok(())
+    Ok(current as usize != MIGRATIONS.len())
 }
 
 #[cfg(test)]

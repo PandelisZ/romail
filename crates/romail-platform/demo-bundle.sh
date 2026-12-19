@@ -6,7 +6,8 @@
 # identifier and a code signature; this script is the smallest thing that
 # provides one, so those parts can be checked without the full Romail.app.
 #
-#   crates/romail-platform/demo-bundle.sh [--with-widget] [--no-run] [-- demo options...]
+#   crates/romail-platform/demo-bundle.sh [--with-widget] [--no-run] [--background]
+#       [--team-id <TEAMID> --sign <identity>] [-- demo options...]
 #   crates/romail-platform/demo-bundle.sh --unregister
 #
 # --unregister removes the demo bundle and its LaunchServices / PlugInKit
@@ -17,6 +18,14 @@
 # this bundle a complete miniature of what scripts/bundle.sh has to produce
 # for Romail.app. The widget then registers as
 # sh.roder.romail.platformdemo.widget.
+#
+# --team-id/--sign sign the bundle with a Developer ID instead of ad-hoc:
+# hardened runtime, and the app and the widget share the App Group
+# <TEAMID>.sh.roder.romail (the same group as Romail.app, so this demo can
+# write the snapshot that Romail's widget reads). Local use only.
+#
+# --background starts the demo without bringing it to the front (open -g),
+# which is what the notch focus check needs.
 #
 # The bundle goes to target/platform-demo/RomailPlatformDemo.app. Output of
 # the demo is written to target/platform-demo/demo.log (apps started through
@@ -31,10 +40,16 @@ BUNDLE_ID="sh.roder.romail.platformdemo"
 
 RUN=1
 WIDGET=0
+TEAM_ID=""
+SIGN="-"
+OPEN_ARGS=(-W -n)
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-run) RUN=0; shift ;;
         --with-widget) WIDGET=1; shift ;;
+        --team-id) TEAM_ID="$2"; shift 2 ;;
+        --sign) SIGN="$2"; shift 2 ;;
+        --background) OPEN_ARGS+=(-g); shift ;;
         --unregister)
             LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
             if [[ -d "$APP" ]]; then
@@ -49,11 +64,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-cargo build -p romail-platform --example platform_demo
+if [[ -n "$TEAM_ID" && "$SIGN" == "-" ]]; then
+    echo "demo-bundle.sh: --team-id needs --sign <identity of that team>" >&2
+    exit 2
+fi
+
+cargo build -p romail-platform --example platform_demo --bin romail-clipboard-watchdog
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$ROOT/target/debug/examples/platform_demo" "$APP/Contents/MacOS/platform_demo"
+# The clipboard watchdog helper sits next to the executable, as in Romail.app.
+cp "$ROOT/target/debug/romail-clipboard-watchdog" "$APP/Contents/MacOS/romail-clipboard-watchdog"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -72,17 +94,53 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [[ -n "$TEAM_ID" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :RomailAppGroup string $TEAM_ID.sh.roder.romail" \
+        "$APP/Contents/Info.plist"
+fi
+TEAM_ARGS=()
+[[ "$SIGN" != "-" ]] && TEAM_ARGS+=(--sign "$SIGN")
+[[ -n "$TEAM_ID" ]] && TEAM_ARGS+=(--team-id "$TEAM_ID")
+BRIDGE_ARGS=()
+[[ "$SIGN" != "-" ]] && BRIDGE_ARGS+=(--sign "$SIGN")
 
 if [[ $WIDGET -eq 1 ]]; then
     # Nested code is built and signed first; the app is signed last, without
     # --deep, so the extension keeps its own (sandbox) entitlements.
     "$ROOT/apple/RomailWidget/build.sh" appex --out "$APP/Contents/PlugIns" \
-        --bundle-id "$BUNDLE_ID.widget" --version 0.1.0 --build 1
-    "$ROOT/apple/RomailWidget/build.sh" bridge --out "$APP/Contents/Frameworks"
+        --bundle-id "$BUNDLE_ID.widget" --version 0.1.0 --build 1 \
+        ${TEAM_ARGS[@]+"${TEAM_ARGS[@]}"}
+    "$ROOT/apple/RomailWidget/build.sh" bridge --out "$APP/Contents/Frameworks" \
+        ${BRIDGE_ARGS[@]+"${BRIDGE_ARGS[@]}"}
 fi
 
-# Ad-hoc signature ("-"): enough for UNUserNotificationCenter on this macOS.
-codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
+if [[ "$SIGN" == "-" ]]; then
+    # Ad-hoc signature ("-").
+    codesign --force --sign - --identifier "$BUNDLE_ID.clipboard-watchdog" \
+        "$APP/Contents/MacOS/romail-clipboard-watchdog"
+    codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
+else
+    codesign --force --options runtime --timestamp --sign "$SIGN" \
+        --identifier "$BUNDLE_ID.clipboard-watchdog" \
+        "$APP/Contents/MacOS/romail-clipboard-watchdog"
+    ENTITLEMENTS=()
+    if [[ -n "$TEAM_ID" ]]; then
+        ENT="$OUT/demo.entitlements"
+        cat > "$ENT" <<ENT_END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.application-groups</key>
+    <array><string>$TEAM_ID.sh.roder.romail</string></array>
+</dict>
+</plist>
+ENT_END
+        ENTITLEMENTS=(--entitlements "$ENT")
+    fi
+    codesign --force --options runtime --timestamp --sign "$SIGN" \
+        --identifier "$BUNDLE_ID" ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} "$APP"
+fi
 codesign --verify --strict "$APP"
 echo "bundle: $APP"
 if [[ $WIDGET -eq 1 ]]; then
@@ -97,7 +155,8 @@ fi
 
 if [[ $RUN -eq 1 ]]; then
     : > "$OUT/demo.log"
-    # -W waits for the app to quit; -n starts a fresh instance.
-    open -W -n "$APP" --stdout "$OUT/demo.log" --stderr "$OUT/demo.log" --args "$@"
+    # -W waits for the app to quit; -n starts a fresh instance; -g (with
+    # --background) leaves the frontmost app in front.
+    open "${OPEN_ARGS[@]}" "$APP" --stdout "$OUT/demo.log" --stderr "$OUT/demo.log" --args "$@"
     cat "$OUT/demo.log"
 fi

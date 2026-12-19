@@ -14,7 +14,10 @@ use crate::mime::{
     self, MAX_MESSAGE_BYTES, estimated_encoded_size, is_valid_email, sanitize_filename,
 };
 use crate::oauth::{DEFAULT_AUTH_TIMEOUT, OAuthClient, PendingAuth};
-use crate::sync::{DraftAliases, EngineTuning, LabelAliases, SendGate, SyncEngine, SyncWorker};
+use crate::sync::{
+    ActivityTracker, DraftAliases, EngineTuning, LabelAliases, Pacing, SendGate, SyncEngine,
+    SyncWorker,
+};
 use crate::tokens::MemoryTokenStore;
 use parking_lot::Mutex;
 use romail_core::backend::{LabelSpec, ListThreadsRequest, MailBackend, MessageFormat, TokenStore};
@@ -45,6 +48,9 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 #[path = "service_labels.rs"]
 mod labels;
+#[path = "service_r3.rs"]
+mod r3;
+pub use r3::OAuthTokenSource;
 
 struct Inner {
     store: Arc<dyn MailStore>,
@@ -65,9 +71,14 @@ struct Inner {
     auth_timeout: Mutex<Duration>,
     draft_delay: Mutex<Duration>,
     /// Backend providers of the other connection kinds (IMAP), registered by
-    /// the app. STUB (engine owner, I1): stored but not consulted yet; every
-    /// worker is still built on a `GmailClient`.
+    /// the app.
     providers: Mutex<Vec<Arc<dyn romail_core::account::BackendProvider>>>,
+    /// Backends opened through a provider, one per account.
+    backends: Mutex<HashMap<AccountId, Arc<dyn MailBackend>>>,
+    /// What the app is doing (`note_activity`); paces every worker's polls.
+    activity: Arc<ActivityTracker>,
+    /// Test seam, see `GmailService::allow_loopback_unsubscribe`.
+    unsubscribe_loopback_http: AtomicBool,
 }
 
 /// The Gmail-backed mail service. Cheap to clone.
@@ -104,6 +115,9 @@ impl GmailService {
                 auth_timeout: Mutex::new(DEFAULT_AUTH_TIMEOUT),
                 draft_delay: Mutex::new(DRAFT_UPLOAD_DELAY),
                 providers: Mutex::new(Vec::new()),
+                backends: Mutex::new(HashMap::new()),
+                activity: Arc::new(ActivityTracker::new()),
+                unsubscribe_loopback_http: AtomicBool::new(false),
             }),
         }
     }
@@ -238,6 +252,9 @@ impl Inner {
             return Ok(client.clone());
         }
         let record = self.account(account)?;
+        if record.connection.kind() != romail_core::account::ConnectionKind::GmailApi {
+            return Err(Error::unsupported("the Gmail API"));
+        }
         let client = Arc::new(GmailClient::new(
             account,
             &record.email,
@@ -250,11 +267,11 @@ impl Inner {
     }
 
     fn new_engine(&self, account: AccountId) -> Result<Arc<SyncEngine>> {
-        let client = self.client(account)?;
+        let backend = self.backend(account)?;
         Ok(Arc::new(
             SyncEngine::new(
                 account,
-                client,
+                backend,
                 self.store.clone(),
                 self.events.clone(),
                 self.config.read().sync.clone(),
@@ -284,8 +301,13 @@ impl Inner {
             return Ok(());
         }
         let engine = self.new_engine(account)?;
-        let poll = Duration::from_secs(self.config.read().sync.poll_interval_secs.max(1));
-        let worker = SyncWorker::spawn(engine, poll)?;
+        // Polls are paced by what the app is doing (`note_activity`), not
+        // by a fixed interval.
+        let pacing = Pacing::Adaptive {
+            policy: self.config.read().sync.polling.clone(),
+            activity: self.activity.clone(),
+        };
+        let worker = SyncWorker::spawn_paced(engine, pacing)?;
         if let Some(old) = workers.insert(account, worker) {
             old.request_stop();
         }
@@ -372,14 +394,21 @@ impl Inner {
                     && entry.mutation.draft_id() == Some(draft)
                     && matches!(
                         entry.mutation,
-                        Mutation::SaveDraft { .. } | Mutation::SendDraft { .. }
+                        Mutation::SaveDraft { .. }
+                            | Mutation::SendDraft { .. }
+                            | Mutation::SendScheduled { .. }
                     )
             }))
     }
 
     /// Complete a sign-in: wait for the redirect, exchange the code, learn
     /// who signed in, store tokens, create or re-authenticate the account.
-    fn finish_auth(&self, pending: PendingAuth, cancel: &CancelToken) -> Result<Account> {
+    fn finish_auth(
+        &self,
+        pending: PendingAuth,
+        cancel: &CancelToken,
+        expected: Option<&str>,
+    ) -> Result<Account> {
         let timeout = *self.auth_timeout.lock();
         let oauth = self.oauth.read().clone();
         let tokens = pending.complete(&oauth, timeout, cancel)?;
@@ -407,6 +436,13 @@ impl Inner {
             return Err(Error::Auth(
                 "the server did not say which account signed in".into(),
             ));
+        }
+        if let Some(expected) = expected
+            && !expected.eq_ignore_ascii_case(&email)
+        {
+            return Err(Error::Auth(format!(
+                "You signed in as {email}. Sign in as {expected} to re-authorise that account."
+            )));
         }
         // The display name is a nicety; lacking the userinfo scope is fine.
         let name = oauth
@@ -438,7 +474,85 @@ impl Inner {
         if self.started.load(Ordering::SeqCst) {
             self.start_worker(account.id)?;
         }
+        // The new grant may carry scopes the old one lacked (filters,
+        // vacation responder).
+        self.publish(ServiceEvent::CapabilitiesChanged {
+            account_id: account.id,
+        });
         Ok(account)
+    }
+
+    /// Everything `send_draft` and `schedule_send` refuse up front, with a
+    /// message for the user.
+    fn check_sendable(&self, draft: &Draft) -> Result<()> {
+        if !draft.has_recipients() {
+            return Err(Error::Invalid("Add at least one recipient.".into()));
+        }
+        for address in draft.to.iter().chain(&draft.cc).chain(&draft.bcc) {
+            if !is_valid_email(&address.email) {
+                return Err(Error::Invalid(format!(
+                    "\"{}\" is not a valid e-mail address.",
+                    address.email.trim()
+                )));
+            }
+        }
+        for attachment in &draft.attachments {
+            let readable = std::fs::metadata(&attachment.path).is_ok_and(|m| m.is_file())
+                && std::fs::File::open(&attachment.path).is_ok();
+            if !readable {
+                return Err(Error::Invalid(format!(
+                    "The attachment \"{}\" can no longer be read.",
+                    attachment.filename
+                )));
+            }
+        }
+        if estimated_encoded_size(draft) > MAX_MESSAGE_BYTES {
+            return Err(Error::Invalid(
+                "The message is larger than Gmail's 25 MB limit. Remove an attachment.".into(),
+            ));
+        }
+        self.account(draft.account_id)?;
+        Ok(())
+    }
+
+    /// Run the OAuth flow on its own thread and report the outcome as
+    /// events. `expected` pins the flow to one existing account.
+    fn spawn_auth_flow(
+        self: &Arc<Self>,
+        login_hint: Option<&str>,
+        expected: Option<String>,
+    ) -> Result<AuthFlow> {
+        let pending = PendingAuth::begin(&self.oauth.read().clone(), login_hint)?;
+        let flow_id = self.next_flow.fetch_add(1, Ordering::SeqCst);
+        let authorize_url = pending.authorize_url.clone();
+        let cancel = CancelToken::new();
+        self.flows.lock().insert(flow_id, cancel.clone());
+        let inner = self.clone();
+        std::thread::Builder::new()
+            .name(format!("romail-oauth-{flow_id}"))
+            .spawn(move || {
+                let result = inner.finish_auth(pending, &cancel, expected.as_deref());
+                inner.flows.lock().remove(&flow_id);
+                match result {
+                    Ok(account) => {
+                        inner.publish(ServiceEvent::AccountsChanged);
+                        inner.publish(ServiceEvent::AccountAdded { flow_id, account });
+                    }
+                    Err(error) => {
+                        let message = match error {
+                            Error::Cancelled => "Sign-in was cancelled.".to_owned(),
+                            Error::Auth(message) => message,
+                            other => other.to_string(),
+                        };
+                        inner.publish(ServiceEvent::AuthFailed { flow_id, message });
+                    }
+                }
+            })
+            .map_err(|e| Error::Internal(format!("cannot start the sign-in thread: {e}")))?;
+        Ok(AuthFlow {
+            flow_id,
+            authorize_url,
+        })
     }
 }
 
@@ -659,8 +773,7 @@ pub fn plan_action(
         // The reserved label's id differs per account as well: the service
         // resolves it (`ReservedLabel`, `MailStore::reserved_label`) and
         // builds `SnoozeThreads` / `UnsnoozeThreads` / `ModifyThreads`
-        // itself. STUB until the engine owner implements F1; `apply`
-        // refuses these actions before planning.
+        // itself (`Inner::apply_reserved`) before planning is reached.
         MailAction::Snooze { .. } | MailAction::Unsnooze { .. } | MailAction::SetMuted { .. } => {}
         MailAction::ModifyLabels { .. } | MailAction::Move { .. } => {
             let delta = action.thread_delta().unwrap_or_default();
@@ -793,8 +906,14 @@ impl MailService for GmailService {
     fn start(&self) -> Result<()> {
         self.inner.started.store(true, Ordering::SeqCst);
         for account in self.inner.store.list_accounts()? {
-            if account.authenticated {
-                self.inner.start_worker(account.id)?;
+            if !account.authenticated {
+                continue;
+            }
+            // One account that cannot start (its provider is not
+            // registered, its credential is gone) must not keep the others
+            // from syncing.
+            if let Err(e) = self.inner.start_worker(account.id) {
+                tracing::warn!(account = %account.id, error = %e, "sync worker not started");
             }
         }
         Ok(())
@@ -821,37 +940,56 @@ impl MailService for GmailService {
     // ----- accounts ---------------------------------------------------------
 
     fn begin_add_account(&self) -> Result<AuthFlow> {
-        let pending = PendingAuth::begin(&self.inner.oauth.read().clone(), None)?;
-        let flow_id = self.inner.next_flow.fetch_add(1, Ordering::SeqCst);
-        let authorize_url = pending.authorize_url.clone();
-        let cancel = CancelToken::new();
-        self.inner.flows.lock().insert(flow_id, cancel.clone());
-        let inner = self.inner.clone();
-        std::thread::Builder::new()
-            .name(format!("romail-oauth-{flow_id}"))
-            .spawn(move || {
-                let result = inner.finish_auth(pending, &cancel);
-                inner.flows.lock().remove(&flow_id);
-                match result {
-                    Ok(account) => {
-                        inner.publish(ServiceEvent::AccountsChanged);
-                        inner.publish(ServiceEvent::AccountAdded { flow_id, account });
-                    }
-                    Err(error) => {
-                        let message = match error {
-                            Error::Cancelled => "Sign-in was cancelled.".to_owned(),
-                            Error::Auth(message) => message,
-                            other => other.to_string(),
-                        };
-                        inner.publish(ServiceEvent::AuthFailed { flow_id, message });
-                    }
-                }
-            })
-            .map_err(|e| Error::Internal(format!("cannot start the sign-in thread: {e}")))?;
-        Ok(AuthFlow {
-            flow_id,
-            authorize_url,
-        })
+        self.inner.spawn_auth_flow(None, None)
+    }
+
+    fn begin_reauthorize(&self, account: AccountId) -> Result<AuthFlow> {
+        let record = self.inner.account(account)?;
+        if record.connection.kind() != romail_core::account::ConnectionKind::GmailApi {
+            return Err(Error::Invalid(
+                "This account signs in with a password; change it in the account's settings."
+                    .into(),
+            ));
+        }
+        self.inner
+            .spawn_auth_flow(Some(&record.email), Some(record.email.clone()))
+    }
+
+    fn test_connection(
+        &self,
+        test_id: u64,
+        request: &romail_core::account::ConnectionRequest,
+        cancel: &CancelToken,
+    ) -> Result<romail_core::account::ConnectionReport> {
+        self.inner.test_connection_op(test_id, request, cancel)
+    }
+
+    fn connect_account(
+        &self,
+        test_id: u64,
+        request: &romail_core::account::ConnectionRequest,
+        cancel: &CancelToken,
+    ) -> Result<romail_core::service::ConnectionOutcome> {
+        self.inner
+            .connect_account_op(None, test_id, request, cancel)
+    }
+
+    fn update_connection(
+        &self,
+        account: AccountId,
+        test_id: u64,
+        request: &romail_core::account::ConnectionRequest,
+        cancel: &CancelToken,
+    ) -> Result<romail_core::service::ConnectionOutcome> {
+        self.inner
+            .connect_account_op(Some(account), test_id, request, cancel)
+    }
+
+    fn account_capabilities(
+        &self,
+        account: AccountId,
+    ) -> Result<romail_core::account::Capabilities> {
+        self.inner.capabilities(account)
     }
 
     fn cancel_add_account(&self, flow_id: u64) {
@@ -868,6 +1006,7 @@ impl MailService for GmailService {
         if let Some(client) = self.inner.clients.lock().remove(&account) {
             client.token_manager().invalidate();
         }
+        self.inner.forget_account(&record);
         // Revocation is best-effort: being offline must not block sign-out.
         if let Ok(Some(tokens)) = self.inner.tokens.load(&record.email) {
             let token = tokens.refresh_token.unwrap_or(tokens.access_token);
@@ -931,6 +1070,84 @@ impl MailService for GmailService {
         }
     }
 
+    fn note_activity(&self, event: romail_core::syncpolicy::ActivityEvent) {
+        self.inner.note_activity_op(event);
+    }
+
+    fn set_backfill_policy(
+        &self,
+        account: AccountId,
+        policy: romail_core::syncpolicy::BackfillPolicy,
+    ) -> Result<()> {
+        self.inner.set_backfill_policy_op(account, policy)
+    }
+
+    fn set_backfill_paused(&self, account: AccountId, paused: bool) -> Result<()> {
+        self.inner.set_backfill_paused_op(account, paused)
+    }
+
+    fn unsubscribe(
+        &self,
+        thread: &ThreadKey,
+        message: &MessageId,
+        cancel: &CancelToken,
+    ) -> Result<romail_core::unsubscribe::UnsubscribeOutcome> {
+        self.unsubscribe_op(thread, message, cancel)
+    }
+
+    fn block_sender(
+        &self,
+        account: AccountId,
+        email: &str,
+    ) -> Result<romail_core::service::BlockOutcome> {
+        self.inner.block_sender_op(account, email)
+    }
+
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<bool> {
+        self.inner.unblock_sender_op(account, email)
+    }
+
+    fn refresh_mail_settings(&self, account: AccountId) -> Result<()> {
+        self.inner.refresh_mail_settings_op(account)
+    }
+
+    fn create_filter(
+        &self,
+        account: AccountId,
+        spec: &romail_core::filters::FilterSpec,
+    ) -> Result<romail_core::filters::Filter> {
+        self.inner.create_filter_op(account, spec)
+    }
+
+    fn delete_filter(&self, account: AccountId, id: &romail_core::ids::FilterId) -> Result<()> {
+        self.inner.delete_filter_op(account, id)
+    }
+
+    fn set_vacation(
+        &self,
+        account: AccountId,
+        settings: &romail_core::filters::VacationSettings,
+    ) -> Result<()> {
+        self.inner.set_vacation_op(account, settings)
+    }
+
+    fn schedule_send(&self, draft: &Draft, send_at: Timestamp) -> Result<SendReceipt> {
+        self.inner.schedule_send_op(draft, send_at)
+    }
+
+    fn cancel_scheduled_send(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
+        self.inner.cancel_scheduled_send_op(account, draft)
+    }
+
+    fn reschedule_send(
+        &self,
+        account: AccountId,
+        draft: &DraftId,
+        send_at: Timestamp,
+    ) -> Result<SendReceipt> {
+        self.inner.reschedule_send_op(account, draft, send_at)
+    }
+
     fn sync_status(&self, account: AccountId) -> SyncStatus {
         match self.inner.workers.lock().get(&account) {
             Some(worker) => worker.engine().status(),
@@ -949,7 +1166,7 @@ impl MailService for GmailService {
         let cached = store.get_thread(key)?;
         let Some(detail) = cached else {
             // Not in the cache (e.g. opened from a notification): fetch it.
-            let client = self.inner.client(account)?;
+            let client = self.inner.backend(account)?;
             let threads =
                 client.get_threads(std::slice::from_ref(&key.thread_id), MessageFormat::Full)?;
             if threads.is_empty() {
@@ -977,7 +1194,7 @@ impl MailService for GmailService {
         }
         let fetched = self
             .inner
-            .client(account)
+            .backend(account)
             .and_then(|client| client.get_messages(&missing, MessageFormat::Full));
         let messages = match fetched {
             Ok(messages) => messages,
@@ -1141,13 +1358,13 @@ impl MailService for GmailService {
     // ----- actions ---------------------------------------------------------------
 
     fn apply(&self, action: &MailAction) -> Result<ActionReceipt> {
-        // STUB (engine owner, F1): snooze and mute need the account's
-        // `Romail/*` label (created on first use) before planning.
+        // Snooze and mute use the account's `Romail/*` label, whose id
+        // differs per account (and is created on first use).
         if matches!(
             action,
             MailAction::Snooze { .. } | MailAction::Unsnooze { .. } | MailAction::SetMuted { .. }
         ) {
-            return Err(Error::unimplemented("MailService::apply(snooze / mute)"));
+            return self.inner.apply_reserved(action);
         }
         if let MailAction::ModifySharedLabels {
             threads,
@@ -1248,6 +1465,18 @@ impl MailService for GmailService {
                     not_before: Timestamp::now(),
                 }
             }
+            // Its time has passed: it leaves now.
+            Mutation::SendScheduled { draft_id, .. } => {
+                let draft_id = self.inner.resolve_draft_id(account, &draft_id);
+                if self.inner.store.get_draft(account, &draft_id)?.is_none() {
+                    self.inner.store.cancel_mutation(id)?;
+                    return Ok(false);
+                }
+                Mutation::SendScheduled {
+                    draft_id,
+                    send_at: Timestamp::now(),
+                }
+            }
             other => other,
         };
         // Queue first, dismiss second: a crash in between leaves the failure
@@ -1270,6 +1499,19 @@ impl MailService for GmailService {
             self.inner
                 .publish(ServiceEvent::SharedLabelsChanged { id: None });
         }
+        if matches!(
+            mutation,
+            Mutation::CreateFilter { .. }
+                | Mutation::DeleteFilter { .. }
+                | Mutation::UpdateVacation { .. }
+        ) {
+            self.inner.publish(ServiceEvent::MailSettingsChanged {
+                account_id: account,
+            });
+        }
+        self.inner.publish(ServiceEvent::OutboxChanged {
+            account_id: account,
+        });
         self.inner.wake_outbox(account);
         Ok(true)
     }
@@ -1283,7 +1525,25 @@ impl MailService for GmailService {
             .find(|m| m.id == id);
         let existed = self.inner.store.cancel_mutation(id)?;
         if let Some(entry) = entry.filter(|_| existed) {
-            if entry.mutation.is_label_edit() {
+            self.inner.publish(ServiceEvent::OutboxChanged {
+                account_id: entry.account_id,
+            });
+            if matches!(
+                entry.mutation,
+                Mutation::CreateFilter { .. }
+                    | Mutation::DeleteFilter { .. }
+                    | Mutation::UpdateVacation { .. }
+            ) {
+                // The cache still shows the change: reload what the server
+                // has (on the worker).
+                if let Some(worker) = self.inner.workers.lock().get(&entry.account_id) {
+                    worker.engine().reload_settings_soon();
+                    worker.wake_sync();
+                }
+                self.inner.publish(ServiceEvent::MailSettingsChanged {
+                    account_id: entry.account_id,
+                });
+            } else if entry.mutation.is_label_edit() {
                 // A label that never reached Gmail disappears; for the rest
                 // the next label sync restores what the server has.
                 let account_id = entry.account_id;
@@ -1515,7 +1775,7 @@ impl MailService for GmailService {
         let id = self.inner.resolve_draft_id(account, id);
         self.inner.store.delete_draft(account, &id)?;
         self.inner.cancel_draft_mutations(account, &id, |m| {
-            matches!(m, Mutation::SaveDraft { .. } | Mutation::SendDraft { .. })
+            matches!(m, Mutation::SaveDraft { .. }) || m.is_send()
         })?;
         if !id.is_local() {
             self.inner.store.apply_local_mutation(
@@ -1535,42 +1795,17 @@ impl MailService for GmailService {
 
     fn send_draft(&self, draft: &Draft) -> Result<SendReceipt> {
         let account = draft.account_id;
-        if !draft.has_recipients() {
-            return Err(Error::Invalid("Add at least one recipient.".into()));
-        }
-        for address in draft.to.iter().chain(&draft.cc).chain(&draft.bcc) {
-            if !is_valid_email(&address.email) {
-                return Err(Error::Invalid(format!(
-                    "\"{}\" is not a valid e-mail address.",
-                    address.email.trim()
-                )));
-            }
-        }
-        for attachment in &draft.attachments {
-            let readable = std::fs::metadata(&attachment.path).is_ok_and(|m| m.is_file())
-                && std::fs::File::open(&attachment.path).is_ok();
-            if !readable {
-                return Err(Error::Invalid(format!(
-                    "The attachment \"{}\" can no longer be read.",
-                    attachment.filename
-                )));
-            }
-        }
-        if estimated_encoded_size(draft) > MAX_MESSAGE_BYTES {
-            return Err(Error::Invalid(
-                "The message is larger than Gmail's 25 MB limit. Remove an attachment.".into(),
-            ));
-        }
-        self.inner.account(account)?;
+        self.inner.check_sendable(draft)?;
 
         let mut draft = draft.clone();
         draft.id = self.inner.resolve_draft_id(account, &draft.id);
         draft.updated_at = Timestamp::now();
         draft.send_message_id = self.inner.send_marker_for(&draft)?;
         self.inner.store.save_draft(&draft)?;
-        // The send supersedes pending uploads and any earlier queued send.
+        // The send supersedes pending uploads and any earlier queued or
+        // scheduled send.
         self.inner.cancel_draft_mutations(account, &draft.id, |m| {
-            matches!(m, Mutation::SaveDraft { .. } | Mutation::SendDraft { .. })
+            matches!(m, Mutation::SaveDraft { .. }) || m.is_send()
         })?;
         let sends_at = Timestamp::now().plus(Duration::from_secs(
             self.inner.config.read().sync.undo_send_secs,

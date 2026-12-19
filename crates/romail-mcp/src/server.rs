@@ -32,6 +32,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// How long [`McpServer::stop`] waits for the listening socket to close.
+const PORT_RELEASE_WAIT: Duration = Duration::from_secs(2);
+
 /// Largest accepted request body.
 pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Requests handled at the same time; more are answered with 503.
@@ -857,6 +860,15 @@ impl McpServer {
         };
         self.shared.shutdown.store(true, Ordering::SeqCst);
         let _ = accept.join();
+        // The HTTP library closes its listening socket on a thread of its
+        // own, a moment after the accept loop has ended. "Free the port" is
+        // part of this method's contract (switching MCP off and on again, or
+        // restarting on the same port, must not fail with "address in
+        // use"), so wait, briefly and boundedly, until it really is free.
+        let deadline = Instant::now() + PORT_RELEASE_WAIT;
+        while std::net::TcpListener::bind(self.addr).is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let broker = self.shared.host.confirmations();
         broker.deny_all(Timestamp::now());
         self.shared.sessions.lock().clear();

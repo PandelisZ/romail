@@ -6,9 +6,11 @@
 use super::{
     Confirm, Ctx, LabelIndex, MAX_RECIPIENTS, MAX_SUBJECT_CHARS, OneOrMany, Output, Plan,
     ToolError, ToolResult, address, addresses, check_body, detail, find_draft, find_shared, iso,
-    parse, parse_addresses, put, resolve_account, resolve_threads, shared_labels, single_line,
-    system_label_id, truncate_chars,
+    parse, parse_addresses, parse_time, put, require_feature, resolve_account, resolve_threads,
+    shared_labels, single_line, system_label_id, truncate_chars,
 };
+use crate::redact::hide;
+use romail_core::account::Feature;
 use romail_core::backend::LabelSpec;
 use romail_core::ids::{AccountId, LabelId, MessageId, SharedLabelId, ThreadKey};
 use romail_core::labels::{label_descendants, validate_label_name};
@@ -17,6 +19,7 @@ use romail_core::model::{
     reply_recipients, reply_subject, system_labels,
 };
 use romail_core::mutation::{LabelDelta, MailAction};
+use romail_core::otp::OneTimeCode;
 use romail_core::service::ColorTarget;
 use romail_core::shared::{SharedLabel, SharedLabelSpec};
 use serde::Deserialize;
@@ -26,11 +29,11 @@ fn keys(threads: &[ThreadSummary]) -> Vec<ThreadKey> {
     threads.iter().map(|t| t.key.clone()).collect()
 }
 
-fn address_list(list: &[Address]) -> String {
+pub(super) fn address_list(list: &[Address]) -> String {
     list.iter().map(address).collect::<Vec<_>>().join(", ")
 }
 
-fn emails(list: &[Address]) -> String {
+pub(super) fn emails(list: &[Address]) -> String {
     list.iter()
         .map(|a| a.email.as_str())
         .collect::<Vec<_>>()
@@ -41,14 +44,29 @@ fn emails(list: &[Address]) -> String {
 // Drafts
 // ---------------------------------------------------------------------------
 
-fn draft_json(account: &Account, d: &Draft) -> Value {
+/// One-time codes in the conversation a draft answers. A reply's subject is
+/// taken from the mail it answers, so whatever echoes a draft back to the
+/// client (or into the audit trail) hides these first.
+pub(super) fn draft_codes(ctx: &Ctx, draft: &Draft) -> Vec<OneTimeCode> {
+    let Some(thread_id) = &draft.thread_id else {
+        return Vec::new();
+    };
+    let key = ThreadKey::new(draft.account_id, thread_id.clone());
+    match ctx.store.get_thread(&key) {
+        Ok(Some(detail)) => ctx.redactor.scan_thread(ctx.service.as_ref(), &detail),
+        _ => Vec::new(),
+    }
+}
+
+fn draft_json(account: &Account, d: &Draft, codes: &[OneTimeCode]) -> Value {
     let mut m = Map::new();
     m.insert("draft_id".into(), json!(d.id));
     m.insert("account".into(), json!(account.email));
     put(&mut m, "to", addresses(&d.to));
     put(&mut m, "cc", addresses(&d.cc));
     put(&mut m, "bcc", addresses(&d.bcc));
-    m.insert("subject".into(), json!(d.subject));
+    m.insert("subject".into(), json!(hide(&d.subject, codes)));
+    put(&mut m, "one_time_code_hidden", json!(!codes.is_empty()));
     put(&mut m, "thread_id", json!(d.thread_id));
     put(
         &mut m,
@@ -164,7 +182,9 @@ pub(super) fn create_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             }
             ctx.service.save_draft(&draft)?;
             ctx.drafts.remember(&draft);
-            let value = json!({ "status": "draft_saved", "draft": draft_json(&account, &draft) });
+            let codes = draft_codes(ctx, &draft);
+            let value =
+                json!({ "status": "draft_saved", "draft": draft_json(&account, &draft, &codes) });
             // A reply's subject and recipients come from the original mail.
             Ok(if original.is_some() {
                 Output::untrusted(value)
@@ -224,10 +244,17 @@ pub(super) fn update_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         confirm: None,
         run: Box::new(move |ctx| {
             ctx.service.save_draft(&draft)?;
-            Ok(Output::trusted(json!({
+            let codes = draft_codes(ctx, &draft);
+            let value = json!({
                 "status": "draft_saved",
-                "draft": draft_json(&account, &draft),
-            })))
+                "draft": draft_json(&account, &draft, &codes),
+            });
+            // A reply draft's subject and recipients come from mail.
+            Ok(if draft.thread_id.is_some() {
+                Output::untrusted(value)
+            } else {
+                Output::trusted(value)
+            })
         }),
     })
 }
@@ -236,16 +263,20 @@ pub(super) fn update_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
 // Sending (guarded)
 // ---------------------------------------------------------------------------
 
-struct Outgoing<'a> {
-    from: &'a Account,
-    to: &'a [Address],
-    cc: &'a [Address],
-    bcc: &'a [Address],
-    subject: &'a str,
-    body: &'a str,
+pub(super) struct Outgoing<'a> {
+    pub from: &'a Account,
+    pub to: &'a [Address],
+    pub cc: &'a [Address],
+    pub bcc: &'a [Address],
+    pub subject: &'a str,
+    pub body: &'a str,
 }
 
-fn send_confirmation(o: &Outgoing<'_>, extra: Vec<(&str, String)>, binding: Value) -> Confirm {
+pub(super) fn send_confirmation(
+    o: &Outgoing<'_>,
+    extra: Vec<(&str, String)>,
+    binding: Value,
+) -> Confirm {
     let recipients: Vec<&Address> = o.to.iter().chain(o.cc).chain(o.bcc).collect();
     let first = recipients.first().map_or("", |a| a.email.as_str());
     let others = recipients.len().saturating_sub(1);
@@ -294,7 +325,9 @@ fn signature_note(account: &Account) -> Vec<(&'static str, String)> {
     }
 }
 
-fn send_audit(to: &[Address], cc: &[Address], bcc: &[Address], subject: &str) -> String {
+/// `subject` must already have one-time codes hidden (see [`draft_codes`]):
+/// the audit trail never holds one.
+pub(super) fn send_audit(to: &[Address], cc: &[Address], bcc: &[Address], subject: &str) -> String {
     let all: Vec<Address> = to.iter().chain(cc).chain(bcc).cloned().collect();
     format!(
         "to={} subject=\"{}\"",
@@ -303,19 +336,30 @@ fn send_audit(to: &[Address], cc: &[Address], bcc: &[Address], subject: &str) ->
     )
 }
 
-fn queued(account: &Account, draft: &Draft, sends_at: romail_core::Timestamp) -> Output {
-    Output::trusted(json!({
+fn queued(ctx: &Ctx, account: &Account, draft: &Draft, sends_at: romail_core::Timestamp) -> Output {
+    let codes = draft_codes(ctx, draft);
+    let value = json!({
         "status": "queued",
         "account": account.email,
         "draft_id": draft.id,
         "to": addresses(&draft.to),
-        "subject": draft.subject,
+        "subject": hide(&draft.subject, &codes),
         "sends_at": iso(sends_at),
         "note": "Queued in Romail's outbox. The user can still undo the send in Romail until sends_at.",
-    }))
+    });
+    // A reply's subject and recipients come from the mail it answers.
+    if draft.thread_id.is_some() {
+        Output::untrusted(value)
+    } else {
+        Output::trusted(value)
+    }
 }
 
-fn require_recipients(to: &[Address], cc: &[Address], bcc: &[Address]) -> ToolResult<()> {
+pub(super) fn require_recipients(
+    to: &[Address],
+    cc: &[Address],
+    bcc: &[Address],
+) -> ToolResult<()> {
     if to.is_empty() && cc.is_empty() && bcc.is_empty() {
         return Err(ToolError::invalid("at least one recipient is required"));
     }
@@ -334,18 +378,55 @@ pub(super) fn send_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
     let account = resolve_account(ctx, a.account.as_deref())?;
     let draft = find_draft(ctx, account.id, &a.draft_id)?;
     require_recipients(&draft.to, &draft.cc, &draft.bcc)?;
+    let confirm = draft_confirmation(&account, &draft, Vec::new(), Value::Null);
+    Ok(Plan {
+        account: Some(account.id),
+        audit: draft_audit(ctx, &draft),
+        confirm: Some(confirm),
+        // Sends the draft as it was read above (the service saves what it is
+        // given), not whatever the store holds by then.
+        run: Box::new(move |ctx| {
+            let receipt = ctx.service.send_draft(&draft)?;
+            Ok(queued(ctx, &account, &draft, receipt.sends_at))
+        }),
+    })
+}
+
+/// `draft=<id> to=... subject="..."` for the audit trail.
+pub(super) fn draft_audit(ctx: &Ctx, draft: &Draft) -> String {
+    let codes = draft_codes(ctx, draft);
+    format!(
+        "draft={} {}",
+        draft.id,
+        send_audit(
+            &draft.to,
+            &draft.cc,
+            &draft.bcc,
+            &hide(&draft.subject, &codes)
+        )
+    )
+}
+
+/// What the user approves when an existing draft is to leave (now, later,
+/// or again after a failure): everything that would be sent. The approval
+/// is bound to this exact content plus `also_bound`: if the draft is edited
+/// before the user answers, the fingerprint changes and the approval is
+/// void.
+pub(super) fn draft_confirmation(
+    account: &Account,
+    draft: &Draft,
+    mut extra: Vec<(&str, String)>,
+    also_bound: Value,
+) -> Confirm {
     let text = draft.full_text();
     let attachments: Vec<String> = draft
         .attachments
         .iter()
         .map(|x| format!("{} ({} bytes)", x.filename, x.size))
         .collect();
-    let mut extra = Vec::new();
     if !attachments.is_empty() {
         extra.push(("Attachments", attachments.join(", ")));
     }
-    // The approval is for this exact content: if the draft is edited before
-    // the user answers, the fingerprint changes and the approval is void.
     let binding = json!({
         "draft": draft.id,
         "to": addresses(&draft.to),
@@ -354,10 +435,11 @@ pub(super) fn send_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         "subject": draft.subject,
         "body": text,
         "attachments": attachments,
+        "also": also_bound,
     });
-    let confirm = send_confirmation(
+    send_confirmation(
         &Outgoing {
-            from: &account,
+            from: account,
             to: &draft.to,
             cc: &draft.cc,
             bcc: &draft.bcc,
@@ -366,22 +448,7 @@ pub(super) fn send_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         },
         extra,
         binding,
-    );
-    Ok(Plan {
-        account: Some(account.id),
-        audit: format!(
-            "draft={} {}",
-            draft.id,
-            send_audit(&draft.to, &draft.cc, &draft.bcc, &draft.subject)
-        ),
-        confirm: Some(confirm),
-        // Sends the draft as it was read above (the service saves what it is
-        // given), not whatever the store holds by then.
-        run: Box::new(move |ctx| {
-            let receipt = ctx.service.send_draft(&draft)?;
-            Ok(queued(&account, &draft, receipt.sends_at))
-        }),
-    })
+    )
 }
 
 #[derive(Deserialize)]
@@ -400,7 +467,7 @@ struct SendMessageArgs {
 /// Queue the send; a draft that fails validation is not left behind.
 fn send_new(ctx: &Ctx, account: &Account, draft: Draft) -> ToolResult<Output> {
     match ctx.service.send_draft(&draft) {
-        Ok(receipt) => Ok(queued(account, &draft, receipt.sends_at)),
+        Ok(receipt) => Ok(queued(ctx, account, &draft, receipt.sends_at)),
         Err(e) => {
             let _ = ctx.service.discard_draft(account.id, &draft.id);
             Err(e.into())
@@ -481,6 +548,14 @@ pub(super) fn reply(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
     )?;
     let body = a.body;
     let reply_all = a.reply_all;
+    let audit_subject = {
+        let key = ThreadKey::new(account.id, original.thread_id.clone());
+        let codes = match ctx.store.get_thread(&key) {
+            Ok(Some(detail)) => ctx.redactor.scan_thread(ctx.service.as_ref(), &detail),
+            _ => Vec::new(),
+        };
+        hide(&subject, &codes)
+    };
     let confirm = send_confirmation(
         &Outgoing {
             from: &account,
@@ -505,7 +580,7 @@ pub(super) fn reply(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         audit: format!(
             "message={} {}",
             original.id,
-            send_audit(&to, &cc, &[], &subject)
+            send_audit(&to, &cc, &[], &audit_subject)
         ),
         confirm: Some(confirm),
         run: Box::new(move |ctx| {
@@ -647,6 +722,103 @@ pub(super) fn trash(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 "note": "Gmail deletes trashed mail after 30 days; until then the user can restore it from Trash in Romail.",
             })))
         }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Snooze and mute
+// ---------------------------------------------------------------------------
+
+/// Longest relative snooze: two years, the same bound as an absolute time.
+const MAX_SNOOZE_MINUTES: u64 = 366 * 24 * 60 * 2;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnoozeArgs {
+    account: Option<String>,
+    thread_ids: OneOrMany,
+    until: Option<String>,
+    for_minutes: Option<u64>,
+}
+
+pub(super) fn snooze(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: SnoozeArgs = parse(args)?;
+    let account = resolve_account(ctx, a.account.as_deref())?;
+    require_feature(ctx, &account, Feature::UserLabels)?;
+    let threads = keys(&resolve_threads(ctx, account.id, &a.thread_ids.into_vec())?);
+    let now = romail_core::Timestamp::now();
+    let wake_at = match (a.until.as_deref(), a.for_minutes) {
+        (Some(until), None) => parse_time("until", until)?,
+        (None, Some(minutes)) => {
+            if !(1..=MAX_SNOOZE_MINUTES).contains(&minutes) {
+                return Err(ToolError::invalid(format!(
+                    "for_minutes must be between 1 and {MAX_SNOOZE_MINUTES}"
+                )));
+            }
+            now.plus(std::time::Duration::from_secs(minutes * 60))
+        }
+        _ => {
+            return Err(ToolError::invalid(
+                "pass exactly one of \"until\" (RFC 3339 date-time) or \"for_minutes\"",
+            ));
+        }
+    };
+    romail_core::snooze::validate_wake_time(wake_at, now)?;
+    let n = threads.len();
+    let action = MailAction::Snooze { threads, wake_at };
+    Ok(Plan {
+        account: Some(account.id),
+        audit: format!("threads={n} until={}", iso(wake_at)),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let receipt = ctx.service.apply(&action)?;
+            Ok(Output::trusted(json!({
+                "status": "ok",
+                "result": receipt.description,
+                "threads": n,
+                "changed": receipt.affected,
+                "wakes_at": iso(wake_at),
+                "note": "The conversations left the Inbox and carry the label Romail/Snoozed. They return to the top of the Inbox at wakes_at, provided Romail is running on this Mac then (otherwise at its next start).",
+            })))
+        }),
+    })
+}
+
+pub(super) fn unsnooze(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: ThreadsArgs = parse(args)?;
+    let account = resolve_account(ctx, a.account.as_deref())?;
+    let threads = keys(&resolve_threads(ctx, account.id, &a.thread_ids.into_vec())?);
+    let action = MailAction::Unsnooze { threads };
+    Ok(Plan {
+        account: Some(account.id),
+        audit: format!("threads={}", action.threads().len()),
+        confirm: None,
+        run: Box::new(move |ctx| applied(ctx, &action)),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MuteArgs {
+    account: Option<String>,
+    thread_ids: OneOrMany,
+    muted: Option<bool>,
+}
+
+pub(super) fn mute(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: MuteArgs = parse(args)?;
+    let account = resolve_account(ctx, a.account.as_deref())?;
+    let muted = a.muted.unwrap_or(true);
+    if muted {
+        require_feature(ctx, &account, Feature::UserLabels)?;
+    }
+    let threads = keys(&resolve_threads(ctx, account.id, &a.thread_ids.into_vec())?);
+    let action = MailAction::SetMuted { threads, muted };
+    Ok(Plan {
+        account: Some(account.id),
+        audit: format!("threads={} muted={muted}", action.threads().len()),
+        confirm: None,
+        run: Box::new(move |ctx| applied(ctx, &action)),
     })
 }
 

@@ -23,6 +23,12 @@ serde_json.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# Digest of a copied one-time code for the clipboard watchdog (the code itself
+# is never handed over).
+sha2.workspace = true
+# setsid/getppid for the watchdog helper, sigaction and the self-pipe for
+# termination signals. Not a workspace dependency; already in the lock file.
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
@@ -41,5 +47,20 @@ security-framework.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+# The clipboard watchdog as a stand-alone helper: `scripts/bundle.sh` ships it
+# in `Contents/MacOS` next to the app, and `Pasteboard::arm_watchdog` prefers
+# it over re-running the (much larger) app binary with
+# `--clipboard-watchdog`.
+[[bin]]
+name = "romail-clipboard-watchdog"
+path = "src/bin/clipboard_watchdog.rs"
+
 [[example]]
 name = "platform_demo"
+
+# AppKit needs the process's real main thread, which libtest does not give to
+# tests: this binary has its own `main` and runs its checks there (notch
+# panel level and non-activation, printing to PDF, system observers).
+[[test]]
+name = "appkit_main_thread"
+harness = false

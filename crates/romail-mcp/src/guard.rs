@@ -5,16 +5,22 @@
 //! validate and resolve the arguments → confirmation ("ask in app") → run →
 //! audit.
 //!
+//! Two refinements of the verdict, both towards asking more (see
+//! `tools::catalog`): a tool that always asks is confirmed in the app even
+//! under an `Allow` policy, and a write tool whose plan carries confirmation
+//! text (retrying a failed *send*) is treated as the guarded action it
+//! amounts to.
+//!
 //! There is no other way to reach a tool: `resources/read` is routed through
 //! [`call_tool`] as well.
 
 use crate::protocol::RpcError;
 use crate::redact::Redactor;
-use crate::tools::{self, Ctx, DraftAliases, Output, Plan, ToolError, iso};
+use crate::tools::{self, Ctx, DraftAliases, Output, Plan, ToolError, catalog, iso};
 use romail_core::ids::AccountId;
 use romail_core::mcp::{
     AuditOutcome, ConfirmationState, DenyReason, GuardedAction, McpAuditEntry, McpHost,
-    NewConfirmation, PolicyVerdict, ToolAccess, UNTRUSTED_CONTENT_NOTICE, tools as names,
+    NewConfirmation, PolicyVerdict, ToolAccess, UNTRUSTED_CONTENT_NOTICE,
 };
 use romail_core::time::Timestamp;
 use serde_json::{Map, Value, json};
@@ -164,7 +170,7 @@ pub(crate) fn call_tool(
             ));
         }
     };
-    let Some(access) = names::access(name) else {
+    let Some(access) = catalog::access(name) else {
         // Do not echo an arbitrary string into the audit trail's tool column.
         let audit = Audit {
             host,
@@ -199,14 +205,13 @@ pub(crate) fn call_tool(
         );
     }
 
-    let verdict = ctx.cfg.verdict(access);
+    let verdict = effective_verdict(&ctx, name, access);
     if let PolicyVerdict::Deny(reason) = verdict {
         let (outcome, message) = denied(reason);
         return fail(outcome, None, "", &message);
     }
 
-    let guarded = matches!(access, ToolAccess::Guarded(_));
-    let confirmation_id = if guarded {
+    let confirmation_id = if catalog::takes_confirmation(name) {
         match args.remove("confirmation_id") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) if !id.trim().is_empty() && id.len() <= 128 => {
@@ -231,6 +236,20 @@ pub(crate) fn call_tool(
         Err(e) => return tool_failed(&audit, None, "", &e),
     };
 
+    // A write tool whose plan asks for confirmation is the guarded action
+    // it amounts to for these arguments.
+    let (access, verdict) = match (access, catalog::escalation(name), &plan.confirm) {
+        (ToolAccess::Write, Some(action), Some(_)) => {
+            let access = ToolAccess::Guarded(action);
+            (access, effective_verdict(&ctx, name, access))
+        }
+        _ => (access, verdict),
+    };
+    if let PolicyVerdict::Deny(reason) = verdict {
+        let (outcome, message) = denied(reason);
+        return fail(outcome, plan.account, &plan.audit, &message);
+    }
+
     match verdict {
         PolicyVerdict::Allow => run(&audit, &ctx, plan),
         PolicyVerdict::Ask(action) => confirm_then_run(
@@ -249,6 +268,17 @@ pub(crate) fn call_tool(
             plan,
         ),
         PolicyVerdict::Deny(_) => unreachable!("handled above"),
+    }
+}
+
+/// The policy verdict for this call, with "always ask" applied: such a tool
+/// is confirmed in the app even when its action's policy is `Allow`.
+fn effective_verdict(ctx: &Ctx, name: &str, access: ToolAccess) -> PolicyVerdict {
+    match (ctx.cfg.verdict(access), access) {
+        (PolicyVerdict::Allow, ToolAccess::Guarded(action)) if catalog::always_asks(name) => {
+            PolicyVerdict::Ask(action)
+        }
+        (verdict, _) => verdict,
     }
 }
 

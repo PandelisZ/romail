@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use romail_core::backend::RemoteMessage;
 use romail_core::ids::{AccountId, HistoryId, LabelId, MessageId, ThreadId};
-use romail_core::model::{Address, Attachment, MessageBody, system_labels};
+use romail_core::model::{Address, Attachment, MessageBody, clean_snippet, system_labels};
 use romail_core::mutation::{LabelDelta, Mutation};
 use romail_core::store::{ChangeSet, RemoteBatch};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -27,6 +27,19 @@ pub(crate) struct Tracker {
     /// The account's own address (lower-case); loaded on first use so it is
     /// not recorded as a contact.
     own_email: Option<String>,
+    /// Ids of the account's `Romail/Snoozed` and `Romail/Muted` labels,
+    /// looked up by name on first use.
+    reserved: Option<Reserved>,
+    /// The snooze label named by the mutation being applied; wins over the
+    /// lookup by name (the label row may be created in the same breath).
+    snooze_label_hint: Option<LabelId>,
+}
+
+/// The account's reserved labels, where they exist.
+#[derive(Clone, Default)]
+struct Reserved {
+    snoozed: Option<LabelId>,
+    muted: Option<LabelId>,
 }
 
 impl Tracker {
@@ -38,7 +51,26 @@ impl Tracker {
             counts: BTreeMap::new(),
             labels_changed: BTreeSet::new(),
             own_email: None,
+            reserved: None,
+            snooze_label_hint: None,
         }
+    }
+
+    /// Tell the recompute which label means "snoozed" for this transaction
+    /// (`Mutation::SnoozeThreads::label_id`).
+    pub(crate) fn hint_snooze_label(&mut self, label: &LabelId) {
+        self.snooze_label_hint = Some(label.clone());
+    }
+
+    fn reserved(&mut self, conn: &Connection) -> R<Reserved> {
+        if self.reserved.is_none() {
+            let [snoozed, muted] = crate::accounts::reserved_label_ids(conn, self.account)?;
+            self.reserved = Some(Reserved {
+                snoozed: self.snooze_label_hint.clone().or(snoozed),
+                muted,
+            });
+        }
+        Ok(self.reserved.clone().unwrap_or_default())
     }
 
     pub(crate) fn touch(&mut self, thread: &str) {
@@ -125,6 +157,8 @@ struct MessageCols {
     in_reply_to: Option<String>,
     references_json: String,
     history_id: Option<i64>,
+    /// `serde_json(UnsubscribeInfo)`; `None` for ordinary mail.
+    unsubscribe: Option<String>,
 }
 
 impl MessageCols {
@@ -139,7 +173,9 @@ impl MessageCols {
             bcc_json: to_json(&m.bcc),
             reply_to_json: to_json(&m.reply_to),
             subject: m.subject.clone(),
-            snippet: m.snippet.clone(),
+            // Stored cleaned: no consumer should see the quoted "On … wrote:"
+            // header of the mail a reply answers.
+            snippet: clean_snippet(&m.snippet).to_owned(),
             date: m.date.0,
             label_ids: to_json(&m.label_ids),
             size_estimate: m.size_estimate.min(i64::MAX as u64) as i64,
@@ -147,6 +183,7 @@ impl MessageCols {
             in_reply_to: m.in_reply_to.clone(),
             references_json: to_json(&m.references),
             history_id: m.history_id.map(|h| h.0 as i64),
+            unsubscribe: m.unsubscribe.as_ref().map(to_json),
         }
     }
 
@@ -173,7 +210,8 @@ fn load_stored(conn: &Connection, account: AccountId, id: &str) -> R<Option<Stor
     let mut stmt = conn.prepare_cached(
         "SELECT rowid, thread_id, from_name, from_email, to_json, cc_json, bcc_json,
                 reply_to_json, subject, snippet, date, label_ids, size_estimate,
-                rfc822_message_id, in_reply_to, references_json, history_id, flags, has_body
+                rfc822_message_id, in_reply_to, references_json, history_id, flags, has_body,
+                unsubscribe
          FROM messages WHERE account_id = ?1 AND id = ?2",
     )?;
     Ok(stmt
@@ -197,6 +235,7 @@ fn load_stored(conn: &Connection, account: AccountId, id: &str) -> R<Option<Stor
                     in_reply_to: r.get(14)?,
                     references_json: r.get(15)?,
                     history_id: r.get(16)?,
+                    unsubscribe: r.get(19)?,
                 },
                 flags: r.get(17)?,
                 has_body: r.get(18)?,
@@ -226,9 +265,9 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             "INSERT INTO messages (account_id, id, thread_id, from_name, from_email, to_json,
                  cc_json, bcc_json, reply_to_json, subject, snippet, date, label_ids,
                  size_estimate, rfc822_message_id, in_reply_to, references_json, history_id,
-                 flags, thread_date)
+                 flags, thread_date, unsubscribe)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?12)",
+                     ?17, ?18, ?19, ?12, ?20)",
         )?
         .execute(params![
             account.0,
@@ -250,6 +289,7 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             cols.references_json,
             cols.history_id,
             label_bits | attachment_bit,
+            cols.unsubscribe,
         ])?;
         let rowid = conn.last_insert_rowid();
         if rm.attachments_known && !m.attachments.is_empty() {
@@ -271,11 +311,19 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
                 sender: text::address_text(std::slice::from_ref(&m.from)),
                 recipients: text::address_text(&m.to),
                 cc: text::address_text(m.cc.iter().chain(m.bcc.iter())),
-                body: text::body_index_text(&m.snippet, rm.body.as_ref()),
+                body: text::body_index_text(&cols.snippet, rm.body.as_ref()),
                 filenames,
             },
         )?;
-        record_contacts(conn, t, rm)?;
+        let source = ContactSource {
+            from: &m.from,
+            to: &m.to,
+            cc: &m.cc,
+            bcc: &m.bcc,
+            flags: label_bits,
+            date: m.date.0,
+        };
+        record_contacts(conn, t, &source, 1)?;
         t.added.push(m.id.clone());
         t.touch(&cols.thread_id);
         return Ok(());
@@ -304,11 +352,24 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
 
     if cols != old.cols || new_flags != old.flags {
         reindex |= cols.search_text_differs(&old.cols, old.has_body);
+        // Whom the message counts for follows its addresses and its
+        // sent/draft state: take the old contribution out before the row
+        // changes, put the new one in after.
+        let recount = cols.from_name != old.cols.from_name
+            || cols.from_email != old.cols.from_email
+            || cols.to_json != old.cols.to_json
+            || cols.cc_json != old.cols.cc_json
+            || cols.bcc_json != old.cols.bcc_json
+            || (new_flags ^ old.flags) & (flags::SENT | flags::DRAFT) != 0;
+        if recount {
+            count_stored_message(conn, t, old.rowid, None, -1)?;
+        }
         conn.prepare_cached(
             "UPDATE messages SET thread_id = ?2, from_name = ?3, from_email = ?4, to_json = ?5,
                  cc_json = ?6, bcc_json = ?7, reply_to_json = ?8, subject = ?9, snippet = ?10,
                  date = ?11, label_ids = ?12, size_estimate = ?13, rfc822_message_id = ?14,
-                 in_reply_to = ?15, references_json = ?16, history_id = ?17, flags = ?18
+                 in_reply_to = ?15, references_json = ?16, history_id = ?17, flags = ?18,
+                 unsubscribe = ?19
              WHERE rowid = ?1",
         )?
         .execute(params![
@@ -330,7 +391,11 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             cols.references_json,
             cols.history_id,
             new_flags,
+            cols.unsubscribe,
         ])?;
+        if recount {
+            count_stored_message(conn, t, old.rowid, None, 1)?;
+        }
         changed = true;
     }
 
@@ -516,7 +581,8 @@ pub(crate) fn reindex_message(conn: &Connection, rowid: i64) -> R<()> {
 // Deletes
 // ---------------------------------------------------------------------------
 
-fn delete_message_row(conn: &Connection, rowid: i64) -> R<()> {
+pub(crate) fn delete_message_row(conn: &Connection, t: &mut Tracker, rowid: i64) -> R<()> {
+    forget_contacts(conn, t, rowid)?;
     conn.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
         .execute([rowid])?;
     // Bodies and attachment rows go with it (ON DELETE CASCADE).
@@ -531,14 +597,14 @@ fn delete_message(conn: &Connection, t: &mut Tracker, id: &str) -> R<()> {
         .query_row(params![t.account.0, id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     if let Some((rowid, thread)) = found {
-        delete_message_row(conn, rowid)?;
+        delete_message_row(conn, t, rowid)?;
         t.touch(&thread);
     }
     Ok(())
 }
 
 /// `(rowid, id)` of every message of a thread.
-fn thread_message_ids(
+pub(crate) fn thread_message_ids(
     conn: &Connection,
     account: AccountId,
     thread: &str,
@@ -556,6 +622,7 @@ fn thread_message_ids(
 
 fn apply_delta_row(
     conn: &Connection,
+    t: &mut Tracker,
     rowid: i64,
     labels_json: &str,
     old_flags: i64,
@@ -568,6 +635,7 @@ fn apply_delta_row(
     let new_flags = label_flags(&labels) | (old_flags & flags::ATTACHMENT);
     conn.prepare_cached("UPDATE messages SET label_ids = ?2, flags = ?3 WHERE rowid = ?1")?
         .execute(params![rowid, to_json(&labels), new_flags])?;
+    recount_contacts(conn, t, rowid, old_flags, new_flags)?;
     Ok(true)
 }
 
@@ -590,7 +658,7 @@ pub(crate) fn apply_delta_to_thread(
     };
     let mut changed = false;
     for (rowid, labels, old_flags) in rows {
-        changed |= apply_delta_row(conn, rowid, &labels, old_flags, delta)?;
+        changed |= apply_delta_row(conn, t, rowid, &labels, old_flags, delta)?;
     }
     if changed {
         t.touch(thread);
@@ -623,9 +691,46 @@ pub(crate) fn apply_delta_to_message(
     if only_if_touched && !t.is_touched(&thread) {
         return Ok(());
     }
-    if apply_delta_row(conn, rowid, &labels, old_flags, delta)? {
+    if apply_delta_row(conn, t, rowid, &labels, old_flags, delta)? {
         t.touch(&thread);
     }
+    Ok(())
+}
+
+/// Make a cached message's labels exactly `labels` (`RemoteBatch::label_sets`:
+/// a backend that reports complete label state, such as IMAP). Unknown ids
+/// are ignored; duplicates in `labels` are dropped.
+fn set_message_labels(conn: &Connection, t: &mut Tracker, id: &str, labels: &[LabelId]) -> R<()> {
+    let found: Option<(i64, String, String, i64)> = conn
+        .prepare_cached(
+            "SELECT rowid, thread_id, label_ids, flags FROM messages
+             WHERE account_id = ?1 AND id = ?2",
+        )?
+        .query_row(params![t.account.0, id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    let Some((rowid, thread, old_json, old_flags)) = found else {
+        return Ok(());
+    };
+    let mut wanted: Vec<LabelId> = Vec::with_capacity(labels.len());
+    for label in labels {
+        if !wanted.contains(label) {
+            wanted.push(label.clone());
+        }
+    }
+    let old: Vec<LabelId> = from_json(&old_json);
+    // Order is not part of a label set: compare as sets so a server that
+    // lists the same labels differently does not cause a rewrite.
+    let same = old.len() == wanted.len() && old.iter().all(|l| wanted.contains(l));
+    if same {
+        return Ok(());
+    }
+    let new_flags = label_flags(&wanted) | (old_flags & flags::ATTACHMENT);
+    conn.prepare_cached("UPDATE messages SET label_ids = ?2, flags = ?3 WHERE rowid = ?1")?
+        .execute(params![rowid, to_json(&wanted), new_flags])?;
+    recount_contacts(conn, t, rowid, old_flags, new_flags)?;
+    t.touch(&thread);
     Ok(())
 }
 
@@ -691,15 +796,6 @@ pub(crate) fn apply_remote_batch(
 ) -> R<ChangeSet> {
     let mut t = Tracker::new(account);
 
-    // STUB (store owner): `RemoteBatch::label_sets` (IMAP reports complete
-    // label sets, not deltas) is not applied yet. Refuse rather than drop
-    // the change silently.
-    if !batch.label_sets.is_empty() {
-        return Err(
-            romail_core::Error::unimplemented("MailStore::apply_remote_batch(label_sets)").into(),
-        );
-    }
-
     for thread in &batch.threads {
         // The cached message set is replaced: drop what the server no longer
         // has, except local messages that are not sent yet.
@@ -708,7 +804,7 @@ pub(crate) fn apply_remote_batch(
             let keep = id.starts_with(romail_core::ids::LOCAL_ID_PREFIX)
                 || thread.messages.iter().any(|m| m.message.id.as_str() == id);
             if !keep {
-                delete_message_row(conn, rowid)?;
+                delete_message_row(conn, &mut t, rowid)?;
                 t.touch(thread.id.as_str());
             }
         }
@@ -719,6 +815,9 @@ pub(crate) fn apply_remote_batch(
     for message in &batch.messages {
         upsert_message(conn, &mut t, message)?;
     }
+    for (id, labels) in &batch.label_sets {
+        set_message_labels(conn, &mut t, id.as_str(), labels)?;
+    }
     for (id, delta) in &batch.label_changes {
         apply_delta_to_message(conn, &mut t, id.as_str(), delta, false)?;
     }
@@ -727,7 +826,7 @@ pub(crate) fn apply_remote_batch(
     }
     for thread in &batch.deleted_threads {
         for (rowid, _) in thread_message_ids(conn, account, thread.as_str())? {
-            delete_message_row(conn, rowid)?;
+            delete_message_row(conn, &mut t, rowid)?;
         }
         t.touch(thread.as_str());
     }
@@ -770,7 +869,8 @@ enum Recomputed {
 }
 
 struct OldThread {
-    last_date: i64,
+    /// The key its `thread_labels` rows are stored under.
+    sort_date: i64,
     unread: bool,
     membership: Vec<LabelId>,
     /// Everything else, serialised, to detect "nothing changed".
@@ -787,19 +887,70 @@ struct AggregateRow {
     flags: i64,
 }
 
+/// The `thread_local` row of a thread: `(snoozed_until, snoozed_at,
+/// resurfaced_at)`.
+type LocalRow = (Option<i64>, Option<i64>, Option<i64>);
+
+fn load_thread_local(conn: &Connection, account: AccountId, thread: &str) -> R<Option<LocalRow>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT snoozed_until, snoozed_at, resurfaced_at FROM thread_local
+             WHERE account_id = ?1 AND thread_id = ?2",
+        )?
+        .query_row(params![account.0, thread], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?)
+}
+
+/// Write (or, when nothing is left to remember, delete) a thread's
+/// `thread_local` row.
+pub(crate) fn store_thread_local(
+    conn: &Connection,
+    account: AccountId,
+    thread: &str,
+    row: LocalRow,
+) -> R<()> {
+    let (snoozed_until, snoozed_at, resurfaced_at) = row;
+    if snoozed_until.is_none() && resurfaced_at.is_none() {
+        conn.prepare_cached("DELETE FROM thread_local WHERE account_id = ?1 AND thread_id = ?2")?
+            .execute(params![account.0, thread])?;
+    } else {
+        conn.prepare_cached(
+            "INSERT INTO thread_local
+                 (account_id, thread_id, snoozed_until, snoozed_at, resurfaced_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (account_id, thread_id) DO UPDATE SET
+                 snoozed_until = excluded.snoozed_until,
+                 snoozed_at = excluded.snoozed_at,
+                 resurfaced_at = excluded.resurfaced_at",
+        )?
+        .execute(params![
+            account.0,
+            thread,
+            snoozed_until,
+            snoozed_until.and(snoozed_at),
+            resurfaced_at
+        ])?;
+    }
+    Ok(())
+}
+
 fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<Recomputed> {
     let account = t.account;
     let old: Option<OldThread> = conn
         .prepare_cached(
-            "SELECT last_date, unread, membership,
+            "SELECT sort_date, unread, membership,
                     subject || char(31) || snippet || char(31) || participants || char(31) ||
                     message_count || char(31) || starred || important || has_attachments ||
-                    has_draft || char(31) || label_ids
+                    has_draft || muted || char(31) || label_ids || char(31) || last_date ||
+                    char(31) || COALESCE(snoozed_until, '') || char(31) ||
+                    COALESCE(resurfaced_at, '')
              FROM threads WHERE account_id = ?1 AND id = ?2",
         )?
         .query_row(params![account.0, thread.as_str()], |r| {
             Ok(OldThread {
-                last_date: r.get(0)?,
+                sort_date: r.get(0)?,
                 unread: r.get(1)?,
                 membership: from_json(&r.get::<_, String>(2)?),
                 fingerprint: r.get(3)?,
@@ -827,10 +978,15 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
     };
 
     if rows.is_empty() {
+        // The server no longer has the thread: nothing is left to wake or to
+        // sort. (`clear_mailbox` does not come through here, which is how
+        // wake times survive a full resync.)
+        conn.prepare_cached("DELETE FROM thread_local WHERE account_id = ?1 AND thread_id = ?2")?
+            .execute(params![account.0, thread.as_str()])?;
         let Some(old) = old else {
             return Ok(Recomputed::Absent);
         };
-        remove_membership(conn, t, thread, &old.membership, old.last_date, old.unread)?;
+        remove_membership(conn, t, thread, &old.membership, old.sort_date, old.unread)?;
         conn.prepare_cached("DELETE FROM threads WHERE account_id = ?1 AND id = ?2")?
             .execute(params![account.0, thread.as_str()])?;
         return Ok(Recomputed::Removed);
@@ -886,10 +1042,43 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
     let important = all_flags & flags::IMPORTANT != 0;
     let has_attachments = all_flags & flags::ATTACHMENT != 0;
     let has_draft = all_flags & flags::DRAFT != 0;
+
+    // What only this Mac knows about the thread, reconciled with what the
+    // labels now say.
+    let reserved = t.reserved(conn)?;
+    let muted = reserved
+        .muted
+        .as_ref()
+        .is_some_and(|id| label_ids.contains(id));
+    let stored_local = load_thread_local(conn, account, thread.as_str())?;
+    let (mut snoozed_until, snoozed_at, mut resurfaced_at) = stored_local.unwrap_or_default();
+    if snoozed_until.is_some() {
+        // Un-snoozed in another client (label removed, or moved back to the
+        // Inbox) or thrown away: the wake time has nothing left to do.
+        let carries_label = reserved
+            .snoozed
+            .as_ref()
+            .is_some_and(|id| label_ids.contains(id));
+        let in_inbox = all_flags & flags::INBOX != 0;
+        if !carries_label || in_inbox || !any_visible {
+            snoozed_until = None;
+        }
+    }
+    if resurfaced_at.is_some_and(|at| at <= last_date) {
+        // A newer message arrived: the thread sorts by it again.
+        resurfaced_at = None;
+    }
+    let local = (snoozed_until, snoozed_at, resurfaced_at);
+    if stored_local.is_some_and(|stored| stored != local) {
+        store_thread_local(conn, account, thread.as_str(), local)?;
+    }
+    let sort_date = resurfaced_at.map_or(last_date, |at| at.max(last_date));
+
     let participants_json = to_json(&participants);
     let label_ids_json = to_json(&label_ids);
+    let optional = |value: Option<i64>| value.map(|v| v.to_string()).unwrap_or_default();
     let fingerprint = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}{}{}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}{}{}{}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         first.subject,
         newest.snippet,
         participants_json,
@@ -898,19 +1087,23 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
         important as u8,
         has_attachments as u8,
         has_draft as u8,
-        label_ids_json
+        muted as u8,
+        label_ids_json,
+        last_date,
+        optional(snoozed_until),
+        optional(resurfaced_at),
     );
 
-    // Search orders hits by the owning thread's date: keep every message's
-    // copy current (a no-op range probe when nothing moved).
+    // Search orders hits by the owning thread's sort date: keep every
+    // message's copy current (a no-op range probe when nothing moved).
     conn.prepare_cached(
         "UPDATE messages SET thread_date = ?3
          WHERE account_id = ?1 AND thread_id = ?2 AND thread_date <> ?3",
     )?
-    .execute(params![account.0, thread.as_str(), last_date])?;
+    .execute(params![account.0, thread.as_str(), sort_date])?;
 
     let index_same = old.as_ref().is_some_and(|o| {
-        o.last_date == last_date && o.unread == unread && o.membership == membership
+        o.sort_date == sort_date && o.unread == unread && o.membership == membership
     });
     if index_same && old.as_ref().is_some_and(|o| o.fingerprint == fingerprint) {
         return Ok(Recomputed::Present);
@@ -922,7 +1115,7 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
         // of the key and the unread counters of every label move).
         let key_same = old
             .as_ref()
-            .is_some_and(|o| o.last_date == last_date && o.unread == unread);
+            .is_some_and(|o| o.sort_date == sort_date && o.unread == unread);
         let (stale, fresh): (Vec<LabelId>, Vec<&LabelId>) = match &old {
             Some(o) if key_same => (
                 o.membership
@@ -939,7 +1132,7 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
             None => (Vec::new(), membership.iter().collect()),
         };
         if let Some(o) = &old {
-            remove_membership(conn, t, thread, &stale, o.last_date, o.unread)?;
+            remove_membership(conn, t, thread, &stale, o.sort_date, o.unread)?;
         }
         let mut insert = conn.prepare_cached(
             "INSERT OR REPLACE INTO thread_labels (account_id, label_id, last_date, thread_id)
@@ -949,7 +1142,7 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
             insert.execute(params![
                 account.0,
                 label.as_str(),
-                last_date,
+                sort_date,
                 thread.as_str()
             ])?;
             let entry = t.counts.entry(label.clone()).or_insert((0, 0));
@@ -962,8 +1155,9 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
     conn.prepare_cached(
         "INSERT OR REPLACE INTO threads (account_id, id, subject, snippet, participants,
              last_date, message_count, unread, starred, important, has_attachments, has_draft,
-             label_ids, membership)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             label_ids, membership, sort_date, snoozed_until, resurfaced_at, muted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18)",
     )?
     .execute(params![
         account.0,
@@ -980,16 +1174,22 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
         has_draft,
         label_ids_json,
         to_json(&membership),
+        sort_date,
+        snoozed_until,
+        resurfaced_at,
+        muted,
     ])?;
     Ok(Recomputed::Present)
 }
 
+/// Delete a thread's `thread_labels` rows for `labels`; `sort_date` is the
+/// key they were stored under.
 fn remove_membership(
     conn: &Connection,
     t: &mut Tracker,
     thread: &ThreadId,
     labels: &[LabelId],
-    last_date: i64,
+    sort_date: i64,
     unread: bool,
 ) -> R<()> {
     let mut delete = conn.prepare_cached(
@@ -1000,7 +1200,7 @@ fn remove_membership(
         delete.execute(params![
             t.account.0,
             label.as_str(),
-            last_date,
+            sort_date,
             thread.as_str()
         ])?;
         let entry = t.counts.entry(label.clone()).or_insert((0, 0));
@@ -1015,14 +1215,37 @@ fn remove_membership(
 // Contacts
 // ---------------------------------------------------------------------------
 
-fn record_contacts(conn: &Connection, t: &mut Tracker, rm: &RemoteMessage) -> R<()> {
-    let m = &rm.message;
-    if m.is_draft() {
+/// The fields of a message that decide which contacts it counts towards.
+struct ContactSource<'a> {
+    from: &'a Address,
+    to: &'a [Address],
+    cc: &'a [Address],
+    bcc: &'a [Address],
+    /// `messages.flags` (only the `DRAFT` and `SENT` bits matter).
+    flags: i64,
+    date: i64,
+}
+
+/// Count a message towards its correspondents (`sign = 1`, on first insert)
+/// or take it out again (`sign = -1`, when the message leaves the cache),
+/// so the table always describes the cached mail: a prune followed by a
+/// backfill, or a full resync, does not count anything twice.
+///
+/// Sent mail counts for each recipient (`sent_count`), anything else for its
+/// sender (`received_count`); drafts and the account's own address count for
+/// nobody.
+fn record_contacts(
+    conn: &Connection,
+    t: &mut Tracker,
+    source: &ContactSource<'_>,
+    sign: i64,
+) -> R<()> {
+    if source.flags & flags::DRAFT != 0 {
         return Ok(());
     }
     let account = t.account;
     let own = t.own_email(conn)?.to_owned();
-    let mut stmt = conn.prepare_cached(
+    let mut add = conn.prepare_cached(
         "INSERT INTO contacts (account_id, email, name, sent_count, received_count, last_seen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (account_id, email) DO UPDATE SET
@@ -1034,32 +1257,121 @@ fn record_contacts(conn: &Connection, t: &mut Tracker, rm: &RemoteMessage) -> R<
                  ELSE COALESCE(contacts.name, excluded.name) END,
              last_seen = MAX(contacts.last_seen, excluded.last_seen)",
     )?;
+    let mut remove = conn.prepare_cached(
+        "UPDATE contacts SET sent_count = MAX(sent_count - ?3, 0),
+                             received_count = MAX(received_count - ?4, 0)
+         WHERE account_id = ?1 AND email = ?2",
+    )?;
+    let mut drop_unused = conn.prepare_cached(
+        "DELETE FROM contacts
+         WHERE account_id = ?1 AND email = ?2 AND sent_count = 0 AND received_count = 0",
+    )?;
     let mut bump = |address: &Address, sent: bool| -> R<()> {
         let email = address.email.trim().to_lowercase();
         if email.is_empty() || !email.contains('@') || email == own {
             return Ok(());
         }
-        let name = address
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|n| !n.is_empty());
-        stmt.execute(params![
-            account.0,
-            email,
-            name,
-            sent as i64,
-            !sent as i64,
-            m.date.0
-        ])?;
+        if sign > 0 {
+            let name = address
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty());
+            add.execute(params![
+                account.0,
+                email,
+                name,
+                sent as i64,
+                !sent as i64,
+                source.date
+            ])?;
+        } else {
+            remove.execute(params![account.0, email, sent as i64, !sent as i64])?;
+            drop_unused.execute(params![account.0, email])?;
+        }
         Ok(())
     };
-    if m.is_sent() {
-        for address in m.to.iter().chain(&m.cc).chain(&m.bcc) {
+    if source.flags & flags::SENT != 0 {
+        for address in source.to.iter().chain(source.cc).chain(source.bcc) {
             bump(address, true)?;
         }
     } else {
-        bump(&m.from, false)?;
+        bump(source.from, false)?;
     }
     Ok(())
+}
+
+/// Take the message `rowid` out of the contact counts (it is about to be
+/// deleted).
+fn forget_contacts(conn: &Connection, t: &mut Tracker, rowid: i64) -> R<()> {
+    count_stored_message(conn, t, rowid, None, -1)
+}
+
+/// A message's `SENT`/`DRAFT` state decides whom it counts for. When a
+/// label change moves either bit, move the message's contribution with it.
+fn recount_contacts(
+    conn: &Connection,
+    t: &mut Tracker,
+    rowid: i64,
+    old_flags: i64,
+    new_flags: i64,
+) -> R<()> {
+    if (old_flags ^ new_flags) & (flags::SENT | flags::DRAFT) == 0 {
+        return Ok(());
+    }
+    count_stored_message(conn, t, rowid, Some(old_flags), -1)?;
+    count_stored_message(conn, t, rowid, Some(new_flags), 1)
+}
+
+/// Add (`sign = 1`) or remove (`sign = -1`) the stored message `rowid`
+/// to/from the contact counts, as if its flags were `flags_as` (default:
+/// the stored flags).
+fn count_stored_message(
+    conn: &Connection,
+    t: &mut Tracker,
+    rowid: i64,
+    flags_as: Option<i64>,
+    sign: i64,
+) -> R<()> {
+    let row = conn
+        .prepare_cached(
+            "SELECT from_name, from_email, to_json, cc_json, bcc_json, flags, date
+             FROM messages WHERE rowid = ?1",
+        )?
+        .query_row([rowid], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })
+        .optional()?;
+    let Some((from_name, from_email, to, cc, bcc, stored_flags, date)) = row else {
+        return Ok(());
+    };
+    let flags = flags_as.unwrap_or(stored_flags);
+    let from = Address {
+        name: from_name,
+        email: from_email,
+    };
+    let to: Vec<Address> = from_json(&to);
+    let cc: Vec<Address> = from_json(&cc);
+    let bcc: Vec<Address> = from_json(&bcc);
+    record_contacts(
+        conn,
+        t,
+        &ContactSource {
+            from: &from,
+            to: &to,
+            cc: &cc,
+            bcc: &bcc,
+            flags,
+            date,
+        },
+        sign,
+    )
 }

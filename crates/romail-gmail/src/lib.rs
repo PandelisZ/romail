@@ -40,6 +40,7 @@ pub mod palette;
 pub mod service;
 pub mod sync;
 pub mod tokens;
+pub mod unsubscribe;
 pub mod util;
 
 #[cfg(feature = "mock")]

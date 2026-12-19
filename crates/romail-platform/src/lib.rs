@@ -23,6 +23,11 @@
 //! | [`widget`]        | mostly| [`widget::build_snapshot`] (pure), [`widget::SnapshotWriter`]`: WidgetWriter`, WidgetKit reload bridge |
 //! | [`keychain`]      | no    | [`keychain::KeychainSecretStore`]`: SecretStore` |
 //! | [`urls`]          | mostly| [`urls::dispatch`] for `romail://` opens, optional Apple Event handler |
+//! | [`watchdog`]      | no    | the clipboard watchdog helper ([`watchdog::run_if_requested`]); binary `romail-clipboard-watchdog` |
+//! | `signals`         | no    | `SIGTERM`/`SIGINT`/`SIGHUP`: clear the outstanding code, publish `Terminating`, exit |
+//! | [`activity`]      | mostly| [`activity::ActivityObserver`]: wake, network change, app focus as `SystemActivity` |
+//! | [`appearance`]    | mostly| [`appearance::SystemAppearanceSource`]`: AppearanceSource`, `AppearanceChanged` |
+//! | [`print`]         | mixed | [`print::layout`] (pure), [`print::AppKitPrinter`]`: Printer` (print panel, PDF) |
 //! | [`fake`]          | yes   | recording fakes of every trait, for the app's end-to-end tests |
 //!
 //! Signing, entitlements and what `scripts/bundle.sh` must do: see
@@ -32,7 +37,9 @@
 //!
 //! This crate emits only what originates at the platform boundary:
 //! `NotificationActivated`, `AuthorizationChanged`, `NotchInteracted`,
-//! `DeepLinkOpened` and (from [`clipboard::auto_clear`]) `ClipboardAutoClear`.
+//! `DeepLinkOpened`, (from [`clipboard::auto_clear`]) `ClipboardAutoClear`,
+//! `SystemActivity` (wake, network, optionally app focus), `AppearanceChanged`
+//! and `Terminating`.
 //! `CodeDetected`, `CodeCopied`, `NotchShown`, `*NotificationPosted`,
 //! `BadgeChanged` and `WidgetSnapshotWritten` describe what the integration
 //! pipeline did and are emitted there.
@@ -50,6 +57,8 @@
 //!   (`scripts/bundle.sh`); running from `cargo run` must degrade gracefully
 //!   (`NotificationAuthorization::Unavailable`), never crash.
 
+pub mod activity;
+pub mod appearance;
 pub mod clipboard;
 pub mod fake;
 pub mod keychain;
@@ -58,7 +67,11 @@ mod main_thread;
 pub mod notch;
 pub mod notifications;
 pub mod otp;
+pub mod print;
+#[cfg(unix)]
+pub mod signals;
 pub mod urls;
+pub mod watchdog;
 pub mod widget;
 
 /// Whether the process runs from an application bundle (as opposed to

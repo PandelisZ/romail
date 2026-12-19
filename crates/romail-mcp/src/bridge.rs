@@ -9,9 +9,18 @@
 //!   each get a worker thread, so a tool call that waits for the user's
 //!   confirmation does not hold up pings or other calls.
 //! * If the app was restarted (HTTP 404 for our session id) the bridge
-//!   replays the client's `initialize` once and retries the request.
+//!   replays the client's `initialize` once and retries the request. Calls
+//!   in flight at that moment share one new session: re-initialising is
+//!   serialised, and a worker that finds the session already replaced just
+//!   retries. A re-initialisation that fails (the app went away again, MCP
+//!   was switched off) is attempted again by the next message, so the
+//!   bridge recovers whenever the app does.
 //! * A request that cannot be delivered is answered with a JSON-RPC error
-//!   that says why (app not running, MCP switched off, token rejected).
+//!   that says why (app not running, MCP switched off, token rejected). The
+//!   bridge keeps running: MCP clients often start it before the app, and
+//!   an `initialize` sent later (or again) is tried afresh.
+//! * Input lines are bounded ([`MAX_LINE_BYTES`]); the app would refuse a
+//!   larger request anyway.
 //! * Only loopback `http://` endpoints are accepted and proxies are never
 //!   used: the token must not leave the machine.
 
@@ -25,6 +34,10 @@ use std::time::Duration;
 const MAX_WORKERS: usize = 16;
 /// Longer than any confirmation wait the app allows by default.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Longest accepted input line. The app's endpoint refuses bodies over
+/// 2 MiB; anything longer is answered here without being buffered whole.
+pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// JSON-RPC error code for "could not reach Romail".
 const BRIDGE_ERROR: i64 = -32000;
@@ -72,6 +85,10 @@ struct Bridge<W: Write + Send> {
     agent: ureq::Agent,
     config: BridgeConfig,
     session: Mutex<SessionState>,
+    /// Held while a session is being (re-)established, so concurrent
+    /// requests that all met a dead session create one new session, not one
+    /// each.
+    establishing: Mutex<()>,
     out: Mutex<W>,
 }
 
@@ -148,6 +165,23 @@ impl<W: Write + Send> Bridge<W> {
     }
 
     fn post(&self, message: &Value, with_session: bool) -> Delivery {
+        self.post_as(message, with_session).0
+    }
+
+    /// Like [`Bridge::post`], also returning the session id the request was
+    /// sent under.
+    fn post_as(&self, message: &Value, with_session: bool) -> (Delivery, Option<String>) {
+        let mut used = None;
+        let delivery = self.post_inner(message, with_session, &mut used);
+        (delivery, used)
+    }
+
+    fn post_inner(
+        &self,
+        message: &Value,
+        with_session: bool,
+        used: &mut Option<String>,
+    ) -> Delivery {
         let body = match serde_json::to_string(message) {
             Ok(b) => b,
             Err(_) => return Delivery::Failed("could not encode the message".into()),
@@ -163,6 +197,7 @@ impl<W: Write + Send> Bridge<W> {
             let session = self.session.lock();
             if let Some(id) = &session.id {
                 request = request.header("Mcp-Session-Id", id.as_str());
+                *used = Some(id.clone());
             }
             if let Some(version) = &session.version {
                 request = request.header("MCP-Protocol-Version", version.as_str());
@@ -198,55 +233,98 @@ impl<W: Write + Send> Bridge<W> {
                     }
                 }
             }
-            404 if with_session && self.session.lock().id.is_some() => Delivery::SessionExpired,
+            404 if used.is_some() => Delivery::SessionExpired,
             other => Delivery::Failed(explain_status(other, &text)),
         }
     }
 
-    /// Start a fresh session by replaying the client's `initialize`.
-    fn reinitialize(&self) -> bool {
-        let Some(init) = self.session.lock().initialize.clone() else {
-            return false;
-        };
-        {
+    /// Make sure there is a session other than `stale` (the id a request
+    /// just failed under, or `None` when there was none), replaying the
+    /// client's `initialize` if nobody else has done so meanwhile. On
+    /// failure returns the reason and leaves no session, so the next
+    /// message tries again.
+    fn reestablish(&self, stale: Option<&str>) -> Result<(), String> {
+        let _one_at_a_time = self.establishing.lock();
+        let init = {
             let mut session = self.session.lock();
+            if session.id.is_some() && session.id.as_deref() != stale {
+                // Another worker got here first.
+                return Ok(());
+            }
+            let Some(init) = session.initialize.clone() else {
+                return Err(
+                    "Romail has no session for this client (send initialize first).".into(),
+                );
+            };
             session.id = None;
             session.version = None;
-        }
+            init
+        };
         match self.post(&init, false) {
             Delivery::Messages(messages) => {
-                let Some(result) = messages.iter().find_map(|m| m.get("result")) else {
-                    return false;
-                };
-                self.session.lock().version = result["protocolVersion"].as_str().map(str::to_owned);
+                let result = messages.iter().find_map(|m| m.get("result"));
+                if result.is_none() || self.session.lock().id.is_none() {
+                    return Err(messages
+                        .iter()
+                        .find_map(|m| m["error"]["message"].as_str())
+                        .map_or_else(
+                            || "Romail did not start a new session.".to_owned(),
+                            str::to_owned,
+                        ));
+                }
+                self.session.lock().version = result
+                    .and_then(|r| r["protocolVersion"].as_str())
+                    .map(str::to_owned);
                 let _ = self.post(
                     &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
                     true,
                 );
-                true
+                Ok(())
             }
-            _ => false,
+            Delivery::Failed(reason) => Err(reason),
+            Delivery::SessionExpired => Err("Romail did not start a new session.".into()),
         }
     }
 
     fn deliver(&self, message: &Value) -> Delivery {
-        match self.post(message, true) {
-            Delivery::SessionExpired => {
-                if self.reinitialize() {
-                    match self.post(message, true) {
-                        Delivery::SessionExpired => {
-                            Delivery::Failed("Romail's MCP session expired.".into())
-                        }
-                        other => other,
-                    }
-                } else {
-                    Delivery::Failed(
-                        "Romail was restarted and the session could not be re-established.".into(),
-                    )
-                }
-            }
-            other => other,
+        // The client initialised once but there is no session now (an
+        // earlier attempt to re-establish it failed): try again before
+        // anything else, instead of sending a request the app can only
+        // refuse.
+        let orphaned = {
+            let session = self.session.lock();
+            session.id.is_none() && session.initialize.is_some()
+        };
+        if orphaned && let Err(reason) = self.reestablish(None) {
+            return Delivery::Failed(reason);
         }
+        // Bounded: a session that keeps vanishing is reported, not chased.
+        for _ in 0..3 {
+            let (delivery, used) = self.post_as(message, true);
+            // Another worker began replacing the session between the check
+            // above and the moment this request read it, so it left without
+            // a session id and the app could only refuse it. Wait for that
+            // worker (or take over from it) and send the request again.
+            let raced = used.is_none()
+                && matches!(delivery, Delivery::Failed(_))
+                && self.session.lock().initialize.is_some();
+            let delivery = if raced {
+                Delivery::SessionExpired
+            } else {
+                delivery
+            };
+            match delivery {
+                Delivery::SessionExpired => {
+                    if let Err(reason) = self.reestablish(used.as_deref()) {
+                        return Delivery::Failed(format!(
+                            "Romail was restarted and the session could not be re-established: {reason}"
+                        ));
+                    }
+                }
+                other => return other,
+            }
+        }
+        Delivery::Failed("Romail's MCP session keeps expiring.".into())
     }
 
     /// Forward one client message and write whatever comes back. Returns
@@ -289,9 +367,56 @@ impl<W: Write + Send> Bridge<W> {
     }
 }
 
+enum Line {
+    /// `buffer` holds the next line (without its terminator).
+    Text,
+    /// The line exceeded [`MAX_LINE_BYTES`] and was skipped.
+    TooLong,
+    End,
+}
+
+/// Read one line into `buffer` without ever holding more than
+/// [`MAX_LINE_BYTES`] of it.
+fn read_line<R: BufRead>(input: &mut R, buffer: &mut Vec<u8>) -> Line {
+    buffer.clear();
+    let mut too_long = false;
+    loop {
+        let chunk = match input.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Line::End,
+        };
+        if chunk.is_empty() {
+            // End of input; a last line without a newline still counts.
+            return match (too_long, buffer.is_empty()) {
+                (true, _) => Line::TooLong,
+                (false, true) => Line::End,
+                (false, false) => Line::Text,
+            };
+        }
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if buffer.len() + take > MAX_LINE_BYTES {
+                too_long = true;
+                buffer.clear();
+            } else {
+                buffer.extend_from_slice(&chunk[..take]);
+            }
+        }
+        input.consume(take + usize::from(done));
+        if done {
+            return if too_long { Line::TooLong } else { Line::Text };
+        }
+    }
+}
+
 /// Run the bridge until `input` ends. Returns the process exit code: 0
-/// after a clean end of input, 1 if the app could not be reached for
-/// `initialize`.
+/// after a clean end of input, 1 if the last `initialize` could not be
+/// delivered (the app was not running, MCP was off, the token was
+/// refused).
 pub fn run<R: BufRead, W: Write + Send + 'static>(config: BridgeConfig, input: R, output: W) -> u8 {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -306,14 +431,31 @@ pub fn run<R: BufRead, W: Write + Send + 'static>(config: BridgeConfig, input: R
         agent,
         config,
         session: Mutex::new(SessionState::default()),
+        establishing: Mutex::new(()),
         out: Mutex::new(output),
     });
     let slots = Arc::new((parking_lot::Mutex::new(0usize), parking_lot::Condvar::new()));
     let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut exit = 0u8;
 
-    for line in input.lines() {
-        let Ok(line) = line else { break };
+    let mut input = input;
+    let mut buffer = Vec::new();
+    loop {
+        let line = match read_line(&mut input, &mut buffer) {
+            Line::End => break,
+            Line::TooLong => {
+                bridge.write(&json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": {
+                        "code": -32600,
+                        "message": format!("message too large (over {MAX_LINE_BYTES} bytes)"),
+                    },
+                }));
+                continue;
+            }
+            Line::Text => String::from_utf8_lossy(&buffer),
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -344,6 +486,7 @@ pub fn run<R: BufRead, W: Write + Send + 'static>(config: BridgeConfig, input: R
                     if let Some(result) = messages.iter().find_map(|m| m.get("result")) {
                         bridge.session.lock().version =
                             result["protocolVersion"].as_str().map(str::to_owned);
+                        exit = 0;
                     }
                     for m in &messages {
                         bridge.write(m);
@@ -351,16 +494,18 @@ pub fn run<R: BufRead, W: Write + Send + 'static>(config: BridgeConfig, input: R
                 }
                 Delivery::SessionExpired => unreachable!("initialize carries no session"),
                 Delivery::Failed(reason) => {
-                    // Tell the client why, then give up: nothing can work
-                    // without the app.
+                    // Tell the client why. Keep running: a client that
+                    // tries again once the app is up gets a session then.
+                    // The exit code reports it if this is where it ends.
                     eprintln!("romail-mcp: {reason}");
                     bridge.write(&json!({
                         "jsonrpc": "2.0",
                         "id": message.get("id"),
                         "error": { "code": BRIDGE_ERROR, "message": reason },
                     }));
+                    // Nothing to replay: the client never got a session.
+                    bridge.session.lock().initialize = None;
                     exit = 1;
-                    break;
                 }
             }
         } else if method.is_some() && has_id {
@@ -422,6 +567,26 @@ mod tests {
         ] {
             assert!(validate_endpoint(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn lines_are_read_one_at_a_time_and_bounded() {
+        let mut text = b"one\n\r\ntwo\r\n".to_vec();
+        text.extend(std::iter::repeat_n(b'x', MAX_LINE_BYTES + 10));
+        text.extend_from_slice(b"\nthree");
+        // A small buffer, so lines span several reads.
+        let mut input = std::io::BufReader::with_capacity(7, &text[..]);
+        let mut buffer = Vec::new();
+        let mut seen = Vec::new();
+        loop {
+            match read_line(&mut input, &mut buffer) {
+                Line::End => break,
+                Line::TooLong => seen.push("<too long>".to_owned()),
+                Line::Text => seen.push(String::from_utf8_lossy(&buffer).trim().to_owned()),
+            }
+        }
+        assert_eq!(seen, ["one", "", "two", "<too long>", "three"]);
+        assert!(buffer.len() <= MAX_LINE_BYTES);
     }
 
     #[test]

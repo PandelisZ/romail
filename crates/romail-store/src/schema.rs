@@ -253,8 +253,87 @@ ALTER TABLE sync_state ADD COLUMN cursor TEXT;
 ALTER TABLE sync_state ADD COLUMN backfill TEXT;
 ";
 
-// v5 is RESERVED for the store owner's work of this round (snooze wake
-// times and resurfacing, mute, filters, vacation settings, blocked senders,
-// List-Unsubscribe data, contacts view, search bounds): one migration,
-// `V5_…`, appended to `db::MIGRATIONS`. See ARCHITECTURE.md section 3,
-// "Schema additions (round 3)".
+/// The full-text index. v5 rebuilds it with prefix indexes: without them a
+/// prefix query merges the posting lists of every term that starts with the
+/// prefix before it returns its first row, which for one or two letters is
+/// most of the index (hundreds of milliseconds on a 100k-message cache, and
+/// not interruptible). With them a short prefix is a single term whose
+/// posting list is streamed and can be probed for one rowid in microseconds.
+/// Cost: the index roughly doubles in size (about +40 % on the whole
+/// database).
+pub(crate) const FTS_TABLE: &str = "
+CREATE VIRTUAL TABLE messages_fts USING fts5(
+    subject, sender, recipients, cc, body, filenames,
+    tokenize = 'unicode61 remove_diacritics 2',
+    content = '',
+    contentless_delete = 1,
+    prefix = '1 2 3'
+);
+";
+
+/// Longest prefix (in characters) that has its own FTS index; see
+/// [`FTS_TABLE`].
+pub(crate) const FTS_MAX_INDEXED_PREFIX: usize = 3;
+
+/// v5: round-3 store features.
+///
+/// * `thread_local` is the durable home of what only this Mac knows about a
+///   thread: the snooze wake time and the "resurfaced" sort boost. It is
+///   keyed by thread and is **not** part of `threads`, so `clear_mailbox`
+///   and a full resync do not lose a wake time. `threads.snoozed_until`,
+///   `threads.resurfaced_at`, `threads.muted` and `threads.sort_date` are
+///   the denormalised copies the list reads (rewritten with the rest of the
+///   aggregate whenever the thread is recomputed).
+/// * `threads.sort_date` = `max(last_date, resurfaced_at)` is the display
+///   order: it is what `thread_labels.last_date` and `messages.thread_date`
+///   hold from now on (identical to `last_date` for every existing row).
+/// * `messages.unsubscribe`: `serde_json(UnsubscribeInfo)`, NULL for
+///   ordinary mail.
+/// * `filters`, `vacation`, `blocked_senders`: caches of Gmail settings and
+///   the local block rules.
+/// * The full-text index is dropped and recreated with prefix indexes; the
+///   Rust half of the migration (`db::v5_rebuild`) refills it and rewrites
+///   snippets that still carry a quoted "On … wrote:" header.
+pub(crate) const V5_ROUND3: &str = "
+CREATE TABLE thread_local (
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    thread_id     TEXT NOT NULL,
+    snoozed_until INTEGER,
+    snoozed_at    INTEGER,
+    resurfaced_at INTEGER,
+    PRIMARY KEY (account_id, thread_id)
+) WITHOUT ROWID;
+
+CREATE INDEX thread_local_due ON thread_local (account_id, snoozed_until)
+    WHERE snoozed_until IS NOT NULL;
+
+ALTER TABLE threads ADD COLUMN sort_date INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;
+ALTER TABLE threads ADD COLUMN resurfaced_at INTEGER;
+ALTER TABLE threads ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;
+UPDATE threads SET sort_date = last_date;
+
+ALTER TABLE messages ADD COLUMN unsubscribe TEXT;
+
+CREATE TABLE filters (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id         TEXT NOT NULL,
+    spec       TEXT NOT NULL,
+    PRIMARY KEY (account_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE vacation (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    settings   TEXT NOT NULL
+);
+
+CREATE TABLE blocked_senders (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email      TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    filter_id  TEXT,
+    PRIMARY KEY (account_id, email)
+) WITHOUT ROWID;
+
+DROP TABLE messages_fts;
+";

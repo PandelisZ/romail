@@ -14,7 +14,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use romail_core::event::ServiceEvent;
 use romail_core::mcp::{
     ConfirmationDecision, ConfirmationRequest, GuardedAction, McpEvent, McpServerStatus,
-    UNTRUSTED_CONTENT_NOTICE, tools,
+    UNTRUSTED_CONTENT_NOTICE,
 };
 use romail_core::query::{AccountScope, MailboxView};
 use romail_core::service::MailService;
@@ -175,7 +175,10 @@ async fn an_agent_lists_searches_labels_drafts_and_sends_after_approval() {
     let client = try_connect(port, &token).await.expect("client connects");
     let listed = client.list_all_tools().await.expect("tools/list");
     let names: Vec<&str> = listed.iter().map(|t| t.name.as_ref()).collect();
-    let expected: Vec<&str> = tools::ALL.iter().map(|(name, _)| *name).collect();
+    // Core's table plus the tools romail-mcp adds on top of it.
+    let expected: Vec<&str> = romail_mcp::tools::catalog::all()
+        .map(|(name, _)| name)
+        .collect();
     assert_eq!(names, expected);
 
     // ---- list ----

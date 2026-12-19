@@ -3,8 +3,11 @@
 
 use romail_core::Result;
 use romail_core::backend::RemoteLabel;
+use romail_core::cancel::CancelToken;
+use romail_core::contacts::{Contact, ContactQuery};
+use romail_core::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
 use romail_core::ids::{
-    AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
+    AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
 };
 use romail_core::mcp::McpAuditEntry;
 use romail_core::model::{
@@ -14,11 +17,13 @@ use romail_core::model::{
 use romail_core::mutation::{Mutation, PendingMutation};
 use romail_core::query::{AccountScope, PageRequest, ThreadPage, ThreadQuery};
 use romail_core::shared::{SharedLabel, SharedLabelSpec};
+use romail_core::snooze::SnoozedThread;
 use romail_core::store::{ChangeSet, LocalMutationResult, MailStore, RemoteBatch, StoreStats};
+use romail_core::syncpolicy::BackfillPolicy;
 use romail_core::time::Timestamp;
 
 use crate::db::SqliteStore;
-use crate::{accounts, audit, mail, outbox, query, shared, write};
+use crate::{accounts, audit, contacts, local, mail, outbox, query, rules, shared, write};
 
 impl SqliteStore {
     /// Drop cached bodies, oldest mail first, until at most `max_bytes` of
@@ -159,10 +164,87 @@ impl MailStore for SqliteStore {
         self.write(|c| audit::prune(c, keep))
     }
 
+    // ----- snooze ----------------------------------------------------------
+
+    fn due_snoozes(
+        &self,
+        account: AccountId,
+        now: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<SnoozedThread>> {
+        self.read(|c| local::due_snoozes(c, account, now, limit))
+    }
+
+    fn list_snoozes(&self, scope: AccountScope) -> Result<Vec<SnoozedThread>> {
+        self.read(|c| local::list_snoozes(c, scope))
+    }
+
+    // ----- filters, vacation responder, blocked senders --------------------
+
+    fn list_filters(&self, account: AccountId) -> Result<Vec<Filter>> {
+        self.read(|c| rules::list_filters(c, account))
+    }
+
+    fn replace_filters(&self, account: AccountId, filters: &[RemoteFilter]) -> Result<bool> {
+        self.write(|c| rules::replace_filters(c, account, filters))
+    }
+
+    fn rebind_filter(
+        &self,
+        account: AccountId,
+        local_id: &FilterId,
+        remote_id: &FilterId,
+    ) -> Result<()> {
+        self.write(|c| rules::rebind_filter(c, account, local_id, remote_id))
+    }
+
+    fn vacation(&self, account: AccountId) -> Result<Option<VacationSettings>> {
+        self.read(|c| rules::vacation(c, account))
+    }
+
+    fn put_vacation(&self, account: AccountId, settings: &VacationSettings) -> Result<()> {
+        self.write(|c| rules::put_vacation(c, account, settings))
+    }
+
+    fn list_blocked_senders(&self, scope: AccountScope) -> Result<Vec<BlockedSender>> {
+        self.read(|c| rules::list_blocked_senders(c, scope))
+    }
+
+    fn block_sender(&self, sender: &BlockedSender) -> Result<bool> {
+        self.write(|c| rules::block_sender(c, sender))
+    }
+
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<Option<BlockedSender>> {
+        self.write(|c| rules::unblock_sender(c, account, email))
+    }
+
+    fn is_sender_blocked(&self, account: AccountId, email: &str) -> Result<bool> {
+        self.read(|c| rules::is_sender_blocked(c, account, email))
+    }
+
+    // ----- contacts view ---------------------------------------------------
+
+    fn list_contacts(&self, query: &ContactQuery) -> Result<Vec<Contact>> {
+        self.read(|c| contacts::list_contacts(c, query))
+    }
+
+    fn get_contact(&self, scope: AccountScope, email: &str) -> Result<Option<Contact>> {
+        self.read(|c| contacts::get_contact(c, scope, email))
+    }
+
     // ----- threads: reads --------------------------------------------------
 
     fn list_threads(&self, query: &ThreadQuery, page: &PageRequest) -> Result<ThreadPage> {
         self.read(|c| query::list_threads(c, query, page))
+    }
+
+    fn list_threads_cancellable(
+        &self,
+        query: &ThreadQuery,
+        page: &PageRequest,
+        cancel: &CancelToken,
+    ) -> Result<ThreadPage> {
+        self.read_cancellable(cancel, |c| query::list_threads(c, query, page))
     }
 
     fn count_threads(&self, query: &ThreadQuery) -> Result<u64> {
@@ -203,6 +285,27 @@ impl MailStore for SqliteStore {
         self.write(|c| mail::clear_mailbox(c, account))
     }
 
+    fn prune_mailbox(
+        &self,
+        account: AccountId,
+        policy: BackfillPolicy,
+        now: Timestamp,
+    ) -> Result<ChangeSet> {
+        // One short transaction per batch: the writer is free in between.
+        let mut changes = ChangeSet::empty(account);
+        loop {
+            let (step, more) = self.write(|c| mail::prune_step(c, account, policy, now))?;
+            changes.merge(step);
+            if !more {
+                break;
+            }
+        }
+        if !changes.threads_removed.is_empty() {
+            self.write(|c| mail::reset_backfill_after_prune(c, account))?;
+        }
+        Ok(changes)
+    }
+
     // ----- optimistic local mutations + outbox ------------------------------
 
     fn apply_local_mutation(
@@ -225,6 +328,10 @@ impl MailStore for SqliteStore {
 
     fn list_mutations(&self, scope: AccountScope) -> Result<Vec<PendingMutation>> {
         self.read(|c| outbox::list_mutations(c, scope))
+    }
+
+    fn get_mutation(&self, id: MutationId) -> Result<Option<PendingMutation>> {
+        self.read(|c| outbox::get_mutation(c, id))
     }
 
     fn complete_mutation(&self, id: MutationId) -> Result<()> {

@@ -7,6 +7,7 @@ use romail_core::backend::LabelSpec;
 use romail_core::backend::RemoteLabel;
 use romail_core::color::normalize_hex;
 use romail_core::ids::{AccountId, HistoryId, LabelId};
+use romail_core::labels::ReservedLabel;
 use romail_core::model::{
     Account, Label, LabelColor, LabelKind, LabelPrefs, NewAccount, SyncState, system_labels,
 };
@@ -187,6 +188,11 @@ pub(crate) fn delete_account(conn: &Connection, id: AccountId) -> R<()> {
         [id.0],
     )?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", [id.0])?;
+    // The account's own "how much mail to keep" setting.
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [romail_core::syncpolicy::backfill_policy_key(id)],
+    )?;
     let remaining: Vec<i64> = {
         let mut stmt = conn.prepare("SELECT id FROM accounts ORDER BY position, id")?;
         let rows = stmt.query_map([], |r| r.get(0))?;
@@ -315,6 +321,53 @@ const SYSTEM_ORDER: &[&str] = &[
     system_labels::CATEGORY_UPDATES,
     system_labels::CATEGORY_FORUMS,
 ];
+
+/// Ids of the account's `[Romail/Snoozed, Romail/Muted]` labels, found by
+/// name among its user labels (the same rule as `ReservedLabel::find_in`).
+pub(crate) fn reserved_label_ids(conn: &Connection, account: AccountId) -> R<[Option<LabelId>; 2]> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, name FROM labels WHERE account_id = ?1 AND kind = 1 AND name LIKE 'Romail/%'",
+    )?;
+    let mut rows = stmt.query([account.0])?;
+    let mut out = [None, None];
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        let slot = match ReservedLabel::from_name(&name) {
+            Some(ReservedLabel::Snoozed) => 0,
+            Some(ReservedLabel::Muted) => 1,
+            None => continue,
+        };
+        if out[slot].is_none() {
+            out[slot] = Some(LabelId(row.get(0)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The label a reserved view shows in each account of the scope.
+pub(crate) fn reserved_pairs(
+    conn: &Connection,
+    scope: Option<AccountId>,
+    which: ReservedLabel,
+) -> R<Vec<(AccountId, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT account_id, id, name FROM labels
+         WHERE (?1 IS NULL OR account_id = ?1) AND kind = 1 AND name LIKE 'Romail/%'
+         ORDER BY account_id, id",
+    )?;
+    let mut rows = stmt.query([scope.map(|a| a.0)])?;
+    let mut out: Vec<(AccountId, String)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let account = AccountId(row.get(0)?);
+        let name: String = row.get(2)?;
+        if ReservedLabel::from_name(&name) == Some(which)
+            && !out.iter().any(|(seen, _)| *seen == account)
+        {
+            out.push((account, row.get(1)?));
+        }
+    }
+    Ok(out)
+}
 
 fn kind_code(kind: LabelKind) -> i64 {
     match kind {

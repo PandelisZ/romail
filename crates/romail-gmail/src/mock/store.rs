@@ -5,8 +5,12 @@
 
 use super::search::{SearchDoc, thread_matches};
 use parking_lot::Mutex;
+use romail_core::ThreadLocal;
 use romail_core::backend::{RemoteLabel, RemoteMessage};
 use romail_core::color::normalize_hex;
+use romail_core::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
+use romail_core::ids::FilterId;
+use romail_core::labels::ReservedLabel;
 use romail_core::labels::label_names_match;
 use romail_core::mcp::McpAuditEntry;
 use romail_core::model::{LabelColor, LabelPrefs};
@@ -16,7 +20,9 @@ use romail_core::query::{
 };
 use romail_core::search::SearchQuery;
 use romail_core::shared::{SharedLabel, SharedLabelLink, SharedLabelSpec};
+use romail_core::snooze::SnoozedThread;
 use romail_core::store::{ChangeSet, LocalMutationResult, MailStore, RemoteBatch, StoreStats};
+use romail_core::syncpolicy::BackfillPolicy;
 use romail_core::system_labels::{self, ALL_MAIL, SPAM, TRASH, UNREAD};
 use romail_core::{
     Account, AccountId, Address, Draft, DraftId, Error, Label, LabelId, LabelKind, Message,
@@ -40,6 +46,19 @@ struct Box_ {
     /// Thread id -> message ids (unordered).
     threads: HashMap<ThreadId, Vec<MessageId>>,
     sync: SyncState,
+    /// Per-thread state only this Mac knows (snooze wake times, resurfacing).
+    /// Kept across `clear_mailbox`: the threads come back with the resync.
+    local: HashMap<ThreadId, LocalRow>,
+    filters: Vec<Filter>,
+    vacation: Option<VacationSettings>,
+    blocked: Vec<BlockedSender>,
+}
+
+#[derive(Clone, Default)]
+struct LocalRow {
+    snoozed_until: Option<Timestamp>,
+    snoozed_at: Timestamp,
+    resurfaced_at: Option<Timestamp>,
 }
 
 /// A shared label as stored (counts are computed on read).
@@ -142,8 +161,21 @@ impl Box_ {
             }
         }
         let any = |label: &str| set.iter().any(|s| s.message.has_label(label));
+        let reserved = |which: ReservedLabel| {
+            self.reserved_id(which)
+                .is_some_and(|id| label_ids.contains(&id))
+        };
+        let row = self.local.get(thread);
+        let local = ThreadLocal {
+            // A wake time only means something while the thread is snoozed.
+            snoozed_until: row
+                .and_then(|r| r.snoozed_until)
+                .filter(|_| reserved(ReservedLabel::Snoozed)),
+            resurfaced_at: row.and_then(|r| r.resurfaced_at),
+            muted: reserved(ReservedLabel::Muted),
+        };
         Some(ThreadSummary {
-            local: Default::default(),
+            local,
             key: ThreadKey::new(account, thread.clone()),
             subject: first.message.subject.clone(),
             snippet: newest.message.snippet.clone(),
@@ -158,6 +190,47 @@ impl Box_ {
                 .any(|s| s.message.attachments.iter().any(|a| !a.inline)),
             has_draft: any(system_labels::DRAFT),
             label_ids,
+        })
+    }
+
+    /// The id of one of Romail's own labels in this mailbox, if it exists.
+    fn reserved_id(&self, which: ReservedLabel) -> Option<LabelId> {
+        self.labels
+            .iter()
+            .find(|l| l.kind == LabelKind::User && label_names_match(&l.name, which.name()))
+            .map(|l| l.id.clone())
+    }
+
+    /// Forget wake times of cached threads that no longer carry the Snoozed
+    /// label (un-snoozed in another client).
+    fn drop_ended_snoozes(&mut self, threads: &HashSet<ThreadId>) {
+        let snoozed = self.reserved_id(ReservedLabel::Snoozed);
+        for thread in threads {
+            let Some(ids) = self.threads.get(thread) else {
+                continue; // not cached: keep the wake time
+            };
+            let carries = snoozed.as_ref().is_some_and(|label| {
+                ids.iter().any(|id| {
+                    self.messages
+                        .get(id)
+                        .is_some_and(|s| s.message.label_ids.contains(label))
+                })
+            });
+            if !carries && let Some(row) = self.local.get_mut(thread) {
+                row.snoozed_until = None;
+            }
+        }
+    }
+
+    /// Whether some visible message of the thread is from, to or cc `email`.
+    fn involves(&self, thread: &ThreadId, email: &str) -> bool {
+        self.thread_messages(thread).iter().any(|s| {
+            let m = &s.message;
+            !hidden(m)
+                && std::iter::once(&m.from)
+                    .chain(&m.to)
+                    .chain(&m.cc)
+                    .any(|a| a.same_mailbox(email))
         })
     }
 
@@ -275,6 +348,7 @@ impl Box_ {
     fn upsert(&mut self, remote: &RemoteMessage) {
         let id = remote.message.id.clone();
         let mut message = remote.message.clone();
+        message.snippet = romail_core::model::clean_snippet(&message.snippet).to_owned();
         let mut body = remote.body.clone();
         if let Some(existing) = self.messages.get(&id) {
             if body.is_none() {
@@ -455,7 +529,7 @@ fn to_label(mailbox: &Box_, account: AccountId, remote: &RemoteLabel) -> Label {
 
 fn sort_key(summary: &ThreadSummary) -> (Timestamp, AccountId, ThreadId) {
     (
-        summary.last_date,
+        summary.sort_date(),
         summary.key.account_id,
         summary.key.thread_id.clone(),
     )
@@ -472,10 +546,10 @@ impl Inner {
                 }
                 Some(parsed)
             }
-            MailboxView::Label(_) | MailboxView::SharedLabel(_) => None,
-            // STUB (engine owner): the in-memory test store does not model
-            // reserved labels or the contacts view yet.
-            MailboxView::Reserved(_) | MailboxView::Contact(_) => return Vec::new(),
+            MailboxView::Label(_)
+            | MailboxView::SharedLabel(_)
+            | MailboxView::Reserved(_)
+            | MailboxView::Contact(_) => None,
         };
         let shared_view = match &query.view {
             MailboxView::SharedLabel(id) => match self.shared.iter().find(|s| s.id == *id) {
@@ -512,6 +586,10 @@ impl Inner {
             for thread in mailbox.threads.keys() {
                 let included = match (&query.view, &search) {
                     (MailboxView::Label(label), _) => mailbox.listed_under(thread, label.as_str()),
+                    (MailboxView::Reserved(which), _) => mailbox
+                        .reserved_id(*which)
+                        .is_some_and(|label| mailbox.listed_under(thread, label.as_str())),
+                    (MailboxView::Contact(email), _) => mailbox.involves(thread, email),
                     (MailboxView::SharedLabel(_), _) => linked
                         .as_ref()
                         .is_some_and(|label| mailbox.listed_under(thread, label.as_str())),
@@ -686,7 +764,7 @@ impl MailStore for MemoryStore {
             .find(|i| !inner.accounts.iter().any(|a| a.color_index == *i))
             .unwrap_or(0);
         let account = Account {
-            connection: Default::default(),
+            connection: new.connection.clone(),
             id: AccountId(inner.next_account),
             email,
             display_name: new.display_name.clone(),
@@ -1223,6 +1301,7 @@ impl MailStore for MemoryStore {
             .label_changes
             .iter()
             .map(|(id, _)| id)
+            .chain(batch.label_sets.iter().map(|(id, _)| id))
             .chain(&batch.deleted_messages)
         {
             if let Some(existing) = mailbox.messages.get(id) {
@@ -1260,6 +1339,17 @@ impl MailStore for MemoryStore {
                 delta.apply_to(&mut stored.message.label_ids);
             }
         }
+        for (id, labels) in &batch.label_sets {
+            if let Some(stored) = mailbox.messages.get_mut(id) {
+                let mut set: Vec<LabelId> = Vec::new();
+                for label in labels {
+                    if !set.contains(label) {
+                        set.push(label.clone());
+                    }
+                }
+                stored.message.label_ids = set;
+            }
+        }
         for id in &batch.deleted_messages {
             mailbox.remove_message(id);
         }
@@ -1276,9 +1366,16 @@ impl MailStore for MemoryStore {
         {
             mailbox.sync.history_id = Some(history_id);
         }
+        if let Some(cursor) = &batch.cursor {
+            mailbox.sync.cursor = Some(cursor.clone());
+        }
+        if let Some(backfill) = &batch.backfill {
+            mailbox.sync.backfill = backfill.clone();
+        }
 
         inner.overlay(account, &touched);
         let mailbox = inner.mailbox(account)?;
+        mailbox.drop_ended_snoozes(&touched);
         let after = snapshot(mailbox, account, &touched);
         Ok(diff(account, &before, &after, &order))
     }
@@ -1302,6 +1399,254 @@ impl MailStore for MemoryStore {
         mailbox.threads.clear();
         mailbox.sync = SyncState::default();
         Ok(())
+    }
+
+    fn prune_mailbox(
+        &self,
+        account: AccountId,
+        policy: BackfillPolicy,
+        now: Timestamp,
+    ) -> Result<ChangeSet> {
+        let mut inner = self.inner.lock();
+        let protected: HashSet<ThreadId> = inner
+            .outbox
+            .iter()
+            .filter(|m| m.account_id == account && m.state == MutationState::Pending)
+            .flat_map(|m| m.mutation.thread_ids().to_vec())
+            .collect();
+        let mailbox = inner.mailbox(account)?;
+        let mut rows: Vec<ThreadSummary> = mailbox
+            .threads
+            .keys()
+            .filter_map(|thread| mailbox.summary(account, thread))
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(sort_key(row)));
+        let cutoff = policy.cutoff(now);
+        let cap = policy.max_conversations();
+        let doomed: Vec<ThreadId> = rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                let outside = cutoff.is_some_and(|c| row.last_date < c)
+                    || cap.is_some_and(|n| *index as u64 >= n);
+                outside
+                    && !row.starred
+                    && !row.has_draft
+                    && !row.is_snoozed()
+                    && !protected.contains(&row.key.thread_id)
+            })
+            .map(|(_, row)| row.key.thread_id.clone())
+            .collect();
+        let touched: HashSet<ThreadId> = doomed.iter().cloned().collect();
+        let before = snapshot(mailbox, account, &touched);
+        for thread in &doomed {
+            for id in mailbox.threads.get(thread).cloned().unwrap_or_default() {
+                mailbox.remove_message(&id);
+            }
+        }
+        // The walk starts over against what is left; the user's pause stays.
+        mailbox.sync.backfill = romail_core::syncpolicy::BackfillState {
+            paused: mailbox.sync.backfill.paused,
+            estimated_total: mailbox.sync.backfill.estimated_total,
+            ..Default::default()
+        };
+        let after = snapshot(mailbox, account, &touched);
+        Ok(diff(account, &before, &after, &doomed))
+    }
+
+    // ----- snooze ----------------------------------------------------------------
+
+    fn due_snoozes(
+        &self,
+        account: AccountId,
+        now: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<SnoozedThread>> {
+        let mut due: Vec<SnoozedThread> = self
+            .list_snoozes(AccountScope::One(account))?
+            .into_iter()
+            .filter(|s| s.wake_at <= now)
+            .collect();
+        due.truncate(limit as usize);
+        Ok(due)
+    }
+
+    fn list_snoozes(&self, scope: AccountScope) -> Result<Vec<SnoozedThread>> {
+        let inner = self.inner.lock();
+        let mut out: Vec<SnoozedThread> = inner
+            .boxes
+            .iter()
+            .filter(|(account, _)| scope.includes(**account))
+            .flat_map(|(account, mailbox)| {
+                mailbox.local.iter().filter_map(|(thread, row)| {
+                    row.snoozed_until.map(|wake_at| SnoozedThread {
+                        key: ThreadKey::new(*account, thread.clone()),
+                        wake_at,
+                        snoozed_at: row.snoozed_at,
+                    })
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.wake_at
+                .cmp(&b.wake_at)
+                .then_with(|| a.key.thread_id.cmp(&b.key.thread_id))
+        });
+        Ok(out)
+    }
+
+    // ----- filters, vacation, blocked senders -----------------------------------
+
+    fn list_filters(&self, account: AccountId) -> Result<Vec<Filter>> {
+        Ok(self
+            .inner
+            .lock()
+            .boxes
+            .get(&account)
+            .map(|b| b.filters.clone())
+            .unwrap_or_default())
+    }
+
+    fn replace_filters(&self, account: AccountId, filters: &[RemoteFilter]) -> Result<bool> {
+        let mut inner = self.inner.lock();
+        // Queued edits stay visible on top of the server's list.
+        let mut creating: Vec<FilterId> = Vec::new();
+        let mut deleting: Vec<FilterId> = Vec::new();
+        for entry in inner
+            .outbox
+            .iter()
+            .filter(|m| m.account_id == account && m.state == MutationState::Pending)
+        {
+            match &entry.mutation {
+                Mutation::CreateFilter { filter_id, .. } => creating.push(filter_id.clone()),
+                Mutation::DeleteFilter { filter_id } => deleting.push(filter_id.clone()),
+                _ => {}
+            }
+        }
+        let mailbox = inner.mailbox(account)?;
+        let mut next: Vec<Filter> = filters
+            .iter()
+            .filter(|f| !deleting.contains(&f.id))
+            .map(|f| Filter {
+                account_id: account,
+                id: f.id.clone(),
+                spec: f.spec.clone(),
+            })
+            .collect();
+        for local in mailbox.filters.iter().filter(|f| creating.contains(&f.id)) {
+            if !next.iter().any(|f| f.id == local.id) {
+                next.push(local.clone());
+            }
+        }
+        let changed = next != mailbox.filters;
+        mailbox.filters = next;
+        // Keep block rules pointing at the filter that enforces them.
+        let filters = mailbox.filters.clone();
+        let mut blocked_changed = false;
+        for sender in &mut mailbox.blocked {
+            let enforced = filters
+                .iter()
+                .find(|f| {
+                    f.spec
+                        .blocked_sender()
+                        .is_some_and(|email| email.eq_ignore_ascii_case(&sender.email))
+                })
+                .map(|f| f.id.clone());
+            if sender.filter_id != enforced {
+                sender.filter_id = enforced;
+                blocked_changed = true;
+            }
+        }
+        Ok(changed || blocked_changed)
+    }
+
+    fn rebind_filter(
+        &self,
+        account: AccountId,
+        local_id: &FilterId,
+        remote_id: &FilterId,
+    ) -> Result<()> {
+        let mut inner = self.inner.lock();
+        let mailbox = inner.mailbox(account)?;
+        if mailbox.filters.iter().any(|f| f.id == *remote_id) {
+            mailbox.filters.retain(|f| f.id != *local_id);
+        } else if let Some(filter) = mailbox.filters.iter_mut().find(|f| f.id == *local_id) {
+            filter.id = remote_id.clone();
+        }
+        for sender in &mut mailbox.blocked {
+            if sender.filter_id.as_ref() == Some(local_id) {
+                sender.filter_id = Some(remote_id.clone());
+            }
+        }
+        for entry in inner.outbox.iter_mut().filter(|m| m.account_id == account) {
+            entry.mutation.rebind_filter(local_id, remote_id);
+        }
+        Ok(())
+    }
+
+    fn vacation(&self, account: AccountId) -> Result<Option<VacationSettings>> {
+        Ok(self
+            .inner
+            .lock()
+            .boxes
+            .get(&account)
+            .and_then(|b| b.vacation.clone()))
+    }
+
+    fn put_vacation(&self, account: AccountId, settings: &VacationSettings) -> Result<()> {
+        self.inner.lock().mailbox(account)?.vacation = Some(settings.clone());
+        Ok(())
+    }
+
+    fn list_blocked_senders(&self, scope: AccountScope) -> Result<Vec<BlockedSender>> {
+        let inner = self.inner.lock();
+        let mut out: Vec<BlockedSender> = inner
+            .boxes
+            .iter()
+            .filter(|(account, _)| scope.includes(**account))
+            .flat_map(|(_, mailbox)| mailbox.blocked.clone())
+            .collect();
+        out.sort_by(|a, b| (a.account_id, &a.email).cmp(&(b.account_id, &b.email)));
+        Ok(out)
+    }
+
+    fn block_sender(&self, sender: &BlockedSender) -> Result<bool> {
+        let mut inner = self.inner.lock();
+        let mailbox = inner.mailbox(sender.account_id)?;
+        let email = sender.email.trim().to_ascii_lowercase();
+        match mailbox.blocked.iter_mut().find(|b| b.email == email) {
+            Some(existing) => {
+                if sender.filter_id.is_some() {
+                    existing.filter_id = sender.filter_id.clone();
+                }
+                Ok(false)
+            }
+            None => {
+                mailbox.blocked.push(BlockedSender {
+                    email,
+                    ..sender.clone()
+                });
+                Ok(true)
+            }
+        }
+    }
+
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<Option<BlockedSender>> {
+        let mut inner = self.inner.lock();
+        let mailbox = inner.mailbox(account)?;
+        let email = email.trim().to_ascii_lowercase();
+        let found = mailbox.blocked.iter().position(|b| b.email == email);
+        Ok(found.map(|index| mailbox.blocked.remove(index)))
+    }
+
+    fn is_sender_blocked(&self, account: AccountId, email: &str) -> Result<bool> {
+        let email = email.trim().to_ascii_lowercase();
+        Ok(self
+            .inner
+            .lock()
+            .boxes
+            .get(&account)
+            .is_some_and(|b| b.blocked.iter().any(|s| s.email == email)))
     }
 
     // ----- optimistic local mutations + outbox ------------------------------
@@ -1347,6 +1692,52 @@ impl MailStore for MemoryStore {
         apply_label_edit(mailbox, mutation);
         if let Mutation::DeleteLabel { label_id } = mutation {
             strip_label(mailbox, label_id);
+        }
+        match mutation {
+            Mutation::SnoozeThreads {
+                thread_ids,
+                wake_at,
+                ..
+            } => {
+                let now = Timestamp::now();
+                for thread in thread_ids {
+                    let row = mailbox.local.entry(thread.clone()).or_default();
+                    row.snoozed_until = Some(*wake_at);
+                    row.snoozed_at = now;
+                    row.resurfaced_at = None;
+                }
+            }
+            Mutation::UnsnoozeThreads {
+                thread_ids,
+                resurfaced_at,
+                ..
+            } => {
+                for thread in thread_ids {
+                    let row = mailbox.local.entry(thread.clone()).or_default();
+                    row.snoozed_until = None;
+                    row.resurfaced_at = *resurfaced_at;
+                }
+            }
+            Mutation::CreateFilter { filter_id, spec } => {
+                mailbox.filters.retain(|f| f.id != *filter_id);
+                mailbox.filters.push(Filter {
+                    account_id: account,
+                    id: filter_id.clone(),
+                    spec: spec.clone(),
+                });
+            }
+            Mutation::DeleteFilter { filter_id } => {
+                mailbox.filters.retain(|f| f.id != *filter_id);
+                for sender in &mut mailbox.blocked {
+                    if sender.filter_id.as_ref() == Some(filter_id) {
+                        sender.filter_id = None;
+                    }
+                }
+            }
+            Mutation::UpdateVacation { settings } => {
+                mailbox.vacation = Some(settings.clone());
+            }
+            _ => {}
         }
         let after = snapshot(mailbox, account, &touched);
         let mut changes = diff(account, &before, &after, &order);

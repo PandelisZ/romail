@@ -2,12 +2,17 @@
 //! [`ConnectionKind::ImapSmtp`]. Owns the credentials (through a
 //! [`SecretStore`]) and builds one [`ImapBackend`] per account.
 
-use crate::backend::ImapBackend;
+use crate::backend::{ImapBackend, Tuning, profile_of};
+use crate::conn::{Conn, Secret, StageFail, as_fail};
+use crate::folders::{Folders, Role};
+use crate::net::{Fail, IoOptions, tls_config};
+use crate::proto::Cmd;
+use crate::smtp::Smtp;
 use parking_lot::Mutex;
 use romail_core::account::{
     AccessTokenSource, AppPassword, AuthMethod, BackendProvider, Capabilities, ConnectionErrorKind,
     ConnectionFailure, ConnectionKind, ConnectionReport, ConnectionRequest, ConnectionStage,
-    password_secret_name,
+    ServerProfile, password_secret_name,
 };
 use romail_core::backend::MailBackend;
 use romail_core::config::SyncConfig;
@@ -31,12 +36,22 @@ pub enum TrustRoots {
     PublicAnd(Vec<Vec<u8>>),
 }
 
+/// An error's text without the variant prefix, for the test report.
+fn user_text(e: &Error) -> String {
+    match e {
+        Error::Invalid(m) | Error::Config(m) | Error::Auth(m) | Error::Network(m) => m.clone(),
+        Error::AuthRequired { message, .. } => message.clone(),
+        other => other.to_string(),
+    }
+}
+
 /// See the module docs.
 pub struct ImapProvider {
     secrets: Arc<dyn SecretStore>,
     oauth: Option<Arc<dyn AccessTokenSource>>,
     sync: SyncConfig,
     roots: TrustRoots,
+    tuning: Tuning,
     backends: Mutex<HashMap<AccountId, Arc<ImapBackend>>>,
 }
 
@@ -49,6 +64,7 @@ impl ImapProvider {
             oauth: None,
             sync,
             roots: TrustRoots::Public,
+            tuning: Tuning::default(),
             backends: Mutex::new(HashMap::new()),
         }
     }
@@ -64,6 +80,118 @@ impl ImapProvider {
     pub fn with_trust_roots(mut self, roots: TrustRoots) -> Self {
         self.roots = roots;
         self
+    }
+
+    /// Persist each account's UID index under `dir`
+    /// (`imap-index-<account>.bin`), so that mail removed while the app was
+    /// not running can be told apart without a full resync. Holds ids
+    /// only: no addresses, subjects, bodies or credentials.
+    pub fn with_state_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.tuning.state_dir = Some(dir.into());
+        self
+    }
+
+    /// Replace the timing knobs (tests).
+    pub fn with_tuning(mut self, tuning: Tuning) -> Self {
+        self.tuning = tuning;
+        self
+    }
+
+    /// The backend opened for `account`, if any.
+    pub fn backend(&self, account: AccountId) -> Option<Arc<ImapBackend>> {
+        self.backends.lock().get(&account).cloned()
+    }
+
+    /// The staged test behind [`BackendProvider::test_connection`].
+    fn run_test(
+        &self,
+        request: &ConnectionRequest,
+        cancel: &CancelToken,
+        on_stage: &mut dyn FnMut(ConnectionStage),
+    ) -> std::result::Result<ServerProfile, StageFail> {
+        use ConnectionErrorKind as K;
+        let fail_at = |stage: ConnectionStage| move |fail: Fail| StageFail { stage, fail };
+        let connect = fail_at(ConnectionStage::ImapConnect);
+        if cancel.is_cancelled() {
+            return Err(connect(Fail::new(K::Cancelled, "")));
+        }
+        request
+            .validate()
+            .map_err(|e| connect(Fail::new(K::Other, user_text(&e))))?;
+        let settings = &request.settings;
+        let secret = match settings.auth {
+            AuthMethod::Password => match &request.password {
+                Some(password) => Secret::Password(password.clone()),
+                None => return Err(connect(Fail::new(K::Other, "Enter the app password."))),
+            },
+            AuthMethod::XOAuth2 => {
+                let login = fail_at(ConnectionStage::ImapLogin);
+                let source = self.oauth.as_ref().ok_or_else(|| {
+                    login(Fail::new(
+                        K::OAuthRejected,
+                        "Sign in with Google is not set up.",
+                    ))
+                })?;
+                Secret::Bearer(
+                    source
+                        .access_token(&request.email)
+                        .map_err(|e| login(Fail::new(K::OAuthRejected, user_text(&e))))?,
+                )
+            }
+        };
+        let tls = tls_config(&self.roots).map_err(connect)?;
+        let options = IoOptions {
+            connect_timeout: self.tuning.connect_timeout,
+            // A test should not sit through the long idle timeout.
+            io_timeout: self
+                .tuning
+                .io_timeout
+                .min(std::time::Duration::from_secs(20)),
+            cancel: Some(cancel.clone()),
+        };
+
+        let mut conn = Conn::open(
+            &settings.imap,
+            &settings.username,
+            &secret,
+            &tls,
+            &options,
+            on_stage,
+        )?;
+        let mailbox = fail_at(ConnectionStage::ImapMailbox);
+        let listing = conn
+            .run(Cmd::new("LIST").string("").string("*"))
+            .map_err(|e| mailbox(as_fail(e)))?;
+        let folders = Folders::from_list(&listing.untagged, conn.has("X-GM-EXT-1"));
+        let main = match folders.by_role(Role::All) {
+            Some(all) if folders.gmail => all.name.clone(),
+            _ if folders.gmail => {
+                // Gmail lets the user hide folders from IMAP; without All
+                // Mail there is nothing to sync from.
+                return Err(mailbox(Fail::new(
+                    K::MissingServerFeature,
+                    "The \"All Mail\" folder is hidden from IMAP. In Gmail's settings, \
+                     under Labels, tick \"Show in IMAP\" for All Mail.",
+                )));
+            }
+            _ => "INBOX".to_owned(),
+        };
+        let (selected, _) = conn.select(&main, None).map_err(|e| mailbox(as_fail(e)))?;
+        let profile = profile_of(&conn.caps, u64::from(selected.exists));
+        on_stage(ConnectionStage::ImapMailbox);
+        let _ = conn.run(Cmd::new("LOGOUT"));
+        conn.shutdown();
+
+        let smtp = Smtp::open(
+            &settings.smtp,
+            &settings.username,
+            &secret,
+            &tls,
+            &options,
+            on_stage,
+        )?;
+        smtp.quit();
+        Ok(profile)
     }
 
     /// The stored password of `email`, if any.
@@ -115,6 +243,7 @@ impl BackendProvider for ImapProvider {
             self.oauth.clone(),
             self.roots.clone(),
             self.sync.imap_pool_size(),
+            self.tuning.clone(),
         ));
         if let Some(old) = self.backends.lock().insert(account.id, backend.clone()) {
             old.close();
@@ -128,29 +257,29 @@ impl BackendProvider for ImapProvider {
         cancel: &CancelToken,
         on_stage: &mut dyn FnMut(ConnectionStage),
     ) -> ConnectionReport {
-        // STUB (IMAP owner): connect, validate the certificate, sign in to
-        // IMAP, inspect the mailbox, sign in to SMTP; report each stage.
-        let _ = on_stage;
-        let failure = if cancel.is_cancelled() {
-            ConnectionFailure::new(
-                ConnectionStage::ImapConnect,
-                ConnectionErrorKind::Cancelled,
-                "",
-            )
-        } else if let Err(e) = request.validate() {
-            ConnectionFailure::new(
-                ConnectionStage::ImapConnect,
-                ConnectionErrorKind::Other,
-                &e.to_string(),
-            )
-        } else {
-            ConnectionFailure::new(
-                ConnectionStage::ImapConnect,
-                ConnectionErrorKind::Other,
-                "IMAP connections are not implemented yet in this build.",
-            )
-        };
-        ConnectionReport::failed(Vec::new(), failure)
+        let mut passed: Vec<ConnectionStage> = Vec::new();
+        let result = self.run_test(request, cancel, &mut |stage| {
+            passed.push(stage);
+            on_stage(stage);
+        });
+        match result {
+            Ok(server) => ConnectionReport {
+                passed,
+                failure: None,
+                server: Some(server),
+            },
+            Err(StageFail { stage, fail }) => {
+                // A cancelled read surfaces as whatever the socket said;
+                // the user's intent is what counts.
+                let kind = if cancel.is_cancelled() {
+                    ConnectionErrorKind::Cancelled
+                } else {
+                    fail.kind
+                };
+                tracing::debug!(?stage, ?kind, "connection test failed");
+                ConnectionReport::failed(passed, ConnectionFailure::new(stage, kind, &fail.detail))
+            }
+        }
     }
 
     fn store_credentials(&self, request: &ConnectionRequest) -> Result<()> {
@@ -233,15 +362,27 @@ mod tests {
     }
 
     #[test]
-    fn the_stub_test_reports_a_failure_instead_of_pretending() {
-        let provider = ImapProvider::new(Arc::new(MemorySecretStore::new()), SyncConfig::default());
-        let request =
+    fn a_test_that_cannot_start_reports_why_without_the_password() {
+        let provider = ImapProvider::new(Arc::new(MemorySecretStore::new()), SyncConfig::default())
+            .with_tuning(Tuning {
+                connect_timeout: std::time::Duration::from_secs(3),
+                ..Default::default()
+            });
+        let mut request =
             ConnectionRequest::with_password("ada@gmail.com", "abcdefghijklmnop").unwrap();
+        // Nothing listens here, and nothing leaves this machine.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        request.settings.imap = romail_core::account::ServerEndpoint::tls("127.0.0.1", port);
         let mut stages = Vec::new();
         let report =
             provider.test_connection(&request, &CancelToken::new(), &mut |s| stages.push(s));
         assert!(!report.ok());
         assert!(stages.is_empty());
+        let failure = report.failure.clone().unwrap();
+        assert_eq!(failure.stage, ConnectionStage::ImapConnect);
+        assert_eq!(failure.kind, ConnectionErrorKind::Unreachable);
         let text = format!("{report:?}");
         assert!(!text.contains("abcdefghijklmnop"), "{text}");
 

@@ -12,6 +12,7 @@
 use crate::util::b64url_decode;
 use mail_parser::{MessageParser, PartKind};
 use romail_core::backend::{MessageFormat, RemoteMessage};
+use romail_core::unsubscribe::UnsubscribeInfo;
 use romail_core::{
     AccountId, Address, Attachment, AttachmentId, Error, HistoryId, LabelId, Message, MessageBody,
     MessageId, Result, ThreadId, Timestamp,
@@ -19,7 +20,7 @@ use romail_core::{
 use serde_json::Value;
 
 /// Headers Romail needs from a message; requested with `metadataHeaders`.
-pub const METADATA_HEADERS: [&str; 10] = [
+pub const METADATA_HEADERS: [&str; 12] = [
     "From",
     "To",
     "Cc",
@@ -30,6 +31,8 @@ pub const METADATA_HEADERS: [&str; 10] = [
     "Message-ID",
     "In-Reply-To",
     "References",
+    "List-Unsubscribe",
+    "List-Unsubscribe-Post",
 ];
 
 /// The header-derived fields of a message.
@@ -46,6 +49,10 @@ pub struct HeaderFields {
     pub references: Vec<String>,
     /// From the `Date` header, if it parses.
     pub date: Option<Timestamp>,
+    /// `List-Unsubscribe` / `List-Unsubscribe-Post`, validated
+    /// (`UnsubscribeInfo::parse`); `None` for ordinary mail. Parsing only:
+    /// nothing is ever requested from these targets at sync time.
+    pub unsubscribe: Option<UnsubscribeInfo>,
 }
 
 fn bracket(id: &str) -> String {
@@ -124,7 +131,22 @@ fn fields_from_parsed(parsed: &mail_parser::Message<'_>) -> HeaderFields {
             .date()
             .filter(|d| d.is_valid())
             .map(|d| Timestamp::from_secs(d.to_timestamp())),
+        unsubscribe: raw_header(parsed, "List-Unsubscribe").and_then(|list| {
+            UnsubscribeInfo::parse(
+                &list,
+                raw_header(parsed, "List-Unsubscribe-Post").as_deref(),
+            )
+        }),
     }
+}
+
+/// A header's value as written (unfolded, not decoded): the unsubscribe
+/// headers are URI lists, which the structured parsers would mangle.
+fn raw_header(parsed: &mail_parser::Message<'_>, name: &str) -> Option<String> {
+    let header = parsed.headers().get(name)?;
+    let text = String::from_utf8_lossy(header.raw_value()).replace(['\r', '\n'], " ");
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Parse Gmail's `headers: [{name, value}]` list. The values are raw header
@@ -450,7 +472,7 @@ pub fn parse_gmail_message(
         };
 
     let message = Message {
-        unsubscribe: None,
+        unsubscribe: fields.unsubscribe,
         account_id,
         id: MessageId::new(id),
         thread_id: ThreadId::new(thread_id),

@@ -7,8 +7,11 @@ use super::{
     shared_labels, single_line, system_label_id,
 };
 use crate::redact::hide;
+use romail_core::account::{ConnectionKind, Feature};
 use romail_core::cancel::CancelToken;
+use romail_core::contacts::{ContactOrder, ContactQuery};
 use romail_core::ids::{AccountId, MessageId, ThreadId, ThreadKey};
+use romail_core::labels::ReservedLabel;
 use romail_core::model::{
     Account, LabelKind, Message, MessageBody, ThreadDetail, ThreadSummary, system_labels,
 };
@@ -52,6 +55,29 @@ pub(super) fn list_accounts(_ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 put(&mut m, "name", json!(a.display_name));
                 m.insert("color".into(), json!(a.tag_color()));
                 m.insert("signed_in".into(), json!(a.authenticated));
+                // How the account is connected and what that rules out, so
+                // an agent does not try what cannot work. Never the server
+                // settings or any credential.
+                if let Ok(caps) = ctx.service.account_capabilities(a.id) {
+                    m.insert(
+                        "connection".into(),
+                        json!(match caps.kind {
+                            ConnectionKind::GmailApi => "gmail_api",
+                            ConnectionKind::ImapSmtp => "imap",
+                        }),
+                    );
+                    let unavailable: Vec<&str> = [
+                        (Feature::ServerFilters, "filters"),
+                        (Feature::GmailSearch, "remote_search"),
+                        (Feature::UserLabels, "snooze_and_mute"),
+                        (Feature::RemoteLabelColors, "gmail_label_colors"),
+                    ]
+                    .into_iter()
+                    .filter(|(feature, _)| !caps.supports(*feature))
+                    .map(|(_, name)| name)
+                    .collect();
+                    put(&mut m, "unavailable", json!(unavailable));
+                }
                 if let Ok(Some(inbox)) = ctx.store.get_label(a.id, &system_labels::INBOX.into()) {
                     m.insert("inbox_unread".into(), json!(inbox.threads_unread));
                 }
@@ -199,6 +225,12 @@ fn thread_row(
     put(&mut m, "has_draft", json!(s.has_draft));
     put(
         &mut m,
+        "snoozed_until",
+        json!(s.local.snoozed_until.map(iso)),
+    );
+    put(&mut m, "muted", json!(s.local.muted));
+    put(
+        &mut m,
         "labels",
         label_names(index, s.key.account_id, &s.label_ids),
     );
@@ -251,8 +283,18 @@ struct ListThreadsArgs {
     account: Option<String>,
     label: Option<String>,
     shared_label: Option<String>,
+    contact: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
+}
+
+/// "Snoozed" / "Muted" (or the labels' full names): Romail's own views,
+/// which exist in every account under a different label id.
+fn reserved_view(spec: &str) -> Option<ReservedLabel> {
+    ReservedLabel::ALL
+        .into_iter()
+        .find(|r| spec.eq_ignore_ascii_case(r.title()))
+        .or_else(|| ReservedLabel::from_name(spec))
 }
 
 pub(super) fn list_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
@@ -262,6 +304,11 @@ pub(super) fn list_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             "pass either \"label\" or \"shared_label\", not both",
         ));
     }
+    if a.contact.is_some() && (a.label.is_some() || a.shared_label.is_some()) {
+        return Err(ToolError::invalid(
+            "\"contact\" cannot be combined with \"label\" or \"shared_label\"",
+        ));
+    }
     let (scope, accounts) = resolve_scope(ctx, a.account.as_deref())?;
     let index = LabelIndex::load(ctx, &accounts)?;
     let shared = shared_labels(ctx);
@@ -269,10 +316,18 @@ pub(super) fn list_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         let s = find_shared(&shared, spec)
             .ok_or_else(|| ToolError::invalid(format!("unknown shared label \"{spec}\"")))?;
         (MailboxView::SharedLabel(s.id), format!("shared:{}", s.name))
+    } else if let Some(spec) = a.contact.as_deref() {
+        let email = contact_address(spec)?;
+        (
+            MailboxView::Contact(email.clone()),
+            format!("contact:{email}"),
+        )
     } else {
         let spec = a.label.as_deref().unwrap_or(system_labels::INBOX).trim();
         if let Some(id) = system_label_id(spec) {
             (MailboxView::label(id), id.to_owned())
+        } else if let Some(reserved) = reserved_view(spec) {
+            (MailboxView::Reserved(reserved), reserved.name().to_owned())
         } else if let AccountScope::One(account) = scope
             && let Some(l) = index.find(account, spec)
         {
@@ -319,6 +374,120 @@ pub(super) fn list_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             if first_page && let Ok(total) = ctx.store.count_threads(&query) {
                 out.insert("total".into(), json!(total));
             }
+            Ok(Output::untrusted(Value::Object(out)))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// list_contacts
+// ---------------------------------------------------------------------------
+
+const DEFAULT_CONTACTS: u32 = 50;
+const MAX_CONTACTS: u32 = 200;
+
+/// A correspondent's address as the store keys it: bare and lower-case.
+fn contact_address(spec: &str) -> ToolResult<String> {
+    let spec = single_line("contact", spec, 512)?;
+    romail_core::model::Address::parse(&spec)
+        .map(|a| a.email.trim().to_lowercase())
+        .ok_or_else(|| {
+            ToolError::invalid(format!(
+                "contact: \"{}\" is not an e-mail address (see list_contacts)",
+                super::truncate_chars(&spec, 80)
+            ))
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListContactsArgs {
+    account: Option<String>,
+    query: Option<String>,
+    order: Option<ContactOrder>,
+    #[serde(default)]
+    include_automated: bool,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: ListContactsArgs = parse(args)?;
+    let (scope, _) = resolve_scope(ctx, a.account.as_deref())?;
+    let filter = a
+        .query
+        .as_deref()
+        .map(|q| single_line("query", q, 200))
+        .transpose()?
+        .unwrap_or_default();
+    let limit = clamp_limit(a.limit, DEFAULT_CONTACTS, MAX_CONTACTS);
+    let offset = u32::try_from(Cursor::offset(a.cursor.as_deref())?).map_err(|_| {
+        ToolError::invalid("invalid cursor (use next_cursor from a previous result)")
+    })?;
+    let order = a.order.unwrap_or_default();
+    let include_automated = a.include_automated;
+    Ok(Plan {
+        account: match scope {
+            AccountScope::One(id) => Some(id),
+            AccountScope::All => None,
+        },
+        // The filter may be a name or an address; it is not mail content.
+        audit: format!(
+            "query=\"{}\" limit={limit} offset={offset}",
+            super::truncate_chars(&filter, 80)
+        ),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let accounts = ctx.store.list_accounts()?;
+            // One more than asked for, to know whether there is a next page.
+            let mut contacts = ctx.store.list_contacts(&ContactQuery {
+                scope,
+                filter,
+                order,
+                include_automated,
+                limit: limit + 1,
+                offset,
+            })?;
+            let more = contacts.len() > limit as usize;
+            contacts.truncate(limit as usize);
+            let rows: Vec<Value> = contacts
+                .iter()
+                .map(|c| {
+                    let mut m = Map::new();
+                    m.insert("email".into(), json!(c.email));
+                    put(
+                        &mut m,
+                        "name",
+                        json!(
+                            c.name
+                                .as_deref()
+                                .map(|n| super::truncate_chars(n.trim(), 200))
+                        ),
+                    );
+                    m.insert("sent".into(), json!(c.sent_count));
+                    m.insert("received".into(), json!(c.received_count));
+                    m.insert("last_seen".into(), json!(iso(c.last_seen)));
+                    m.insert(
+                        "accounts".into(),
+                        Value::Array(
+                            c.accounts
+                                .iter()
+                                .map(|id| account_ref(&accounts, *id))
+                                .collect(),
+                        ),
+                    );
+                    put(&mut m, "automated", json!(c.is_automated()));
+                    Value::Object(m)
+                })
+                .collect();
+            let mut out = Map::new();
+            let end = u64::from(offset) + rows.len() as u64;
+            out.insert("contacts".into(), Value::Array(rows));
+            if more {
+                out.insert("next_cursor".into(), json!(Cursor::Offset(end).encode()));
+            }
+            // Display names are whatever the senders chose to call
+            // themselves.
             Ok(Output::untrusted(Value::Object(out)))
         }),
     })
@@ -486,6 +655,19 @@ fn message_json(
         })
         .collect();
     put(&mut m, "attachments", Value::Array(attachments));
+    // That the unsubscribe tool can act on this message, and how; the
+    // sender's link itself is not handed out.
+    put(
+        &mut m,
+        "unsubscribe",
+        json!(
+            message
+                .unsubscribe
+                .as_ref()
+                .and_then(|info| info.method())
+                .map(|method| super::rules::method_name(&method))
+        ),
+    );
     match (window, body) {
         (Some(window), Some(body)) => {
             let text = hide(&body_text(ctx, body), codes);

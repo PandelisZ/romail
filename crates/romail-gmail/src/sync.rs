@@ -9,15 +9,22 @@
 //! 3. the initial sync (resumable, newest mail first) or, once that is
 //!    done, an incremental sync from `history.list`, falling back to a full
 //!    resync when the history id has expired;
-//! 4. pre-fetch bodies of the newest inbox threads.
+//! 4. wake snoozed threads whose time has come; archive new mail in muted
+//!    threads and trash new mail from blocked senders (through the outbox);
+//! 5. a few pages of the progressive backfill of older mail, until the
+//!    account's `BackfillPolicy` is satisfied (`sync_r3.rs`);
+//! 6. pre-fetch bodies of the newest inbox threads.
 //!
-//! [`SyncWorker`] owns a plain OS thread that runs cycles on a poll interval
-//! or when woken, sleeping on a condvar in between (no busy polling).
+//! [`SyncWorker`] owns a plain OS thread that runs cycles when woken, at the
+//! interval the adaptive polling policy gives (or a fixed one), sleeping on a
+//! condvar in between (no busy polling). For backends with push it also owns
+//! a second thread blocked in `MailBackend::wait_for_push`.
 
 use crate::mime::build::new_message_id;
 use crate::mime::build_rfc822;
 use crate::util::backoff_delay;
 use parking_lot::{Condvar, Mutex};
+use romail_core::account::SyncCursor;
 use romail_core::backend::{
     HistoryChange, LabelSpec, ListThreadsRequest, MailBackend, MessageFormat, RemoteMessage,
     SentMessage,
@@ -29,9 +36,9 @@ use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
 use romail_core::store::{ChangeSet, MailStore, RemoteBatch};
 use romail_core::system_labels;
 use romail_core::{
-    AccountId, Address, CancelToken, Draft, DraftId, Error, EventBus, HistoryId, LabelId,
-    LabelKind, MessageId, MutationId, Result, ServiceEvent, SyncPhase, SyncStatus, ThreadId,
-    ThreadKey, Timestamp,
+    AccountId, Address, CancelToken, Draft, DraftId, Error, EventBus, LabelId, LabelKind,
+    MessageId, MutationId, Result, ServiceEvent, SyncPhase, SyncStatus, ThreadId, ThreadKey,
+    Timestamp,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -140,6 +147,10 @@ pub struct OutboxReport {
     pub deferred: bool,
 }
 
+#[path = "sync_r3.rs"]
+mod r3;
+pub use r3::{ActivityTracker, CycleOutcome, applied_policy_key};
+
 /// Sync logic for one account. Cheap to share (`Arc`); all methods block.
 pub struct SyncEngine {
     account_id: AccountId,
@@ -160,6 +171,17 @@ pub struct SyncEngine {
     server_errors: Mutex<HashMap<MutationId, (u32, Instant)>>,
     /// Entries waiting only for the network to come back.
     offline: Mutex<OfflineQueue>,
+    /// `local:` filter ids Gmail has since replaced (entries read before the
+    /// rename still carry the old id).
+    filter_aliases: Mutex<HashMap<romail_core::ids::FilterId, romail_core::ids::FilterId>>,
+    /// What the Outbox view showed last (`(id, failed)`), to publish
+    /// `OutboxChanged` only when that set changes.
+    outbox_view: Mutex<Vec<(MutationId, bool)>>,
+    /// Filters and vacation settings were downloaded once in this run.
+    settings_loaded: std::sync::atomic::AtomicBool,
+    /// The user's latest pause/resume of the backfill, re-asserted after
+    /// each cycle in case a concurrent state write lost it.
+    pause_wish: Mutex<Option<bool>>,
 }
 
 /// Outbox entries that failed because the server could not be reached,
@@ -187,10 +209,7 @@ impl OfflineQueue {
             return false;
         }
         match self.ids.get(&entry.id) {
-            Some(failed_at) => {
-                !matches!(entry.mutation, Mutation::SendDraft { .. })
-                    || failed_at.elapsed() >= send_grace
-            }
+            Some(failed_at) => !entry.mutation.is_send() || failed_at.elapsed() >= send_grace,
             None => self.all_retried,
         }
     }
@@ -223,7 +242,35 @@ impl SyncEngine {
                 ids: HashMap::new(),
                 all_retried: true,
             }),
+            filter_aliases: Mutex::new(HashMap::new()),
+            outbox_view: Mutex::new(Vec::new()),
+            settings_loaded: std::sync::atomic::AtomicBool::new(false),
+            pause_wish: Mutex::new(None),
         }
+    }
+
+    fn set_next_poll(&self, at: Option<Timestamp>) {
+        self.update_status(|s| s.next_poll_at = at);
+    }
+
+    /// A backfill step on its own (the worker runs these between polls).
+    /// Returns whether more remains.
+    pub fn backfill_once(&self) -> Result<bool> {
+        let _cycle = self.cycle_lock.lock();
+        let result = self.backfill_step();
+        if let Err(e) = &result
+            && !matches!(e, Error::Cancelled)
+        {
+            self.record_outcome(&Err(clone_error(e)));
+        } else {
+            self.set_phase(SyncPhase::Idle);
+        }
+        result
+    }
+
+    /// The backend this engine drives.
+    pub fn backend(&self) -> &Arc<dyn MailBackend> {
+        &self.backend
     }
 
     pub fn with_tuning(mut self, tuning: EngineTuning) -> Self {
@@ -300,7 +347,29 @@ impl SyncEngine {
                 .iter()
                 .filter(|m| m.state == MutationState::Pending)
                 .count() as u32;
-            self.update_status(|s| s.pending_mutations = pending);
+            let failed = all.iter().filter(|m| m.is_failed()).count() as u32;
+            self.update_status(|s| {
+                s.pending_mutations = pending;
+                s.failed_mutations = failed;
+            });
+            // The Outbox view and per-thread failure badges re-read only
+            // when what they show changed.
+            let view: Vec<(MutationId, bool)> = all
+                .iter()
+                .filter(|m| m.shows_in_outbox())
+                .map(|m| (m.id, m.is_failed()))
+                .collect();
+            let changed = {
+                let mut last = self.outbox_view.lock();
+                let changed = *last != view;
+                *last = view;
+                changed
+            };
+            if changed {
+                self.events.publish(ServiceEvent::OutboxChanged {
+                    account_id: self.account_id,
+                });
+            }
         }
     }
 
@@ -358,10 +427,19 @@ impl SyncEngine {
     /// One full cycle: outbox, reconciliation, initial or incremental sync,
     /// body pre-fetch. Updates `SyncState` and publishes status events.
     pub fn sync_once(&self) -> Result<()> {
+        self.sync_cycle().map(|_| ())
+    }
+
+    /// [`Self::sync_once`], also saying what the cycle found (the worker's
+    /// polling backoff and backfill pacing depend on it).
+    pub fn sync_cycle(&self) -> Result<CycleOutcome> {
         let _cycle = self.cycle_lock.lock();
         let result = self.full_cycle();
         self.refresh_pending_count();
-        self.record_outcome(&result);
+        self.record_outcome(&result.as_ref().map(|_| ()).map_err(clone_error));
+        if result.is_ok() {
+            self.refresh_backfill_status();
+        }
         result
     }
 
@@ -369,6 +447,7 @@ impl SyncEngine {
     /// worker is woken by a user action between polls.
     pub fn outbox_once(&self) -> Result<OutboxReport> {
         let _cycle = self.cycle_lock.lock();
+        self.wake_due_snoozes();
         let result = self
             .drain_outbox()
             .and_then(|report| self.process_refetch().map(|()| report));
@@ -384,30 +463,42 @@ impl SyncEngine {
         result
     }
 
-    fn full_cycle(&self) -> Result<()> {
+    fn full_cycle(&self) -> Result<CycleOutcome> {
         self.cancel.check()?;
+        self.wake_due_snoozes();
         self.drain_outbox()?;
         self.process_refetch()?;
+        let mut outcome = CycleOutcome::default();
         let state = self.store.sync_state(self.account_id)?;
-        if !state.initial_sync_done || state.history_id.is_none() {
+        if !state.initial_sync_done || state.effective_cursor().is_none() {
             self.initial_sync()?;
+            outcome.changed = true;
         } else {
             match self.incremental_sync() {
                 Err(Error::HistoryExpired) => {
                     tracing::info!(account = %self.account_id, "history expired; starting a full resync");
                     self.full_resync()?;
+                    outcome.changed = true;
                 }
-                other => other?,
+                other => outcome.changed = other?,
             }
         }
         // The download worked, so the network is back: push what was
         // queued while it was away now rather than at its backoff time.
+        // (Also pushes what the sync itself queued: archiving new mail in a
+        // muted thread, trashing mail from a blocked sender.)
         if !self.offline.lock().is_empty() {
             self.drain(true)?;
             self.process_refetch()?;
+        } else {
+            self.drain(false)?;
         }
+        self.load_settings_once();
+        // Older mail, a few pages at a time, only once everything current
+        // has been dealt with.
+        outcome.backfill_pending = self.backfill_step()?;
         self.prefetch_bodies()?;
-        Ok(())
+        Ok(outcome)
     }
 
     /// Drop the cached mailbox and download it again.
@@ -417,7 +508,18 @@ impl SyncEngine {
             .list_labels(self.account_id)
             .map(|labels| labels.into_iter().map(|l| l.id).collect::<Vec<_>>())
             .unwrap_or_default();
+        // The user's pause outlives a resync.
+        let paused = self
+            .store
+            .sync_state(self.account_id)
+            .map(|s| s.backfill.paused)
+            .unwrap_or(false);
         self.store.clear_mailbox(self.account_id)?;
+        if paused {
+            let mut state = self.store.sync_state(self.account_id)?;
+            state.backfill.paused = true;
+            self.store.set_sync_state(self.account_id, &state)?;
+        }
         // Every list is now stale.
         let mut changes = ChangeSet::empty(self.account_id);
         changes.labels_changed = before;
@@ -479,29 +581,40 @@ impl SyncEngine {
         Ok(())
     }
 
-    /// The (resumable) first download of the mailbox.
+    /// The (resumable) first download of the mailbox: labels, the newest
+    /// page of the views people open first, then the newest
+    /// `SyncConfig::initial_sync_threads` conversations. That makes the
+    /// account usable (`initial_sync_done`); everything older is left to the
+    /// background backfill ([`Self::backfill_step`]), which continues from
+    /// the page this stops at.
     pub fn initial_sync(&self) -> Result<()> {
         self.set_phase(SyncPhase::Initial);
         let mut state = self.store.sync_state(self.account_id)?;
         let profile = self.backend.profile()?;
-        if state.history_id.is_none() {
+        if state.effective_cursor().is_none() {
             // Remember the mailbox version *before* listing: whatever changes
             // while we download is replayed by the first incremental sync.
-            state.history_id = Some(profile.history_id);
+            let cursor = if profile.history_id.0 > 0 {
+                SyncCursor::gmail_history(profile.history_id)
+            } else {
+                self.backend.current_cursor()?
+            };
+            state.history_id = cursor.as_gmail_history();
+            state.cursor = Some(cursor);
+        } else if state.cursor.is_none() {
+            state.cursor = state.effective_cursor();
         }
         state.initial_sync_done = false;
         self.store.set_sync_state(self.account_id, &state)?;
 
-        let cap = self.config.initial_sync_max_threads as u64;
-        let total = if cap > 0 {
-            profile.threads_total.min(cap)
-        } else {
-            profile.threads_total
-        };
+        // How many of the newest conversations this phase downloads.
+        let limit = self.initial_limit();
+        let total = profile.threads_total.min(limit);
         let done_before = state.initial_threads_synced;
         self.update_status(|s| {
             s.threads_total = total;
             s.threads_done = done_before;
+            s.next_poll_at = None;
         });
 
         self.sync_labels()?;
@@ -529,14 +642,12 @@ impl SyncEngine {
             }
         }
 
-        // Backfill: the whole mailbox, newest first, page by page.
+        // The newest part of the whole mailbox, page by page.
+        let mut reached_end = false;
+        let mut oldest: Option<Timestamp> = state.backfill.oldest_synced;
         loop {
             self.cancel.check()?;
-            let remaining = if cap > 0 {
-                cap.saturating_sub(state.initial_threads_synced)
-            } else {
-                u64::MAX
-            };
+            let remaining = limit.saturating_sub(state.initial_threads_synced);
             if remaining == 0 {
                 break;
             }
@@ -550,14 +661,19 @@ impl SyncEngine {
             let listed = page.thread_ids.len() as u64;
             let new: Vec<ThreadId> = page
                 .thread_ids
-                .into_iter()
-                .filter(|id| !seen.contains(id))
+                .iter()
+                .filter(|id| !seen.contains(*id))
+                .cloned()
                 .collect();
             self.fetch_threads(&new, MessageFormat::Metadata)?;
+            if let Some(date) = self.oldest_of(&page.thread_ids) {
+                oldest = Some(oldest.map_or(date, |o| o.min(date)));
+            }
             state.initial_threads_synced += listed;
             state.initial_page_token = page.next_page_token;
-            let finished = state.initial_page_token.is_none() || listed == 0;
-            if finished {
+            state.backfill.oldest_synced = oldest;
+            if state.initial_page_token.is_none() || listed == 0 {
+                reached_end = true;
                 break;
             }
             // Persist the resume point after every page.
@@ -575,8 +691,19 @@ impl SyncEngine {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
+        if let Some(history) = state.history_id {
+            state.cursor = Some(SyncCursor::gmail_history(history));
+        }
+        // Hand over to the backfill exactly where this walk stopped.
+        state.backfill = romail_core::syncpolicy::BackfillState {
+            page_token: state.initial_page_token.take(),
+            threads_synced: state.initial_threads_synced,
+            oldest_synced: oldest,
+            complete: reached_end,
+            paused: current.backfill.paused || state.backfill.paused,
+            estimated_total: profile.threads_total,
+        };
         state.initial_sync_done = true;
-        state.initial_page_token = None;
         state.last_synced_at = Some(Timestamp::now());
         state.last_error = None;
         self.store.set_sync_state(self.account_id, &state)?;
@@ -590,23 +717,28 @@ impl SyncEngine {
 
     // ----- incremental sync --------------------------------------------------------
 
-    /// Apply everything `history.list` reports since the stored history id.
-    /// `Error::HistoryExpired` means the caller must resync from scratch.
-    pub fn incremental_sync(&self) -> Result<()> {
+    /// Apply everything the backend reports since the stored cursor
+    /// (`history.list` for the Gmail API). Returns whether anything had
+    /// changed. `Error::HistoryExpired` means the caller must resync from
+    /// scratch.
+    pub fn incremental_sync(&self) -> Result<bool> {
         self.set_phase(SyncPhase::Incremental);
         let state = self.store.sync_state(self.account_id)?;
         let start = state
-            .history_id
-            .ok_or_else(|| Error::Internal("incremental sync without a history id".into()))?;
+            .effective_cursor()
+            .ok_or_else(|| Error::Internal("incremental sync without a cursor".into()))?;
 
         let mut changes: Vec<HistoryChange> = Vec::new();
-        let mut latest: HistoryId = start;
+        let mut latest: SyncCursor = start.clone();
         let mut page_token: Option<String> = None;
         loop {
             self.cancel.check()?;
-            let page = self.backend.history(start, page_token.as_deref())?;
+            let page = self.backend.changes_since(&start, page_token.as_deref())?;
             changes.extend(page.changes);
-            latest = latest.max(page.history_id);
+            latest = match (latest.as_gmail_history(), page.cursor.as_gmail_history()) {
+                (Some(a), Some(b)) if a >= b => latest,
+                _ => page.cursor,
+            };
             page_token = page.next_page_token;
             if page_token.is_none() {
                 break;
@@ -616,14 +748,15 @@ impl SyncEngine {
         self.sync_labels()?;
 
         if changes.is_empty() {
-            if latest > start {
+            if latest != start {
                 let batch = RemoteBatch {
-                    history_id: Some(latest),
+                    history_id: latest.as_gmail_history(),
+                    cursor: Some(latest),
                     ..Default::default()
                 };
                 self.store.apply_remote_batch(self.account_id, &batch)?;
             }
-            return Ok(());
+            return Ok(false);
         }
 
         // Compact per message, keeping server order.
@@ -631,6 +764,7 @@ impl SyncEngine {
         let mut fetch_set: HashSet<MessageId> = HashSet::new();
         let mut deleted: Vec<MessageId> = Vec::new();
         let mut label_changes: Vec<(MessageId, LabelDelta)> = Vec::new();
+        let mut label_sets: Vec<(MessageId, Vec<LabelId>)> = Vec::new();
         let mut cached: HashMap<MessageId, bool> = HashMap::new();
         // Messages the history reports as *added* since the last sync. Only
         // these can be new mail: an old message that is merely downloaded
@@ -651,6 +785,7 @@ impl SyncEngine {
                         fetch.retain(|id| id != &message_id);
                     }
                     label_changes.retain(|(id, _)| id != &message_id);
+                    label_sets.retain(|(id, _)| id != &message_id);
                     if !deleted.contains(&message_id) {
                         deleted.push(message_id);
                     }
@@ -702,13 +837,22 @@ impl SyncEngine {
                         fetch.push(message_id);
                     }
                 }
-                // STUB (engine owner, I1): a complete label set (IMAP).
-                // Re-fetching the message is correct but costs a round
-                // trip; the engine should pass the set on through
-                // `RemoteBatch::label_sets` when the message is cached.
-                HistoryChange::LabelsReplaced { message_id, .. } => {
+                // A complete label set (IMAP reports state, not deltas): it
+                // supersedes whatever deltas came before it. A message the
+                // cache does not hold is downloaded instead.
+                HistoryChange::LabelsReplaced {
+                    message_id,
+                    label_ids,
+                    ..
+                } => {
+                    if fetch_set.contains(&message_id) {
+                        continue;
+                    }
                     label_changes.retain(|(id, _)| id != &message_id);
-                    if fetch_set.insert(message_id.clone()) {
+                    label_sets.retain(|(id, _)| id != &message_id);
+                    if self.is_cached(&mut cached, &message_id)? {
+                        label_sets.push((message_id, label_ids));
+                    } else if fetch_set.insert(message_id.clone()) {
                         fetch.push(message_id);
                     }
                 }
@@ -716,6 +860,7 @@ impl SyncEngine {
         }
         // A message queued for fetching must not also get stale label deltas.
         label_changes.retain(|(id, _)| !fetch_set.contains(id));
+        label_sets.retain(|(id, _)| !fetch_set.contains(id));
 
         self.cancel.check()?;
         // New mail is fetched in full: it is what the user opens next, and
@@ -725,6 +870,24 @@ impl SyncEngine {
         } else {
             self.backend.get_messages(&fetch, MessageFormat::Full)?
         };
+        // A message of a conversation the cache does not hold yet (older
+        // than the backfill has reached, or outside the policy) would leave
+        // a partial thread behind: those conversations are completed below.
+        let mut partial: Vec<ThreadId> = Vec::new();
+        for remote in &messages {
+            let message = &remote.message;
+            let starts_thread =
+                arrived.contains(&message.id) && message.thread_id.as_str() == message.id.as_str();
+            if starts_thread || partial.contains(&message.thread_id) {
+                continue; // new mail that begins its own conversation
+            }
+            let known = self
+                .store
+                .get_thread_summaries(&[self.key(&message.thread_id)])?;
+            if known.is_empty() {
+                partial.push(message.thread_id.clone());
+            }
+        }
         let candidates: Vec<MessageId> = messages
             .iter()
             .filter(|m| {
@@ -745,8 +908,10 @@ impl SyncEngine {
         let batch = RemoteBatch {
             messages,
             label_changes,
+            label_sets,
             deleted_messages: deleted,
-            history_id: Some(latest),
+            history_id: latest.as_gmail_history(),
+            cursor: Some(latest),
             ..Default::default()
         };
         let applied = self.store.apply_remote_batch(self.account_id, &batch)?;
@@ -755,13 +920,19 @@ impl SyncEngine {
             .filter(|id| applied.messages_added.contains(id))
             .collect();
         self.publish_changes(applied);
+        if !partial.is_empty() {
+            self.fetch_threads(&partial, MessageFormat::Metadata)?;
+        }
+        // Mail in muted threads and from blocked senders is dealt with
+        // quietly; the rest is announced.
+        let new_mail = self.screen_new_mail(new_mail);
         if !new_mail.is_empty() {
             self.events.publish(ServiceEvent::NewMail {
                 account_id: self.account_id,
                 message_ids: new_mail,
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     fn is_cached(&self, memo: &mut HashMap<MessageId, bool>, id: &MessageId) -> Result<bool> {
@@ -860,7 +1031,13 @@ impl SyncEngine {
                 first_before.map_or(blocker.next_attempt_at, |t| t.min(blocker.next_attempt_at)),
             );
         }
-        pending.iter().map(|m| m.next_attempt_at).min()
+        pending
+            .iter()
+            .map(|m| match m.mutation.sends_at() {
+                Some(at) if m.attempts == 0 => m.next_attempt_at.max(at),
+                _ => m.next_attempt_at,
+            })
+            .min()
     }
 
     /// Replay due outbox entries in id order.
@@ -950,6 +1127,9 @@ impl SyncEngine {
                 due.retain(|m| m.id < blocker);
                 report.deferred = true;
             }
+            // A send never leaves before its time (the undo window, or the
+            // moment a scheduled send was set for), whatever the queue says.
+            due.retain(|m| !held_back(m, now));
             if due.is_empty() {
                 break;
             }
@@ -958,8 +1138,7 @@ impl SyncEngine {
                 self.cancel.check()?;
                 // A send and its removal from the outbox are one step as
                 // far as "undo send" is concerned.
-                let sending = matches!(entry.mutation, Mutation::SendDraft { .. })
-                    .then(|| self.send_gate.lock());
+                let sending = entry.mutation.is_send().then(|| self.send_gate.lock());
                 if sending.is_some()
                     && !self
                         .store
@@ -1020,6 +1199,7 @@ impl SyncEngine {
                         if entry.mutation.is_label_edit() {
                             self.revert_label_edit(&entry.mutation);
                         }
+                        self.after_failed(&entry.mutation);
                     }
                 }
             }
@@ -1103,21 +1283,25 @@ impl SyncEngine {
                 }
                 gone_is_fine(self.backend.delete_label(&id))
             }
-            // STUB (engine owner, F1): replay of the round-3 mutations.
-            // `MailService` does not queue any of them yet, so these arms
-            // are only reached by an entry written by a newer build.
-            Mutation::SnoozeThreads { .. } | Mutation::UnsnoozeThreads { .. } => {
-                Err(Error::unimplemented("outbox replay: snooze"))
+            // Snooze and its end are label changes on the server: the
+            // `Romail/Snoozed` label on or off, `INBOX` the other way. A
+            // label that never reached the server is left out of the delta.
+            Mutation::SnoozeThreads { thread_ids, .. }
+            | Mutation::UnsnoozeThreads { thread_ids, .. } => {
+                let delta = self.remote_delta(&mutation.label_delta().unwrap_or_default());
+                if delta.is_empty() {
+                    return Ok(());
+                }
+                gone_is_fine(self.backend.modify_threads(thread_ids, &delta))
             }
-            Mutation::SendScheduled { .. } => {
-                Err(Error::unimplemented("outbox replay: scheduled send"))
+            // A scheduled send is an ordinary send whose time has come; the
+            // same exactly-once rules apply.
+            Mutation::SendScheduled { draft_id, .. } => {
+                self.send_draft(&self.current_draft_id(draft_id))
             }
-            Mutation::CreateFilter { .. } | Mutation::DeleteFilter { .. } => {
-                Err(Error::unimplemented("outbox replay: filters"))
-            }
-            Mutation::UpdateVacation { .. } => {
-                Err(Error::unimplemented("outbox replay: vacation responder"))
-            }
+            Mutation::CreateFilter { filter_id, spec } => self.push_new_filter(filter_id, spec),
+            Mutation::DeleteFilter { filter_id } => self.push_filter_delete(filter_id),
+            Mutation::UpdateVacation { settings } => self.push_vacation(settings),
         }
     }
 
@@ -1466,6 +1650,11 @@ impl SyncEngine {
 }
 
 /// `Error` is not `Clone`; rebuild the variants status reporting cares about.
+/// A send that has not been tried yet and whose time has not come.
+fn held_back(entry: &PendingMutation, now: Timestamp) -> bool {
+    entry.attempts == 0 && entry.mutation.sends_at().is_some_and(|at| at > now)
+}
+
 fn clone_error(error: &Error) -> Error {
     match error {
         Error::Cancelled => Error::Cancelled,
@@ -1540,8 +1729,15 @@ pub struct SyncWorker {
 }
 
 impl SyncWorker {
-    /// Start the thread; the first cycle runs immediately.
+    /// Start the thread with a fixed poll interval; the first cycle runs
+    /// immediately.
     pub fn spawn(engine: Arc<SyncEngine>, poll_interval: Duration) -> Result<SyncWorker> {
+        Self::spawn_paced(engine, Pacing::Fixed(poll_interval))
+    }
+
+    /// Start the thread; the first cycle runs immediately. A backend with
+    /// push also gets its listening thread.
+    pub fn spawn_paced(engine: Arc<SyncEngine>, pacing: Pacing) -> Result<SyncWorker> {
         let signal = Arc::new(Signal {
             wake: Mutex::new(Wake::default()),
             cond: Condvar::new(),
@@ -1551,16 +1747,35 @@ impl SyncWorker {
         let handle = std::thread::Builder::new()
             .name(format!("romail-sync-{}", engine.account_id()))
             .spawn(move || {
-                run_worker(&thread_engine, &thread_signal, poll_interval);
+                run_worker(&thread_engine, &thread_signal, &pacing);
+                // Connections are given back; the backend reconnects on
+                // demand if it is used again.
+                thread_engine.backend.close();
                 thread_signal.wake.lock().finished = true;
                 thread_signal.cond.notify_all();
             })
             .map_err(|e| Error::Internal(format!("cannot start sync thread: {e}")))?;
+        if engine.backend.capabilities().push {
+            let push_engine = engine.clone();
+            let push_signal = signal.clone();
+            // Detached: it ends with the engine's cancel token, and may sit
+            // in a network read until then.
+            std::thread::Builder::new()
+                .name(format!("romail-push-{}", engine.account_id()))
+                .spawn(move || run_push(&push_engine, &push_signal))
+                .map_err(|e| Error::Internal(format!("cannot start push thread: {e}")))?;
+        }
         Ok(SyncWorker {
             engine,
             signal,
             handle: Some(handle),
         })
+    }
+
+    /// Re-evaluate the sleep (activity changed the polling pace) without
+    /// forcing a cycle.
+    pub fn nudge(&self) {
+        self.signal.cond.notify_all();
     }
 
     pub fn engine(&self) -> &Arc<SyncEngine> {
@@ -1619,22 +1834,134 @@ impl Drop for SyncWorker {
     }
 }
 
-fn run_worker(engine: &SyncEngine, signal: &Signal, poll_interval: Duration) {
-    let poll_interval = poll_interval.max(Duration::from_millis(50));
+/// How a worker decides when to poll next.
+#[derive(Clone)]
+pub enum Pacing {
+    /// Always this long after a successful cycle (tests, simple setups).
+    Fixed(Duration),
+    /// `PollingPolicy::interval` of what the app is doing: frequent while
+    /// the user is in the app, backing off to rare polls when idle.
+    Adaptive {
+        policy: romail_core::syncpolicy::PollingPolicy,
+        activity: Arc<ActivityTracker>,
+    },
+}
+
+impl Pacing {
+    fn interval(&self, quiet_polls: u32, push: bool) -> Duration {
+        match self {
+            Pacing::Fixed(interval) => (*interval).max(Duration::from_millis(50)),
+            // The server tells us about new mail; polling only reconciles.
+            Pacing::Adaptive { policy, .. } if push => policy.push_reconcile(),
+            Pacing::Adaptive { policy, activity } => policy.interval(activity.state(quiet_polls)),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        match self {
+            Pacing::Fixed(_) => 0,
+            Pacing::Adaptive { activity, .. } => activity.generation(),
+        }
+    }
+}
+
+/// The thread that sits in `MailBackend::wait_for_push` (IMAP IDLE) and
+/// asks for a sync when the server announces a change. Ends when the
+/// worker stops (the engine's cancel token).
+fn run_push(engine: &SyncEngine, signal: &Signal) {
+    let cancel = engine.cancel_token();
     let mut failures: u32 = 0;
+    loop {
+        if cancel.is_cancelled() || signal.wake.lock().stop {
+            break;
+        }
+        // Listening (or connecting for the first time); a connection that
+        // failed counts as down until a wait has succeeded again.
+        if failures == 0 {
+            engine.update_status(|s| s.push_connected = true);
+        }
+        match engine
+            .backend
+            .wait_for_push(Duration::from_secs(25 * 60), cancel)
+        {
+            Ok(push) => {
+                failures = 0;
+                engine.update_status(|s| s.push_connected = true);
+                if push == romail_core::backend::PushSignal::Changed {
+                    signal.wake.lock().sync = true;
+                    signal.cond.notify_all();
+                }
+            }
+            Err(Error::Cancelled) => break,
+            Err(e) => {
+                engine.update_status(|s| s.push_connected = false);
+                if matches!(e, Error::Unsupported(_)) || e.needs_reauth() {
+                    break; // polling carries on alone
+                }
+                let delay = backoff_delay(
+                    failures,
+                    engine.tuning.backoff_base,
+                    engine.tuning.backoff_max,
+                );
+                failures = failures.saturating_add(1);
+                tracing::debug!(account = %engine.account_id(), error = %e, ?delay, "push connection lost");
+                // Sleep on the worker's condvar so a stop ends the wait.
+                let mut wake = signal.wake.lock();
+                if !wake.stop {
+                    signal.cond.wait_for(&mut wake, delay);
+                }
+            }
+        }
+    }
+    engine.update_status(|s| s.push_connected = false);
+}
+
+fn run_worker(engine: &SyncEngine, signal: &Signal, pacing: &Pacing) {
+    let push = engine.backend.capabilities().push;
+    let mut failures: u32 = 0;
+    // Polls in a row that found nothing (the idle backoff).
+    let mut quiet_polls: u32 = 0;
+    let mut generation = pacing.generation();
+    let mut last_sync = Instant::now();
     let mut next_sync = Instant::now();
+    // When the next few pages of older mail are fetched, if any remain.
+    let mut next_backfill: Option<Instant> = None;
+    let backfill_pause = Duration::from_millis(engine.config.backfill_pause_ms);
     let mut want_sync = true;
+    // The last pass was started only to wake a due snooze.
+    let mut snooze_fired = false;
     loop {
         if signal.wake.lock().stop {
             break;
         }
-        let result = if want_sync || Instant::now() >= next_sync {
-            let result = engine.sync_once();
-            if result.is_ok() {
+        let now = Instant::now();
+        let result = if want_sync || now >= next_sync {
+            let result = engine.sync_cycle();
+            if let Ok(outcome) = &result {
                 failures = 0;
-                next_sync = Instant::now() + poll_interval;
+                quiet_polls = if outcome.changed {
+                    0
+                } else {
+                    quiet_polls.saturating_add(1)
+                };
+                generation = pacing.generation();
+                last_sync = Instant::now();
+                let interval = pacing.interval(quiet_polls, push);
+                next_sync = last_sync + interval;
+                engine.set_next_poll(Some(Timestamp::now().plus(interval)));
+                next_backfill = outcome
+                    .backfill_pending
+                    .then(|| Instant::now() + backfill_pause);
             }
-            result
+            result.map(|_| ())
+        } else if failures == 0 && next_backfill.is_some_and(|at| now >= at) {
+            // Older mail only: no poll of the server's changes.
+            let result = engine.backfill_once();
+            next_backfill = match &result {
+                Ok(true) => Some(Instant::now() + backfill_pause),
+                _ => None,
+            };
+            result.map(|_| ())
         } else {
             engine.outbox_once().map(|_| ())
         };
@@ -1660,10 +1987,14 @@ fn run_worker(engine: &SyncEngine, signal: &Signal, poll_interval: Duration) {
                 };
                 tracing::debug!(account = %engine.account_id(), error = %e, ?delay, "sync cycle failed; backing off");
                 next_sync = Instant::now() + delay;
+                engine.set_next_poll(Some(Timestamp::now().plus(delay)));
+                // The backfill resumes with the next successful cycle.
+                next_backfill = None;
             }
         }
 
-        // Sleep until the next poll, the next due outbox entry, or a wake-up.
+        // Sleep until the next poll, the next backfill step, the next due
+        // outbox entry or snooze, or a wake-up.
         let mut wake = signal.wake.lock();
         loop {
             if wake.stop {
@@ -1682,14 +2013,37 @@ fn run_worker(engine: &SyncEngine, signal: &Signal, poll_interval: Duration) {
                 want_sync = false;
                 break;
             }
+            // The user came back (or went on typing): poll at the pace of
+            // an app in use from now on, counted from the last poll.
+            if failures == 0 && pacing.generation() != generation {
+                generation = pacing.generation();
+                quiet_polls = 0;
+                let interval = pacing.interval(quiet_polls, push);
+                let sooner = last_sync + interval;
+                if sooner < next_sync {
+                    next_sync = sooner;
+                    let remaining = sooner.saturating_duration_since(Instant::now());
+                    engine.set_next_poll(Some(Timestamp::now().plus(remaining)));
+                }
+            }
             let now = Instant::now();
             if now >= next_sync {
                 want_sync = true;
                 break;
             }
             let mut wait = next_sync - now;
-            let outbox_due =
-                parking_lot::MutexGuard::unlocked(&mut wake, || engine.next_outbox_due());
+            if failures == 0
+                && let Some(at) = next_backfill
+            {
+                if now >= at {
+                    want_sync = false;
+                    break;
+                }
+                wait = wait.min(at - now);
+            }
+            let (outbox_due, snooze_due) = parking_lot::MutexGuard::unlocked(&mut wake, || {
+                (engine.next_outbox_due(), engine.next_snooze_due())
+            });
             if wake.stop || wake.sync || wake.outbox {
                 continue;
             }
@@ -1707,7 +2061,26 @@ fn run_worker(engine: &SyncEngine, signal: &Signal, poll_interval: Duration) {
                 };
                 wait = wait.min(until_due.max(floor));
             }
+            // A snoozed thread wakes on time, not at the next poll. (Waking
+            // is local; it works offline too.)
+            if let Some(due) = snooze_due {
+                let until_due = due.since(Timestamp::now());
+                if until_due.is_zero() && !snooze_fired {
+                    snooze_fired = true;
+                    want_sync = false;
+                    break;
+                }
+                // Still due after a pass that should have woken it (the
+                // store refused): try again, but do not spin.
+                let floor = if until_due.is_zero() {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_millis(5)
+                };
+                wait = wait.min(until_due.max(floor));
+            }
             signal.cond.wait_for(&mut wake, wait);
+            snooze_fired = false;
         }
     }
     engine.set_phase(SyncPhase::Stopped);

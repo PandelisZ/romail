@@ -339,10 +339,15 @@ fn search_local_and_remote() {
     let dir = tempfile::tempdir().unwrap();
     // Cache only part of the mailbox, so the server knows more than we do.
     let app = Stack::open(&mock, dir.path(), |config| {
-        config.sync.initial_sync_max_threads = 15;
+        config.sync.page_size = 5;
+        config.sync.initial_sync_threads = 5;
+        config.sync.backfill_pages_per_cycle = 1;
+        config.sync.backfill_pause_ms = 3_600_000;
     });
     let account = app.sign_in(HOME);
     let id = account.id;
+    // The backfill would otherwise go on to cache the whole mailbox.
+    app.backend.service.set_backfill_paused(id, true).unwrap();
     mock.deliver(
         HOME,
         IncomingMail::new(

@@ -10,20 +10,26 @@
 #![allow(dead_code)]
 
 use parking_lot::Mutex;
+use romail_core::account::{Capabilities, MailProvider};
 use romail_core::backend::{LabelSpec, RemoteLabel};
 use romail_core::cancel::CancelToken;
+use romail_core::contacts::{Contact, ContactQuery, sort_contacts};
 use romail_core::event::{EventBus, ServiceEvent, SyncStatus};
+use romail_core::filters::{Filter, FilterSpec};
 use romail_core::ids::{
-    AccountId, AttachmentId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId,
-    ThreadKey,
+    AccountId, AttachmentId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId,
+    ThreadId, ThreadKey,
 };
+use romail_core::labels::ReservedLabel;
 use romail_core::mcp::{ConfirmationBroker, McpAuditEntry, McpConfig, McpHost};
 use romail_core::model::{
     Account, Address, Attachment, BodyBlock, ComposeMode, Draft, Label, LabelColor, LabelKind,
     LabelPrefs, Message, MessageBody, MessageWithBody, NewAccount, RenderedBody, SyncState,
     TextSpan, ThreadDetail, ThreadSummary, reply_recipients, reply_subject, system_labels,
 };
-use romail_core::mutation::{ActionReceipt, LabelDelta, MailAction, Mutation, PendingMutation};
+use romail_core::mutation::{
+    ActionReceipt, LabelDelta, MailAction, Mutation, MutationState, PendingMutation,
+};
 use romail_core::notify::NotifyRule;
 use romail_core::otp::{OneTimeCode, OneTimeCodeScanner, OtpInput};
 use romail_core::query::{
@@ -33,6 +39,7 @@ use romail_core::service::{AuthFlow, ColorTarget, MailService, SendReceipt};
 use romail_core::shared::{SharedLabel, SharedLabelLink, SharedLabelSpec, resolve_shared_delta};
 use romail_core::store::{ChangeSet, LocalMutationResult, MailStore, RemoteBatch, StoreStats};
 use romail_core::time::Timestamp;
+use romail_core::unsubscribe::{UnsubscribeInfo, UnsubscribeMethod, UnsubscribeOutcome};
 use romail_core::{Error, Result};
 use romail_mcp::McpServer;
 use serde_json::Value;
@@ -79,6 +86,19 @@ pub struct State {
     pub deleted_labels: Vec<(AccountId, LabelId)>,
     pub attachment_bytes: HashMap<(MessageId, String), Vec<u8>>,
     pub remote_searches: Vec<(AccountId, String)>,
+    /// The outbox: pending, scheduled and failed entries.
+    pub mutations: Vec<PendingMutation>,
+    /// Ids given to `MailService::retry_mutation` that were retried.
+    pub retried: Vec<MutationId>,
+    pub filters: Vec<Filter>,
+    /// Wake times of snoozed threads.
+    pub snoozes: HashMap<ThreadKey, Timestamp>,
+    /// Messages `MailService::unsubscribe` was called for.
+    pub unsubscribed: Vec<MessageId>,
+    /// Accounts connected over IMAP (no server-side filters).
+    pub imap_accounts: Vec<AccountId>,
+    /// Gmail API accounts authorised without the settings scope.
+    pub unscoped_accounts: Vec<AccountId>,
     next: u64,
 }
 
@@ -212,8 +232,16 @@ impl State {
             }
         }
         let has = |id: &str| label_ids.iter().any(|l| l.as_str() == id);
+        let reserved = |which: ReservedLabel| {
+            self.reserved(key.account_id, which)
+                .is_some_and(|l| label_ids.contains(&l.id))
+        };
         Some(ThreadSummary {
-            local: Default::default(),
+            local: romail_core::model::ThreadLocal {
+                snoozed_until: self.snoozes.get(key).copied(),
+                resurfaced_at: None,
+                muted: reserved(ReservedLabel::Muted),
+            },
             key: key.clone(),
             subject: first.message.subject.clone(),
             snippet: last.message.snippet.clone(),
@@ -258,8 +286,18 @@ impl State {
                 system_labels::ALL_MAIL => !hidden,
                 other => !hidden && has(other),
             },
-            // The test host models neither reserved labels nor contacts yet.
-            MailboxView::Reserved(_) | MailboxView::Contact(_) => false,
+            MailboxView::Reserved(which) => self
+                .reserved(s.key.account_id, *which)
+                .is_some_and(|l| s.label_ids.contains(&l.id)),
+            MailboxView::Contact(email) => {
+                !hidden
+                    && self.thread_messages(&s.key).iter().any(|m| {
+                        std::iter::once(&m.message.from)
+                            .chain(&m.message.to)
+                            .chain(&m.message.cc)
+                            .any(|a| a.same_mailbox(email))
+                    })
+            }
             MailboxView::SharedLabel(id) => {
                 !hidden
                     && self
@@ -375,6 +413,113 @@ impl State {
     fn next_id(&mut self, prefix: &str) -> String {
         self.next += 1;
         format!("{prefix}{}", self.next)
+    }
+
+    fn reserved(&self, account: AccountId, which: ReservedLabel) -> Option<&Label> {
+        self.labels
+            .iter()
+            .find(|l| l.account_id == account && which.find_in(std::slice::from_ref(l)).is_some())
+    }
+
+    /// The account's `Romail/...` label, created on first use.
+    fn ensure_reserved(&mut self, account: AccountId, which: ReservedLabel) -> LabelId {
+        if let Some(l) = self.reserved(account, which) {
+            return l.id.clone();
+        }
+        let id = self.next_id("local:label-");
+        self.labels.push(user_label(account, &id, which.name()));
+        LabelId::new(id)
+    }
+
+    fn capabilities(&self, account: AccountId) -> Capabilities {
+        if self.imap_accounts.contains(&account) {
+            Capabilities::imap(MailProvider::Gmail)
+        } else if self.unscoped_accounts.contains(&account) {
+            Capabilities::gmail_api_without_settings()
+        } else {
+            Capabilities::gmail_api()
+        }
+    }
+
+    /// Correspondents derived from the messages, as the store derives them.
+    fn contacts(&self, scope: AccountScope) -> Vec<Contact> {
+        let own: Vec<&str> = self.accounts.iter().map(|a| a.email.as_str()).collect();
+        let mut out: Vec<Contact> = Vec::new();
+        let mut note = |a: &Address, account: AccountId, date: Timestamp, sent: bool| {
+            if own.iter().any(|mine| a.same_mailbox(mine)) {
+                return;
+            }
+            let email = a.email.to_lowercase();
+            let index = match out.iter().position(|c| c.email == email) {
+                Some(i) => i,
+                None => {
+                    out.push(Contact {
+                        email,
+                        name: None,
+                        sent_count: 0,
+                        received_count: 0,
+                        last_seen: date,
+                        accounts: Vec::new(),
+                    });
+                    out.len() - 1
+                }
+            };
+            let c = &mut out[index];
+            if sent {
+                c.sent_count += 1;
+            } else {
+                c.received_count += 1;
+            }
+            if a.name.is_some() && (c.name.is_none() || date >= c.last_seen) {
+                c.name = a.name.clone();
+            }
+            c.last_seen = c.last_seen.max(date);
+            if !c.accounts.contains(&account) {
+                c.accounts.push(account);
+            }
+        };
+        for m in self
+            .messages
+            .iter()
+            .map(|m| &m.message)
+            .filter(|m| scope.includes(m.account_id))
+        {
+            if own.iter().any(|mine| m.from.same_mailbox(mine)) {
+                for to in m.to.iter().chain(&m.cc).chain(&m.bcc) {
+                    note(to, m.account_id, m.date, true);
+                }
+            } else {
+                note(&m.from, m.account_id, m.date, false);
+            }
+        }
+        out
+    }
+
+    /// Put an entry in the outbox; returns its id.
+    pub fn add_mutation(
+        &mut self,
+        account: AccountId,
+        mutation: Mutation,
+        failed: Option<&str>,
+    ) -> MutationId {
+        self.next += 1;
+        let id = MutationId(1000 + self.next as i64);
+        let now = Timestamp::now();
+        self.mutations.push(PendingMutation {
+            id,
+            account_id: account,
+            mutation,
+            state: if failed.is_some() {
+                MutationState::Failed
+            } else {
+                MutationState::Pending
+            },
+            created_at: now,
+            attempts: u32::from(failed.is_some()),
+            next_attempt_at: now,
+            last_error: failed.map(str::to_owned),
+        });
+        id
     }
 }
 
@@ -594,6 +739,15 @@ impl Fake {
         })
     }
 
+    /// Change the mailbox behind the server's back (new mail, an outbox
+    /// entry, another kind of account) and bring the counts up to date.
+    pub fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let mut s = self.state.lock();
+        let out = change(&mut s);
+        s.recount();
+        out
+    }
+
     pub fn labels_of(&self, account: AccountId, thread: &str) -> Vec<String> {
         let s = self.state.lock();
         s.summary(&ThreadKey::new(account, thread))
@@ -796,8 +950,45 @@ impl MailStore for Fake {
     fn due_mutations(&self, _: AccountId, _: Timestamp, _: u32) -> Result<Vec<PendingMutation>> {
         Ok(Vec::new())
     }
-    fn list_mutations(&self, _: AccountScope) -> Result<Vec<PendingMutation>> {
-        Ok(Vec::new())
+    fn list_mutations(&self, scope: AccountScope) -> Result<Vec<PendingMutation>> {
+        Ok(self
+            .state
+            .lock()
+            .mutations
+            .iter()
+            .filter(|m| scope.includes(m.account_id))
+            .cloned()
+            .collect())
+    }
+    fn list_filters(&self, account: AccountId) -> Result<Vec<Filter>> {
+        Ok(self
+            .state
+            .lock()
+            .filters
+            .iter()
+            .filter(|f| f.account_id == account)
+            .cloned()
+            .collect())
+    }
+    fn list_contacts(&self, query: &ContactQuery) -> Result<Vec<Contact>> {
+        let mut contacts = self.state.lock().contacts(query.scope);
+        let filter = query.filter.to_lowercase();
+        contacts.retain(|c| {
+            (query.include_automated || !c.is_automated())
+                && (filter.is_empty()
+                    || c.email.starts_with(&filter)
+                    || c.name.as_deref().is_some_and(|n| {
+                        n.to_lowercase()
+                            .split_whitespace()
+                            .any(|w| w.starts_with(&filter))
+                    }))
+        });
+        sort_contacts(&mut contacts, query.order, Timestamp::now());
+        Ok(contacts
+            .into_iter()
+            .skip(query.offset as usize)
+            .take(query.limit.clamp(1, 500) as usize)
+            .collect())
     }
     fn complete_mutation(&self, _: MutationId) -> Result<()> {
         Ok(())
@@ -1021,6 +1212,37 @@ impl MailService for FakeService {
         let mut affected = 0;
         for key in action.threads() {
             let delta = match action {
+                MailAction::Snooze { wake_at, .. } => {
+                    let label = s.ensure_reserved(key.account_id, ReservedLabel::Snoozed);
+                    s.snoozes.insert(key.clone(), *wake_at);
+                    LabelDelta {
+                        add: vec![label],
+                        remove: vec![LabelId::new(system_labels::INBOX)],
+                    }
+                }
+                MailAction::Unsnooze { .. } => {
+                    s.snoozes.remove(key);
+                    match s.reserved(key.account_id, ReservedLabel::Snoozed) {
+                        Some(label) => LabelDelta {
+                            add: vec![LabelId::new(system_labels::INBOX)],
+                            remove: vec![label.id.clone()],
+                        },
+                        None => LabelDelta::default(),
+                    }
+                }
+                MailAction::SetMuted { muted: true, .. } => LabelDelta {
+                    add: vec![s.ensure_reserved(key.account_id, ReservedLabel::Muted)],
+                    remove: vec![LabelId::new(system_labels::INBOX)],
+                },
+                MailAction::SetMuted { muted: false, .. } => {
+                    match s.reserved(key.account_id, ReservedLabel::Muted) {
+                        Some(label) => LabelDelta {
+                            add: Vec::new(),
+                            remove: vec![label.id.clone()],
+                        },
+                        None => LabelDelta::default(),
+                    }
+                }
                 MailAction::Trash { .. } => {
                     LabelDelta::new(&[system_labels::TRASH], &[system_labels::INBOX])
                 }
@@ -1234,6 +1456,114 @@ impl MailService for FakeService {
     fn undo_send(&self, _: &SendReceipt) -> Result<bool> {
         Ok(false)
     }
+    fn account_capabilities(&self, account: AccountId) -> Result<Capabilities> {
+        Ok(self.fake.state.lock().capabilities(account))
+    }
+    fn retry_mutation(&self, id: MutationId) -> Result<bool> {
+        let mut s = self.fake.state.lock();
+        let Some(index) = s.mutations.iter().position(|m| m.id == id && m.is_failed()) else {
+            return Ok(false);
+        };
+        let entry = s.mutations.remove(index);
+        s.retried.push(id);
+        // "Replayed like a new one": a failed send goes out again.
+        if entry.mutation.is_send()
+            && let Some(draft_id) = entry.mutation.draft_id()
+            && let Some(draft) = s
+                .drafts
+                .iter()
+                .find(|d| d.account_id == entry.account_id && &d.id == draft_id)
+                .cloned()
+        {
+            s.sent.push(draft);
+        }
+        Ok(true)
+    }
+    fn schedule_send(&self, draft: &Draft, send_at: Timestamp) -> Result<SendReceipt> {
+        if !draft.has_recipients() {
+            return Err(Error::invalid("add at least one recipient"));
+        }
+        romail_core::service::validate_send_time(send_at, Timestamp::now())?;
+        self.fake.save_draft(draft)?;
+        let mut s = self.fake.state.lock();
+        // Scheduling a scheduled draft reschedules it.
+        s.mutations.retain(|m| {
+            !(m.account_id == draft.account_id
+                && matches!(&m.mutation, Mutation::SendScheduled { draft_id, .. } if draft_id == &draft.id))
+        });
+        let mutation_id = s.add_mutation(
+            draft.account_id,
+            Mutation::SendScheduled {
+                draft_id: draft.id.clone(),
+                send_at,
+            },
+            None,
+        );
+        Ok(SendReceipt {
+            account_id: draft.account_id,
+            draft_id: draft.id.clone(),
+            mutation_id,
+            sends_at: send_at,
+        })
+    }
+    fn cancel_scheduled_send(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
+        let mut s = self.fake.state.lock();
+        let before = s.mutations.len();
+        s.mutations.retain(|m| {
+            !(m.account_id == account
+                && !m.is_failed()
+                && matches!(&m.mutation, Mutation::SendScheduled { draft_id, .. } if draft_id == draft))
+        });
+        Ok(s.mutations.len() != before)
+    }
+    fn create_filter(&self, account: AccountId, spec: &FilterSpec) -> Result<Filter> {
+        spec.validate()?;
+        let mut s = self.fake.state.lock();
+        if !s.capabilities(account).server_filters {
+            return Err(Error::unsupported("server-side filters"));
+        }
+        let filter = Filter {
+            account_id: account,
+            id: FilterId::new(s.next_id("local:filter-")),
+            spec: spec.clone(),
+        };
+        s.filters.push(filter.clone());
+        Ok(filter)
+    }
+    fn delete_filter(&self, account: AccountId, id: &FilterId) -> Result<()> {
+        let mut s = self.fake.state.lock();
+        if !s.capabilities(account).server_filters {
+            return Err(Error::unsupported("server-side filters"));
+        }
+        let before = s.filters.len();
+        s.filters
+            .retain(|f| !(f.account_id == account && &f.id == id));
+        if s.filters.len() == before {
+            return Err(Error::not_found("filter"));
+        }
+        Ok(())
+    }
+    fn unsubscribe(
+        &self,
+        thread: &ThreadKey,
+        message: &MessageId,
+        _: &CancelToken,
+    ) -> Result<UnsubscribeOutcome> {
+        let mut s = self.fake.state.lock();
+        let method = s
+            .messages
+            .iter()
+            .find(|m| m.message.account_id == thread.account_id && &m.message.id == message)
+            .and_then(|m| m.message.unsubscribe.as_ref())
+            .and_then(UnsubscribeInfo::method)
+            .ok_or_else(|| Error::invalid("this message offers no way to unsubscribe"))?;
+        s.unsubscribed.push(message.clone());
+        Ok(match method {
+            UnsubscribeMethod::OneClick { .. } => UnsubscribeOutcome::Requested,
+            UnsubscribeMethod::Mail { .. } => UnsubscribeOutcome::MailQueued,
+            UnsubscribeMethod::OpenPage { url } => UnsubscribeOutcome::OpenPage { url },
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1288,6 +1618,8 @@ pub struct TestHost {
     pub config: Mutex<McpConfig>,
     pub broker: Arc<ConfirmationBroker>,
     pub scanner: Mutex<Option<Arc<dyn OneTimeCodeScanner>>>,
+    /// The bearer token the "app" currently accepts.
+    pub token: Mutex<String>,
 }
 
 impl TestHost {
@@ -1309,6 +1641,7 @@ impl TestHost {
             config: Mutex::new(config),
             broker: Arc::new(ConfirmationBroker::new()),
             scanner: Mutex::new(Some(Arc::new(FakeScanner))),
+            token: Mutex::new(TOKEN.to_owned()),
         })
     }
 
@@ -1333,7 +1666,7 @@ impl McpHost for TestHost {
         self.config.lock().clone()
     }
     fn bearer_token(&self) -> Result<String> {
-        Ok(TOKEN.to_owned())
+        Ok(self.token.lock().clone())
     }
     fn confirmations(&self) -> Arc<ConfirmationBroker> {
         self.broker.clone()

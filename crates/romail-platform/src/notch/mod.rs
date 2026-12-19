@@ -13,7 +13,7 @@ pub mod layout;
 mod panel;
 
 #[cfg(target_os = "macos")]
-pub use panel::{NotchPanel, Placement, screen_metrics};
+pub use panel::{NotchPanel, PANEL_LEVEL, PanelFacts, Placement, panel_facts, screen_metrics};
 
 use layout::ContentSize;
 use romail_core::otp::OneTimeCode;

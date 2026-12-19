@@ -302,6 +302,29 @@ impl Inner {
 
     // ----- shared labels -----------------------------------------------------------
 
+    /// The id of the account's `Romail/Snoozed` / `Romail/Muted` label,
+    /// creating it (queued, hidden from the sidebar) on first use. The id is
+    /// `local:` until the worker has created the label on the server; the
+    /// mutations that use it are queued behind that and renamed with it.
+    pub(super) fn reserved_label_id(
+        &self,
+        account: AccountId,
+        which: romail_core::labels::ReservedLabel,
+    ) -> Result<LabelId> {
+        if let Some(label) = self.store.reserved_label(account, which)? {
+            return Ok(label.id);
+        }
+        let id = new_local_label_id();
+        self.queue_label_edit(
+            account,
+            &Mutation::CreateLabel {
+                label_id: id.clone(),
+                spec: which.spec(),
+            },
+        )?;
+        Ok(id)
+    }
+
     /// The account's user label called `name`, created (queued) if missing.
     fn find_or_create_label(&self, account: AccountId, name: &str) -> Result<LabelId> {
         let labels = self.store.list_labels(account)?;

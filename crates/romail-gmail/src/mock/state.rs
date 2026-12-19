@@ -40,6 +40,10 @@ pub(crate) struct MockMessage {
     pub plain: Option<String>,
     pub html: Option<String>,
     pub attachments: Vec<MockAttachment>,
+    /// Raw `List-Unsubscribe` header value, if the sender set one.
+    pub list_unsubscribe: Option<String>,
+    /// Raw `List-Unsubscribe-Post` header value.
+    pub list_unsubscribe_post: Option<String>,
 }
 
 impl MockMessage {
@@ -156,6 +160,11 @@ pub(crate) struct Mailbox {
     next_id: u64,
     next_label: u32,
     next_draft: u64,
+    /// `users.settings.filters`: `(id, {"criteria": .., "action": ..})`.
+    pub filters: Vec<(String, Value)>,
+    next_filter: u64,
+    /// `users.settings.vacation` resource.
+    pub vacation: Value,
 }
 
 /// RFC 2047 "B" encoding for non-ASCII header text, like real servers send.
@@ -222,6 +231,169 @@ impl Mailbox {
             next_id: id_base,
             next_label: 1,
             next_draft: 1,
+            filters: Vec::new(),
+            next_filter: 1,
+            vacation: json!({"enableAutoReply": false}),
+        }
+    }
+
+    // ----- settings: filters and vacation ---------------------------------------
+
+    fn filter_json(id: &str, body: &Value) -> Value {
+        json!({"id": id, "criteria": body["criteria"], "action": body["action"]})
+    }
+
+    /// Drop nulls and empty values so equal filters compare equal however
+    /// the client spelled them.
+    fn normalized_filter(body: &Value) -> Value {
+        fn prune(value: &Value) -> Value {
+            match value {
+                Value::Object(map) => Value::Object(
+                    map.iter()
+                        .filter(|(_, v)| match v {
+                            Value::Null => false,
+                            Value::Bool(b) => *b,
+                            Value::String(s) => !s.is_empty(),
+                            Value::Array(a) => !a.is_empty(),
+                            _ => true,
+                        })
+                        .map(|(k, v)| (k.clone(), prune(v)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+        json!({"criteria": prune(&body["criteria"]), "action": prune(&body["action"])})
+    }
+
+    /// `settings.filters.list`.
+    pub fn list_filters(&self) -> Value {
+        json!({"filter": self.filters.iter().map(|(id, body)| Self::filter_json(id, body)).collect::<Vec<_>>()})
+    }
+
+    /// `settings.filters.create`. Like Gmail: a filter needs criteria and an
+    /// action, its labels must exist, and an identical filter is refused
+    /// with 400 "Filter already exists".
+    pub fn create_filter(&mut self, body: &Value) -> ApiResult<Value> {
+        let filter = Self::normalized_filter(body);
+        let empty = |v: &Value| v.as_object().is_none_or(|m| m.is_empty());
+        if empty(&filter["criteria"]) {
+            return Err(bad_request("Filter doesn't have any criteria"));
+        }
+        if empty(&filter["action"]) {
+            return Err(bad_request("Filter doesn't have any actions"));
+        }
+        for key in ["addLabelIds", "removeLabelIds"] {
+            for id in filter["action"][key].as_array().into_iter().flatten() {
+                let id = id.as_str().unwrap_or("");
+                if !self.label_exists(id) {
+                    return Err(bad_request(&format!("Label {id} does not exist")));
+                }
+            }
+        }
+        if self.filters.iter().any(|(_, existing)| *existing == filter) {
+            return Err(bad_request("Filter already exists"));
+        }
+        let id = format!("ANe1Bmj{:06}", self.next_filter);
+        self.next_filter += 1;
+        let out = Self::filter_json(&id, &filter);
+        self.filters.push((id, filter));
+        Ok(out)
+    }
+
+    pub fn get_filter(&self, id: &str) -> ApiResult<Value> {
+        self.filters
+            .iter()
+            .find(|(fid, _)| fid == id)
+            .map(|(fid, body)| Self::filter_json(fid, body))
+            .ok_or_else(|| not_found("Filter"))
+    }
+
+    /// `settings.filters.delete`.
+    pub fn delete_filter(&mut self, id: &str) -> ApiResult<()> {
+        let before = self.filters.len();
+        self.filters.retain(|(fid, _)| fid != id);
+        if self.filters.len() == before {
+            return Err(not_found("Filter"));
+        }
+        Ok(())
+    }
+
+    /// `settings.updateVacation`.
+    pub fn update_vacation(&mut self, body: &Value) -> ApiResult<Value> {
+        if !body.is_object() {
+            return Err(bad_request("Invalid vacation settings"));
+        }
+        let number = |v: &Value| match v {
+            Value::String(s) => s.parse::<i64>().ok(),
+            Value::Number(n) => n.as_i64(),
+            _ => None,
+        };
+        if let (Some(start), Some(end)) = (number(&body["startTime"]), number(&body["endTime"]))
+            && end <= start
+        {
+            return Err(bad_request("endTime must be after startTime"));
+        }
+        let mut stored = body.clone();
+        if stored["enableAutoReply"].is_null() {
+            stored["enableAutoReply"] = json!(false);
+        }
+        self.vacation = stored;
+        Ok(self.vacation.clone())
+    }
+
+    /// Apply the mailbox's filters to a message that is arriving (the mock
+    /// matches `from`, `to` and `subject` criteria, case-insensitively by
+    /// substring; enough for "block sender" and simple label rules).
+    pub fn apply_filters(&self, message: &mut MockMessage) {
+        let contains = |haystack: &str, needle: &Value| {
+            needle
+                .as_str()
+                .is_none_or(|n| haystack.to_lowercase().contains(&n.to_lowercase()))
+        };
+        for (_, filter) in &self.filters {
+            let criteria = &filter["criteria"];
+            let recipients = message
+                .to
+                .iter()
+                .chain(&message.cc)
+                .map(|a| a.email.clone())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let sender = format!(
+                "{} {}",
+                message.from.name.as_deref().unwrap_or_default(),
+                message.from.email
+            );
+            let supported = criteria.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "from" | "to" | "subject"))
+            });
+            if !supported
+                || !contains(&sender, &criteria["from"])
+                || !contains(&recipients, &criteria["to"])
+                || !contains(&message.subject, &criteria["subject"])
+            {
+                continue;
+            }
+            let ids = |key: &str| -> Vec<String> {
+                filter["action"][key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            };
+            let remove = ids("removeLabelIds");
+            message.label_ids.retain(|l| !remove.contains(l));
+            for id in ids("addLabelIds") {
+                if id == "TRASH" {
+                    message.label_ids.retain(|l| l != "INBOX");
+                }
+                if !message.label_ids.contains(&id) {
+                    message.label_ids.push(id);
+                }
+            }
         }
     }
 
@@ -608,6 +780,12 @@ impl Mailbox {
         if !message.references.is_empty() {
             headers.push(("References", message.references.join(" ")));
         }
+        if let Some(value) = &message.list_unsubscribe {
+            headers.push(("List-Unsubscribe", value.clone()));
+        }
+        if let Some(value) = &message.list_unsubscribe_post {
+            headers.push(("List-Unsubscribe-Post", value.clone()));
+        }
         Value::Array(
             headers
                 .into_iter()
@@ -939,6 +1117,8 @@ impl Mailbox {
             plain: parsed.body.plain.clone(),
             html: parsed.body.html.clone(),
             attachments,
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         })
     }
 
@@ -971,7 +1151,9 @@ impl Mailbox {
     /// Mail arriving from outside (or from another mock mailbox): lands in
     /// the Inbox, unread, threaded by its References/In-Reply-To headers.
     pub fn receive_raw(&mut self, raw: &[u8]) -> ApiResult<(String, String)> {
-        let message = self.message_from_raw(raw, None, vec!["INBOX".into(), "UNREAD".into()])?;
+        let mut message =
+            self.message_from_raw(raw, None, vec!["INBOX".into(), "UNREAD".into()])?;
+        self.apply_filters(&mut message);
         let ids = (message.id.clone(), message.thread_id.clone());
         self.insert(message, true);
         Ok(ids)
