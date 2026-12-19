@@ -1,0 +1,44 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Romail</title>
+    <link>https://github.com/PandelisZ/romail</link>
+    <description>Updates for Romail</description>
+    <language>en</language>
+    <item>
+      <title>Version 0.1.0</title>
+      <pubDate>Sat, 19 Dec 2026 19:39:33 GMT</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.1.0&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Release prep: Sparkle auto-update wired into the app (Check for Updates… in the app menu and palette), DMG installer with generated background, release script publishes from release/* branches, LICENSE, CONTRIBUTING, CI&lt;/li&gt;
+&lt;li&gt;Final gate: plain-IMAP label deletion keeps mail, idempotent draft uploads, Gmail-only password normalisation, shortcuts survive chrome clicks, add-account scroll, block/unsubscribe from the list, snippet v6 migration, B1 art placed, hang guard in every window test suite, capability-aware label delete text, README verification and measurements, screenshots&lt;/li&gt;
+&lt;li&gt;Accessibility: annotate the UI for GPUI&amp;#x27;s AccessKit tree (A1)&lt;/li&gt;
+&lt;li&gt;Cold start under 300 ms (first page prefetched into the first frame, start-up trace), feature and bridge end-to-end tests, demo data for snooze/scheduled/outbox/filters, perf report, signed-bundle icon path, README and screenshots&lt;/li&gt;
+&lt;li&gt;Wiring: clipboard watchdog and signal guard, activity observers to adaptive polling, inline reply in the reader, scheduled-message editing, one Outbox/Contacts surface, composer shortcuts through the keymap, send-later defaults, demo widget snapshot&lt;/li&gt;
+&lt;li&gt;IMAP accounts on the app stack: provider registered, demo IMAP account, backend-neutral search and attachments, untrash to Inbox, IMAP end-to-end tests&lt;/li&gt;
+&lt;li&gt;Round 3 UI: glass theme and component kit, rich-text composer and send later, snooze/mute/outbox/contacts views, add-account with app password, rules and shortcut settings, brand art placement&lt;/li&gt;
+&lt;li&gt;Round 3 engines: store v5 (prefix search, cancellation, snooze, contacts, filters), Gmail backfill/polling/filters/scheduled send, romail-imap backend and mock servers, MCP tools and bridge hardening, platform watchdog/signals/print, brand assets; app tests adapted to the new sync and tool contracts&lt;/li&gt;
+&lt;li&gt;Round 3 foundation: connection kinds and IMAP contracts, romail-imap skeleton, contracts for snooze, send later, backfill, polling, filters, rich text, contacts, shortcuts, clipboard watchdog; schema v4; architecture and ownership&lt;/li&gt;
+&lt;li&gt;Final gate: notch panel level fix, refreshed screenshots, README verification status and measured numbers&lt;/li&gt;
+&lt;li&gt;Review fixes: outbox survives outages, idempotent send, bounded HTML rendering, virtualised reader, palette/sidebar/draft/small-window fixes&lt;/li&gt;
+&lt;li&gt;Bundle script, README, log hardening, live-checked demo; racy e2e assertions fixed&lt;/li&gt;
+&lt;li&gt;Sidebar label tree, AI strip in composer, summary banner, draft editing, demo shared labels&lt;/li&gt;
+&lt;li&gt;Integrate the real stack: backend composition, platform pipeline, MCP runtime, end-to-end tests&lt;/li&gt;
+&lt;li&gt;Implement store, gmail, ai, mcp, platform crates and app shell for A-I&lt;/li&gt;
+&lt;li&gt;Contracts for account tags, labels, shared labels, MCP and macOS integration&lt;/li&gt;
+&lt;li&gt;Foundation: workspace, romail-core contracts, GPUI shell, architecture&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.1.0.dmg, open it and drag Romail to Applications. Requires macOS 14 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;ed58f0ca5442c29cf7c14479de2ca0aa968f9718798ff638c5084aa6506cd2e3  Romail-0.1.0.zip&lt;/p&gt;
+&lt;p&gt;645cb7aff43a98c5c6a893faf60442bc80c789c6b08621caf677d7fd5ae63f1f  Romail-0.1.0.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.1.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.1.0/Romail-0.1.0.zip" length="20189316" type="application/octet-stream" sparkle:edSignature="ZLRdMqYtLYu1MLlF03yVPtAMavTCr/lbnXW2/rb9vGCzSkLWdIMmo+nsgguHbAeReqggmTHU7y9tw7Hfjp0YCg==" />
+    </item>
+  </channel>
+</rss>
