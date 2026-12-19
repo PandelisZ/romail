@@ -2,6 +2,11 @@
 //! it can be exercised by `#[gpui::test]`s.
 
 fn main() {
+    // The clipboard watchdog's fallback: outside a bundle the app binary is
+    // its own helper. Must come before anything else is set up.
+    if romail_platform::watchdog::run_if_requested() {
+        return;
+    }
     let options = match romail_app::app::LaunchOptions::from_args(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(message) => {

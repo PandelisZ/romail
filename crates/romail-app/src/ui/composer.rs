@@ -2180,6 +2180,38 @@ impl Render for Composer {
             .on_action(cx.listener(Self::keep_unscheduled))
             .on_action(cx.listener(Self::edit_link))
             .on_action(cx.listener(Self::toggle_plain_text))
+            // The rebindable shortcuts of `keymap.rs` (help overlay,
+            // palette, Settings > Shortcuts) run the editor's own actions.
+            .on_action(cx.listener(|this, _: &crate::keymap::SendLater, window, cx| {
+                this.send_later(&SendLater, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::keymap::InsertLink, window, cx| {
+                this.edit_link(&EditLink, window, cx);
+            }))
+            .on_action(|_: &crate::keymap::FormatBold, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::Bold), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatItalic, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::Italic), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatUnderline, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::Underline), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatStrikethrough, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::Strikethrough), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatNumberedList, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::NumberedList), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatBulletedList, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::BulletList), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatQuote, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::BlockQuote), cx);
+            })
+            .on_action(|_: &crate::keymap::FormatCode, window, cx| {
+                window.dispatch_action(Box::new(crate::ui::text_input::InlineCode), cx);
+            })
             .on_action(cx.listener(|this, _: &RemoveLastAttachment, _, cx| {
                 let count = this.attachments().len();
                 if count > 0 {

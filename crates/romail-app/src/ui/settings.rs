@@ -32,10 +32,8 @@
 //! before an agent's guarded action).
 
 pub mod chrome;
-pub mod contacts;
 pub mod mcp_confirm;
 pub mod more;
-pub mod outbox;
 pub mod pages;
 pub mod prefs;
 pub mod rows;

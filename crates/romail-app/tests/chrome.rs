@@ -18,8 +18,7 @@ use romail_app::demo::{DemoAi, DemoProvider};
 use romail_app::keymap;
 use romail_app::state::{AppState, Services};
 use romail_app::ui::accounts::{self, AddAccountFlow, FlowState};
-use romail_app::ui::settings::contacts::Contacts;
-use romail_app::ui::settings::outbox::{self, Outbox};
+use romail_app::ui::thread_list::views::{AuxKind, MailViews};
 use romail_app::ui::settings::rows::{Control, Row, RowId};
 use romail_app::ui::settings::{Page, Settings};
 use romail_app::ui::shell::{OverlayKind, Shell};
@@ -34,15 +33,15 @@ use romail_core::event::EventBus;
 use romail_core::filters::{Filter, FilterSpec, RemoteFilter, VacationSettings};
 use romail_core::ids::{FilterId, MutationId};
 use romail_core::mutation::{
-    ActionReceipt, LabelDelta, MailAction, Mutation, MutationState, PendingMutation,
+    ActionReceipt, MailAction,
 };
-use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadPage};
+use romail_core::query::{AccountScope, PageRequest, ThreadPage};
 use romail_core::service::{AuthFlow, BlockOutcome, ConnectionOutcome, MailService, SendReceipt};
 use romail_core::store::MailStore;
 use romail_core::syncpolicy::{BackfillPolicy, backfill_policy_key};
 use romail_core::{
     Account, AccountId, ComposeMode, Draft, DraftId, Error, Label, LabelId, MessageBody, MessageId,
-    NewAccount, RenderedBody, Result, ServiceEvent, SyncStatus, ThreadDetail, ThreadId, ThreadKey,
+    NewAccount, RenderedBody, Result, ServiceEvent, SyncStatus, ThreadDetail, ThreadKey,
     Timestamp,
 };
 use romail_store::SqliteStore;
@@ -1482,16 +1481,13 @@ fn a_changed_shortcut_runs_and_help_and_palette_show_it(cx: &mut TestAppContext)
     assert_eq!(command.display_keys(), "g b");
 
     // The new key works and the old one no longer does.
+    let aux = |cx: &mut VisualTestContext| cx.update(|_, cx| MailViews::global(cx).read(cx).kind());
     keys(cx, "g o");
-    assert_eq!(overlay(cx), None);
+    assert_eq!(aux(cx), None);
     keys(cx, "g b");
-    assert_eq!(
-        overlay(cx),
-        Some(OverlayKind::Settings),
-        "the Outbox is open"
-    );
-    keys(cx, "escape");
-    assert_eq!(overlay(cx), None);
+    assert_eq!(aux(cx), Some(AuxKind::Outbox), "the Outbox is open");
+    keys(cx, "g i");
+    assert_eq!(aux(cx), None);
 
     // Put the default back for whatever shares this thread.
     cx.update(|_, cx| keymap::apply_overrides(&Default::default(), cx));
@@ -1501,133 +1497,6 @@ fn a_changed_shortcut_runs_and_help_and_palette_show_it(cx: &mut TestAppContext)
 // Outbox and Contacts
 // ---------------------------------------------------------------------------
 
-fn failed_entry(id: i64, account: AccountId, error: &str) -> PendingMutation {
-    PendingMutation {
-        id: MutationId(id),
-        account_id: account,
-        mutation: Mutation::ModifyThreads {
-            thread_ids: vec![ThreadId::new("t-1")],
-            delta: LabelDelta::new(&["STARRED"], &[]),
-        },
-        state: MutationState::Failed,
-        created_at: Timestamp::now(),
-        attempts: 3,
-        next_attempt_at: Timestamp::now(),
-        last_error: Some(error.to_owned()),
-    }
-}
-
-#[gpui::test]
-fn the_outbox_lists_failures_with_their_reason_and_retries_or_discards(cx: &mut TestAppContext) {
-    let provider = DemoProvider::with_size(8);
-    let account = provider.list_accounts().unwrap()[0].id;
-    install_demo(&provider, cx);
-    let before = provider.list_mutations(AccountScope::All).unwrap().len();
-    provider.inject_outbox(failed_entry(9001, account, "Gmail refused the label"));
-    provider.inject_outbox(failed_entry(9002, account, "Message too large"));
-    let (outbox, _dismissed, cx) = open_view(cx, Outbox::new);
-    assert!(outbox.read_with(cx, |outbox, _| outbox.is_loaded()));
-    let listed = outbox.read_with(cx, |outbox, _| outbox.entries().to_vec());
-    let failed: Vec<&PendingMutation> = listed.iter().filter(|e| e.is_failed()).collect();
-    assert_eq!(failed.len(), 2);
-    assert_eq!(
-        outbox::state_text(failed[0], Timestamp::now()),
-        "Failed: Gmail refused the label"
-    );
-    // Failures lead the list, so the first one is under the cursor.
-    assert_eq!(
-        outbox.read_with(cx, |outbox, _| outbox.selected().map(|e| e.id)),
-        Some(MutationId(9001))
-    );
-
-    // `r` retries the selected entry.
-    keys(cx, "r");
-    assert_eq!(provider.retried_mutations(), [MutationId(9001)]);
-
-    // `j` moves; backspace asks, then discards.
-    let second = outbox
-        .read_with(cx, |outbox, _| {
-            outbox
-                .entries()
-                .iter()
-                .find(|e| e.id == MutationId(9002))
-                .cloned()
-        })
-        .expect("the other failure is still listed");
-    while outbox.read_with(cx, |outbox, _| outbox.selected().map(|e| e.id)) != Some(second.id) {
-        keys(cx, "j");
-    }
-    keys(cx, "backspace");
-    assert!(
-        provider
-            .list_mutations(AccountScope::All)
-            .unwrap()
-            .iter()
-            .any(|e| e.id == second.id),
-        "one press only asks"
-    );
-    keys(cx, "backspace");
-    assert!(
-        provider
-            .list_mutations(AccountScope::All)
-            .unwrap()
-            .iter()
-            .all(|e| e.id != second.id)
-    );
-    assert!(outbox.read_with(cx, |outbox, _| {
-        outbox.entries().iter().all(|e| e.id != second.id)
-    }));
-    assert!(provider.list_mutations(AccountScope::All).unwrap().len() <= before + 1);
-}
-
-#[gpui::test]
-fn contacts_are_ranked_filtered_and_lead_to_their_conversations(cx: &mut TestAppContext) {
-    let provider = DemoProvider::with_size(30);
-    install_demo(&provider, cx);
-    let (contacts, dismissed, cx) = open_view(cx, Contacts::new);
-    assert!(contacts.read_with(cx, |contacts, _| contacts.is_loaded()));
-    let everyone = contacts.read_with(cx, |contacts, _| contacts.contacts().to_vec());
-    assert!(everyone.len() > 1, "the demo mailbox has correspondents");
-    let now = Timestamp::now();
-    assert!(
-        everyone
-            .windows(2)
-            .all(|pair| pair[0].score(now) >= pair[1].score(now)),
-        "most written to first"
-    );
-
-    // Typing narrows the list to matches of the name or address.
-    let target = everyone.last().unwrap().clone();
-    let needle: String = target.email.chars().take(4).collect();
-    for ch in needle.chars() {
-        // No pause between keystrokes: each one supersedes the last.
-        cx.simulate_input(&ch.to_string());
-    }
-    cx.run_until_parked();
-    let shown = contacts.read_with(cx, |contacts, _| contacts.contacts().to_vec());
-    assert!(!shown.is_empty() && shown.len() <= everyone.len());
-    assert!(shown.iter().any(|c| c.email == target.email));
-    let needle = needle.to_lowercase();
-    for contact in &shown {
-        let hay = format!(
-            "{} {}",
-            contact.name.clone().unwrap_or_default(),
-            contact.email
-        )
-        .to_lowercase();
-        assert!(hay.contains(&needle), "{hay} does not match {needle}");
-    }
-
-    // Enter shows every conversation with the person.
-    let chosen = contacts
-        .read_with(cx, |contacts, _| contacts.selected().cloned())
-        .unwrap();
-    keys(cx, "enter");
-    assert!(*dismissed.borrow());
-    let view = cx.update(|_, cx| AppState::mailbox(cx).read(cx).query().view.clone());
-    assert_eq!(view, MailboxView::Contact(chosen.email));
-}
-
 #[gpui::test]
 fn outbox_and_contacts_open_from_the_keyboard(cx: &mut TestAppContext) {
     let provider = DemoProvider::with_size(12);
@@ -1635,18 +1504,20 @@ fn outbox_and_contacts_open_from_the_keyboard(cx: &mut TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     let overlay = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.overlay());
+    let aux = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| MailViews::global(cx).read(cx).kind())
+    };
     assert_eq!(overlay(cx), None);
+    assert_eq!(aux(cx), None);
+    // One surface each: the list pane, as from the sidebar rows.
     keys(cx, "g o");
-    assert_eq!(overlay(cx), Some(OverlayKind::Settings));
-    keys(cx, "escape");
+    assert_eq!(aux(cx), Some(AuxKind::Outbox));
     assert_eq!(overlay(cx), None);
     keys(cx, "g c");
-    assert_eq!(overlay(cx), Some(OverlayKind::Settings));
-    // Typing goes to the filter, not to the mail shortcuts behind it.
-    type_text(cx, "e");
-    assert_eq!(overlay(cx), Some(OverlayKind::Settings));
-    keys(cx, "escape");
-    assert_eq!(overlay(cx), None);
+    assert_eq!(aux(cx), Some(AuxKind::Contacts));
+    // Going anywhere else leaves the list.
+    keys(cx, "g i");
+    assert_eq!(aux(cx), None);
 
     // The palette's commands lead to Settings.
     let settle = |cx: &mut VisualTestContext, what: &str| {

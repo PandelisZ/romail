@@ -448,7 +448,16 @@ pub struct Reader {
     link_picker: Option<HostedLinkPicker>,
     /// Snooze, unsubscribe, block, print, the sender card ([`extras`]).
     extras: extras::Extras,
+    /// The reply being written under the conversation (`shift-r`).
+    inline_reply: Option<InlineReply>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A composer docked at the bottom of the reader.
+struct InlineReply {
+    thread: ThreadKey,
+    composer: Entity<crate::ui::composer::Composer>,
+    _dismissed: Subscription,
 }
 
 impl Focusable for Reader {
@@ -491,6 +500,7 @@ impl Reader {
             label_picker: None,
             link_picker: None,
             extras,
+            inline_reply: None,
             _subscriptions: vec![subscription, extras_subscription],
         };
         this.load(true, cx);
@@ -643,7 +653,19 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         match event {
-            MailboxEvent::OpenThreadChanged => self.load(true, cx),
+            MailboxEvent::OpenThreadChanged => {
+                // A reply belongs to its conversation: leaving it closes the
+                // card (what was typed is in Drafts already).
+                let open = mailbox.read(cx).open_thread().cloned();
+                if self
+                    .inline_reply
+                    .as_ref()
+                    .is_some_and(|reply| Some(&reply.thread) != open.as_ref())
+                {
+                    self.inline_reply = None;
+                }
+                self.load(true, cx)
+            }
             MailboxEvent::ThreadsChanged(changes) => {
                 let affected = mailbox.read(cx).open_thread().is_some_and(|open| {
                     open.account_id == changes.account_id
@@ -661,6 +683,59 @@ impl Reader {
             }
             _ => {}
         }
+    }
+
+    /// `shift-r`: write the reply under the conversation instead of in an
+    /// overlay. A second press moves the keyboard back into the card.
+    fn reply_inline(
+        &mut self,
+        _: &crate::keymap::ReplyInline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::composer::{ComposeIntent, Composer};
+        let Some(thread) = self.thread.as_ref().map(|t| t.detail.summary.key.clone()) else {
+            return;
+        };
+        if let Some(reply) = &self.inline_reply
+            && reply.thread == thread
+        {
+            let handle = reply.composer.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
+        let intent = ComposeIntent::Respond {
+            thread: thread.clone(),
+            mode: romail_core::model::ComposeMode::Reply,
+        };
+        let composer = cx.new(|cx| Composer::inline(intent, window, cx));
+        let dismissed = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, _: &gpui::DismissEvent, window, cx| {
+                this.inline_reply = None;
+                window.focus(&this.focus_handle, cx);
+                cx.notify();
+            },
+        );
+        let handle = composer.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.inline_reply = Some(InlineReply {
+            thread,
+            composer,
+            _dismissed: dismissed,
+        });
+        cx.notify();
+    }
+
+    /// Whether a reply is being written under the conversation.
+    pub fn has_inline_reply(&self) -> bool {
+        self.inline_reply.is_some()
+    }
+
+    /// The docked composer, for tests.
+    pub fn inline_composer(&self) -> Option<Entity<crate::ui::composer::Composer>> {
+        self.inline_reply.as_ref().map(|reply| reply.composer.clone())
     }
 
     fn rebuild_header_chips(&mut self, cx: &App) {
@@ -2202,10 +2277,25 @@ impl Render for Reader {
             .id("reader")
             .key_context(format!("{} {}", context::MAIL_NAV, context::READER).as_str())
             .track_focus(&self.focus_handle);
+        // The inline reply sits under the conversation, outside `MailNav`:
+        // letters typed into it are text, not mail shortcuts.
+        let inline = self.inline_reply.as_ref().map(|reply| {
+            div()
+                .flex_none()
+                .max_h(gpui::relative(0.6))
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .p(space::S3)
+                .child(reply.composer.clone())
+        });
         div()
             .size_full()
+            .flex()
+            .flex_col()
             .child(
                 crate::ui::thread_list::views::navigation(frame, &self.mailbox)
+                    .on_action(cx.listener(Self::reply_inline))
                     .on_action(cx.listener(Self::snooze))
                     .on_action(cx.listener(Self::unsnooze))
                     .on_action(cx.listener(Self::toggle_mute))
@@ -2257,12 +2347,15 @@ impl Render for Reader {
                     .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
                         this.open_label_picker(PickerKind::Move, window, cx);
                     }))
-                    .size_full()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .bg(theme.background)
                     .child(content),
             )
+            .children(inline)
             .children(picker)
     }
 }

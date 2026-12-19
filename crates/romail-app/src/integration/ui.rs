@@ -31,6 +31,12 @@ pub struct Integration {
     /// by one).
     pending_links: Vec<DeepLink>,
     _tasks: Vec<Task<()>>,
+    /// Sleep/wake and network-path observers (adaptive polling); removed
+    /// when dropped.
+    _activity: romail_platform::activity::ActivityObserver,
+    _subscriptions: Vec<gpui::Subscription>,
+    /// When the last `UserInput` was reported to the sync workers.
+    last_input: Option<std::time::Instant>,
 }
 
 impl Global for Integration {}
@@ -117,16 +123,74 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
         });
     });
 
+    // Adaptive polling: wake and network changes come from the platform
+    // observers (the pipeline forwards them to the service); focus and
+    // input are reported from the window below.
+    let activity = romail_platform::activity::ActivityObserver::install(
+        backend.pipeline.events().clone(),
+        romail_platform::activity::ActivityOptions::default(),
+    );
+    let input = cx.observe_keystrokes(|_, _, cx| note_user_input(cx));
+
     cx.set_global(Integration {
         backend,
         pending_links: Vec::new(),
         _tasks: vec![platform_task, confirm_task],
+        _activity: activity,
+        _subscriptions: vec![input],
+        last_input: None,
     });
+}
+
+/// Tell the sync workers about the user's activity (off the UI thread).
+pub fn note_activity(event: romail_core::syncpolicy::ActivityEvent, cx: &mut App) {
+    let Some(backend) = backend(cx) else {
+        return;
+    };
+    cx.background_spawn(async move {
+        use romail_core::service::MailService as _;
+        backend.service.note_activity(event);
+    })
+    .detach();
+}
+
+/// At most one `UserInput` report every ten seconds.
+fn note_user_input(cx: &mut App) {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+    if !cx.has_global::<Integration>() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let integration = cx.global_mut::<Integration>();
+    if integration
+        .last_input
+        .is_some_and(|last| now.duration_since(last) < EVERY)
+    {
+        return;
+    }
+    integration.last_input = Some(now);
+    note_activity(romail_core::syncpolicy::ActivityEvent::UserInput, cx);
 }
 
 /// Register the main window and replay links that arrived before it.
 pub fn main_window_ready(window: WindowHandle<Shell>, cx: &mut App) {
     cx.set_global(MainWindow(window));
+    // Window focus drives the polling pace: fast while the user looks at
+    // the app, backing off when it is in the background.
+    let focus = window.update(cx, |_, window, cx| {
+        cx.observe_window_activation(window, |_, window, cx| {
+            let event = if window.is_window_active() {
+                romail_core::syncpolicy::ActivityEvent::Focused
+            } else {
+                romail_core::syncpolicy::ActivityEvent::Unfocused
+            };
+            note_activity(event, cx);
+        })
+    });
+    if let (Ok(focus), true) = (focus, cx.has_global::<Integration>()) {
+        cx.global_mut::<Integration>()._subscriptions.push(focus);
+        note_activity(romail_core::syncpolicy::ActivityEvent::Focused, cx);
+    }
     let pending = if cx.try_global::<Integration>().is_some() {
         std::mem::take(&mut cx.global_mut::<Integration>().pending_links)
     } else {
@@ -194,6 +258,12 @@ fn on_platform_event(event: PlatformEvent, cx: &mut App) {
             ..
         } => open_thread(thread, false, cx),
         PlatformEvent::DeepLinkOpened { link } => open_link(link, cx),
+        // SIGTERM / SIGINT: the code is already off the clipboard; save the
+        // UI state and leave before the platform's grace period ends.
+        PlatformEvent::Terminating => {
+            crate::persist::flush(cx);
+            cx.quit();
+        }
         PlatformEvent::CodeCopied { .. } => {
             toast::show(Toast::new("One-time code copied"), cx);
         }

@@ -175,7 +175,10 @@ pub fn install(cx: &mut App) {
             if let Ok(Some(json)) = send_later
                 && let Ok(times) = serde_json::from_str::<SendLaterTimes>(&json)
             {
-                cx.global_mut::<Prefs>().send_later = times.normalized();
+                let times: SendLaterTimes = times;
+                let times = times.normalized();
+                cx.global_mut::<Prefs>().send_later = times;
+                apply_send_later(times);
             }
         });
     })
@@ -213,6 +216,15 @@ pub fn set_density(density: Density, cx: &mut App) {
     .detach();
 }
 
+/// Hand the times to the composer's send-later picker.
+fn apply_send_later(times: SendLaterTimes) {
+    crate::ui::composer::schedule::set_day_parts(
+        times.morning_minute,
+        times.afternoon_minute,
+        times.evening_minute,
+    );
+}
+
 /// The times "send later" offers.
 pub fn send_later(cx: &App) -> SendLaterTimes {
     cx.try_global::<Prefs>()
@@ -225,6 +237,7 @@ pub fn set_send_later(times: SendLaterTimes, cx: &mut App) {
     install(cx);
     let times = times.normalized();
     cx.global_mut::<Prefs>().send_later = times;
+    apply_send_later(times);
     let store = AppState::store(cx);
     cx.background_spawn(async move {
         let saved = serde_json::to_string(&times)

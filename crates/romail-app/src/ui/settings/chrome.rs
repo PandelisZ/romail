@@ -1,5 +1,5 @@
-//! App-level handlers for the commands that belong to no pane: the Outbox
-//! and Contacts overlays, the Settings destinations (filters, vacation
+//! App-level handlers for the commands that belong to no pane: showing the
+//! Outbox and Contacts lists, the Settings destinations (filters, vacation
 //! responder, blocked senders, shortcuts, mail to keep), "retry everything
 //! that failed", pausing the download of older mail and editing how the
 //! current account connects.
@@ -9,8 +9,6 @@
 //! later grows its own handler wins without any change here. Installed once
 //! by `keymap::bind_default_keys`.
 
-use super::contacts::Contacts;
-use super::outbox::Outbox;
 use super::rows::RowId;
 use super::{Page, StartAt};
 use crate::keymap::{
@@ -18,10 +16,10 @@ use crate::keymap::{
     ManageBlockedSenders, ManageFilters, RetryAllFailed, ToggleBackfillPaused, VacationResponder,
 };
 use crate::state::AppState;
-use crate::ui::components::ModalPlacement;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::help::local::with_shell;
-use crate::ui::shell::{OverlayKind, Shell};
+use crate::ui::shell::{OverlayKind, Pane, Shell};
+use crate::ui::thread_list::views::{AuxKind, MailViews};
 use gpui::{App, AppContext, Context, Window};
 use romail_core::labels::ReservedLabel;
 use romail_core::query::{MailboxView, ThreadQuery};
@@ -40,23 +38,23 @@ fn in_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<S
     });
 }
 
-/// Open the Outbox over the shell. The integrator may give it its own
-/// `OverlayKind`; until then it shares the Settings slot.
+/// Show the Outbox in the list pane (the same view the sidebar row opens)
+/// and move the keyboard there.
 pub fn open_outbox(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-    let view = cx.new(|cx| Outbox::new(window, cx));
-    shell.open_overlay(
-        OverlayKind::Settings,
-        ModalPlacement::Center,
-        view,
-        window,
-        cx,
-    );
+    show_aux(AuxKind::Outbox, shell, window, cx);
 }
 
-/// Open Contacts over the shell.
+/// Show Contacts in the list pane.
 pub fn open_contacts(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-    let view = cx.new(|cx| Contacts::new(window, cx));
-    shell.open_overlay(OverlayKind::Settings, ModalPlacement::Top, view, window, cx);
+    show_aux(AuxKind::Contacts, shell, window, cx);
+}
+
+fn show_aux(kind: AuxKind, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    if shell.overlay().is_some() {
+        shell.close_overlay(window, cx);
+    }
+    MailViews::show(kind, cx);
+    shell.focus_pane(Pane::ThreadList, window, cx);
 }
 
 fn open_settings(cx: &mut App, page: Page, row: Option<RowId>) {

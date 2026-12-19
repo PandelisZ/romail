@@ -49,6 +49,10 @@ pub struct PlatformDeps {
     /// `None`: this instance does not feed the widget (demo mode, tests).
     pub widget: Option<Arc<dyn WidgetWriter>>,
     pub events: Arc<EventBus<PlatformEvent>>,
+    /// SIGTERM / SIGINT / SIGHUP handling (C1): the code on the clipboard is
+    /// registered here so it is cleared when the process is told to end.
+    /// `None` in tests (signal handlers are per process).
+    pub termination: Option<romail_platform::signals::Termination>,
 }
 
 /// The most recent code, kept for "copy the last code again".
@@ -200,7 +204,12 @@ impl Pipeline {
         // instead of leaving a timer that dies with the process.
         if let Some((pending, token)) = self.state.lock().auto_clear.take() {
             pending.cancel();
-            let _ = self.deps.clipboard.clear_if_unchanged(token);
+            // Clears only if the clipboard still holds the code, and stops
+            // the watchdog helper.
+            let _ = self.deps.clipboard.clear_on_exit(token);
+        }
+        if let Some(termination) = &self.deps.termination {
+            termination.release_clipboard();
         }
         self.deps.notch.dismiss();
     }
@@ -449,6 +458,30 @@ impl Pipeline {
         self.publish(PlatformEvent::CodeCopied {
             message_id: message_id.clone(),
         });
+        // C1: the code must not outlive the app. The detached watchdog
+        // clears it if the app dies (crash, SIGKILL) or the deadline passes;
+        // the signal handler clears it on SIGTERM / SIGINT. Only when the
+        // user wants codes cleared at all.
+        match config.otp.auto_clear_after() {
+            Some(delay) => {
+                if let Err(error) = self
+                    .deps
+                    .clipboard
+                    .arm_watchdog(token, Timestamp::now().plus(delay))
+                {
+                    tracing::warn!(%error, "the clipboard watchdog could not be started");
+                }
+                if let Some(termination) = &self.deps.termination {
+                    termination.guard_clipboard(self.deps.clipboard.clone(), token);
+                }
+            }
+            None => {
+                self.deps.clipboard.disarm_watchdog();
+                if let Some(termination) = &self.deps.termination {
+                    termination.release_clipboard();
+                }
+            }
+        }
         let pending = config.otp.auto_clear_after().map(|delay| {
             let timer = auto_clear(
                 self.deps.clipboard.clone(),
@@ -586,6 +619,32 @@ impl Pipeline {
     /// straight to the service, which queues them in the outbox. Opening a
     /// thread or a reply is the UI's part (`integration::ui`).
     pub fn handle_platform_event(&self, event: &PlatformEvent) {
+        match event {
+            // Wake from sleep, network change, focus: the sync workers
+            // adapt their pace or sync at once.
+            PlatformEvent::SystemActivity { activity } => {
+                self.service.note_activity(*activity);
+            }
+            // The timer cleared the code (or found it replaced): nothing is
+            // left to guard.
+            PlatformEvent::ClipboardAutoClear { .. } => {
+                self.state.lock().auto_clear = None;
+                if let Some(termination) = &self.deps.termination {
+                    termination.release_clipboard();
+                }
+            }
+            // The popup put the code back itself; arm the clear timer, the
+            // watchdog and the signal guard for that new copy.
+            PlatformEvent::NotchInteracted {
+                interaction: romail_core::platform::NotchInteraction::CopyAgain,
+                ..
+            } => {
+                if let Err(error) = self.copy_last_code() {
+                    tracing::warn!(%error, "could not re-arm the code's auto-clear");
+                }
+            }
+            _ => {}
+        }
         if let PlatformEvent::NotificationActivated { response } = event {
             if let Some(action) = response.mail_action()
                 && let Err(error) = self.service.apply(&action)

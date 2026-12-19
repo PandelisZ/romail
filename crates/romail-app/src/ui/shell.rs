@@ -841,6 +841,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ThreadListEvent::EditScheduled { account, draft } = event {
+            // The composer takes the message off the schedule while it is
+            // open and puts it back (same time) when closed.
+            self.open_composer(
+                ComposeIntent::Edit {
+                    account: *account,
+                    draft: draft.clone(),
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         if let ThreadListEvent::Opened(key) = event {
             let key = key.clone();
             let draft_key = key.clone();

@@ -27,9 +27,33 @@ use std::time::Duration;
 
 /// Hour of "morning", "afternoon" and "evening" in the presets and for a day
 /// typed without a time.
-const MORNING: u32 = 8 * 60;
-const AFTERNOON: u32 = 13 * 60;
-const EVENING: u32 = 18 * 60;
+/// The defaults; Settings > General changes them ([`set_day_parts`]).
+const DEFAULT_MORNING: u32 = 8 * 60;
+const DEFAULT_AFTERNOON: u32 = 13 * 60;
+const DEFAULT_EVENING: u32 = 18 * 60;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+static MORNING_MINUTE: AtomicU32 = AtomicU32::new(DEFAULT_MORNING);
+static AFTERNOON_MINUTE: AtomicU32 = AtomicU32::new(DEFAULT_AFTERNOON);
+static EVENING_MINUTE: AtomicU32 = AtomicU32::new(DEFAULT_EVENING);
+
+/// Minute of the day of "morning", "afternoon" and "evening" (the user's
+/// send-later defaults, `settings::prefs::send_later`).
+pub fn set_day_parts(morning: u32, afternoon: u32, evening: u32) {
+    MORNING_MINUTE.store(morning, Ordering::Relaxed);
+    AFTERNOON_MINUTE.store(afternoon, Ordering::Relaxed);
+    EVENING_MINUTE.store(evening, Ordering::Relaxed);
+}
+
+fn morning() -> u32 {
+    MORNING_MINUTE.load(Ordering::Relaxed)
+}
+fn afternoon() -> u32 {
+    AFTERNOON_MINUTE.load(Ordering::Relaxed)
+}
+fn evening() -> u32 {
+    EVENING_MINUTE.load(Ordering::Relaxed)
+}
 
 /// The wall clock with the local zone's current offset.
 pub fn local_clock() -> LocalClock {
@@ -73,10 +97,10 @@ impl SendPreset {
         let today = clock.local_day();
         match self {
             SendPreset::InAnHour => clock.now.plus(Duration::from_secs(3600)),
-            SendPreset::ThisEvening => clock.at(today, EVENING),
-            SendPreset::TomorrowMorning => clock.at(today + 1, MORNING),
-            SendPreset::TomorrowAfternoon => clock.at(today + 1, AFTERNOON),
-            SendPreset::MondayMorning => clock.at(today + days_until(clock.weekday(), 1), MORNING),
+            SendPreset::ThisEvening => clock.at(today, evening()),
+            SendPreset::TomorrowMorning => clock.at(today + 1, morning()),
+            SendPreset::TomorrowAfternoon => clock.at(today + 1, afternoon()),
+            SendPreset::MondayMorning => clock.at(today + days_until(clock.weekday(), 1), morning()),
         }
     }
 
@@ -87,7 +111,7 @@ impl SendPreset {
         Self::ALL
             .into_iter()
             .filter(|preset| match preset {
-                SendPreset::ThisEvening => clock.minute_of_day() + 30 < EVENING,
+                SendPreset::ThisEvening => clock.minute_of_day() + 30 < evening(),
                 SendPreset::MondayMorning => clock.weekday() != 0,
                 _ => true,
             })
@@ -149,9 +173,9 @@ fn parse_time(word: &str) -> Option<u32> {
     match word {
         "noon" | "midday" => return Some(12 * 60),
         "midnight" => return Some(0),
-        "morning" => return Some(MORNING),
-        "afternoon" => return Some(AFTERNOON),
-        "evening" => return Some(EVENING),
+        "morning" => return Some(morning()),
+        "afternoon" => return Some(afternoon()),
+        "evening" => return Some(evening()),
         _ => {}
     }
     let (digits, suffix) = match word {
@@ -261,7 +285,7 @@ pub fn parse_when(input: &str, clock: LocalClock) -> Option<Timestamp> {
         if word == "today" || word == "tonight" {
             day = Some(today);
             if word == "tonight" && minute.is_none() {
-                minute = Some(EVENING + 120);
+                minute = Some(evening() + 120);
             }
         } else if word == "tomorrow" || word == "tmr" || word == "tmrw" {
             day = Some(today + 1);
@@ -311,7 +335,7 @@ pub fn parse_when(input: &str, clock: LocalClock) -> Option<Timestamp> {
         if day.is_some() {
             return None;
         }
-        let at = minute.unwrap_or(MORNING);
+        let at = minute.unwrap_or(morning());
         return match year {
             Some(year) => clock.at_date(year, month, day_of_month, at),
             // Without a year: the next time that date comes around.
@@ -324,7 +348,7 @@ pub fn parse_when(input: &str, clock: LocalClock) -> Option<Timestamp> {
     match (day, minute) {
         (Some(day), Some(minute)) => Some(clock.at(day, minute)),
         (Some(day), None) if day == today => None,
-        (Some(day), None) => Some(clock.at(day, MORNING)),
+        (Some(day), None) => Some(clock.at(day, morning())),
         (None, Some(minute)) => {
             let at = clock.at(today, minute);
             Some(if at > clock.now {

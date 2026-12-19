@@ -54,6 +54,29 @@ directory is the best documentation there is).
   shaders are not reachable through GPUI, whether a Metal layer composited
   through AppKit behind/above the GPUI content is robust enough.
 
+- **Email bodies must be a pleasure to read (planned for the round after the
+  current one; do not start it unless it is in your task).** The user, reading
+  real mail in the reader, finds message rendering and links hard to read.
+  Goals: a proper reading column (comfortable measure of roughly 60–80
+  characters, generous line height, clear paragraph spacing, a reading-size
+  type scale with real hierarchy for headings, lists, quotes, code and
+  tables); HTML mail converted faithfully enough that newsletters, receipts
+  and notifications keep their structure (sections, buttons, simple tables,
+  images shown as blocked-image placeholders with a per-sender "load images"
+  choice) instead of collapsing into a run of text; plain-text mail reflowed
+  with signatures and quoted replies de-emphasised and collapsible. Links:
+  shown as their human label in the accent colour with a subtle underline,
+  never as a raw multi-line URL — long bare URLs are shortened to
+  domain + trimmed path with the full destination in a hover/focus preview;
+  tracking redirects show the real destination where it can be determined
+  locally; a link whose label names a different domain than its target is
+  flagged; links are keyboard reachable (tab / a hint mode) and open only on
+  explicit action; "button" links in HTML mail render as buttons. Verify
+  against a corpus of realistic mail (newsletter, receipt, GitHub/CI
+  notification, calendar invite, long plain-text thread, forwarded chain,
+  marketing mail with heavy tables) with before/after screenshots in light
+  and dark, and keep the sanitiser's guarantees intact.
+
 ## 1. Run it, look at it, test it
 
 ```sh

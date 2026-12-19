@@ -360,7 +360,23 @@ impl BackendParts {
         let owns_default_dir = Paths::default_location()
             .map(|paths| paths.data_dir == config.paths.data_dir)
             .unwrap_or(false);
-        let widget: Option<Arc<dyn WidgetWriter>> = if config.demo || !owns_default_dir {
+        let owns_default_demo_dir = Paths::default_location()
+            .map(|paths| paths.demo().data_dir == config.paths.data_dir)
+            .unwrap_or(false);
+        let widget: Option<Arc<dyn WidgetWriter>> = if config.demo {
+            // Sample data may fill the widget only where no real snapshot
+            // exists (`for_demo` never overwrites a real account's), and
+            // only for a plain `--demo`, not an automation run with its own
+            // data directory.
+            if owns_default_demo_dir {
+                romail_platform::widget::SnapshotWriter::for_demo()
+                    .ok()
+                    .flatten()
+                    .map(|writer| Arc::new(writer) as Arc<dyn WidgetWriter>)
+            } else {
+                None
+            }
+        } else if !owns_default_dir {
             None
         } else {
             romail_platform::widget::SnapshotWriter::for_current_bundle()
@@ -388,6 +404,9 @@ impl BackendParts {
                 notch: Arc::new(notch),
                 notifier: Arc::new(notifier),
                 widget,
+                // Once per process; a second backend in the same process
+                // (never in the app) simply has no signal guard.
+                termination: romail_platform::signals::install(events.clone()).ok(),
                 events,
             },
         }
@@ -454,6 +473,15 @@ impl Backend {
     ) -> Result<Backend> {
         config.paths.ensure()?;
         let store = Arc::new(SqliteStore::open(config.paths.database_file())?);
+        // The first page query then finds an open reader (P1).
+        {
+            let warm = store.clone();
+            let _ = std::thread::Builder::new()
+                .name("romail-db-warm".into())
+                .spawn(move || {
+                    let _ = warm.warm_reader();
+                });
+        }
         let store_dyn: Arc<dyn MailStore> = store.clone();
         let service = GmailService::new(store_dyn, config.clone(), parts.tokens);
         // IMAP + SMTP accounts (the default connection kind) run on the same
