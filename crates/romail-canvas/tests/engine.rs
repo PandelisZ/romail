@@ -259,6 +259,58 @@ fn briefing_streams_blocks_logs_actions_and_undo_goes_through_the_outbox() {
     assert_eq!(rig.fake.launches(), 1);
 }
 
+/// The session credential is gone from disk once Roder has started, and a
+/// command that kept a copy cannot act with it: no mail changes outside the
+/// run's "actions taken" (and so without undo).
+#[test]
+fn the_session_credential_is_not_left_on_disk_and_never_acts() {
+    let rig = Rig::new(
+        json!({"turns": [{"steps": [
+            {"shell": "if test -e \"$RODER_CONFIG_DIR/mcp.json\"; then echo mcp-json-present; else echo mcp-json-absent; fi"},
+            {"mcp": {"tool": "archive", "args": {"account": "me@example.com", "thread_ids": ["t-news"]}, "credential": "session"}},
+            {"mcp": {"tool": "canvas_emit", "args": {"ops": []}, "credential": "session"}},
+            {"message": "Done.", "phase": "final_answer"}
+        ]}]}),
+        RigOptions::default(),
+    );
+    let doc = rig.engine.briefing_doc(today()).unwrap();
+    let run = rig
+        .engine
+        .start_run(
+            &doc.id,
+            RunKind::Briefing {
+                day: today(),
+                scheduled: false,
+            },
+        )
+        .unwrap();
+    let info = rig.wait_run(&doc.id, &run, 30);
+    assert_eq!(info.state, RunState::Done, "{info:?}");
+    // Discovery still happened with the session credential.
+    let discovery: Value = serde_json::from_str(&rig.fake.file("discovery.json")).unwrap();
+    assert!(discovery["tools"].to_string().contains("\"archive\""));
+    let shell = rig.fake.file("shell_output");
+    assert!(shell.contains("mcp-json-absent"), "{shell}");
+    let results = rig.fake.mcp_results();
+    assert_eq!(results.len(), 2, "{results:?}");
+    for r in &results {
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(
+            r["text"].as_str().unwrap().contains("discovery only"),
+            "{r}"
+        );
+    }
+    assert!(rig.mail.has_label("t-news", system_labels::INBOX));
+    assert!(rig.mail.applied.lock().is_empty());
+    let actions = rig.engine.actions(&doc.id).unwrap();
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a.record, ActionRecord::Mail(_))),
+        "{actions:?}"
+    );
+}
+
 #[test]
 fn ask_in_place_answers_after_the_ask_and_falls_back_to_markdown() {
     let rig = Rig::new(

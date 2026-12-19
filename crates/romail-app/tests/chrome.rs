@@ -1844,6 +1844,19 @@ fn check_for_updates_is_wired_to_the_menu_palette_settings_and_says_why_it_is_of
         ] {
             assert!(rows.iter().any(|row| row.id == id), "{id:?}");
         }
+        // The switches would do nothing here: dimmed and inert. "Check for
+        // updates…" stays usable, to say why.
+        for row in rows
+            .iter()
+            .filter(|row| matches!(row.id, RowId::UpdatesAutoCheck | RowId::UpdatesAutoDownload))
+        {
+            assert!(row.disabled, "{:?}", row.id);
+            assert_eq!(row.activated(), None);
+        }
+        assert!(
+            rows.iter()
+                .any(|row| row.id == RowId::UpdatesCheckNow && !row.disabled)
+        );
     }
 
     let (shell, cx) = cx.add_window_view(Shell::new);

@@ -187,9 +187,16 @@ enforced in code ([docs/CANVAS.md](docs/CANVAS.md)):
   (`canvas/workspaces/<page>` in the data directory).
 
 The agent reaches your mail through a canvas-only profile of the MCP
-server on `127.0.0.1` with a per-session token; the user's own MCP server
-can stay off. Without Roder the Canvas says what is missing. Turn it off in
-Settings > Assistant.
+server on `127.0.0.1`; the user's own MCP server can stay off. Only the
+token of a run in progress can call a tool (each run gets its own, revoked
+when the run ends); the per-session token Roder starts with is for tool
+discovery only, and the file that carries it is deleted once Roder has
+connected. Where macOS `sandbox-exec` works, the agent's shell cannot read
+Romail's data directory, run or copy Romail's own app (the running bundle,
+`/Applications/Romail.app`, `~/Applications/Romail.app`), start apps
+through LaunchServices or `launchctl`, send Apple events, or read the
+clipboard (where a copied one-time code may sit). Without Roder the Canvas
+says what is missing. Turn it off in Settings > Assistant.
 
 ## Agents (MCP)
 
@@ -224,7 +231,9 @@ and for the `romail-mcp` stdio bridge inside the app bundle.
   "Look up pictures online" is on in Settings > General, from Gravatar, the
   sender domain's BIMI logo and, for organisations, their site icon.
   Pictures are cached on disk; "Clear saved pictures" empties the cache.
-  Clicking a person opens their contact card.
+  Clicking a person opens their contact card. Pictures are decoded with
+  hard limits; SVG is accepted only for logos and only within a small,
+  filter-free profile, and never for images inside mail.
 - **Updates**: the bundled app checks the appcast automatically through
   Sparkle (Settings > General > Updates; also Check for Updates… in the app
   menu and the palette). Downloading automatically is off by default. The bare binary and the demo say why updates are off.
@@ -269,9 +278,29 @@ which also shows them. The essentials:
 Release build on Apple silicon, mock servers and `--demo` only; no real
 mailbox was used.
 
-- `cargo test --workspace --no-fail-fast`, `cargo clippy --workspace
-  --all-targets` and `cargo fmt --all --check` clean (counts in the commit
-  that carries this text).
+- Final check: `cargo test --workspace --no-fail-fast` run twice on the
+  final tree, 69 test binaries, 1,572 passed, 0 failed, 0 ignored both
+  times; `cargo clippy --workspace --all-targets` and `cargo fmt --all
+  --check` clean; `cargo build --workspace --release` without warnings.
+  One end-to-end test (`a_refused_change_is_listed_in_the_outbox_and_retry_succeeds`)
+  failed once in an earlier full run: it read the outbox status counter
+  before the sync worker recounted it. It now waits for the counter (25 of
+  25 runs alone, 10 of 10 with its suite).
+- Review fixes, each with a regression test: the canvas session token can
+  no longer call tools; Keychain items are scoped to the data directory
+  (only the default `~/Library/Application Support/Romail` reaches the
+  existing app passwords, OAuth tokens and MCP token; real sign-ins are
+  only ever sent to Google's HTTPS endpoints); hostile SVGs (filter
+  regions, `<use>` fan-out, masks, patterns) are refused in under 500 ms
+  and mail images are never decoded as SVG; the canvas sandbox refuses
+  Romail's own code, LaunchServices, `launchctl`, Apple events and the
+  pasteboard (each checked by hand under `sandbox-exec` too); the canvas
+  outline reaches the model marked untrusted; the sidebar is a cached,
+  virtualised view and the label tree is built in linear time; the "need
+  you" badge counts each owed reply once; Waiting has a sidebar entry;
+  attachments save with a Download icon; a horizontal rule no longer
+  splits a message card; the Assistant title-bar button is a pure show /
+  hide and the panel has a close button (A13).
 - End to end (`crates/romail-app/tests/e2e_canvas.rs`, a fake Roder that
   speaks the app-server protocol and calls the real MCP server): a briefing
   written from mock mail; the agent's archive, label, trash and draft reach
@@ -294,7 +323,8 @@ mailbox was used.
   folder (`codesign --verify --deep --strict` passes; not notarised, not
   published).
 
-Measured (release build, machine in normal use):
+Measured during the round (release build, machine in normal use); the
+final check's numbers follow below this table:
 
 | What | Before this round (c7d3b36) | Now | Target |
 | --- | --- | --- | --- |
@@ -309,9 +339,26 @@ Measured (release build, machine in normal use):
 | Memory (phys_footprint), default window | 116 MB (demo) | 117 MB demo inbox, 121 MB with the Canvas open, 91 MB `--offline` | 250 MB |
 
 `ROMAIL_PERF_SCENARIO=palette|canvas|contacts` with `--perf-report <S>`
-repeats the last rows. The `--offline` cold start on a large cache (below)
-was not repeated this round: it needs a populated non-demo cache, and the
-only one on this machine is a real account's.
+repeats the last rows; `ROMAIL_PERF_LABELS=<N>` adds N labels to the first
+demo account.
+
+At the final check (release build of the final tree; the machine was busy
+with unrelated browser test jobs, load average 4 - 20, so these are upper
+bounds; each comparison was run interleaved with the release build of
+72b25da under the same load):
+
+| What | Measured | Target |
+| --- | --- | --- |
+| `--offline` cold start on a copy of a demo-synced cache (45,005 conversations / 74,402 messages), to the first frame with rows, 7 runs | 215 - 293 ms at load 4 - 5 (72b25da: 238 - 259 ms interleaved); 258 - 362 ms at load 18 (72b25da: 286 - 380 ms) | 300 ms |
+| `--demo --demo-threads 300`, to the first frame, 7 runs | 225 - 283 ms (72b25da interleaved: 227 - 258 ms) | 300 ms |
+| Frame build, `--perf-report 15`: list / palette / Canvas / Contacts | p99 5.2 - 5.9 / 4.6 / 5.1 / 5.0 ms; 1 - 4 frames over 8.3 ms per 15 s | 8.3 ms |
+| Same with 600 extra labels in the sidebar (1440 x 900, 3 runs) | median 2.3 ms, p99 7.2 - 7.3 ms, 3 - 8 frames over 8.3 ms (before the linear label tree: p99 7.4 - 8.8, 8 - 35 over) | 8.3 ms |
+| Idle CPU, 60 s after 45 s | `--offline` on the 45k cache 0.00 CPU-s; `--demo` 0.75 CPU-s (in-process mock servers and the demo's 5 s polling) | ~0 |
+| Memory (phys_footprint) at rest | 89 MB `--offline` (45k cache), 123 MB `--demo` | 250 MB |
+| Store benchmarks (`cargo bench -p romail-store`, 100k messages) | inbox first page 0.17 ms, open database plus first page 0.90 ms, opening a conversation 9 - 23 µs, search first page 0.05 - 5.5 ms (common long prefix 23 ms), local archive 0.18 ms | |
+
+Under that load the store benchmarks run about 1.5x slower than the
+figures below from the previous round.
 
 ### Earlier rounds
 
@@ -387,7 +434,12 @@ real IMAP servers or Google's real error texts):
   Contrast changing while the app runs, fullscreen and Spaces, and a
   VoiceOver session by a person. `code-mail.png` and `notch-code.png` in
   `docs/screenshots` predate this round's theme (recapturing them puts a
-  code on the clipboard); the other screenshots are from this round.
+  code on the clipboard). The round-4 screenshots (`canvas*.png`,
+  `waiting.png`, `selection.png`, `reader-*.png`, `settings-*.png` and the
+  refreshed inbox, palette, snooze, contacts, outbox, settings and
+  small-window shots) were taken with `--demo` before the review fixes, so
+  they do not show the Waiting sidebar entry or the Assistant close
+  button.
 - Roder was exercised live in an earlier round (summaries, questions,
   cancel, and two prompt-injection runs that ran no tool) with Roder 0.7.6;
   not repeated.
@@ -516,13 +568,33 @@ the widget, `apple/` holds the Swift sources of the widget.
   its mail to the Archive folder first; snooze and mute move messages
   between folders, so a message's original folder is not remembered.
 - On a plain SMTP server, if the answer to a send is lost after the server
-  accepted the message, the retry can send it again (Gmail files the sent
-  copy itself, which the retry finds; plain servers get it appended only
-  after a confirmed send).
+  may already have accepted the message, Romail does not retry by itself:
+  the Outbox marks it "may have been sent" and offers "Send again" (Gmail
+  files the sent copy itself, which the retry finds).
 - The Canvas needs Roder. Its shell commands start in the page's workspace
   folder and Roder runs sandboxed where it can, but that is best effort:
-  a command can still `cd` elsewhere with the user's permissions. The
-  guardrails are kept deliberately simple (no confirmation steps).
+  a command can still `cd` elsewhere with the user's permissions, and if
+  `sandbox-exec` cannot start, Roder runs without the sandbox. Apart from
+  the rules above the sandbox allows by default, so a signed copy of
+  Romail somewhere it does not know about (another folder, a disk image)
+  can still be started; Keychain scoping keeps such a copy away from the
+  user's secrets. The run token itself lives in Roder's memory; a shell
+  that obtained it would still act only inside that run, recorded and
+  undoable. The guardrails are kept deliberately simple (no confirmation
+  steps).
+- Keychain items belong to the data directory. A real (non-demo) Romail
+  started with another `--data-dir` or `ROMAIL_DATA_DIR` does not see the
+  sign-ins of the default directory and asks to sign in again there.
+- BIMI logos found through DNS are shown for the sender's domain without
+  checking the message's DMARC result (the message model does not keep
+  `Authentication-Results` yet), so a spoofed message from a BIMI domain
+  can carry that brand's logo.
+- Thread-list rows show no pictures yet (the reader header, Canvas cards,
+  "Who wrote" and the contact card do). The contact card has no VIP or
+  Block actions yet. The Waiting entry has no count.
+- With hundreds of labels the sidebar stays within the frame budget at
+  p99 in the measurements above, but a sidebar rebuild during sync still
+  costs a few milliseconds.
 - Sender pictures from message headers are not fed yet: the app's message
   model does not keep raw headers, so pictures come from Contacts and the
   remote sources; the header path is tested in the resolver only. The

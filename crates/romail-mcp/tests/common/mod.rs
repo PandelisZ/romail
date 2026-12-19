@@ -1676,14 +1676,19 @@ impl CanvasToolHost for FakeCanvas {
             "properties": { "text": { "type": "string" } },
             "additionalProperties": false
         });
-        ["canvas_emit", "canvas_status", "send_everything"]
-            .into_iter()
-            .map(|name| CanvasToolSpec {
-                name: name.to_owned(),
-                description: format!("{name} (test)"),
-                input_schema: schema.clone(),
-            })
-            .collect()
+        [
+            "canvas_emit",
+            "canvas_status",
+            "canvas_context",
+            "send_everything",
+        ]
+        .into_iter()
+        .map(|name| CanvasToolSpec {
+            name: name.to_owned(),
+            description: format!("{name} (test)"),
+            input_schema: schema.clone(),
+        })
+        .collect()
     }
 
     fn call(&self, principal: &CanvasPrincipal, tool: &str, args: Value) -> Result<Value> {

@@ -60,8 +60,8 @@ use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, MouseButton, Render, Role, SharedString, Subscription, Window, WindowBounds,
-    WindowControlArea, deferred, div, prelude::*, px,
+    FontWeight, MouseButton, Render, Role, SharedString, StyleRefinement, Subscription, Window,
+    WindowBounds, WindowControlArea, deferred, div, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
 use romail_core::query::{AccountScope, MailboxView};
@@ -1171,6 +1171,25 @@ impl Shell {
         }
     }
 
+    /// Show or hide the panel without regard to focus (the title-bar
+    /// button and the panel's close button). Hiding it moves focus back to
+    /// the list only if the panel had it.
+    pub fn show_hide_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_open {
+            self.close_ai_panel(window, cx);
+        } else {
+            self.focus_pane(Pane::AiPanel, window, cx);
+        }
+    }
+
+    fn close_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.focused_pane(window, cx) == Some(Pane::AiPanel);
+        self.set_ai_panel_open(false, cx);
+        if had_focus {
+            self.focus_pane(Pane::ThreadList, window, cx);
+        }
+    }
+
     fn run_ai(&mut self, command: AiCommand, cx: &mut Context<Self>) {
         self.set_ai_panel_open(true, cx);
         self.ai_panel.update(cx, |panel, cx| panel.run(command, cx));
@@ -1384,6 +1403,11 @@ impl Shell {
         // Before the first account (onboarding) there is no mailbox to name,
         // search or write from: the toolbar is empty but for Settings.
         let mail = self.has_accounts(cx);
+        // A13: the title-bar button is a pure show / hide, wherever focus
+        // is (`cmd-j` keeps its open → focus → close cycle).
+        let show_hide_ai = cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+            this.show_hide_ai_panel(window, cx);
+        });
         let title: SharedString = if mail { title } else { SharedString::default() };
         let scope: SharedString = if mail { scope } else { SharedString::default() };
         div()
@@ -1539,7 +1563,7 @@ impl Shell {
                             IconButton::new("titlebar-ai", IconName::Sparkles)
                                 .tooltip("Assistant", Some(&key("cmd-j")))
                                 .selected(self.ai_open)
-                                .action(Box::new(km::ToggleAiPanel)),
+                                .on_click(show_hide_ai),
                         )
                     })
                     .child(
@@ -1743,7 +1767,7 @@ impl Shell {
                         }
                     }),
             )
-            .child(div().flex_1().min_h_0().child(self.sidebar.clone()));
+            .child(div().flex_1().min_h_0().child(self.sidebar_element()));
         SplitPane::new(
             "sidebar-split",
             &self.sidebar_split,
@@ -1752,6 +1776,20 @@ impl Shell {
             content,
         )
         .into_any_element()
+    }
+
+    /// The sidebar as a cached view: its subtree (every mailbox and label
+    /// row) is reused from the previous frame until the sidebar itself is
+    /// notified (mailbox, outbox or canvas changes, its own cursor), focus
+    /// moves or the window refreshes (theme, density, keymap). Without this
+    /// every animation frame elsewhere (list scroll, palette spring, toast
+    /// flourish, canvas caret) rebuilt and laid out all of it, at a cost
+    /// that grew with the user's label count.
+    fn sidebar_element(&self) -> AnyElement {
+        self.sidebar
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+            .into_any_element()
     }
 
     /// The panes of the content column. `with_sidebar` is true only when
@@ -1820,11 +1858,11 @@ impl Shell {
                     "sidebar-split",
                     &self.sidebar_split,
                     FixedSide::Start,
-                    self.sidebar.clone(),
+                    self.sidebar_element(),
                     right,
                 )
                 .into_any_element(),
-                None => self.sidebar.clone().into_any_element(),
+                None => self.sidebar_element(),
             });
         }
         rest.unwrap_or_else(|| self.thread_list.clone().into_any_element())
@@ -1862,6 +1900,14 @@ impl Render for Shell {
                 this.restore_pane_focus(window, cx)
             });
         }
+        let toast_lift = if self.has_accounts(cx)
+            && self.canvas_open
+            && self.panes_shown(window, cx).contains(&Pane::Canvas)
+        {
+            crate::ui::canvas::ASK_BAR_CLEARANCE
+        } else {
+            space::S3
+        };
         // The summary is shown once: in the assistant panel while that is
         // on screen, above the conversation otherwise.
         let ai_shown =
@@ -1968,6 +2014,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &km::ToggleAiPanel, window, cx| {
                 this.toggle_ai_panel(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &km::CloseAiPanel, window, cx| {
+                this.close_ai_panel(window, cx);
             }))
             // ---- where the list points ----
             .on_action(cx.listener(|this, _: &km::GoToInbox, window, cx| {
@@ -2190,14 +2239,16 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
             .child(self.announcer.clone())
             .children(overlay)
-            // Toasts float above everything, centred over the status bar.
+            // Toasts float above everything, centred over the status bar;
+            // over the Canvas they sit above its floating ask bar.
             .child(
                 deferred(
                     div()
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(theme.statusbar_height + space::S3)
+                        .bottom(theme.statusbar_height + toast_lift)
+                        .debug_selector(|| "toast-layer".to_owned())
                         .flex()
                         .justify_center()
                         .child(self.toasts.clone()),

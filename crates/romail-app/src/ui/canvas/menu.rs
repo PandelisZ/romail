@@ -68,11 +68,14 @@ fn slash_icon(kind: SlashKind) -> IconName {
         SlashKind::Ask | SlashKind::Summarise | SlashKind::Brief => IconName::Sparkles,
         SlashKind::Draft => IconName::Compose,
         SlashKind::Text => IconName::File,
-        SlashKind::Heading(_) => IconName::Layers,
-        SlashKind::Bullet | SlashKind::Numbered => IconName::More,
+        SlashKind::Heading(1) => IconName::Heading1,
+        SlashKind::Heading(2) => IconName::Heading2,
+        SlashKind::Heading(_) => IconName::Heading3,
+        SlashKind::Bullet => IconName::List,
+        SlashKind::Numbered => IconName::ListOrdered,
         SlashKind::Todo => IconName::Check,
-        SlashKind::Quote => IconName::Reply,
-        SlashKind::Code => IconName::Keyboard,
+        SlashKind::Quote => IconName::Quote,
+        SlashKind::Code => IconName::Code,
         SlashKind::Callout => IconName::Info,
         SlashKind::Divider => IconName::Dot,
         SlashKind::Thread => IconName::Mail,
@@ -849,5 +852,36 @@ mod tests {
         assert_eq!(window_start(MAX_ROWS, 20), 1);
         assert_eq!(window_start(19, 20), 20 - MAX_ROWS);
         assert_eq!(window_start(40, 20), 20 - MAX_ROWS);
+    }
+
+    /// Each block type in the "/" menu has a glyph of its own, and none of
+    /// them borrows a mail action's glyph (Layers is Move and All Mail,
+    /// Reply is reply, Keyboard is the shortcuts sheet).
+    #[test]
+    fn block_types_have_their_own_glyphs() {
+        use super::super::model::SLASH_ITEMS;
+        let blocks: Vec<IconName> = SLASH_ITEMS
+            .iter()
+            .filter(|item| {
+                !matches!(
+                    item.kind,
+                    SlashKind::Ask | SlashKind::Summarise | SlashKind::Brief
+                )
+            })
+            .map(|item| slash_icon(item.kind))
+            .collect();
+        let distinct: std::collections::HashSet<_> = blocks.iter().collect();
+        assert_eq!(distinct.len(), blocks.len(), "{blocks:?}");
+        for borrowed in [
+            IconName::Layers,
+            IconName::Reply,
+            IconName::Keyboard,
+            IconName::More,
+        ] {
+            assert!(
+                !blocks.contains(&borrowed),
+                "{borrowed:?} means something else"
+            );
+        }
     }
 }

@@ -113,7 +113,11 @@ fn the_canvas_agent_lists_its_mail_tools_and_the_canvas_tools() {
         .map(|(n, _)| n.to_owned())
         .filter(|n| CANVAS_MAIL_TOOLS.contains(&n.as_str()))
         .collect();
-    expected.extend(["canvas_emit".to_owned(), "canvas_status".to_owned()]);
+    expected.extend([
+        "canvas_emit".to_owned(),
+        "canvas_status".to_owned(),
+        "canvas_context".to_owned(),
+    ]);
     assert_eq!(listed_names, expected);
     // Every allowed mail tool is really offered (none is missing from the
     // server's table).
@@ -404,6 +408,77 @@ fn the_canvas_profile_refuses_what_it_does_not_offer() {
     assert!(!is_error(&archive), "{archive}");
 }
 
+/// The per-process session token (written to Roder's `mcp.json`, so the
+/// agent's shell may be able to read it) resolves to a principal with no
+/// run: it may discover tools, but every `tools/call` is refused, so no
+/// mail can change outside a run's "actions taken" and undo.
+#[test]
+fn the_session_credential_discovers_tools_but_never_calls_them() {
+    const SESSION_TOKEN: &str = "rcs_session_only_0123456789abcdef0123456789abcdef";
+    let host = TestHost::new();
+    let engine = host.enable_canvas(false, false);
+    host.canvas_sessions.lock().push((
+        SESSION_TOKEN.to_owned(),
+        romail_core::canvas::CanvasPrincipal {
+            session: "agent-1".into(),
+            run: None,
+            unattended: false,
+            unattended_actions: false,
+        },
+    ));
+    let server = start(&host);
+    let port = server.port();
+    let session = session_as(port, SESSION_TOKEN, "roder");
+    let listed = names(&tools_as(port, SESSION_TOKEN, &session));
+    assert!(listed.iter().any(|t| t == "archive"), "{listed:?}");
+    assert!(listed.iter().any(|t| t == "canvas_emit"), "{listed:?}");
+
+    let before = host.fake.labels_of(WORK, "t-invoice");
+    assert!(before.iter().any(|l| l == "INBOX"), "{before:?}");
+    for (tool, args) in [
+        (
+            "archive",
+            json!({"account": "Work", "thread_ids": ["t-invoice"]}),
+        ),
+        (
+            "trash",
+            json!({"account": "Work", "thread_ids": ["t-invoice"]}),
+        ),
+        (
+            "create_draft",
+            json!({"account": "Work", "to": ["grace@partner.example"], "body": "x"}),
+        ),
+        ("search_threads", json!({"query": "invoice"})),
+        ("canvas_emit", json!({"text": "Hello"})),
+    ] {
+        let result = call_as(port, SESSION_TOKEN, &session, tool, args);
+        assert!(is_error(&result), "{tool}: {result}");
+        assert!(
+            error_text(&result).contains("discovery only"),
+            "{tool}: {result}"
+        );
+    }
+    assert_eq!(host.fake.labels_of(WORK, "t-invoice"), before);
+    assert!(engine.actions.lock().is_empty());
+    assert!(engine.calls.lock().is_empty());
+    assert!(
+        host.audit_log()
+            .iter()
+            .any(|e| e.tool == "archive" && e.outcome == AuditOutcome::PolicyDenied)
+    );
+
+    // The run's own token still works.
+    let run_session = canvas_session(port);
+    let archived = canvas_call(
+        port,
+        &run_session,
+        "archive",
+        json!({"account": "Work", "thread_ids": ["t-invoice"]}),
+    );
+    assert!(!is_error(&archived), "{archived}");
+    assert_eq!(engine.actions.lock().len(), 1);
+}
+
 #[test]
 fn canvas_tools_go_to_the_engine() {
     let host = TestHost::new();
@@ -419,6 +494,13 @@ fn canvas_tools_go_to_the_engine() {
     assert_eq!(calls[0].0.session, "agent-1");
     assert_eq!(calls[0].0.run.as_deref(), Some("run-1"));
     assert_eq!(calls[0].2, json!({"text": "Hello"}));
+    // The engine's own results are trusted; the document outline quotes
+    // mail, so `canvas_context` is fenced like a mail tool result.
+    assert_ne!(result["content"][0]["text"], UNTRUSTED_CONTENT_NOTICE);
+    let context = canvas_call(port, &session, "canvas_context", json!({}));
+    assert!(!is_error(&context), "{context}");
+    assert_eq!(context["content"][0]["text"], UNTRUSTED_CONTENT_NOTICE);
+    assert_eq!(data(&context)["tool"], "canvas_context");
     let failed = canvas_call(port, &session, "canvas_status", json!({"text": "fail"}));
     assert!(error_text(&failed).contains("malformed"));
     // Canvas tool calls are no mail actions.

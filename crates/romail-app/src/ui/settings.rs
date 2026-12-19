@@ -118,7 +118,7 @@ pub fn refresh_login_item(cx: &mut App) {
     cx.spawn(async move |cx| {
         let status = if demo {
             romail_platform::login_item::LoginItemStatus::Unavailable {
-                reason: "Not in the demo.".into(),
+                reason: "Off in the demo".into(),
             }
         } else {
             cx.background_spawn(async move { romail_platform::login_item::status() })
@@ -1444,12 +1444,10 @@ impl Settings {
         let id = row.id.clone();
         Some(match &row.control {
             Control::Header | Control::Note | Control::Art(_) => return None,
-            // A21: read-only values end where a stepper's value ends (before
-            // its `›` slot), so every value on a page shares one trailing
-            // edge.
+            // A21: every control ends at one trailing edge, the end of a
+            // stepper's `›` slot (see `render_row`).
             Control::Info(value) => div()
                 .max_w(px(360.))
-                .mr(STEPPER_TRAIL)
                 .text_color(theme.text_muted)
                 .child(value.clone())
                 .into_any_element(),
@@ -1481,9 +1479,7 @@ impl Settings {
                 options,
                 selected: at,
             } => {
-                let segmented =
-                    options.len() <= 4 && options.iter().map(String::len).sum::<usize>() <= 44;
-                if segmented {
+                if !row.control.is_stepper() {
                     div()
                         .flex()
                         .flex_none()
@@ -1494,7 +1490,14 @@ impl Settings {
                         .children(options.iter().enumerate().map(|(option, label)| {
                             let id = id.clone();
                             let active = option == *at;
+                            // `overflow_hidden` clips to a rectangle: the end
+                            // segments round their own fill (and hover) to
+                            // the container's inner corners.
+                            let inner = radius::MD - px(1.);
+                            let last = option + 1 == options.len();
                             div()
+                                .when(option == 0, |el| el.rounded_l(inner))
+                                .when(last, |el| el.rounded_r(inner))
                                 .a11y(
                                     ("settings-choice", index * 64 + option),
                                     Role::RadioButton,
@@ -1803,9 +1806,12 @@ impl Settings {
             Control::Button { .. } => Role::Button,
             _ => Role::ListBoxOption,
         };
+        let disabled = row.disabled;
         div()
             .a11y(("settings-row", index), role, row.spoken())
             .aria_selected(selected)
+            .aria_disabled(disabled)
+            .when(disabled, |el| el.opacity(0.45))
             .when(selected, |el| el.aria_active_descendant())
             .map(|el| match row.control {
                 Control::Toggle(true) => el.aria_toggled(Toggled::True),
@@ -1831,7 +1837,7 @@ impl Settings {
                 el.hover(|style| style.bg(theme.surface_hover))
             })
             .when(selectable, |el| {
-                el.cursor_pointer()
+                el.when(!disabled, |el| el.cursor_pointer())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.editing.is_some() {
                             return;
@@ -1870,12 +1876,21 @@ impl Settings {
             .children(control.map(|control| {
                 // Centred on the row like the label (standing alignment
                 // rule); the box only measures, the control keeps its size.
+                // A21: every control ends at one trailing edge, where a
+                // stepper's `›` slot ends: the others keep that slot free.
                 div()
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .debug_selector(move || format!("settings-row-{index}-control"))
-                    .child(control)
+                    .when(!row.control.is_stepper(), |el| el.pr(STEPPER_TRAIL))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .debug_selector(move || format!("settings-row-{index}-control"))
+                            .child(control),
+                    )
             }))
             .into_any_element()
     }

@@ -230,5 +230,7 @@ mod tests {
         assert!(emit_ops(serde_json::json!({ "ops": many }), None).is_err());
         let names: Vec<String> = specs().into_iter().map(|s| s.name).collect();
         assert_eq!(names, [CANVAS_EMIT, CANVAS_STATUS, CANVAS_CONTEXT]);
+        // The outline quotes mail subjects: romail-mcp fences this result.
+        assert!(romail_core::canvas::CANVAS_UNTRUSTED_RESULT_TOOLS.contains(&CANVAS_CONTEXT));
     }
 }

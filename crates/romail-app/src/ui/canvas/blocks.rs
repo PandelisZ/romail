@@ -43,6 +43,12 @@ pub const GUTTER: f32 = 34.;
 /// Room under the document (the list's bottom padding) so the ask bar
 /// never covers the last block or the one under the cursor.
 const BOTTOM_ROOM: f32 = 96.;
+/// The ask bar: its height and its distance from the pane's bottom.
+const ASK_BAR_HEIGHT: f32 = 42.;
+const ASK_BAR_BOTTOM: f32 = 20.;
+/// How far above the pane's bottom something floating (the toasts) must
+/// sit to clear the ask bar, with a 12 px gap.
+pub const ASK_BAR_CLEARANCE: Pixels = px(ASK_BAR_BOTTOM + ASK_BAR_HEIGHT + 12.);
 
 /// Arrival of a block the agent wrote: the fade-and-rise, the band of
 /// light that crosses it once, the stagger between blocks of one batch.
@@ -854,7 +860,7 @@ impl CanvasView {
             );
         div()
             .absolute()
-            .bottom(space::S5)
+            .bottom(px(ASK_BAR_BOTTOM))
             .left_0()
             .right_0()
             .flex()
@@ -863,11 +869,12 @@ impl CanvasView {
             .child(
                 glass::panel(cx)
                     .id("canvas-ask-bar")
+                    .debug_selector(|| "canvas-ask-bar".to_owned())
                     .relative()
                     .overflow_hidden()
                     .w(px(460.))
                     .max_w(relative(0.88))
-                    .h(px(42.))
+                    .h(px(ASK_BAR_HEIGHT))
                     .rounded(radius::FULL)
                     .px(space::S4)
                     .flex()
@@ -1180,16 +1187,24 @@ impl CanvasView {
                 .py(space::S2)
                 .child(field)
                 .into_any_element(),
-            _ => self
-                .decorate(&block, number, field.into_any_element(), theme, cx)
-                .into_any_element(),
+            _ => {
+                let ix = self
+                    .editing
+                    .as_ref()
+                    .and_then(|e| self.doc.as_ref()?.index_of(&e.id))
+                    .unwrap_or(self.cursor);
+                self.decorate(ix, &block, number, field.into_any_element(), theme, cx)
+            }
         }
     }
 
     /// The decoration of a text block around its text: bullets, numbers,
     /// checkboxes, quote bars, callout cards.
+    /// `ix` is the block's index in the document: a to-do's checkbox
+    /// toggles that block (two identical to-dos are still two blocks).
     fn decorate(
         &self,
+        ix: usize,
         block: &Block,
         number: Option<usize>,
         text_el: AnyElement,
@@ -1247,12 +1262,7 @@ impl CanvasView {
                 ..
             } => {
                 let checked = *checked;
-                let ix = self.cursor;
-                let id = self
-                    .doc
-                    .as_ref()
-                    .and_then(|d| d.blocks.iter().position(|n| &n.block == block))
-                    .unwrap_or(ix);
+                let id = ix;
                 div()
                     .w_full()
                     .flex()
@@ -1260,6 +1270,7 @@ impl CanvasView {
                     .child(marker(
                         div()
                             .id("check")
+                            .debug_selector(move || format!("canvas-todo-check-{id}"))
                             .size(px(17.))
                             .rounded(px(5.))
                             .flex()
@@ -1498,7 +1509,7 @@ impl CanvasView {
                     })
                     .when(!empty, |el| el.child(self.spans(("text", ix), spans, cx)))
                     .into_any_element();
-                self.decorate(block, number, text_el, theme, cx)
+                self.decorate(ix, block, number, text_el, theme, cx)
             }
             Block::Code {
                 language,
@@ -1765,11 +1776,13 @@ impl CanvasView {
             .map(|s| s.subject.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| snapshot.subject.clone());
-        let snippet = live
-            .as_ref()
-            .map(|s| s.snippet.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| snapshot.snippet.clone());
+        let snippet = model::card_snippet(
+            &live
+                .as_ref()
+                .map(|s| s.snippet.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| snapshot.snippet.clone()),
+        );
         let when = live.as_ref().map(|s| s.last_date).or(snapshot.last_date);
         let people = if snapshot.people.is_empty() {
             live.as_ref()
@@ -1974,6 +1987,7 @@ impl CanvasView {
                                         .line_height(px(19.))
                                         .text_color(theme.text_muted)
                                         .line_clamp(2)
+                                        .text_ellipsis()
                                         .child(snippet),
                                 )
                             }),

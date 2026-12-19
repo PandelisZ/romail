@@ -1079,8 +1079,46 @@ pub fn badge_text(count: usize) -> Option<String> {
     (count > 0).then(|| format!("{count} need you"))
 }
 
+/// A thread snippet as a card shows it. Snippets are cut at a fixed length
+/// by the server (Gmail) or the store, often mid-word ("I've booked the
+/// larg"): a long snippet that does not end a sentence loses the partial
+/// word and gets an ellipsis.
+pub fn card_snippet(snippet: &str) -> String {
+    /// Shorter than this, the snippet is the whole message.
+    const CUT_AT: usize = 80;
+    let text = snippet.trim();
+    let ended = text
+        .chars()
+        .last()
+        .is_none_or(|c| matches!(c, '.' | '!' | '?' | '…' | ')' | '"' | '\'' | '”' | '’'));
+    if ended || text.chars().count() < CUT_AT {
+        return text.to_owned();
+    }
+    let kept = match text.rfind(char::is_whitespace) {
+        Some(at) => text[..at].trim_end_matches(|c: char| c.is_whitespace() || c == ','),
+        None => text,
+    };
+    format!("{kept}…")
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn card_snippets_end_on_a_word() {
+        use super::card_snippet;
+        let cut = "Thanks for the draft, I left a few comments inline. I've booked the larger room for Thursday and the larg";
+        assert_eq!(
+            card_snippet(cut),
+            "Thanks for the draft, I left a few comments inline. I've booked the larger room for Thursday and the…"
+        );
+        // Short snippets and finished sentences stay as they are.
+        assert_eq!(card_snippet("See you at 3"), "See you at 3");
+        let whole =
+            "Thanks for the draft, I left a few comments inline and booked the larger room for us.";
+        assert_eq!(card_snippet(whole), whole);
+        assert_eq!(card_snippet(""), "");
+    }
 
     #[test]
     fn the_week_strip_gives_way_in_narrow_windows() {

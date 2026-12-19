@@ -24,25 +24,32 @@ pub struct DecodeLimits {
     pub max_alloc_bytes: u64,
     /// Longest edge of the output bitmap.
     pub max_edge: u32,
+    /// Rasterise SVG (within [`check_svg_profile`]). Off for images in
+    /// mail: any sender can attach one, and an SVG is a program for the
+    /// renderer, not a bitmap.
+    pub svg: bool,
 }
 
 impl DecodeLimits {
-    /// For avatars: small inputs, `edge` = `AvatarSlot::pixels()`.
+    /// For avatars: small inputs, `edge` = `AvatarSlot::pixels()`. SVG is
+    /// accepted (BIMI logos are SVG Tiny PS), within the profile.
     pub fn avatar(edge: u32) -> DecodeLimits {
         DecodeLimits {
             max_input_bytes: 2 * 1024 * 1024,
             max_source_edge: 4096,
             max_alloc_bytes: 64 * 1024 * 1024,
             max_edge: edge,
+            svg: true,
         }
     }
-    /// For inline images in mail (reader): bigger, still bounded.
+    /// For inline images in mail (reader): bigger, still bounded. No SVG.
     pub fn mail_inline(max_edge: u32) -> DecodeLimits {
         DecodeLimits {
             max_input_bytes: 25 * 1024 * 1024,
             max_source_edge: 12_000,
             max_alloc_bytes: 256 * 1024 * 1024,
             max_edge,
+            svg: false,
         }
     }
 }
@@ -92,6 +99,9 @@ pub fn decode_bounded_with(bytes: &[u8], limits: DecodeLimits, alpha: Alpha) -> 
         return Err(Error::invalid("image is too large"));
     }
     if looks_like_svg(bytes) {
+        if !limits.svg {
+            return Err(Error::invalid("svg: not rendered here"));
+        }
         return rasterize_svg(bytes, limits, alpha);
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -161,10 +171,142 @@ pub fn check_svg(bytes: &[u8]) -> Result<&str> {
     Ok(text)
 }
 
+/// Most elements an accepted SVG may have (real BIMI logos have tens to a
+/// few hundred).
+pub const SVG_MAX_ELEMENTS: usize = 2_000;
+/// Most `<use>` elements; none may point at content holding another
+/// `<use>`, so instancing never multiplies.
+pub const SVG_MAX_USES: usize = 16;
+/// Most elements carrying a `clip-path` (each one renders an extra layer).
+pub const SVG_MAX_CLIPPED: usize = 32;
+/// Most nodes in the parsed tree (after `<use>` instancing).
+pub const SVG_MAX_TREE_NODES: usize = 20_000;
+
+/// Elements outside the profile: filters (their cost grows with the
+/// attacker-chosen filter region, not the image size), masks and patterns
+/// (full extra layers per use), embedded images and foreign content.
+fn refused_element(name: &str) -> bool {
+    matches!(
+        name,
+        "filter" | "mask" | "pattern" | "image" | "foreignObject" | "feImage"
+    ) || (name.starts_with("fe") && name.len() > 2 && name.as_bytes()[2].is_ascii_uppercase())
+}
+
+/// A small, renderer-cheap subset of SVG, in the spirit of SVG Tiny PS
+/// (the BIMI profile): no filters (as elements, attributes or CSS), masks,
+/// patterns, embedded images or foreign objects; at most
+/// [`SVG_MAX_ELEMENTS`] elements, [`SVG_MAX_USES`] non-nesting `<use>`s and
+/// [`SVG_MAX_CLIPPED`] clipped elements. Checked on the XML before usvg
+/// expands anything, so a few hundred hostile bytes cannot cost gigabytes
+/// or minutes.
+pub fn check_svg_profile(text: &str) -> Result<()> {
+    let options = roxmltree::ParsingOptions {
+        // A DOCTYPE without entities is common in exported logos;
+        // entity declarations were refused by `check_svg`.
+        allow_dtd: true,
+        nodes_limit: (SVG_MAX_ELEMENTS * 4) as u32,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(text, options)
+        .map_err(|e| Error::invalid(format!("svg: {e}")))?;
+    let mut elements = 0usize;
+    let mut uses = Vec::new();
+    let mut clipped = 0usize;
+    for node in doc.descendants().filter(roxmltree::Node::is_element) {
+        elements += 1;
+        if elements > SVG_MAX_ELEMENTS {
+            return Err(Error::invalid("svg: too many elements"));
+        }
+        let name = node.tag_name().name();
+        if refused_element(name) {
+            return Err(Error::invalid(format!("svg: <{name}> is not allowed")));
+        }
+        for attr in node.attributes() {
+            let value = attr.value().to_ascii_lowercase();
+            match attr.name() {
+                "filter" | "mask" => {
+                    return Err(Error::invalid(format!(
+                        "svg: {} is not allowed",
+                        attr.name()
+                    )));
+                }
+                "style" if value.contains("filter") || value.contains("mask") => {
+                    return Err(Error::invalid("svg: filters and masks are not allowed"));
+                }
+                "clip-path" => clipped += 1,
+                _ => {}
+            }
+        }
+        if name == "style" {
+            let css: String = node
+                .children()
+                .filter_map(|c| c.text())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if css.contains("filter") || css.contains("mask") {
+                return Err(Error::invalid("svg: filters and masks are not allowed"));
+            }
+            if css.contains("clip-path") {
+                clipped += SVG_MAX_CLIPPED;
+            }
+        }
+        if name == "use" {
+            uses.push(node);
+        }
+    }
+    if clipped > SVG_MAX_CLIPPED {
+        return Err(Error::invalid("svg: too many clipped elements"));
+    }
+    if uses.len() > SVG_MAX_USES {
+        return Err(Error::invalid("svg: too many <use> elements"));
+    }
+    for u in uses {
+        let target = u
+            .attributes()
+            .find(|a| a.name() == "href")
+            .map(|a| a.value().trim())
+            .and_then(|href| href.strip_prefix('#'));
+        let Some(id) = target else { continue };
+        let Some(target) = doc
+            .descendants()
+            .find(|n| n.is_element() && n.attribute("id") == Some(id))
+        else {
+            continue;
+        };
+        if target
+            .descendants()
+            .any(|n| n.is_element() && n.tag_name().name() == "use")
+        {
+            return Err(Error::invalid("svg: nested <use> is not allowed"));
+        }
+    }
+    Ok(())
+}
+
+fn tree_nodes(group: &resvg::usvg::Group, budget: &mut usize) -> bool {
+    for node in group.children() {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        if let resvg::usvg::Node::Group(g) = node {
+            if !g.filters().is_empty() || g.mask().is_some() {
+                *budget = 0;
+                return false;
+            }
+            if !tree_nodes(g, budget) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Sanitise and rasterise an SVG to fit `limits.max_edge` (aspect kept).
 pub fn rasterize_svg(bytes: &[u8], limits: DecodeLimits, alpha: Alpha) -> Result<Decoded> {
     use resvg::{tiny_skia, usvg};
     let text = check_svg(bytes)?;
+    check_svg_profile(text)?;
     let options = usvg::Options {
         resources_dir: None,
         max_depth: 64,
@@ -187,6 +329,12 @@ pub fn rasterize_svg(bytes: &[u8], limits: DecodeLimits, alpha: Alpha) -> Result
     }))
     .map_err(|_| Error::invalid("svg: parser failure"))?
     .map_err(|e| Error::invalid(format!("svg: {e}")))?;
+    // Belt and braces: whatever the XML check missed, a tree that expands
+    // too far or still carries a filter or mask is not rendered.
+    let mut budget = SVG_MAX_TREE_NODES;
+    if !tree_nodes(tree.root(), &mut budget) {
+        return Err(Error::invalid("svg: outside the accepted profile"));
+    }
     let size = tree.size();
     let (w, h) = (size.width(), size.height());
     if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
@@ -309,22 +457,23 @@ mod tests {
         // Entity expansion is refused before parsing.
         let laughs = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]><svg xmlns="http://www.w3.org/2000/svg">&b;</svg>"#;
         assert!(decode_bounded(laughs, DecodeLimits::avatar(56)).is_err());
-        // External and embedded images are never loaded: the rect still
-        // renders, the image contributes nothing.
+        // External and embedded images are outside the profile: refused
+        // before anything is resolved.
         let external = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="8"><image width="8" height="8" xlink:href="https://tracker.example/pixel.png"/><image width="8" height="8" href="file:///etc/passwd"/></svg>"##;
-        let out = decode_bounded_with(external, DecodeLimits::avatar(16), Alpha::Straight).unwrap();
-        assert!(out.bgra.iter().all(|b| *b == 0), "nothing was drawn");
+        assert!(decode_bounded_with(external, DecodeLimits::avatar(16), Alpha::Straight).is_err());
         let data_png = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="data:image/png;base64,{}"/></svg>"#,
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png(8, 8))
         );
-        let out = decode_bounded_with(
-            data_png.as_bytes(),
-            DecodeLimits::avatar(16),
-            Alpha::Straight,
-        )
-        .unwrap();
-        assert!(out.bgra.iter().all(|b| *b == 0), "data: images are refused");
+        assert!(
+            decode_bounded_with(
+                data_png.as_bytes(),
+                DecodeLimits::avatar(16),
+                Alpha::Straight,
+            )
+            .is_err(),
+            "data: images are refused"
+        );
         // Scripts are inert; text has no fonts (nothing drawn, no panic).
         let script = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" onload="alert(1)"><script>alert(1)</script><text x="0" y="8">hi</text></svg>"#;
         assert!(decode_bounded(script, DecodeLimits::avatar(16)).is_ok());
@@ -336,6 +485,119 @@ mod tests {
             "<g/>".repeat(SVG_MAX_BYTES / 4)
         );
         assert!(decode_bounded(huge.as_bytes(), DecodeLimits::avatar(16)).is_err());
+    }
+
+    /// A filter with an attacker-sized region, `<use>` fan-out feeding it,
+    /// CSS filter functions, masks and patterns: each is refused before
+    /// usvg expands or resvg renders anything (these inputs measured 0.5–2
+    /// GB and 14–69 s before the profile existed), and mail never gets SVG
+    /// rendered at all.
+    #[test]
+    fn hostile_svgs_are_refused_quickly() {
+        const NS: &str =
+            r#"xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+        let filter_def = r#"<defs><filter id="f" x="-10" y="-10" width="20" height="20"><feGaussianBlur stdDeviation="30"/><feMorphology radius="20"/></filter></defs>"#;
+        // One filtered element (377 bytes in the report: 1024² at 501 MB).
+        let one = format!(
+            r#"<svg {NS} viewBox="0 0 10 10">{filter_def}<rect width="10" height="10" filter="url(#f)"/></svg>"#
+        );
+        // Nested <use> levels multiplying a filtered rect.
+        let mut fanned = format!(
+            r#"<svg {NS} viewBox="0 0 10 10"><defs>{}<g id="l0"><rect width="1" height="1" filter="url(#f)"/></g>"#,
+            &filter_def[6..filter_def.len() - 7]
+        );
+        for level in 1..=5 {
+            fanned.push_str(&format!(r#"<g id="l{level}">"#));
+            for _ in 0..10 {
+                fanned.push_str(&format!(r##"<use xlink:href="#l{}"/>"##, level - 1));
+            }
+            fanned.push_str("</g>");
+        }
+        fanned.push_str(r##"</defs><use xlink:href="#l5"/></svg>"##);
+        // The same fan-out without any filter.
+        let plain_fan = fanned
+            .replace(&filter_def[6..filter_def.len() - 7], "")
+            .replace(r#" filter="url(#f)""#, "");
+        let cases: Vec<(&str, String)> = vec![
+            ("filter element", one),
+            ("use fan-out with filter", fanned),
+            ("use fan-out", plain_fan),
+            (
+                "nested use",
+                format!(
+                    r##"<svg {NS} viewBox="0 0 10 10"><defs><rect id="r" width="1" height="1"/><g id="g"><use href="#r"/><use href="#r" x="2"/></g></defs><use href="#g"/></svg>"##
+                ),
+            ),
+            (
+                "css filter function",
+                format!(
+                    r#"<svg {NS} viewBox="0 0 10 10"><rect width="10" height="10" style="filter: blur(30px)"/></svg>"#
+                ),
+            ),
+            (
+                "filter attribute function",
+                format!(
+                    r#"<svg {NS} viewBox="0 0 10 10"><rect width="10" height="10" filter="blur(30)"/></svg>"#
+                ),
+            ),
+            (
+                "style sheet filter",
+                format!(
+                    r#"<svg {NS} viewBox="0 0 10 10"><style>rect {{ filter: blur(9px) }}</style><rect width="10" height="10"/></svg>"#
+                ),
+            ),
+            (
+                "mask",
+                format!(
+                    r#"<svg {NS} viewBox="0 0 10 10"><mask id="m"><rect width="10" height="10" fill="white"/></mask><rect width="10" height="10" mask="url(#m)"/></svg>"#
+                ),
+            ),
+            (
+                "pattern",
+                format!(
+                    r##"<svg {NS} viewBox="0 0 10 10"><pattern id="p" width="1" height="1"><rect width="1" height="1"/></pattern><rect width="10" height="10" fill="url(#p)"/></svg>"##
+                ),
+            ),
+            (
+                "too many elements",
+                format!(
+                    r#"<svg {NS} viewBox="0 0 10 10">{}</svg>"#,
+                    "<rect width=\"1\" height=\"1\"/>".repeat(SVG_MAX_ELEMENTS + 1)
+                ),
+            ),
+        ];
+        for (what, svg) in &cases {
+            let started = std::time::Instant::now();
+            let result =
+                decode_bounded_with(svg.as_bytes(), DecodeLimits::avatar(64), Alpha::Straight);
+            assert!(result.is_err(), "{what} was rendered");
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(500),
+                "{what} took {:?}",
+                started.elapsed()
+            );
+        }
+
+        // A logo inside the profile still renders, with a few <use>s.
+        let logo = format!(
+            r##"<svg {NS} viewBox="0 0 10 10"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient><circle id="c" cx="2" cy="2" r="2" fill="url(#g)"/></defs><use xlink:href="#c"/><use xlink:href="#c" x="5"/><use href="#c" y="5"/></svg>"##
+        );
+        let out = decode_bounded_with(logo.as_bytes(), DecodeLimits::avatar(64), Alpha::Straight)
+            .unwrap();
+        assert_eq!((out.width, out.height), (64, 64));
+        assert!(out.bgra.iter().any(|b| *b != 0));
+
+        // Images in mail never get SVG rendered, even a harmless one, nor
+        // an SVG sent as application/octet-stream.
+        assert!(
+            decode_bounded_with(
+                logo.as_bytes(),
+                DecodeLimits::mail_inline(1360),
+                Alpha::Straight
+            )
+            .is_err()
+        );
+        assert!(decode_bounded(&png(8, 8), DecodeLimits::mail_inline(1360)).is_ok());
     }
 
     #[test]

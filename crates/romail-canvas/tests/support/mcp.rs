@@ -243,6 +243,10 @@ fn call(
     name: &str,
     args: Value,
 ) -> (bool, String) {
+    // Same rule as romail-mcp's guard: the session credential only discovers.
+    if let Err(why) = romail_core::canvas::canvas_may_call(principal) {
+        return (true, why);
+    }
     if name.starts_with("canvas_") {
         return match canvas.tool_host().call(principal, name, args) {
             Ok(v) => (false, v.to_string()),

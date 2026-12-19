@@ -1663,16 +1663,12 @@ impl Inner {
 
     // ---- tools (MCP worker threads) -----------------------------------------
 
+    /// The run a call belongs to: only the one its token names. A call
+    /// without a run (the session credential) is never attributed to
+    /// whatever run happens to be in progress; `romail-mcp` refuses such
+    /// calls before they run (`canvas_may_call`).
     fn run_of(&self, principal: &CanvasPrincipal) -> Option<RunId> {
-        if let Some(run) = &principal.run {
-            return Some(RunId(run.clone()));
-        }
-        let state = self.state.lock();
-        state
-            .runs
-            .values()
-            .find(|r| r.info.state == RunState::Running)
-            .map(|r| r.info.id.clone())
+        principal.run.as_ref().map(|run| RunId(run.clone()))
     }
 
     fn running(&self, principal: &CanvasPrincipal) -> Result<RunId> {
@@ -1887,8 +1883,9 @@ impl Inner {
                 });
             }
         }
-        // The process's session token: tool discovery (the full canvas
-        // list; each thread's own allow-list and token narrow it).
+        // The process's session token: tool discovery only (the full
+        // canvas list; each thread's own allow-list and token narrow it).
+        // `run: None` makes `romail-mcp` refuse every `tools/call` with it.
         let session = self.runtime.session_for_token(token)?;
         Some(CanvasPrincipal {
             session,

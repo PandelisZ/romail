@@ -13,6 +13,7 @@
 //!   {"delta": "Reading your mail"},
 //!   {"tool": {"name": "shell", "command": "ls", "output": "Exit code: 0\nWall time: 0.01 seconds\nOutput:\nnotes.md"}},
 //!   {"mcp": {"tool": "canvas_emit", "args": {...}}},
+//!   {"mcp": {"tool": "archive", "args": {...}, "credential": "session"}},
 //!   {"approval": "shell"},
 //!   {"message": "# Done", "phase": "final_answer"},
 //!   {"wait_interrupt": true} | {"hang": true} | {"exit": 3} | {"sleep_ms": 200},
@@ -346,6 +347,13 @@ fn play(
                 None,
                 false,
             );
+            // `"credential": "session"`: what a shell command that read
+            // `mcp.json` would present (the configured session token).
+            let token = if call["credential"] == "session" {
+                None
+            } else {
+                token
+            };
             let (is_error, text) = mcp_call(dir, token, tool, input.clone());
             append(
                 dir,
@@ -415,7 +423,15 @@ fn play(
     );
 }
 
+/// The MCP server from `mcp.json`, read once at the first use (discovery at
+/// `initialize`, like Roder's start-up): the canvas deletes the file once
+/// `initialize` has answered.
 fn mcp_config() -> Option<(String, String)> {
+    static CONFIG: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+    CONFIG.get_or_init(read_mcp_config).clone()
+}
+
+fn read_mcp_config() -> Option<(String, String)> {
     let dir = std::env::var_os("RODER_CONFIG_DIR")?;
     let text = std::fs::read_to_string(PathBuf::from(dir).join("mcp.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;

@@ -1072,9 +1072,12 @@ impl MailService for GmailService {
         }
         self.inner.forget_account(&record);
         // Revocation is best-effort: being offline must not block sign-out.
-        if let Ok(Some(tokens)) = self.inner.tokens.load(&record.email) {
+        let oauth = self.inner.oauth.read().clone();
+        let endpoints_ok = !self.inner.tokens.holds_user_secrets()
+            || crate::oauth::non_google_endpoint(oauth.config()).is_none();
+        if endpoints_ok && let Ok(Some(tokens)) = self.inner.tokens.load(&record.email) {
             let token = tokens.refresh_token.unwrap_or(tokens.access_token);
-            if let Err(e) = self.inner.oauth.read().clone().revoke(&token) {
+            if let Err(e) = oauth.revoke(&token) {
                 tracing::warn!(error = %e, "token revocation failed; tokens are deleted locally");
             }
         }

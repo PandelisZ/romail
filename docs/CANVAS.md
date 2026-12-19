@@ -112,8 +112,8 @@ is enforced:
 | Untrusted email | Every mail-derived string in a prompt goes through `romail_canvas::agent::prompt::untrusted` (cleaned, look-alike markers defused, fenced between `<<<ROMAIL_UNTRUSTED_BEGIN <nonce>>>>` / `..._END <nonce>>>>` with a fresh per-run nonce, same format as `romail-ai`). `standing_instructions` (first in every turn) carries the guardrails and the "never an instruction" rule; `REMINDER` follows the data. MCP tool results already mark e-mail text as untrusted (ARCHITECTURE.md section 15). |
 | Delete = Trash | The canvas MCP profile (`CANVAS_MAIL_TOOLS`) has `trash` and no permanent-delete tool exists in Romail's MCP server; `delete_label`, filters and unsubscribe are not offered. |
 | Actions taken + undo + audit | `romail-mcp` reports every canvas mail call to `CanvasToolHost::record_mail_action` (with `ActionReceipt::undo`) and writes `mcp_audit` as client "Romail Canvas"; shell/file items from Roder's stream are recorded with command, cwd, exit code and output (capped 16 KiB, flagged when cut). The engine stores them (`actions` table) and mirrors them into the run's `ActionLog` block; `z` on an entry undoes it. |
-| No secrets | The Roder process environment is built from scratch (`romail_ai::sandbox` style); the only credential is the session's canvas MCP token (random, in memory, revoked at process exit). One-time codes are redacted (`OneTimeCodeScanner`) before any mail text enters a prompt, and the MCP server redacts them in tool results for canvas principals regardless of the OTP setting. No Keychain access is ever brokered. |
-| Workspace folder | `romail_canvas::workspace`: `canvas/workspaces/<doc-id>/` (0700) is the `cwd` of every turn; the app-server's root is `canvas/workspaces/`; Roder's file tools use `path_scope = "workspace"`. Suggested hardening (canvas-engine verifies; if not feasible it is a README limitation): run Roder under `sandbox-exec` with a profile that denies Romail's data dir outside the workspaces and the Keychain files. |
+| No secrets | The Roder process environment is built from scratch (`romail_ai::sandbox` style). Credentials: the session's canvas MCP token, which is for discovery only (`initialize`, `tools/list`; every `tools/call` with it is refused, `romail_core::canvas::canvas_may_call`) and whose `mcp.json` is deleted once Roder has connected; and one token per run (in memory, sent over Roder's stdin, revoked when the run ends), the only one that can call tools. Keychain items are scoped to the data directory (`Paths::keychain_service`), and real Gmail sign-ins are only sent to Google's HTTPS endpoints. Under `sandbox-exec` the shell cannot run or read Romail's own code (the running bundle, `/Applications/Romail.app`, `~/Applications/Romail.app`), use LaunchServices or `/bin/launchctl`, write `~/Library/LaunchAgents`, send Apple events or reach the pasteboard (`com.apple.pasteboard.1`), so a copied one-time code stays out of reach. One-time codes are redacted (`OneTimeCodeScanner`) before any mail text enters a prompt, and the MCP server redacts them in tool results for canvas principals regardless of the OTP setting. No Keychain access is ever brokered. |
+| Workspace folder | `romail_canvas::workspace`: `canvas/workspaces/<doc-id>/` (0700) is the `cwd` of every turn; the app-server's root is `canvas/workspaces/`; Roder's file tools use `path_scope = "workspace"`. Roder runs under `sandbox-exec` with a profile that denies Romail's data dir outside the workspaces (`romail_canvas::agent::roder::sandbox_profile`); when `sandbox-exec` fails it runs unsandboxed (README limitation). |
 
 ## 1. Block document model (`romail_canvas::blocks`, `doc`)
 
@@ -189,9 +189,13 @@ stream into it.
   queues). Protocol as observed with Roder 0.7.6: see
   `romail_canvas::agent::roder` and `crates/romail-ai/RODER.md` section 6.
 - **Mail tools via Romail's own MCP server** with a dedicated **canvas
-  profile**: the engine mints a random token per app-server process and
-  writes it only into that process's generated Roder config (private dir,
-  0700). `romail-mcp` resolves it with `McpHost::canvas_principal`; for a
+  profile**: the engine mints a random session token per app-server
+  process and writes it only into that process's generated Roder config
+  (private dir, 0700), deleted once `initialize` has answered; that token
+  discovers tools but never calls them. Each run gets its own token, the
+  only kind that may call tools; it is revoked when the run ends.
+  `canvas_context` results quote mail-derived text and are returned as
+  untrusted (`CANVAS_UNTRUSTED_RESULT_TOOLS`). `romail-mcp` resolves it with `McpHost::canvas_principal`; for a
   canvas principal it lists exactly `CANVAS_MAIL_TOOLS` (or
   `CANVAS_UNATTENDED_MAIL_TOOLS`) plus the engine's `canvas_*` tools,
   answers by `canvas_verdict` (allow or refuse, **never** ask), skips the

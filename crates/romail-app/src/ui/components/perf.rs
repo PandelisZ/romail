@@ -7,8 +7,9 @@
 //! * **fps** = frames presented per second, from the interval between frames.
 //!
 //! While the overlay is visible it requests a new frame every frame, so the
-//! numbers are a continuous worst case: the whole window is rebuilt each
-//! time. With the overlay hidden GPUI only draws when something changes.
+//! numbers are a continuous worst case: the root view is rebuilt each time
+//! (cached views, such as the sidebar, are reused unless they changed).
+//! With the overlay hidden GPUI only draws when something changes.
 //!
 //! Wiring (done once, in the shell): call [`PerfMonitor::begin_frame`] first
 //! thing in the root `render`, and add [`PerfMonitor::overlay`] as the last

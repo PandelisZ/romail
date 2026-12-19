@@ -67,6 +67,14 @@ pub enum IconName {
     Copy,
     /// The sidebar toggle (A8).
     Sidebar,
+    Hourglass,
+    Heading1,
+    Heading2,
+    Heading3,
+    List,
+    ListOrdered,
+    Quote,
+    Code,
 }
 
 impl IconName {
@@ -120,10 +128,18 @@ impl IconName {
             IconName::SharedLabel => "Shared label",
             IconName::Copy => "Copy",
             IconName::Sidebar => "Sidebar",
+            IconName::Hourglass => "Waiting",
+            IconName::Heading1 => "Heading 1",
+            IconName::Heading2 => "Heading 2",
+            IconName::Heading3 => "Heading 3",
+            IconName::List => "Bulleted list",
+            IconName::ListOrdered => "Numbered list",
+            IconName::Quote => "Quote",
+            IconName::Code => "Code",
         }
     }
 
-    pub const ALL: [IconName; 48] = [
+    pub const ALL: [IconName; 56] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -172,6 +188,14 @@ impl IconName {
         IconName::SharedLabel,
         IconName::Copy,
         IconName::Sidebar,
+        IconName::Hourglass,
+        IconName::Heading1,
+        IconName::Heading2,
+        IconName::Heading3,
+        IconName::List,
+        IconName::ListOrdered,
+        IconName::Quote,
+        IconName::Code,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -226,6 +250,14 @@ impl IconName {
             IconName::SharedLabel => "icons/shared-label.svg",
             IconName::Copy => "icons/copy.svg",
             IconName::Sidebar => "icons/sidebar.svg",
+            IconName::Hourglass => "icons/hourglass.svg",
+            IconName::Heading1 => "icons/heading-1.svg",
+            IconName::Heading2 => "icons/heading-2.svg",
+            IconName::Heading3 => "icons/heading-3.svg",
+            IconName::List => "icons/list.svg",
+            IconName::ListOrdered => "icons/list-ordered.svg",
+            IconName::Quote => "icons/quote.svg",
+            IconName::Code => "icons/code.svg",
         }
     }
 
@@ -354,6 +386,28 @@ impl IconName {
             IconName::Sidebar => {
                 r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#
             }
+            IconName::Hourglass => {
+                r#"<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>"#
+            }
+            IconName::Heading1 => {
+                r#"<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/>"#
+            }
+            IconName::Heading2 => {
+                r#"<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/>"#
+            }
+            IconName::Heading3 => {
+                r#"<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/>"#
+            }
+            IconName::List => {
+                r#"<path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/>"#
+            }
+            IconName::ListOrdered => {
+                r#"<path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>"#
+            }
+            IconName::Quote => {
+                r#"<path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/>"#
+            }
+            IconName::Code => r#"<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>"#,
         }
     }
 
@@ -524,6 +578,14 @@ mod tests {
                 SharedLabel => 45,
                 Copy => 46,
                 Sidebar => 47,
+                Hourglass => 48,
+                Heading1 => 49,
+                Heading2 => 50,
+                Heading3 => 51,
+                List => 52,
+                ListOrdered => 53,
+                Quote => 54,
+                Code => 55,
             }
         }
         for (ix, name) in IconName::ALL.into_iter().enumerate() {

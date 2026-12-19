@@ -356,8 +356,10 @@ fn injected_instructions_meet_the_guardrails_romail_controls() {
         rig.paths.workspaces.display().to_string(),
         "the app-server runs in the workspaces root"
     );
-    // The session token lives only in the private config dir (0700/0600),
-    // which is gone once the app-server stops.
+    // The session token was written only to the private config dir (0700),
+    // as a 0600 file Roder reads at start and Romail deletes once
+    // `initialize` has answered; the folder is gone once the app-server
+    // stops.
     let runtime_entries: Vec<_> = std::fs::read_dir(&rig.paths.runtime)
         .unwrap()
         .flatten()
@@ -369,8 +371,13 @@ fn injected_instructions_meet_the_guardrails_romail_controls() {
         let dir = runtime_entries[0].path();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        let file = std::fs::metadata(dir.join("config").join("mcp.json")).unwrap();
-        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        assert!(!dir.join("config").join("mcp.json").exists());
+        let config = std::fs::metadata(dir.join("config")).unwrap();
+        assert_eq!(config.permissions().mode() & 0o777, 0o700);
+        let copy = std::fs::metadata(rig.fake.dir.join("mcp.json")).unwrap();
+        assert!(copy.len() > 0, "Roder found it at start");
+        // `cp` keeps the source's 0600 (under any umask).
+        assert_eq!(copy.permissions().mode() & 0o777, 0o600);
     }
     rig.engine.shutdown();
     assert!(support::eventually(10, || std::fs::read_dir(

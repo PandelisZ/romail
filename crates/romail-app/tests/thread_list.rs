@@ -1514,6 +1514,87 @@ fn the_contacts_row_lists_contacts_and_enter_shows_their_conversations(cx: &mut 
         ))
         .unwrap() as usize;
     assert_eq!(len, expected);
+
+    // A18: while their mail is shown, Contacts stays the current sidebar
+    // entry, and a breadcrumb leads back to the list.
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let current_views = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, cx| {
+            sidebar
+                .rows(cx)
+                .into_iter()
+                .filter(|row| sidebar.is_current(row, cx))
+                .filter_map(|row| match row {
+                    SidebarRow::View { view, .. } => Some(view),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(current_views(cx), vec![SideView::Contacts]);
+    let crumb = cx
+        .debug_bounds("list-breadcrumb-contacts")
+        .expect("the breadcrumb is drawn");
+    cx.simulate_click(crumb.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        list.read_with(cx, |list, _| list.aux_view()),
+        Some(AuxKind::Contacts),
+        "back on the contact list"
+    );
+    assert_eq!(current_views(cx), vec![SideView::Contacts]);
+    assert!(cx.debug_bounds("list-breadcrumb-contacts").is_none());
+}
+
+/// A16: Waiting has its own sidebar entry after Snoozed; it shows the
+/// Waiting view and is the current entry while that view is shown (also
+/// when it was reached with `g w`).
+#[gpui::test]
+fn waiting_has_a_sidebar_entry_that_follows_the_view(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let views_in_order = sidebar.read_with(cx, |sidebar, cx| {
+        sidebar
+            .rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                SidebarRow::View { view, .. } => Some(view),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        views_in_order,
+        [
+            SideView::Snoozed,
+            SideView::Waiting,
+            SideView::Scheduled,
+            SideView::Outbox,
+            SideView::Contacts
+        ]
+    );
+    let waiting_is_current = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, cx| {
+            sidebar.rows(cx).into_iter().any(|row| {
+                matches!(
+                    row,
+                    SidebarRow::View {
+                        view: SideView::Waiting,
+                        ..
+                    }
+                ) && sidebar.is_current(&row, cx)
+            })
+        })
+    };
+    assert!(!waiting_is_current(cx));
+    show_view(&shell, SideView::Waiting, cx);
+    assert_eq!(view_of(&shell, cx), MailboxView::waiting());
+    assert!(waiting_is_current(cx));
+    keys(cx, "g i");
+    assert!(!waiting_is_current(cx));
+    keys(cx, "g w");
+    assert!(matches!(view_of(&shell, cx), MailboxView::Waiting { .. }));
+    assert!(waiting_is_current(cx), "`g w` highlights the entry too");
 }
 
 // ---------------------------------------------------------------------------

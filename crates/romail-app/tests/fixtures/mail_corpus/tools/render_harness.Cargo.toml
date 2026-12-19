@@ -1,3 +1,6 @@
+# Scratch crate manifest for render_harness.rs: copy both into an empty
+# folder (as Cargo.toml and src/main.rs) and point /path/to/romail at your
+# checkout.
 [package]
 name = "corpus-shots"
 version = "0.1.0"
@@ -5,9 +8,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-romail-app = { path = "/Users/pz/w/romail/crates/romail-app" }
-romail-gmail = { path = "/Users/pz/w/romail/crates/romail-gmail", features = ["mock"] }
-romail-core = { path = "/Users/pz/w/romail/crates/romail-core" }
+romail-app = { path = "/path/to/romail/crates/romail-app" }
+romail-gmail = { path = "/path/to/romail/crates/romail-gmail", features = ["mock"] }
+romail-core = { path = "/path/to/romail/crates/romail-core" }
 gpui = { git = "https://github.com/zed-industries/gpui.git", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", features = ["test-support"] }
 gpui_platform = { git = "https://github.com/zed-industries/gpui.git", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", features = ["font-kit", "test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

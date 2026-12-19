@@ -25,7 +25,8 @@
 //!
 //! The sidebar's Outbox, Scheduled and Contacts rows show their lists in
 //! this pane ([`views`]). There the cursor keys work the
-//! same; `enter` retries a failed change / edits a scheduled message /
+//! same; `enter` retries a failed change (or edits a send the server
+//! refused) / edits a scheduled message /
 //! shows a contact's conversations, and `#` discards an outbox entry or
 //! cancels a scheduled send.
 //!
@@ -2148,7 +2149,11 @@ impl ThreadList {
                 let count = views.len() as u64;
                 let detail = match kind {
                     AuxKind::Outbox if views.failed_count() > 0 => {
-                        format!("{} failed · enter retries", views.failed_count())
+                        let enter = match views.selected_entry() {
+                            Some(row) if row.enter_edits() => "enter edits",
+                            _ => "enter retries",
+                        };
+                        format!("{} failed · {enter}", views.failed_count())
                     }
                     AuxKind::Outbox => format::count_noun(count, "change", "changes"),
                     AuxKind::Scheduled => format::count_noun(count, "message", "messages"),
@@ -2166,6 +2171,10 @@ impl ThreadList {
             .current_account()
             .filter(|_| mailbox.accounts().len() > 1)
             .map(|account| (account.tag().to_owned(), theme.account_tag(account)));
+        // A18: a person's mail is reached from Contacts; the way back is a
+        // breadcrumb ("Contacts ›" before their name).
+        let in_contact = self.aux.is_none() && matches!(self.query.view, MailboxView::Contact(_));
+        let (muted, strong) = (theme.text_muted, theme.text);
         frame
             .child(
                 div()
@@ -2173,6 +2182,30 @@ impl ThreadList {
                     .min_w_0()
                     .items_center()
                     .gap(space::S2)
+                    .when(in_contact, |el| {
+                        el.child(
+                            div()
+                                .id("list-breadcrumb-contacts")
+                                .role(Role::Link)
+                                .aria_label("Back to Contacts")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::S1)
+                                .text_size(text::BASE)
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .hover(move |style| style.text_color(strong))
+                                .debug_selector(|| "list-breadcrumb-contacts".to_owned())
+                                .on_click(|_, _, cx| MailViews::show(AuxKind::Contacts, cx))
+                                .child("Contacts")
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(px(12.))
+                                        .color(theme.text_faint),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .min_w_0()

@@ -21,6 +21,15 @@ impl KeychainSecretStore {
         Self::with_service(romail_core::config::KEYCHAIN_SERVICE)
     }
 
+    /// Secrets of one data directory ([`romail_core::config::Paths::keychain_service`]):
+    /// the user's own directory keeps Romail's service name and its existing
+    /// items; any other `--data-dir` gets a service of its own, so a Romail
+    /// started on a folder someone else prepared never reads the user's
+    /// app passwords or MCP token.
+    pub fn for_paths(paths: &romail_core::config::Paths) -> Self {
+        Self::with_service(paths.keychain_service())
+    }
+
     /// Secrets under another service name (tests use a throw-away one).
     pub fn with_service(service: impl Into<String>) -> Self {
         Self {
@@ -109,6 +118,17 @@ mod tests {
         assert_eq!(store.get(name).unwrap(), None);
         // Deleting a missing secret is fine.
         store.delete(name).unwrap();
+    }
+
+    /// A scratch `--data-dir` never names the user's Keychain items.
+    #[test]
+    fn another_data_dir_has_its_own_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = KeychainSecretStore::for_paths(&romail_core::config::Paths::at(dir.path()));
+        assert_ne!(scratch.service, romail_core::config::KEYCHAIN_SERVICE);
+        let user = romail_core::config::Paths::user_data_dir().unwrap();
+        let own = KeychainSecretStore::for_paths(&romail_core::config::Paths::at(user));
+        assert_eq!(own.service, romail_core::config::KEYCHAIN_SERVICE);
     }
 
     #[test]

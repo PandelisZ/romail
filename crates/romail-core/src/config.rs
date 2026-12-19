@@ -193,6 +193,94 @@ impl Paths {
         std::fs::create_dir_all(&self.data_dir)?;
         Ok(())
     }
+
+    /// The user's own data directory: `~/Library/Application Support/Romail`
+    /// of the signed-in account, with the home folder taken from the
+    /// password database rather than `$HOME` or `ROMAIL_DATA_DIR` (both of
+    /// which any process that starts Romail can set).
+    pub fn user_data_dir() -> Option<PathBuf> {
+        Some(
+            account_home()?
+                .join("Library")
+                .join("Application Support")
+                .join("Romail"),
+        )
+    }
+
+    /// Whether this is [`Paths::user_data_dir`] (compared after resolving
+    /// symbolic links).
+    pub fn is_user_data_dir(&self) -> bool {
+        let Some(user) = Paths::user_data_dir() else {
+            return false;
+        };
+        let resolve = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        resolve(&self.data_dir) == resolve(&user)
+    }
+
+    /// The Keychain service for secrets of this data directory (account
+    /// app passwords, OAuth tokens, the MCP token).
+    ///
+    /// The user's own data directory keeps [`KEYCHAIN_SERVICE`], so
+    /// existing items are found as before. Any other directory gets a
+    /// service of its own (`sh.roder.romail.dir-<hash>`). Keychain items
+    /// trust Romail's code signature, not its arguments: without this, a
+    /// signed Romail started with `--data-dir` pointing at a folder someone
+    /// else prepared (accounts and servers of their choosing) would read
+    /// the user's real passwords and tokens without any prompt.
+    pub fn keychain_service(&self) -> String {
+        if self.is_user_data_dir() {
+            return KEYCHAIN_SERVICE.to_owned();
+        }
+        let resolved = self
+            .data_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.data_dir.clone());
+        // FNV-1a: a stable name per directory, not a secret.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in resolved.to_string_lossy().as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{KEYCHAIN_SERVICE}.dir-{hash:016x}")
+    }
+}
+
+/// The home folder of the account this process runs as, from the password
+/// database.
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: `passwd` is plain old data; all-zero is a valid value to be
+    // overwritten by `getpwuid_r`.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the call: `entry` and `result` are
+    // locals, `buf` is a live buffer of the length passed. `getuid` cannot
+    // fail.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: on success `pw_dir` points at a NUL-terminated string inside
+    // `buf`, which outlives this borrow.
+    let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
+    let dir = PathBuf::from(OsStr::from_bytes(dir.to_bytes()));
+    (!dir.as_os_str().is_empty()).then_some(dir)
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    dirs::home_dir()
 }
 
 /// Google OAuth client and endpoints. Endpoints are overridable so the whole
@@ -584,6 +672,33 @@ mod tests {
         assert!(!c.demo);
         let err = c.google.require_client_id().unwrap_err();
         assert!(matches!(err, Error::Config(ref m) if m.contains("ROMAIL_GOOGLE_CLIENT_ID")));
+    }
+
+    /// Only the user's own data directory reaches the existing Keychain
+    /// items; every other directory has a service of its own. (Names are
+    /// computed only; no Keychain item is touched.)
+    #[test]
+    fn keychain_items_are_scoped_to_the_data_directory() {
+        let user = Paths::user_data_dir().expect("the account has a home folder");
+        assert!(user.ends_with("Library/Application Support/Romail"));
+        assert_eq!(Paths::at(&user).keychain_service(), KEYCHAIN_SERVICE);
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let service_a = Paths::at(a.path()).keychain_service();
+        assert_ne!(service_a, KEYCHAIN_SERVICE);
+        assert!(service_a.starts_with("sh.roder.romail.dir-"));
+        assert_eq!(service_a, Paths::at(a.path()).keychain_service(), "stable");
+        assert_ne!(service_a, Paths::at(b.path()).keychain_service());
+        assert!(!Paths::at(a.path()).is_user_data_dir());
+        // The demo folder inside the user's directory is not the user's.
+        assert_ne!(Paths::at(&user).demo().keychain_service(), KEYCHAIN_SERVICE);
+        // A symbolic link names the directory it points at.
+        #[cfg(unix)]
+        {
+            let link = b.path().join("link");
+            std::os::unix::fs::symlink(a.path(), &link).unwrap();
+            assert_eq!(Paths::at(&link).keychain_service(), service_a);
+        }
     }
 
     #[test]

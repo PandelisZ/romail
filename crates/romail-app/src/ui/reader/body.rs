@@ -1721,10 +1721,16 @@ fn render_block(
             .whitespace_nowrap()
             .child(a11y::text(("body-pre", id), text.clone()))
             .into_any_element(),
+        // Padding, not margin: a block-layout margin collapses through the
+        // row's wrappers and left a strip outside the message card.
         PreparedBlock::Rule => div()
-            .h(px(1.))
-            .my(space::S1)
-            .bg(theme.border)
+            .py(space::S1)
+            .child(
+                div()
+                    .h(px(1.))
+                    .bg(theme.border)
+                    .debug_selector(|| "body-rule-line".to_owned()),
+            )
             .into_any_element(),
         PreparedBlock::Images(images) => render_images(images, pictures, id, cx),
         PreparedBlock::Buttons(buttons) => render_buttons(buttons, id, cx),

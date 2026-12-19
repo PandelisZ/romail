@@ -32,6 +32,9 @@ base64.workspace = true
 # inline cid: images, R7) and BIMI SVG rasterisation.
 image.workspace = true
 resvg.workspace = true
+# The SVG profile check before usvg expands anything (already in the
+# graph through usvg).
+roxmltree = "0.21"
 libc = "0.2"
 
 # macOS Contacts (CNContactStore) through the objc2 generation GPUI and

@@ -280,18 +280,25 @@ impl Settings {
         if let Some(status) = crate::updates::status_text(cx) {
             rows.push(Row::info("Status", status));
         }
-        rows.push(Row::toggle(
-            RowId::UpdatesAutoCheck,
-            "Check for updates automatically",
-            config.updates.automatically_check,
-        ));
+        // Off (demo, unbundled builds): the switches would do nothing, so
+        // they are dimmed; "Check for updates…" still says why.
+        let off = !crate::updates::available(cx);
+        rows.push(
+            Row::toggle(
+                RowId::UpdatesAutoCheck,
+                "Check for updates automatically",
+                config.updates.automatically_check,
+            )
+            .disabled(off),
+        );
         rows.push(
             Row::toggle(
                 RowId::UpdatesAutoDownload,
                 "Download updates automatically",
                 config.updates.automatically_download,
             )
-            .help("A downloaded update installs when you quit Romail."),
+            .help("A downloaded update installs when you quit Romail.")
+            .disabled(off),
         );
         rows.push(Row::button(RowId::UpdatesCheckNow, "Check for updates…"));
         rows.push(Row::header("Desktop widget"));

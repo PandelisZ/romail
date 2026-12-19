@@ -15,7 +15,9 @@
 //! [`call_tool`] as well.
 //!
 //! **(Round 4)** The canvas agent (a request whose bearer token resolved to
-//! a [`CanvasPrincipal`]) takes [`call_canvas_tool`] instead: rate limit →
+//! a [`CanvasPrincipal`]) takes [`call_canvas_tool`] instead: the caller
+//! must hold a run's token ([`canvas_may_call`]; the session token is for
+//! discovery only) → rate limit →
 //! [`canvas_verdict`] (allow or refuse, never a confirmation) → validate →
 //! run with one-time codes always withheld → audit as client
 //! [`CANVAS_CLIENT`] → report to `CanvasToolHost::record_mail_action` with
@@ -26,7 +28,10 @@
 use crate::protocol::RpcError;
 use crate::redact::Redactor;
 use crate::tools::{self, Ctx, DraftAliases, Output, Plan, ToolError, catalog, iso};
-use romail_core::canvas::{CanvasMailAction, CanvasPrincipal, canvas_verdict};
+use romail_core::canvas::{
+    CANVAS_UNTRUSTED_RESULT_TOOLS, CanvasMailAction, CanvasPrincipal, canvas_may_call,
+    canvas_verdict,
+};
 use romail_core::ids::AccountId;
 use romail_core::mcp::{
     AuditOutcome, ConfirmationState, DenyReason, GuardedAction, McpAuditEntry, McpHost,
@@ -212,6 +217,17 @@ pub(crate) fn call_canvas_tool(
         client,
         started,
     };
+    // The session (discovery) credential never runs a tool: only a run's
+    // own token does, so every call lands in that run's "actions taken"
+    // with its undo, under that run's rules.
+    if let Err(why) = canvas_may_call(principal) {
+        audit.write(
+            AuditOutcome::PolicyDenied,
+            None,
+            "canvas session credential",
+        );
+        return CallReply::Result(error_result(&why));
+    }
     let cfg = host.config();
     if !rate_ok(cfg.rate_limit_per_minute) {
         audit.write(AuditOutcome::RateLimited, None, "");
@@ -228,8 +244,15 @@ pub(crate) fn call_canvas_tool(
         return match engine.call(principal, name, Value::Object(args)) {
             Ok(value) => {
                 audit.write(AuditOutcome::Ok, None, "");
-                // The engine's results are its own block model, not mail.
-                CallReply::Result(ok_result(&Output::trusted(value)))
+                // The engine's results are its own block model, except
+                // where they quote mail (the outline): those are fenced
+                // like any mail tool result.
+                let output = if CANVAS_UNTRUSTED_RESULT_TOOLS.contains(&name) {
+                    Output::untrusted(value)
+                } else {
+                    Output::trusted(value)
+                };
+                CallReply::Result(ok_result(&output))
             }
             Err(e) => {
                 let message = e.to_string();

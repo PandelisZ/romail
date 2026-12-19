@@ -71,6 +71,9 @@ actions!(
         ShowHelp,
         ToggleCommandPalette,
         ToggleAiPanel,
+        /// The Assistant panel's close button (audit A13); no key of its
+        /// own (`cmd-j` closes the focused panel).
+        CloseAiPanel,
         SyncNow,
         AddAccount,
         SwitchToAllAccounts,

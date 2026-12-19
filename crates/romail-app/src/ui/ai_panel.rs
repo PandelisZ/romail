@@ -48,7 +48,9 @@ use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::command_palette::open_thread;
 use crate::ui::components::scroll::scroll_by;
-use crate::ui::components::{Badge, BadgeTone, Button, Chip, Icon, IconName, KeyHint, ScrollArea};
+use crate::ui::components::{
+    Badge, BadgeTone, Button, Chip, Icon, IconButton, IconName, KeyHint, ScrollArea,
+};
 use crate::ui::help::local;
 use crate::ui::shell::Shell;
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
@@ -1309,9 +1311,21 @@ impl Render for AiPanel {
                     )
                     .child(
                         div()
-                            .text_size(text::XS)
-                            .text_color(theme.text_faint)
-                            .child(a11y::text("ai-status", status_text)),
+                            .flex()
+                            .items_center()
+                            .gap(space::S1)
+                            .child(
+                                div()
+                                    .text_size(text::XS)
+                                    .text_color(theme.text_faint)
+                                    .child(a11y::text("ai-status", status_text)),
+                            )
+                            .child(
+                                IconButton::new("ai-close", IconName::Close)
+                                    .small()
+                                    .tooltip("Close assistant", Some(&display_keys("cmd-j")))
+                                    .action(Box::new(crate::keymap::CloseAiPanel)),
+                            ),
                     ),
             )
             .child(

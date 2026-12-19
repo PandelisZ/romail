@@ -16,7 +16,7 @@ use romail_app::ui::reader::extras::{Choice, unsubscribe_target};
 use romail_app::ui::reader::{Reader, default_expanded, sample, set_printer};
 use romail_app::ui::shell::{OverlayKind, Pane, Shell};
 use romail_app::ui::thread_list::label_picker::PickerKind;
-use romail_app::ui::thread_list::views::MailViews;
+use romail_app::ui::thread_list::views::{MailViews, ViewsEvent};
 use romail_core::backend::LabelSpec;
 use romail_core::labels::ReservedLabel;
 use romail_core::mutation::{ActionReceipt, MailAction};
@@ -2578,6 +2578,39 @@ fn the_body_keeps_a_reading_measure_in_a_wide_window(cx: &mut TestAppContext) {
     assert!(f32::from(row.size.width) <= measure + 0.5, "{:?}", row.size);
 }
 
+/// A horizontal rule keeps its spacing inside its row of the message card:
+/// a margin there collapsed through the card's block wrappers and left a
+/// strip of the card without background or side borders.
+#[gpui::test]
+fn a_rule_keeps_its_spacing_inside_the_message_card(cx: &mut TestAppContext) {
+    let (_, newsletter) = corpus("23-plain-text-newsletter.eml");
+    assert!(kinds(&newsletter).contains(&"HR"));
+    let (fixture, cx) = open_with(
+        |service| service.display_body = Some(newsletter.clone()),
+        cx,
+    );
+    cx.simulate_resize(size(px(1320.), px(4000.)));
+    let detail = inbox_details(&fixture.provider).into_iter().next().unwrap();
+    read_thread(&fixture, &detail.summary.key, cx);
+    cx.run_until_parked();
+    let row = cx
+        .debug_bounds("body-row-rule")
+        .expect("a rule row is drawn");
+    let line = cx
+        .debug_bounds("body-rule-line")
+        .expect("the rule is drawn");
+    assert_eq!(f32::from(line.size.height), 1.);
+    let gap = f32::from(romail_app::theme::space::S1);
+    assert!(
+        f32::from(row.bottom() - line.bottom()) >= gap - 0.5,
+        "the space below the rule is part of the row: row {row:?}, line {line:?}"
+    );
+    assert!(
+        f32::from(line.top() - row.top()) >= gap - 0.5,
+        "and the space above: row {row:?}, line {line:?}"
+    );
+}
+
 /// A8: at every window size every toolbar action is reachable (a button or
 /// an item of the "…" menu) and no two controls overlap; a narrow window
 /// gets a back button.
@@ -2761,6 +2794,44 @@ fn outbox_and_scheduled_entries_have_buttons(cx: &mut TestAppContext) {
     assert!(
         edit.origin.x < retry.origin.x,
         "the primary button comes first"
+    );
+    // `enter` does what the primary button does: edit, not send the
+    // refused message again. The hint sits on that button.
+    assert!(cx.debug_bounds("reader-entry-edit-key").is_some());
+    assert!(cx.debug_bounds("reader-entry-retry-key").is_none());
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&views, move |_, event: &ViewsEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+        .detach();
+    });
+    views.update(cx, |views, cx| views.activate(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        events.borrow().clone(),
+        vec![ViewsEvent::EditScheduled {
+            account,
+            draft: DraftId::new("local:permanent"),
+        }],
+        "enter opens the message for editing"
+    );
+    assert_eq!(
+        fixture.provider.retried_mutations(),
+        vec![MutationId(9401)],
+        "and does not send it again"
+    );
+    assert_eq!(
+        fixture.shell.read_with(cx, |shell, _| shell.overlay()),
+        Some(OverlayKind::Composer),
+        "the composer has the message"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.shell.read_with(cx, |shell, _| shell.overlay()),
+        None
     );
     click(cx, "reader-entry-discard-label");
     assert!(

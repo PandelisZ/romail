@@ -28,12 +28,13 @@ use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::a11y::Accessible as _;
 use crate::ui::components::{
-    Avatar, Badge, BadgeTone, ContextMenu, Icon, IconName, ListRow, MenuItem, ScrollArea,
+    Avatar, Badge, BadgeTone, ContextMenu, Icon, IconName, ListRow, MenuItem, scroll,
 };
 use crate::ui::thread_list::views::{self, AuxKind, MailViews};
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, Global, Hsla, Role,
-    ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
+    App, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, Global, Hsla,
+    ListAlignment, ListOffset, ListState, Role, SharedString, Subscription, Window, div, list,
+    prelude::*, px,
 };
 use romail_core::Timestamp;
 use romail_core::labels::{LabelTreeNode, ReservedLabel, build_label_tree};
@@ -265,11 +266,19 @@ impl SidebarRow {
     }
 }
 
+/// Rows built beyond the visible ones, above and below.
+const LIST_OVERDRAW: f32 = 160.;
+/// What an unmeasured row is assumed to measure (the scrollbar's estimate
+/// until it has been drawn).
+const ROW_HEIGHT_HINT: f32 = 28.;
+
 /// The sidebar's entries that are not labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SideView {
     /// Conversations hidden until later (`g z`).
     Snoozed,
+    /// Conversations waiting for someone else's reply (`g w`, A16).
+    Waiting,
     /// Messages held for a later time.
     Scheduled,
     /// Changes that failed or are waiting, and sends in flight.
@@ -279,8 +288,9 @@ pub enum SideView {
 }
 
 impl SideView {
-    pub const ALL: [SideView; 4] = [
+    pub const ALL: [SideView; 5] = [
         SideView::Snoozed,
+        SideView::Waiting,
         SideView::Scheduled,
         SideView::Outbox,
         SideView::Contacts,
@@ -288,10 +298,22 @@ impl SideView {
 
     fn aux(self) -> Option<AuxKind> {
         match self {
-            SideView::Snoozed => None,
+            SideView::Snoozed | SideView::Waiting => None,
             SideView::Scheduled => Some(AuxKind::Scheduled),
             SideView::Outbox => Some(AuxKind::Outbox),
             SideView::Contacts => Some(AuxKind::Contacts),
+        }
+    }
+
+    /// Whether the list query `view` belongs to this entry: Snoozed and
+    /// Waiting (any age) are list queries; one person's mail is reached
+    /// from Contacts, which stays the current entry while it is shown.
+    fn mailbox_view_matches(self, view: &MailboxView) -> bool {
+        match self {
+            SideView::Snoozed => *view == MailboxView::Reserved(ReservedLabel::Snoozed),
+            SideView::Waiting => matches!(view, MailboxView::Waiting { .. }),
+            SideView::Contacts => matches!(view, MailboxView::Contact(_)),
+            SideView::Scheduled | SideView::Outbox => false,
         }
     }
 }
@@ -439,7 +461,16 @@ pub use crate::theme::hex_color as parse_hex_color;
 pub struct Sidebar {
     focus_handle: FocusHandle,
     mailbox: Entity<Mailbox>,
-    scroll: ScrollHandle,
+    /// The rows, virtualised: only those on screen (and a little
+    /// overdraw) are built and laid out, so a mailbox with hundreds of
+    /// labels costs what a short one does.
+    list: ListState,
+    /// The rows the list shows (as of the last render) and, for each, its
+    /// index among the selectable rows (headers: unused).
+    shown: Vec<SidebarRow>,
+    shown_selectable: Vec<usize>,
+    /// Whether the sidebar had the keyboard at the last render.
+    focused: bool,
     /// Index into the selectable rows.
     cursor: usize,
     /// The row the cursor is on, so it stays there when rows shift.
@@ -462,6 +493,12 @@ pub struct Sidebar {
     status_open: bool,
     /// A label's right-click menu, while it is open (A6).
     label_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// How many times [`Render::render`] ran: the shell embeds the sidebar
+    /// as a cached view, and the tests check that frames drawn for other
+    /// panes do not rebuild it.
+    renders: u64,
+    /// How many rows the list has built (tests: only those on screen are).
+    items_built: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -486,7 +523,11 @@ impl Sidebar {
         Self {
             focus_handle: cx.focus_handle(),
             mailbox,
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW))
+                .with_uniform_item_height(px(ROW_HEIGHT_HINT)),
+            shown: Vec::new(),
+            shown_selectable: Vec::new(),
+            focused: false,
             cursor: 0,
             cursor_row: None,
             followed: None,
@@ -497,6 +538,8 @@ impl Sidebar {
             last_synced: HashMap::new(),
             status_open: false,
             label_menu: None,
+            renders: 0,
+            items_built: 0,
             _subscriptions: vec![subscription, views_subscription],
         }
     }
@@ -553,6 +596,7 @@ impl Sidebar {
         for view in SideView::ALL {
             let (icon, title, count, alert) = match view {
                 SideView::Snoozed => (IconName::Clock, "Snoozed", 0, false),
+                SideView::Waiting => (IconName::Hourglass, "Waiting", 0, false),
                 SideView::Scheduled => (
                     IconName::Send,
                     "Scheduled",
@@ -743,6 +787,16 @@ impl Sidebar {
         self.cursor
     }
 
+    /// How many frames rebuilt the sidebar (it is a cached view in the shell).
+    pub fn render_count(&self) -> u64 {
+        self.renders
+    }
+
+    /// How many rows have been built for drawing so far (headers included).
+    pub fn items_built(&self) -> u64 {
+        self.items_built
+    }
+
     pub fn is_current(&self, row: &SidebarRow, cx: &App) -> bool {
         let mailbox = self.mailbox.read(cx);
         // While the list pane shows the Outbox, Scheduled or Contacts, no
@@ -757,11 +811,8 @@ impl Sidebar {
             _ if canvas => false,
             SidebarRow::Scope { scope, .. } => *scope == mailbox.scope(),
             SidebarRow::View { view, .. } => match view.aux() {
-                Some(kind) => aux == Some(kind),
-                None => {
-                    aux.is_none()
-                        && mailbox.query().view == MailboxView::Reserved(ReservedLabel::Snoozed)
-                }
+                Some(kind) if aux.is_some() => aux == Some(kind),
+                _ => aux.is_none() && view.mailbox_view_matches(&mailbox.query().view),
             },
             _ if aux.is_some() => false,
             SidebarRow::Mailbox { id, .. } => mailbox.current_label_id() == Some(id),
@@ -823,6 +874,55 @@ impl Sidebar {
         self.cursor_row = rows.get(to).and_then(SidebarRow::identity);
     }
 
+    /// Bring the list in line with `rows`: the run of rows whose identity
+    /// changed (a label added or deleted, a parent opened or closed) is
+    /// spliced, so the list keeps its scroll position and the measured
+    /// heights of the rest. Counts and highlights need nothing: the rows on
+    /// screen are rebuilt from `shown` every time the sidebar renders.
+    fn sync_list(&mut self, rows: Vec<SidebarRow>) {
+        #[derive(PartialEq)]
+        enum Key<'a> {
+            Header(&'a SharedString),
+            Row(Option<RowId>),
+        }
+        fn key(row: &SidebarRow) -> Key<'_> {
+            match row {
+                SidebarRow::Header(title) => Key::Header(title),
+                other => Key::Row(other.identity()),
+            }
+        }
+        let old = &self.shown;
+        let prefix = old
+            .iter()
+            .zip(&rows)
+            .take_while(|(a, b)| key(a) == key(b))
+            .count();
+        let room = old.len().min(rows.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(rows.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| key(a) == key(b))
+            .count();
+        if prefix + suffix != old.len() || prefix + suffix != rows.len() {
+            self.list
+                .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
+        }
+        let mut selectable = 0;
+        self.shown_selectable = rows
+            .iter()
+            .map(|row| {
+                let ix = selectable;
+                if row.is_selectable() {
+                    selectable += 1;
+                }
+                ix
+            })
+            .collect();
+        self.shown = rows;
+    }
+
     fn move_cursor(&mut self, to: usize, cx: &mut Context<Self>) {
         let rows = self.selectable(cx);
         if rows.is_empty() {
@@ -834,29 +934,32 @@ impl Sidebar {
     }
 
     /// Scroll just enough for the cursor row to be on screen.
-    fn reveal_cursor(&self, cx: &App) {
+    fn reveal_cursor(&mut self, cx: &App) {
         if self.cursor == 0 {
             // All the way up, padding included.
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
             return;
         }
-        let Some(id) = &self.cursor_row else {
+        let Some(id) = self.cursor_row.clone() else {
             return;
         };
-        let child = self
-            .rows(cx)
+        // The list's items are the rows as they are now.
+        self.sync_list(self.rows(cx));
+        let item = self
+            .shown
             .iter()
-            .position(|row| row.identity().as_ref() == Some(id));
-        if let Some(child) = child {
-            // Child 0 of the scroll area is the top padding.
-            self.scroll.scroll_to_item(child + 1);
+            .position(|row| row.identity().as_ref() == Some(&id));
+        if let Some(item) = item {
+            self.list.scroll_to_reveal_item(item);
         }
     }
 
-    /// The scroll child (see [`Self::reveal_cursor`]) the cursor was last
-    /// revealed at, in pixels from the top of the content.
+    /// How far the rows are scrolled, in pixels from the top.
     pub fn scroll_top(&self) -> f32 {
-        -f32::from(self.scroll.offset().y)
+        -f32::from(self.list.scroll_px_offset_for_scrollbar().y)
     }
 
     /// Show what the row stands for.
@@ -880,7 +983,10 @@ impl Sidebar {
                     Some(kind) => MailViews::show(kind, cx),
                     None => crate::ui::thread_list::go_to_view(
                         &self.mailbox,
-                        MailboxView::Reserved(ReservedLabel::Snoozed),
+                        match view {
+                            SideView::Waiting => MailboxView::waiting(),
+                            _ => MailboxView::Reserved(ReservedLabel::Snoozed),
+                        },
                         cx,
                     ),
                 }
@@ -1019,6 +1125,33 @@ impl Sidebar {
         if let Some(row) = self.selected_row(cx) {
             self.activate(&row, cx);
         }
+    }
+
+    /// Row `ix` of the list: a section header or a selectable row.
+    fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.items_built += 1;
+        let Some(row) = self.shown.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        if let SidebarRow::Header(title) = &row {
+            let theme = Theme::get(cx);
+            return div()
+                .a11y_heading(("sidebar-header", ix), 2, title.clone())
+                .px(space::S5)
+                .pt(space::S4)
+                .pb(space::S1)
+                .text_size(text::XS)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_faint)
+                .child(title.to_uppercase())
+                .into_any_element();
+        }
+        let selectable_ix = self.shown_selectable.get(ix).copied().unwrap_or(0);
+        let focused = self.focused;
+        div()
+            .px(space::S2)
+            .child(self.render_row(row, selectable_ix, focused, cx))
+            .into_any_element()
     }
 
     fn render_row(
@@ -1368,36 +1501,10 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         let theme = Theme::get(cx).clone();
-        let focused = self.focus_handle.contains_focused(window, cx);
-        let mut selectable_ix = 0;
-        let mut children = Vec::new();
-        for (position, row) in self.rows(cx).into_iter().enumerate() {
-            if let SidebarRow::Header(title) = &row {
-                children.push(
-                    div()
-                        .a11y_heading(("sidebar-header", position), 2, title.clone())
-                        .flex_none()
-                        .px(space::S5)
-                        .pt(space::S4)
-                        .pb(space::S1)
-                        .text_size(text::XS)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_faint)
-                        .child(title.to_uppercase())
-                        .into_any_element(),
-                );
-            } else {
-                children.push(
-                    div()
-                        .flex_none()
-                        .px(space::S2)
-                        .child(self.render_row(row, selectable_ix, focused, cx))
-                        .into_any_element(),
-                );
-                selectable_ix += 1;
-            }
-        }
+        self.focused = self.focus_handle.contains_focused(window, cx);
+        self.sync_list(self.rows(cx));
         let frame = div()
             .id("sidebar")
             .role(Role::ListBox)
@@ -1417,15 +1524,21 @@ impl Render for Sidebar {
             .flex_col()
             .bg(theme.sidebar)
             .text_size(text::BASE)
-            // The rows are direct children of the scroll area, so the cursor
-            // row can be scrolled into view by its index (plus the padding).
+            // Only the rows on screen are built (see `Sidebar::list`).
             .child(
-                div().flex_1().min_h_0().child(
-                    ScrollArea::new("sidebar-scroll", &self.scroll)
-                        .child(div().flex_none().h(space::S2))
-                        .children(children)
-                        .child(div().flex_none().h(space::S2)),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, ix: usize, _window, cx| this.render_item(ix, cx)),
+                        )
+                        .py(space::S2)
+                        .size_full(),
+                    )
+                    .child(scroll::list_scrollbar(&self.list, cx)),
             )
             .children(
                 self.footer(cx)

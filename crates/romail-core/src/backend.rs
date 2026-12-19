@@ -518,6 +518,13 @@ pub trait TokenStore: Send + Sync {
     fn save(&self, email: &str, tokens: &OAuthTokens) -> Result<()>;
     /// Removing tokens that do not exist is `Ok`.
     fn delete(&self, email: &str) -> Result<()>;
+    /// The store holds the user's real sign-ins (the Keychain), as opposed
+    /// to a test or demo store. Tokens from such a store are only ever sent
+    /// to Google's own HTTPS endpoints, whatever `config.toml` or the
+    /// environment says (`romail-gmail`).
+    fn holds_user_secrets(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

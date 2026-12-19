@@ -23,7 +23,9 @@
 //! `command` form is skipped by Roder) and from `.mcp.json` in the process's
 //! working directory (removed before every start, see [`Proc::spawn`]). The
 //! configured credential (the per-process session token) is used for
-//! discovery; tool calls of a thread carry its `mcpAuthToken`. Tool names are
+//! discovery only (Romail refuses `tools/call` with it, and `mcp.json` is
+//! deleted once `initialize` has answered); tool calls of a thread carry its
+//! `mcpAuthToken`. Tool names are
 //! `mcp__<server>__<tool>`; `[tools] allowlist` and the per-thread
 //! `toolAllowlist` match names exactly.
 
@@ -317,7 +319,25 @@ fn sbpl_string(path: &Path) -> String {
 /// exits with "workspace root does not exist: Operation not permitted"
 /// (observed with 0.7.6). Metadata of those few folders is all it exposes;
 /// listing them or reading any file in them stays denied.
-pub fn sandbox_profile(protected: &[PathBuf], allowed: &[PathBuf]) -> String {
+///
+/// After those, the rules that keep the no-approval shell away from the
+/// user's secrets and from the user's session (`CANVAS.md` guardrails):
+///
+/// * `romail_code` (Romail's own executables and bundles, see
+///   [`romail_code_paths`]) can be neither run nor read (so not copied).
+///   Romail's Developer ID signature is what the Keychain trusts: a copy of
+///   it run with a data directory and endpoints the agent chose would read
+///   the user's app passwords and tokens without any prompt.
+/// * Nothing is launched outside the sandbox on the shell's behalf:
+///   LaunchServices (`open -n -a …`), `launchctl` and new LaunchAgents are
+///   refused, and so are Apple events.
+/// * The pasteboard is unreachable: one-time codes are auto-copied there,
+///   and the agent must never see them (`pbpaste`).
+pub fn sandbox_profile(
+    protected: &[PathBuf],
+    allowed: &[PathBuf],
+    romail_code: &[PathBuf],
+) -> String {
     let mut out = String::from("(version 1)\n(allow default)\n");
     for p in protected {
         out.push_str(&format!(
@@ -345,6 +365,76 @@ pub fn sandbox_profile(protected: &[PathBuf], allowed: &[PathBuf]) -> String {
             out.push_str(&format!(" (literal {})", sbpl_string(a)));
         }
         out.push_str(")\n");
+    }
+    for p in romail_code {
+        out.push_str(&format!(
+            "(deny process-exec* file-read* (subpath {}))\n",
+            sbpl_string(p)
+        ));
+    }
+    out.push_str("(deny process-exec* (literal \"/bin/launchctl\"))\n");
+    if let Some(home) = std::env::home_dir() {
+        out.push_str(&format!(
+            "(deny file-write* (subpath {}))\n",
+            sbpl_string(&home.join("Library/LaunchAgents"))
+        ));
+    }
+    out.push_str("(deny mach-lookup");
+    for name in DENIED_MACH_SERVICES {
+        out.push_str(&format!(" (global-name \"{name}\")"));
+    }
+    out.push_str(")\n(deny appleevent-send)\n");
+    out
+}
+
+/// Mach services the canvas sandbox refuses: the pasteboard server, and
+/// LaunchServices (which would start an app outside the sandbox).
+pub const DENIED_MACH_SERVICES: &[&str] = &[
+    "com.apple.pasteboard.1",
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.lsd.open",
+    "com.apple.lsd.mapdb",
+    "com.apple.lsd.modifydb",
+];
+
+/// Romail's own code, which the canvas sandbox refuses to run or read: the
+/// bundle this process runs from (or, unbundled, `romail` and `romail-mcp`
+/// next to the executable), and `Romail.app` in `/Applications` and
+/// `~/Applications`. Other copies of a signed build elsewhere on disk are
+/// not found here; the Keychain items being scoped to the data directory
+/// and Google endpoints being pinned (`romail-gmail`) cover those.
+pub fn romail_code_paths() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = exe.canonicalize().unwrap_or(exe);
+        let bundle = exe
+            .ancestors()
+            .find(|a| a.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+            .map(Path::to_path_buf);
+        match bundle {
+            Some(bundle) => push(bundle),
+            None => {
+                // An unbundled build (`target/release/romail`). A test
+                // binary is not Romail and stays runnable.
+                let named_romail = exe
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == "romail" || n == "romail-mcp");
+                if named_romail && let Some(dir) = exe.parent() {
+                    push(dir.join("romail"));
+                    push(dir.join("romail-mcp"));
+                }
+            }
+        }
+    }
+    push(PathBuf::from("/Applications/Romail.app"));
+    if let Some(home) = std::env::home_dir() {
+        push(home.join("Applications/Romail.app"));
     }
     out
 }
@@ -834,7 +924,11 @@ impl Proc {
             launch.web_search,
         );
         let mut command = if sandbox {
-            let profile = sandbox_profile(&launch.protected, &[root.clone(), dirs.root.clone()]);
+            let profile = sandbox_profile(
+                &launch.protected,
+                &[root.clone(), dirs.root.clone()],
+                &romail_code_paths(),
+            );
             let mut c = Command::new("/usr/bin/sandbox-exec");
             c.arg("-p").arg(profile).arg(roder);
             c
@@ -925,6 +1019,11 @@ impl Proc {
         let ready = (|| -> Result<(String, Option<String>)> {
             proc.shared
                 .request(method::INITIALIZE, json!({}), INIT_TIMEOUT)?;
+            // Roder has discovered its MCP servers (that happens before
+            // `initialize` answers): the session credential is not left
+            // on disk where the agent's shell could read it. It is
+            // discovery-only anyway (`canvas_may_call`).
+            let _ = std::fs::remove_file(proc.dirs.config.join("mcp.json"));
             let list = proc
                 .shared
                 .request(method::WORKSPACE_LIST, json!({}), REQUEST_TIMEOUT)?;
@@ -1443,6 +1542,7 @@ enabled = true
             &[PathBuf::from(
                 "/Users/me/Library/Application Support/Romail/canvas/work\"s",
             )],
+            &[PathBuf::from("/Applications/Romail.app")],
         );
         let deny = profile.find("(deny").unwrap();
         let allow = profile.rfind("(allow file-read*").unwrap();
@@ -1458,8 +1558,23 @@ enabled = true
         assert!(meta.contains("(literal \"/Users/me/Library/Application Support/Romail/canvas\")"));
         assert!(!meta.contains("subpath"));
         assert!(!meta.contains("(literal \"/Users/me/Library/Application Support\")"));
+        // The data-dir denies come before the allows.
         assert!(
-            profile.rfind("(deny").unwrap() < profile.find("(allow file-read-metadata").unwrap()
+            profile.rfind("(deny file-read* file-write*").unwrap()
+                < profile.find("(allow file-read-metadata").unwrap()
+        );
+        // Romail's code, the pasteboard and LaunchServices are refused last.
+        assert!(
+            profile
+                .contains("(deny process-exec* file-read* (subpath \"/Applications/Romail.app\"))")
+        );
+        assert!(profile.contains("(global-name \"com.apple.pasteboard.1\")"));
+        assert!(profile.contains("(global-name \"com.apple.coreservices.launchservicesd\")"));
+        assert!(profile.contains("(deny process-exec* (literal \"/bin/launchctl\"))"));
+        assert!(profile.contains("(deny appleevent-send)"));
+        assert!(
+            profile.find("(deny process-exec*").unwrap()
+                > profile.rfind("(allow file-read*").unwrap()
         );
     }
 
@@ -1478,7 +1593,7 @@ enabled = true
         let ws = data.join("canvas").join("workspaces");
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(data.join("mail.db"), "secret").unwrap();
-        let profile = sandbox_profile(std::slice::from_ref(&data), std::slice::from_ref(&ws));
+        let profile = sandbox_profile(std::slice::from_ref(&data), std::slice::from_ref(&ws), &[]);
         let run = |args: &[&str]| {
             Command::new(sbx)
                 .arg("-p")
@@ -1499,6 +1614,104 @@ enabled = true
                 .success()
         );
         assert!(ws.join("note.txt").exists());
+    }
+
+    /// The shell cannot run or copy Romail's own (Keychain-trusted) code,
+    /// cannot have anything launched outside the sandbox, and cannot read
+    /// the pasteboard where one-time codes are auto-copied. Probes use a
+    /// fake bundle, a private named pasteboard and a LaunchServices lookup
+    /// that launches nothing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sandbox_profile_keeps_romails_code_the_pasteboard_and_launchservices_out_of_reach() {
+        let sbx = Path::new("/usr/bin/sandbox-exec");
+        if !sbx.exists() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let bundle = root.join("Romail.app");
+        let exe = bundle.join("Contents/MacOS/romail");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "#!/bin/sh\necho romail-ran\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let profile = sandbox_profile(
+            &[],
+            std::slice::from_ref(&ws),
+            std::slice::from_ref(&bundle),
+        );
+        let run = |args: &[&str]| {
+            Command::new(sbx)
+                .arg("-p")
+                .arg(&profile)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let plain = Command::new(&exe).output().unwrap();
+        assert!(String::from_utf8_lossy(&plain.stdout).contains("romail-ran"));
+        let direct = run(&[exe.to_str().unwrap()]);
+        assert!(!direct.status.success(), "{direct:?}");
+        assert!(!String::from_utf8_lossy(&direct.stdout).contains("romail-ran"));
+        let via_sh = run(&["/bin/sh", exe.to_str().unwrap()]);
+        assert!(!String::from_utf8_lossy(&via_sh.stdout).contains("romail-ran"));
+        let copy = ws.join("copy");
+        let cp = run(&[
+            "/bin/cp",
+            "-R",
+            bundle.to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ]);
+        assert!(!cp.status.success(), "{cp:?}");
+        assert!(!copy.join("Contents/MacOS/romail").exists());
+        assert!(!run(&["/bin/launchctl", "list"]).status.success());
+        // Ordinary commands still work.
+        let echo = run(&["/bin/echo", "still-works"]);
+        assert!(echo.status.success(), "{echo:?}");
+
+        let jxa = |script: &str, sandboxed: bool| {
+            let mut c = if sandboxed {
+                let mut c = Command::new(sbx);
+                c.arg("-p").arg(&profile).arg("/usr/bin/osascript");
+                c
+            } else {
+                Command::new("/usr/bin/osascript")
+            };
+            let out = c.args(["-l", "JavaScript", "-e", script]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+                + &String::from_utf8_lossy(&out.stderr)
+        };
+        let lookup = r##"ObjC.import("AppKit"); var u = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier("com.apple.finder"); u.isNil() ? "none" : "found""##;
+        let open = jxa(lookup, false);
+        assert!(open.starts_with("found"), "{open}");
+        let confined = jxa(lookup, true);
+        assert!(
+            confined.starts_with("none"),
+            "LaunchServices is refused: {confined}"
+        );
+        let pasteboard = r#"ObjC.import("AppKit"); var pb = $.NSPasteboard.pasteboardWithName("sh.roder.romail.sandbox-test"); var r = "unreachable"; if (!pb.isNil()) { pb.clearContents; pb.setStringForType($("probe"), $.NSPasteboardTypeString); var got = pb.stringForType($.NSPasteboardTypeString); r = got.isNil() ? "unreadable" : "read:" + ObjC.unwrap(got); pb.releaseGlobally; } r"#;
+        let open = jxa(pasteboard, false);
+        assert!(open.starts_with("read:probe"), "{open}");
+        let confined = jxa(pasteboard, true);
+        assert!(
+            !confined.contains("read:probe"),
+            "the pasteboard is refused: {confined}"
+        );
+    }
+
+    #[test]
+    fn romails_own_code_is_listed_for_the_sandbox() {
+        let paths = romail_code_paths();
+        assert!(paths.contains(&PathBuf::from("/Applications/Romail.app")));
+        // A test binary is not Romail: it stays runnable (the fake Roder
+        // re-executes it).
+        let exe = std::env::current_exe().unwrap();
+        assert!(!paths.iter().any(|p| exe.starts_with(p)), "{paths:?}");
     }
 
     #[test]

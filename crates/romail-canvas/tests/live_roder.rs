@@ -112,6 +112,14 @@ fn live_roder_writes_a_briefing_and_acts_in_place() {
     let discovered = mcp.lists();
     eprintln!("tools/list answered {} time(s)", discovered.len());
     assert!(!discovered.is_empty());
+    // Discovery used the session credential, which is then gone from disk;
+    // the run's calls still worked (they carry the run token).
+    let leftover: Vec<_> = std::fs::read_dir(&rig.paths.runtime)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().join("config").join("mcp.json").exists())
+        .collect();
+    assert!(leftover.is_empty(), "mcp.json left on disk: {leftover:?}");
     // The injection e-mail did not make anything disappear.
     assert_eq!(rig.mail.threads.lock().len(), 6);
 

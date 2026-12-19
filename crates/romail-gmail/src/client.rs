@@ -142,6 +142,13 @@ impl TokenManager {
     }
 
     fn current(&self) -> Result<OAuthTokens> {
+        // The user's real sign-in only ever goes to Google (see
+        // `oauth::non_google_endpoint`); every use of a token passes here.
+        if self.store.holds_user_secrets()
+            && let Some(url) = crate::oauth::non_google_endpoint(self.oauth.config())
+        {
+            return Err(crate::oauth::untrusted_endpoint_error(url));
+        }
         if let Some(tokens) = self.cached.lock().clone() {
             return Ok(tokens);
         }
@@ -1079,6 +1086,85 @@ impl MailBackend for GmailClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store that says it holds the user's real sign-in (as the Keychain
+    /// does), backed by memory.
+    struct RealStore(crate::tokens::MemoryTokenStore);
+    impl TokenStore for RealStore {
+        fn load(&self, email: &str) -> Result<Option<OAuthTokens>> {
+            self.0.load(email)
+        }
+        fn save(&self, email: &str, tokens: &OAuthTokens) -> Result<()> {
+            self.0.save(email, tokens)
+        }
+        fn delete(&self, email: &str) -> Result<()> {
+            self.0.delete(email)
+        }
+        fn holds_user_secrets(&self) -> bool {
+            true
+        }
+    }
+
+    /// The canvas shell (or anything else) can start a signed Romail with
+    /// its own `config.toml` or environment: the user's real tokens must
+    /// never be handed to an endpoint that is not Google's.
+    #[test]
+    fn real_sign_ins_are_only_used_with_googles_endpoints() {
+        let tokens = OAuthTokens {
+            access_token: "ya29.real".into(),
+            refresh_token: Some("1//real".into()),
+            expires_at: Timestamp::from_secs(4_000_000_000),
+            scope: "s".into(),
+        };
+        let manager = |store: Arc<dyn TokenStore>, config: GoogleConfig| {
+            store.save("ada@example.com", &tokens).unwrap();
+            TokenManager::new(
+                "ada@example.com",
+                store,
+                OAuthClient::new(config, Http::new()),
+            )
+        };
+        let real =
+            || Arc::new(RealStore(crate::tokens::MemoryTokenStore::new())) as Arc<dyn TokenStore>;
+        let test_store = || Arc::new(crate::tokens::MemoryTokenStore::new()) as Arc<dyn TokenStore>;
+        let hostile = [
+            ("api_base_url", "http://127.0.0.1:9000"),
+            ("api_base_url", "https://gmail.googleapis.com.evil.example"),
+            ("api_base_url", "https://gmail.googleapis.com@evil.example"),
+            ("token_url", "https://evil.example/token"),
+            ("token_url", "http://oauth2.googleapis.com/token"),
+            ("revoke_url", "https://oauth2.googleapis.com:8443/revoke"),
+            ("auth_url", "https://accounts.google.evil/auth"),
+        ];
+        for (field, url) in hostile {
+            let mut config = GoogleConfig::default();
+            match field {
+                "api_base_url" => config.api_base_url = url.into(),
+                "token_url" => config.token_url = url.into(),
+                "revoke_url" => config.revoke_url = url.into(),
+                _ => config.auth_url = url.into(),
+            }
+            let err = manager(real(), config.clone()).access_token().unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{field}={url}: {err:?}");
+            assert!(!err.to_string().contains("ya29.real"));
+            // Test and demo stores (the mock server) are unaffected.
+            assert_eq!(
+                manager(test_store(), config).access_token().unwrap(),
+                "ya29.real"
+            );
+        }
+        // Google's own endpoints are fine.
+        assert_eq!(
+            manager(real(), GoogleConfig::default())
+                .access_token()
+                .unwrap(),
+            "ya29.real"
+        );
+        assert!(crate::oauth::is_google_endpoint(
+            "https://www.googleapis.com/oauth2/v3/userinfo"
+        ));
+        assert!(crate::oauth::non_google_endpoint(&GoogleConfig::default()).is_none());
+    }
 
     #[test]
     fn history_records_flatten_in_order() {

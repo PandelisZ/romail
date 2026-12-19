@@ -69,6 +69,7 @@
 //!   keyboard: [`CanvasView::regenerate`] / [`CanvasView::new_page`].
 
 mod blocks;
+pub use blocks::ASK_BAR_CLEARANCE;
 mod charts;
 pub mod demo;
 mod editor;
@@ -236,20 +237,13 @@ impl CanvasHub {
     }
 }
 
-/// What "need you" counts when the engine has not said: the conversations
-/// the briefing offers a reply for, plus its open to-dos.
+/// What "need you" counts when the engine has not said: the same rule as
+/// the engine's own badge ([`romail_canvas::briefing::needs_you`]), so the
+/// two never disagree: the conversations the briefing's "Needs you" section
+/// offers a reply for, each once, plus its open to-dos, and nothing an
+/// ask-in-place answer added.
 pub fn derived_badge(doc: &CanvasDoc) -> Option<String> {
-    use romail_canvas::blocks::EmbedAction;
-    let count = doc
-        .blocks
-        .iter()
-        .filter(|n| match &n.block {
-            Block::ThreadEmbed { actions, .. } => actions.contains(&EmbedAction::Reply),
-            Block::Todo { checked, .. } => !checked,
-            _ => false,
-        })
-        .count();
-    model::badge_text(count)
+    model::badge_text(romail_canvas::briefing::needs_you(doc))
 }
 
 // ---------------------------------------------------------------------------

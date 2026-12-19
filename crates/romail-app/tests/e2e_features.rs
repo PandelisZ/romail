@@ -806,7 +806,12 @@ fn a_refused_change_is_listed_in_the_outbox_and_retry_succeeds() {
             .is_some_and(|e| !e.is_empty())
     );
     assert!(entries[0].attempts >= 1);
-    assert_eq!(app.service().sync_status(id).failed_mutations, 1);
+    // `MutationFailed` is published before the worker recounts the status.
+    assert!(wait_until(WAIT, || app
+        .service()
+        .sync_status(id)
+        .failed_mutations
+        == 1));
     assert!(wait_until(WAIT, || inbox(&app, id).contains(&thread)));
 
     // Retry: applied again at once, accepted by the server this time.
@@ -814,7 +819,13 @@ fn a_refused_change_is_listed_in_the_outbox_and_retry_succeeds() {
     assert!(!inbox(&app, id).contains(&thread));
     assert!(wait_until(WAIT, || app.outbox_len(id) == 0));
     assert!(!server_labels(&app, &thread).contains(&"INBOX".to_owned()));
-    assert_eq!(app.service().sync_status(id).failed_mutations, 0);
+    // The status is recounted by the sync worker after the outbox entry is
+    // gone (`refresh_pending_count`), so it can trail the store briefly.
+    assert!(wait_until(WAIT, || app
+        .service()
+        .sync_status(id)
+        .failed_mutations
+        == 0));
     assert!(!app.service().retry_mutation(failed).unwrap());
 
     // Discarding instead of retrying drops the entry and keeps the server's

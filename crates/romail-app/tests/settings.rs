@@ -1450,6 +1450,44 @@ fn non_gmail_addresses_get_their_providers_password_words(cx: &mut TestAppContex
     );
 }
 
+/// A21: on every page every control (switch, segmented choice, stepper,
+/// read-only value, text value, button hint, key caps) ends at one trailing
+/// edge; a stepper's `›` slot is that edge's last 14 pt.
+#[gpui::test]
+fn every_settings_control_ends_at_one_trailing_edge(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    let mut pages = 0;
+    for page in Page::ALL {
+        settings.update(cx, |settings, cx| settings.show_page(page, cx));
+        cx.run_until_parked();
+        let rows = settings.read_with(cx, |settings, cx| settings.rows(cx));
+        let mut edges: Vec<(usize, f32)> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let selector: &'static str =
+                Box::leak(format!("settings-row-{index}-control").into_boxed_str());
+            if let Some(bounds) = cx.debug_bounds(selector) {
+                // A stepper's box includes its arrow slot (10 pt and a 4 pt
+                // gap); its value ends where the others end.
+                let slot = if row.control.is_stepper() { 14. } else { 0. };
+                edges.push((index, f32::from(bounds.right()) - slot));
+            }
+        }
+        if edges.len() < 2 {
+            continue;
+        }
+        pages += 1;
+        let first = edges[0].1;
+        for (index, right) in &edges {
+            assert!(
+                (right - first).abs() <= 0.5,
+                "{page:?} row {index} ends at {right}, row {} at {first}",
+                edges[0].0
+            );
+        }
+    }
+    assert!(pages >= 3, "only {pages} pages had controls to compare");
+}
+
 /// Standing alignment rule on every settings page, light and dark: a row's
 /// label (with its help line) and its control (switch, popup value,
 /// stepper, button, key caps) share one centre line within 0.5 pt.

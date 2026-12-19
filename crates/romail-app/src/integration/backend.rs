@@ -542,7 +542,13 @@ impl BackendParts {
         } else {
             (
                 romail_gmail::default_token_store(&config.paths),
-                Arc::new(romail_platform::keychain::KeychainSecretStore::new()),
+                // Scoped to the data directory: only the user's own folder
+                // reaches the existing app passwords and MCP token, so a
+                // signed Romail started on a folder someone else prepared
+                // (`--data-dir`) cannot read them.
+                Arc::new(romail_platform::keychain::KeychainSecretStore::for_paths(
+                    &config.paths,
+                )),
             )
         };
         BackendParts {

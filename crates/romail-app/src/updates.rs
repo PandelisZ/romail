@@ -27,6 +27,13 @@ impl UpdateHooks for Hooks {
     }
 }
 
+/// Whether the updater can check and install (not in the demo, not in a
+/// build without Sparkle).
+pub fn available(cx: &App) -> bool {
+    cx.try_global::<Updates>()
+        .is_some_and(|updates| !matches!(updates.0.status(), UpdaterStatus::Unavailable { .. }))
+}
+
 /// What Settings shows about the updater, if one is installed.
 pub fn status_text(cx: &App) -> Option<String> {
     let status = cx.try_global::<Updates>()?.0.status();

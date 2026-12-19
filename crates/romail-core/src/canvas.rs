@@ -171,6 +171,24 @@ pub struct CanvasPrincipal {
     pub unattended_actions: bool,
 }
 
+/// Whether this canvas principal may make a `tools/call` at all (mail or
+/// `canvas_*`). Only the token of a run in progress may: the per-process
+/// session token (`run: None`) is for discovery (`initialize`,
+/// `tools/list`) only. Otherwise a token the agent's shell could read would
+/// act on mail outside any run: unrecorded in "actions taken", without
+/// undo, and not held to a scheduled run's read-only rule.
+pub fn canvas_may_call(principal: &CanvasPrincipal) -> std::result::Result<(), String> {
+    if principal.run.is_some() {
+        Ok(())
+    } else {
+        Err(
+            "Tool calls need the credential of a canvas run in progress; \
+             this session credential is for tool discovery only."
+                .into(),
+        )
+    }
+}
+
 /// Whether the canvas agent may call a **mail** tool. No `Ask`: the answer
 /// is allow or refuse, never a prompt. `canvas_*` tools from
 /// [`CanvasToolHost::tools`] are always allowed for a canvas principal.
@@ -190,6 +208,12 @@ pub fn canvas_verdict(principal: &CanvasPrincipal, tool: &str) -> std::result::R
         Err(format!("`{tool}` is not available to the canvas agent"))
     }
 }
+
+/// `canvas_*` tools whose results carry mail-derived text (the document
+/// outline holds thread subjects and earlier agent text): `romail-mcp`
+/// returns them as untrusted, behind `crate::mcp::UNTRUSTED_CONTENT_NOTICE`,
+/// like mail tool results.
+pub const CANVAS_UNTRUSTED_RESULT_TOOLS: &[&str] = &["canvas_context"];
 
 /// One tool the engine serves through Romail's MCP server (`canvas_emit`,
 /// `canvas_status`, ...). The schema is a JSON Schema object.
@@ -287,6 +311,17 @@ mod tests {
         for tool in CANVAS_UNATTENDED_MAIL_TOOLS {
             assert!(CANVAS_MAIL_TOOLS.contains(tool));
         }
+    }
+
+    #[test]
+    fn only_a_run_may_call_tools() {
+        let session = principal(false, false);
+        assert!(canvas_may_call(&session).is_err());
+        let run = CanvasPrincipal {
+            run: Some("r1".into()),
+            ..session
+        };
+        assert!(canvas_may_call(&run).is_ok());
     }
 
     #[test]

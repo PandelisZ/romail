@@ -181,7 +181,7 @@ impl RenderOnce for Button {
             .clone()
             .or_else(|| self.tooltip.as_ref().and_then(|(_, key)| key.clone()));
         // Debug selectors for the alignment tests (no-ops in release).
-        let (icon_id, label_id) = (self.id.clone(), self.id.clone());
+        let (icon_id, label_id, key_id) = (self.id.clone(), self.id.clone(), self.id.clone());
 
         div()
             .id(self.id)
@@ -259,7 +259,12 @@ impl RenderOnce for Button {
                     ButtonStyle::Primary | ButtonStyle::Danger => KeyHint::new(key).color(fg),
                     _ => KeyHint::new(key),
                 };
-                el.child(div().opacity(0.8).child(hint.subtle()))
+                el.child(
+                    div()
+                        .opacity(0.8)
+                        .debug_selector(move || format!("{key_id}-key"))
+                        .child(hint.subtle()),
+                )
             })
     }
 }

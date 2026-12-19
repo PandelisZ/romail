@@ -38,6 +38,78 @@ springs, shaders), **reader**, **avatars**, **list+sidebar**, **composer**,
 
 ---
 
+## Outcome (final check, 19 Dec 2026)
+
+What landed, as checked at the end of the round. "Tested" means code plus
+automated tests in the tree (most name the item id); "seen" means checked
+live in `--demo` by the review pass (cua-driver, release build). Nothing was
+checked against a real mailbox.
+
+**Done, tested and seen:** A5 Canvas entry point (sidebar row with badge,
+`g b`, pane, guardrails empty state), A6 context menus and row hover
+actions, A7 spring motion (palette open and close settle in about 250 ms,
+toasts), A8 small windows (1000 x 700 toolbar overflow, 760 x 520 sidebar
+toggle), A10 clickable Outbox actions (Enter on a refused message now opens
+it for editing instead of resending), A15 selection summary, A16 Waiting
+view (now with a sidebar entry under Snoozed; it has no count), A21
+Assistant settings copy, A22 palette context chip and sizing, A24 glyphs
+(attachments save with Download; the Canvas insert menu has one glyph per
+block type), and scrollbars hidden at rest (A1; seen on the Canvas, tested
+for the shared scrollbar).
+
+**Done and tested, not looked at live this round:** A2 keep running when
+the window closes (the Dock icon brings it back), A3 `mailto:` in-app and
+"Make Romail the default mail app", A4 menu bar, A9 status area, A11
+snooze resolution, A12 reserved labels, A14 action toasts, A17, A19, A20,
+A23, A25, and the reader items R1, R2, R4 to R18 and R20 (golden corpus
+of 30 messages in `crates/romail-app/tests/reader.rs`).
+
+**Done at the final check:** A13. The title-bar Assistant button is a pure
+show / hide wherever focus is, and the panel header has a close button
+("Close assistant ⌘J"); `cmd-j` keeps its open, focus, close cycle (test
+`the_assistant_button_and_close_button_show_and_hide_the_panel`). View >
+Assistant in the menu bar still follows `cmd-j`'s behaviour.
+
+**Partial:**
+- A18 contact card: Compose, Search and Copy work and Contacts is titled
+  and highlighted with a way back; VIP / notify and Block are not offered
+  (no VIP model; Block needs a confirmation and an account choice).
+- R3 link labels: redirector and tracker hosts are still shown instead of
+  the real destination in some corpus-15 links, long labels wrap at 1320 pt,
+  and one bracketed URL gets the label "In angle brackets:".
+- R19: build and CI statuses in corpus 04 are bold text, not coloured
+  badges.
+- Avatars (scope item 5): pictures show in the reader header, Canvas cards,
+  "Who wrote" and the contact card, not in thread-list rows. The user's own
+  Google profile photo and header pictures (BIMI-Indicator) are not used;
+  BIMI logos found through DNS are shown without a DMARC check.
+- Motion: `StreamGlow` exists but is not wired to streaming text; Reduce
+  Motion was not checked live.
+
+**Leftovers (scope item 8):** all eight are in the tree with tests: IDLE /
+LineIo waits on `poll(2)` with one wake per deadline, the composer reshapes
+at most the edited lines (2,000-line draft: median 2.7 ms per keystroke in
+a debug build), toolbar overflow and the 560 x 420 Assistant strip (seen
+live), the non-Gmail password label and placeholder, plain-SMTP "may have
+been sent" with an explicit "Send again", unsubscribe hosts checked after
+DNS on every hop (private, CGNAT, link-local, ULA refused), and a
+UIDVALIDITY change turning a queued change into a visible stale-target
+failure instead of a silent no-op.
+
+**Found by the review and fixed:** the canvas session token could act on
+mail outside any run; a signed Romail started with a scratch `--data-dir`
+could read the user's Keychain items (now scoped per data directory, with
+Google endpoints pinned for real sign-ins); hostile SVGs could cost
+gigabytes and minutes in the shared decoder; the canvas shell could read a
+copied one-time code from the pasteboard; the canvas outline reached the
+model as trusted; the sidebar was rebuilt every frame (now a cached,
+virtualised view with a linear-time label tree); the "need you" badge
+over-counted; the hr rule split message cards; settings controls did not
+share one right edge; update toggles looked active in the demo; and a racy
+outbox end-to-end assertion. Details in README "What was verified".
+
+---
+
 ## (a) Accepted this round
 
 ### Ranked summary

@@ -703,6 +703,44 @@ fn lengthen_briefing(canvas: &dyn romail_canvas::Canvas) {
     );
 }
 
+/// `--perf-report` with `ROMAIL_PERF_LABELS=N`: N user labels for the first
+/// account, written to the store off the UI thread and then shown.
+async fn add_perf_labels(count: usize, cx: &mut gpui::AsyncApp) {
+    use romail_core::{LabelId, LabelKind, backend::RemoteLabel};
+    let (store, mailbox) = cx.update(|cx| (AppState::store(cx), AppState::mailbox(cx)));
+    // The accounts load off the UI thread: wait for them (up to 10 s).
+    let mut account = None;
+    for _ in 0..100 {
+        account = mailbox.read_with(cx, |m, _| m.accounts().first().map(|a| a.id));
+        if account.is_some() {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    }
+    let Some(account) = account else {
+        eprintln!("romail: ROMAIL_PERF_LABELS: no account to add labels to");
+        return;
+    };
+    cx.background_spawn(async move {
+        for n in 0..count {
+            let label = RemoteLabel {
+                // `local:` ids survive the next label sync (`replace_labels`).
+                id: LabelId::new(format!("local:perf-label-{n}")),
+                name: format!("Project {n:04}"),
+                kind: LabelKind::User,
+                color: None,
+                show_in_sidebar: true,
+            };
+            let _ = store.upsert_label(account, &label);
+        }
+    })
+    .await;
+    mailbox.update(cx, |mailbox, cx| mailbox.reload_labels(account, cx));
+    println!("perf: {count} more labels for the first account");
+}
+
 /// `--perf-report`: with the overlay on (so every frame rebuilds the whole
 /// window), move the cursor through the list for `seconds` while whatever
 /// the backend is doing goes on, then print the distribution and quit.
@@ -719,6 +757,16 @@ fn perf_report(seconds: u64, window: WindowHandle<Shell>, cx: &mut App) {
                 monitor
             })
             .ok();
+        // `ROMAIL_PERF_LABELS=N`: give the first account N more user labels
+        // first (the sidebar of a mailbox with hundreds of labels).
+        let extra_labels = std::env::var("ROMAIL_PERF_LABELS")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(0);
+        if extra_labels > 0 {
+            add_perf_labels(extra_labels, cx).await;
+            executor.timer(Duration::from_millis(300)).await;
+        }
         // `ROMAIL_PERF_SCENARIO`: what to exercise (default: the list).
         let scenario = std::env::var("ROMAIL_PERF_SCENARIO").unwrap_or_default();
         let setup: &[&str] = match scenario.as_str() {

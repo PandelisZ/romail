@@ -2419,16 +2419,19 @@ impl Reader {
                         ),
                 )
                 .child(
-                    IconButton::new(("attachment-save", index * 1_000 + chip), IconName::Archive)
-                        .small()
-                        .label(format!("Save {} as…", item.name))
-                        .tooltip("Save as…", Some("d"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.focus_handle, cx);
-                            this.message_cursor = index;
-                            this.run_attachment(index, chip, AttachmentIntent::Save, window, cx);
-                            cx.stop_propagation();
-                        })),
+                    IconButton::new(
+                        ("attachment-save", index * 1_000 + chip),
+                        IconName::Download,
+                    )
+                    .small()
+                    .label(format!("Save {} as…", item.name))
+                    .tooltip("Save as…", Some("d"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.message_cursor = index;
+                        this.run_attachment(index, chip, AttachmentIntent::Save, window, cx);
+                        cx.stop_propagation();
+                    })),
                 )
         });
         div()
@@ -3227,7 +3230,8 @@ impl Reader {
             );
         } else {
             let retry_first = failure.is_some_and(|kind| kind.retry_is_default());
-            let can_edit = failed && !retry_first && draft.is_some();
+            // `enter` does what the primary button does (`OutboxRow::enter_edits`).
+            let can_edit = entry.enter_edits();
             if failed && retry_first {
                 buttons.push(
                     Button::new("reader-entry-retry", "Try again")
@@ -3242,6 +3246,7 @@ impl Reader {
                     Button::new("reader-entry-edit", "Edit message")
                         .primary()
                         .icon(IconName::Compose)
+                        .key(display_keys("enter"))
                         .on_click(move |_, _, cx| edit(cx))
                         .into_any_element(),
                 );
@@ -3254,10 +3259,22 @@ impl Reader {
                 } else {
                     "Try again"
                 };
+                let retry = {
+                    let id = entry.entry.id;
+                    move |cx: &mut App| {
+                        if let Some(views) = MailViews::try_global(cx) {
+                            views.update(cx, |views, cx| views.retry(id, cx));
+                        }
+                    }
+                };
                 buttons.push(
                     Button::new("reader-entry-retry", label)
-                        .key(display_keys("enter"))
-                        .on_click(move |_, _, cx| activate(cx))
+                        .when(!can_edit, |button| button.key(display_keys("enter")))
+                        .on_click(
+                            move |_, _, cx| {
+                                if can_edit { retry(cx) } else { activate(cx) }
+                            },
+                        )
                         .into_any_element(),
                 );
             }

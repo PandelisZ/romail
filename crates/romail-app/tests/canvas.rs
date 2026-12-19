@@ -260,6 +260,42 @@ fn navigation_keys_move_a_block_cursor_and_x_toggles_a_todo(cx: &mut TestAppCont
     assert_eq!(checked(&engine_doc(&view, &fake, cx)), before);
 }
 
+/// Two identical to-dos are two blocks: clicking the second one's
+/// checkbox ticks that one, not the first.
+#[gpui::test]
+fn clicking_a_todo_ticks_that_todo_even_when_another_reads_the_same(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_empty(cx);
+    new_page(&view, cx);
+    type_text(cx, "Errands");
+    keys(cx, "enter");
+    type_text(cx, "[] call the bakery");
+    keys(cx, "enter");
+    type_text(cx, "call the bakery");
+    keys(cx, "escape");
+    let doc = engine_doc(&view, &fake, cx);
+    assert_eq!(
+        texts(&doc),
+        vec![
+            ("heading", "Errands".to_owned()),
+            ("todo", "call the bakery".to_owned()),
+            ("todo", "call the bakery".to_owned()),
+        ]
+    );
+    let checked = |doc: &CanvasDoc| -> Vec<bool> {
+        doc.blocks
+            .iter()
+            .map(|n| matches!(n.block, Block::Todo { checked: true, .. }))
+            .collect()
+    };
+    assert_eq!(checked(&doc), [false, false, false]);
+    let check = cx
+        .debug_bounds("canvas-todo-check-2")
+        .expect("the second checkbox is drawn");
+    cx.simulate_click(check.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(checked(&engine_doc(&view, &fake, cx)), [false, false, true]);
+}
+
 #[gpui::test]
 fn typing_builds_blocks_with_markdown_shortcuts(cx: &mut TestAppContext) {
     let (view, fake, cx) = open_empty(cx);
@@ -789,6 +825,26 @@ fn the_shell_shows_the_canvas_from_the_sidebar_and_keys_and_leaves_it_for_mail(
             .count()
     });
     assert_eq!(current, 1, "only the Canvas row is highlighted");
+
+    // Toasts (an undo after archiving from a card) sit above the floating
+    // ask bar instead of covering it.
+    cx.update(|_, cx| {
+        romail_app::ui::components::toast::show(
+            romail_app::ui::components::toast::Toast::new("Archived"),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let layer = cx
+        .debug_bounds("toast-layer")
+        .expect("the toast layer is drawn");
+    let ask = cx
+        .debug_bounds("canvas-ask-bar")
+        .expect("the ask bar is drawn");
+    assert!(
+        layer.bottom() <= ask.top(),
+        "toasts clear the ask bar: layer {layer:?}, ask bar {ask:?}"
+    );
 
     // A mailbox key gives the window back to the mail.
     keys(cx, "g i");

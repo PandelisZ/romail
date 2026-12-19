@@ -184,6 +184,10 @@ mod keychain_impl {
     }
 
     impl TokenStore for KeychainTokenStore {
+        fn holds_user_secrets(&self) -> bool {
+            true
+        }
+
         fn load(&self, email: &str) -> Result<Option<OAuthTokens>> {
             match get_generic_password(&self.service, &token_key(email)) {
                 Ok(bytes) => serde_json::from_slice(&bytes)
@@ -212,6 +216,9 @@ mod keychain_impl {
 
 #[cfg(not(target_os = "macos"))]
 impl TokenStore for KeychainTokenStore {
+    fn holds_user_secrets(&self) -> bool {
+        true
+    }
     fn load(&self, _email: &str) -> Result<Option<OAuthTokens>> {
         Err(Error::Io("the Keychain is only available on macOS".into()))
     }
@@ -242,6 +249,10 @@ impl FallbackTokenStore {
 }
 
 impl TokenStore for FallbackTokenStore {
+    fn holds_user_secrets(&self) -> bool {
+        self.primary.holds_user_secrets() || self.fallback.holds_user_secrets()
+    }
+
     fn load(&self, email: &str) -> Result<Option<OAuthTokens>> {
         match self.primary.load(email) {
             Ok(Some(tokens)) => Ok(Some(tokens)),
@@ -276,10 +287,12 @@ impl TokenStore for FallbackTokenStore {
 
 /// The token store a normal (non-demo) run should use: the macOS Keychain,
 /// falling back to a 0600 file in the data directory if the Keychain cannot
-/// be used.
+/// be used. Keychain items are scoped to the data directory
+/// ([`Paths::keychain_service`]): only the user's own directory reaches the
+/// existing sign-ins.
 pub fn default_token_store(paths: &Paths) -> Arc<dyn TokenStore> {
     Arc::new(FallbackTokenStore::new(
-        Arc::new(KeychainTokenStore::new()),
+        Arc::new(KeychainTokenStore::with_service(paths.keychain_service())),
         Arc::new(FileTokenStore::new(paths.tokens_file())),
     ))
 }

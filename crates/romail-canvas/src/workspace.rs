@@ -18,7 +18,12 @@
 //!   data directories except the workspaces and the private runtime folder,
 //!   so a shell command cannot read the mail cache. The Keychain is not
 //!   denied (Roder's own provider sign-in may live there); Romail's Keychain
-//!   items are guarded by their access control list instead.
+//!   items trust Romail's signature, so the profile also refuses to run or
+//!   read Romail's own code, to launch anything through LaunchServices or
+//!   `launchctl`, and to reach the pasteboard (auto-copied one-time codes).
+//!   Keychain items are scoped to the data directory
+//!   (`romail_core::config::Paths::keychain_service`) and real Google
+//!   sign-ins are only sent to Google's endpoints (`romail-gmail`).
 
 use crate::doc::DocId;
 use romail_core::{Error, Result};

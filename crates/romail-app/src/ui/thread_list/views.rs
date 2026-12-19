@@ -85,13 +85,25 @@ impl OutboxRow {
     pub fn is_scheduled(&self) -> bool {
         matches!(self.entry.mutation, Mutation::SendScheduled { .. })
     }
+    /// `enter` (and the primary button) opens the message for editing
+    /// instead of trying again: a send that failed for a reason trying
+    /// again will not fix (the server refused it) or that may already have
+    /// gone (the answer was lost), with a draft to edit. "Try again" / "Send
+    /// again" stays a button of its own.
+    pub fn enter_edits(&self) -> bool {
+        self.entry
+            .failure_kind()
+            .is_some_and(|kind| !kind.retry_is_default())
+            && self.entry.mutation.draft_id().is_some()
+    }
 }
 
 /// Emitted for what the list pane cannot do itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewsEvent {
-    /// `enter` on a scheduled message: open its draft in the composer
-    /// (which cancels the schedule first).
+    /// `enter` on a scheduled message, or on a send that failed for good
+    /// ([`OutboxRow::enter_edits`]): open its draft in the composer (which
+    /// cancels the schedule first).
     EditScheduled { account: AccountId, draft: DraftId },
 }
 
@@ -451,7 +463,14 @@ impl MailViews {
                 let Some(row) = self.selected_entry() else {
                     return;
                 };
-                if row.is_failed() {
+                if row.enter_edits()
+                    && let Some(draft) = row.entry.mutation.draft_id()
+                {
+                    cx.emit(ViewsEvent::EditScheduled {
+                        account: row.entry.account_id,
+                        draft: draft.clone(),
+                    });
+                } else if row.is_failed() {
                     self.retry(row.entry.id, cx);
                 } else {
                     toast::show(

@@ -222,6 +222,20 @@ pub enum Control {
     },
 }
 
+impl Control {
+    /// A choice drawn as `‹ value ›` (too many or too long options for a
+    /// segmented control). Its arrows fill the trailing slot every other
+    /// control leaves free, so all values end at one edge (A21).
+    pub fn is_stepper(&self) -> bool {
+        match self {
+            Control::Choice { options, .. } => {
+                !(options.len() <= 4 && options.iter().map(String::len).sum::<usize>() <= 44)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The picture of a [`Control::Art`] row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
@@ -247,6 +261,9 @@ pub struct Row {
     pub control: Control,
     /// Nesting level (rows inside an opened disclosure).
     pub indent: u8,
+    /// Shown dimmed and does nothing (a setting this build cannot use,
+    /// such as the updater's in the demo).
+    pub disabled: bool,
 }
 
 impl Row {
@@ -311,6 +328,9 @@ impl Row {
         if !value.is_empty() {
             text.push_str(&format!(", {value}"));
         }
+        if self.disabled {
+            text.push_str(", unavailable");
+        }
         if let Some(help) = self.help.as_deref().filter(|help| !help.is_empty()) {
             text.push_str(&format!(". {help}"));
         }
@@ -324,6 +344,7 @@ impl Row {
             help: None,
             control,
             indent: 0,
+            disabled: false,
         }
     }
 
@@ -435,6 +456,10 @@ impl Row {
         self.indent = level;
         self
     }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 
     /// Whether the cursor can rest on this row.
     pub fn is_selectable(&self) -> bool {
@@ -447,6 +472,9 @@ impl Row {
     /// What `enter` does to this row, as a new value; `None` for rows that
     /// open (disclosures) or start an edit (text).
     pub fn activated(&self) -> Option<Value> {
+        if self.disabled {
+            return None;
+        }
         match &self.control {
             Control::Toggle(on) => Some(Value::Bool(!on)),
             Control::Choice { options, selected } if !options.is_empty() => {
@@ -463,6 +491,9 @@ impl Row {
     /// What `left` (-1) / `right` (+1) does to this row. Choices stop at
     /// their ends; colours wrap around.
     pub fn adjusted(&self, delta: isize) -> Option<Value> {
+        if self.disabled {
+            return None;
+        }
         match &self.control {
             Control::Toggle(on) => {
                 let wanted = delta > 0;
@@ -489,6 +520,16 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_row_does_nothing() {
+        let row = Row::toggle(RowId::UpdatesAutoCheck, "Check automatically", true).disabled(true);
+        assert_eq!(row.activated(), None);
+        assert_eq!(row.adjusted(-1), None);
+        assert!(row.spoken().contains("unavailable"));
+        let row = Row::button(RowId::UpdatesCheckNow, "Check now");
+        assert_eq!(row.activated(), Some(Value::Press));
+    }
 
     #[test]
     fn only_controls_take_the_cursor() {

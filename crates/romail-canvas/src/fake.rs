@@ -191,6 +191,22 @@ impl Canvas for FakeCanvas {
             }],
         )?[0]
             .clone();
+        // As the real engine: the ask names the run that answers it.
+        if let RunKind::Ask { prompt, anchor } = &kind
+            && matches!(d.block(anchor).map(|n| &n.block), Some(Block::Ask { .. }))
+        {
+            self.apply(
+                &mut d,
+                &Author::Engine,
+                &[CanvasOp::Replace {
+                    id: anchor.clone(),
+                    block: Box::new(Block::Ask {
+                        prompt: prompt.clone(),
+                        run: Some(run.clone()),
+                    }),
+                }],
+            )?;
+        }
         let mut info = RunInfo {
             id: run.clone(),
             doc: doc.clone(),
@@ -213,7 +229,11 @@ impl Canvas for FakeCanvas {
                     }],
                 )?;
                 self.set_status(&mut d, &status, &run, AgentState::Done)?;
-                d.generated_at = Some(Timestamp::now());
+                // As the real engine: an ask-in-place answer is not a new
+                // briefing, so "Briefing written at" keeps its time.
+                if !matches!(info.kind, RunKind::Ask { .. }) {
+                    d.generated_at = Some(Timestamp::now());
+                }
                 self.store.save(&d)?;
                 info.state = RunState::Done;
                 info.finished_at = Some(Timestamp::now());
@@ -386,6 +406,11 @@ mod tests {
             }
         ));
         assert_eq!(canvas.runs(&doc.id).unwrap()[0].state, RunState::Done);
+        assert!(
+            matches!(&d.blocks[0].block, Block::Ask { run: Some(r), .. } if *r == run),
+            "the ask names the run that answered it"
+        );
+        assert_eq!(d.generated_at, None, "an answer is not a new briefing");
         assert!(events.try_recv().is_ok());
 
         canvas.set_script(Script::Hang);

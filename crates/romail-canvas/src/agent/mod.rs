@@ -46,7 +46,12 @@
 //!   root and cwd is `canvas/workspaces/`.
 //! * Optional hardening: the app-server runs under `sandbox-exec` with a
 //!   profile denying Romail's data directories except the workspaces and the
-//!   private runtime folder ([`roder::sandbox_profile`]); children inherit it.
+//!   private runtime folder ([`roder::sandbox_profile`]), and refusing
+//!   Romail's own executables, LaunchServices, `launchctl`, Apple events
+//!   and the pasteboard; children inherit it.
+//! * Credentials: the per-process session token (in `mcp.json`, deleted once
+//!   `initialize` has answered) only discovers tools; every `tools/call`
+//!   needs a run's own token (`romail_core::canvas::canvas_may_call`).
 //! * Cancellation: `turn/interrupt` (observed: the turn completes as
 //!   `interrupted` within ~20 ms and Roder kills the running command's
 //!   process group), then a process-group kill after 2 s; a run also ends at

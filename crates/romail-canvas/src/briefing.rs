@@ -17,7 +17,7 @@ use crate::blocks::{
 use crate::doc::{CanvasDoc, DocKind};
 use std::collections::BTreeMap;
 
-/// "3 need you" for a briefing with three thread embeds owing a reply or
+/// "3 need you" for a briefing with three conversations owing a reply or
 /// open to-dos; `None` for pages and for a briefing with nothing open.
 pub fn badge(doc: &CanvasDoc) -> Option<String> {
     if !matches!(doc.kind, DocKind::Briefing { .. }) {
@@ -27,16 +27,78 @@ pub fn badge(doc: &CanvasDoc) -> Option<String> {
     (count > 0).then(|| format!("{count} need you"))
 }
 
-/// The number behind [`badge`].
+/// The number behind [`badge`]: the conversations the briefing offers a
+/// reply for, each counted once, plus its open to-dos.
+///
+/// * Only the briefing's own blocks count: the answers to an ask-in-place
+///   (blocks written by the run an [`Block::Ask`] names) do not, so asking
+///   "what did Sam send?" never raises the badge.
+/// * When the briefing has a "Needs you" section (a heading of level 2 or
+///   deeper whose text starts with "Need"), only the reply-owed thread
+///   embeds inside it count; a thread shown again further down ("Waiting
+///   on", a timeline) is the same conversation, not another one.
 pub fn needs_you(doc: &CanvasDoc) -> usize {
-    doc.blocks
+    use crate::doc::Origin;
+    use std::collections::HashSet;
+    let ask_runs: HashSet<&crate::engine::RunId> = doc
+        .blocks
         .iter()
-        .filter(|n| match &n.block {
-            Block::ThreadEmbed { actions, .. } => actions.contains(&EmbedAction::Reply),
-            Block::Todo { checked, .. } => !checked,
+        .filter_map(|n| match &n.block {
+            Block::Ask { run: Some(run), .. } => Some(run),
+            _ => None,
+        })
+        .collect();
+    let briefing_owned = |n: &crate::doc::BlockNode| match &n.origin {
+        Origin::Agent { run } => !ask_runs.contains(run),
+        _ => true,
+    };
+    let section = needs_you_section(doc);
+    let mut threads = HashSet::new();
+    let mut todos = 0;
+    for (ix, node) in doc.blocks.iter().enumerate() {
+        if !briefing_owned(node) {
+            continue;
+        }
+        match &node.block {
+            Block::ThreadEmbed {
+                thread, actions, ..
+            } if actions.contains(&EmbedAction::Reply)
+                && section.as_ref().is_none_or(|r| r.contains(&ix)) =>
+            {
+                threads.insert((thread.account.to_lowercase(), thread.thread.clone()));
+            }
+            Block::Todo { checked: false, .. } => todos += 1,
+            _ => {}
+        }
+    }
+    threads.len() + todos
+}
+
+/// The block range of the briefing's "Needs you" section: from its heading
+/// to the next heading of the same or a higher level (or an ask).
+fn needs_you_section(doc: &CanvasDoc) -> Option<std::ops::Range<usize>> {
+    let (start, level) = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(ix, n)| match &n.block {
+            Block::Heading { level, text } if *level >= 2 => {
+                let text = inline_text(text).to_lowercase();
+                text.trim_start_matches(|c: char| !c.is_alphanumeric())
+                    .starts_with("need")
+                    .then_some((ix, *level))
+            }
+            _ => None,
+        })?;
+    let end = doc.blocks[start + 1..]
+        .iter()
+        .position(|n| match &n.block {
+            Block::Heading { level: l, .. } => *l <= level,
+            Block::Ask { .. } => true,
             _ => false,
         })
-        .count()
+        .map_or(doc.blocks.len(), |offset| start + 1 + offset);
+    Some(start + 1..end)
 }
 
 /// One line per block: `- <id> <kind>: <text>`, at most `max_chars`.
@@ -449,5 +511,79 @@ mod tests {
         let outline = outline(&doc, 4_000);
         assert!(outline.contains("thread_embed: [me@example.com 1] Contract?"));
         assert!(super::outline(&doc, 80).contains("more blocks"));
+    }
+
+    /// The badge agrees with the briefing: an ask-in-place answer that shows
+    /// threads with a reply button does not raise it, a conversation shown
+    /// twice counts once, and only the "Needs you" section's reply-owed
+    /// embeds count when the briefing has one.
+    #[test]
+    fn the_badge_counts_the_briefing_once_and_not_ask_answers() {
+        use crate::doc::{BlockId, BlockNode, Origin};
+        use crate::engine::RunId;
+        let day = LocalDay::parse("2026-12-19").unwrap();
+        let mut doc = CanvasDoc::new(
+            DocId::briefing(day),
+            DocKind::Briefing { day },
+            "x",
+            Timestamp(0),
+        );
+        let briefing = RunId("briefing".into());
+        let ask = RunId("ask".into());
+        let reply = |id: &str| embed(&t(id, "Subject", "Sam", vec![]), "why", true);
+        let todo = |checked| Block::Todo {
+            depth: 0,
+            checked,
+            text: plain("Do it"),
+            due: None,
+            thread: None,
+        };
+        let heading = |level, text: &str| Block::Heading {
+            level,
+            text: plain(text),
+        };
+        let push = |doc: &mut CanvasDoc, block, run: &RunId| {
+            doc.blocks.push(BlockNode {
+                id: BlockId::mint(),
+                block,
+                origin: Origin::Agent { run: run.clone() },
+                updated_at: Timestamp(0),
+            })
+        };
+        push(
+            &mut doc,
+            heading(1, "Good morning. 2 replies and 1 to-do need you today."),
+            &briefing,
+        );
+        push(&mut doc, heading(2, "Needs you"), &briefing);
+        push(&mut doc, reply("a"), &briefing);
+        push(&mut doc, reply("b"), &briefing);
+        push(&mut doc, reply("a"), &briefing);
+        push(&mut doc, heading(2, "Waiting on"), &briefing);
+        push(&mut doc, reply("c"), &briefing);
+        push(&mut doc, heading(2, "To do"), &briefing);
+        push(&mut doc, todo(false), &briefing);
+        push(&mut doc, todo(true), &briefing);
+        assert_eq!(needs_you(&doc), 3, "a and b once each, plus the open to-do");
+
+        // An ask-in-place answer with two threads (one new) and a to-do.
+        push(
+            &mut doc,
+            Block::Ask {
+                prompt: "What did Sam send?".into(),
+                run: Some(ask.clone()),
+            },
+            &briefing,
+        );
+        push(&mut doc, reply("a"), &ask);
+        push(&mut doc, reply("d"), &ask);
+        push(&mut doc, todo(false), &ask);
+        assert_eq!(needs_you(&doc), 3, "the answer leaves the badge alone");
+        assert_eq!(badge(&doc).as_deref(), Some("3 need you"));
+
+        // Without a "Needs you" heading every reply-owed embed counts, once.
+        doc.blocks
+            .retain(|n| !matches!(&n.block, Block::Heading { level: 2, .. }));
+        assert_eq!(needs_you(&doc), 4, "a, b, c and the to-do");
     }
 }

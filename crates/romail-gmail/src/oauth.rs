@@ -81,6 +81,49 @@ pub struct UserInfo {
     pub name: Option<String>,
 }
 
+/// Whether `url` is one of Google's own HTTPS endpoints (a host under
+/// `googleapis.com` or `google.com`, default port, no user info).
+pub fn is_google_endpoint(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && ["googleapis.com", "google.com"]
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// The first endpoint of `config` that is not Google's own (see
+/// [`is_google_endpoint`]), if any. Tokens from a store that
+/// [`TokenStore::holds_user_secrets`](romail_core::backend::TokenStore::holds_user_secrets)
+/// are never used with such a configuration: `config.toml` and the
+/// environment can point the endpoints at the mock server, and must not be
+/// able to point the user's real sign-in anywhere else.
+pub fn non_google_endpoint(config: &GoogleConfig) -> Option<&str> {
+    [
+        &config.api_base_url,
+        &config.auth_url,
+        &config.token_url,
+        &config.revoke_url,
+    ]
+    .into_iter()
+    .map(String::as_str)
+    .find(|url| !is_google_endpoint(url))
+}
+
+/// The error when the user's real sign-in would go to a non-Google endpoint.
+pub fn untrusted_endpoint_error(url: &str) -> Error {
+    Error::Config(format!(
+        "Romail will not use your saved Google sign-in with {url}: Gmail \
+         endpoints in config.toml or the environment must be Google's own \
+         HTTPS addresses."
+    ))
+}
+
 /// Talks to the OAuth endpoints in a [`GoogleConfig`].
 #[derive(Clone)]
 pub struct OAuthClient {

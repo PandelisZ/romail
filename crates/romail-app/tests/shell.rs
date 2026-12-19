@@ -588,6 +588,50 @@ fn the_ai_panel_summarizes_the_open_thread(cx: &mut TestAppContext) {
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
 }
 
+/// Audit A13: the title-bar Assistant button is a pure show / hide wherever
+/// focus is, and the panel's own × closes it.
+#[gpui::test]
+fn the_assistant_button_and_close_button_show_and_hide_the_panel(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let open = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.is_ai_panel_open())
+    };
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    assert!(!open(&shell, cx));
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // Closed → one click opens it.
+    click(cx, "titlebar-ai-icon");
+    assert!(open(&shell, cx));
+
+    // Open with the list focused → one click closes it (cmd-j would only
+    // have focused it), and the list keeps the keyboard.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx)
+    });
+    assert!(open(&shell, cx));
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    click(cx, "titlebar-ai-icon");
+    assert!(!open(&shell, cx));
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // The panel's × closes it and hands the keyboard back to the list.
+    keys(cx, "cmd-j");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::AiPanel));
+    click(cx, "ai-close-icon");
+    assert!(!open(&shell, cx));
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
 #[gpui::test]
 fn chrome_toggles_help_settings_perf_overlay_and_theme(cx: &mut TestAppContext) {
     let (shell, _provider, cx) = open_shell(cx);
@@ -912,6 +956,117 @@ fn the_sidebar_cursor_stays_put_and_scrolls_into_view(cx: &mut TestAppContext) {
     keys(cx, "tab g s");
     assert_eq!(title(&shell, cx), "Starred");
     assert_eq!(row_title(cx), "Starred");
+}
+
+/// The sidebar is a cached view: frames drawn for the rest of the window
+/// (list cursor, reader, the palette spring, toasts, the perf overlay) reuse
+/// its rows instead of rebuilding and laying out every mailbox and label row
+/// each time. Anything the sidebar shows still rebuilds it.
+#[gpui::test]
+fn frames_for_other_panes_reuse_the_sidebar(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let renders = |cx: &mut VisualTestContext| sidebar.read_with(cx, |s, _| s.render_count());
+    let frames =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.perf().snapshot().frames);
+    // The perf overlay counts the frames the window really drew.
+    shell.update(cx, |shell, cx| shell.set_perf_overlay_visible(true, cx));
+    cx.run_until_parked();
+    let (sidebar_before, frames_before) = (renders(cx), frames(cx));
+    assert!(sidebar_before > 0, "the sidebar was drawn");
+    let thread_list = shell.read_with(cx, |shell, _| shell.thread_list().clone());
+    for _ in 0..6 {
+        thread_list.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    assert!(
+        frames(cx) >= frames_before + 6,
+        "the window drew a frame each time ({} -> {})",
+        frames_before,
+        frames(cx)
+    );
+    assert_eq!(
+        renders(cx),
+        sidebar_before,
+        "frames for the list and the root reused the sidebar"
+    );
+
+    // Its own notification rebuilds it, once per frame.
+    sidebar.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(renders(cx), sidebar_before + 1);
+    // So does a change it shows: another mailbox becomes current.
+    keys(cx, "g s");
+    assert_eq!(title(&shell, cx), "Starred");
+    assert!(
+        renders(cx) > sidebar_before + 1,
+        "the new current row is drawn"
+    );
+    // A theme change refreshes the whole window, the sidebar included.
+    let before_theme = renders(cx);
+    cx.update(|_, cx| romail_app::ui::settings::set_theme_mode(ThemeMode::Light, cx));
+    cx.run_until_parked();
+    assert!(renders(cx) > before_theme, "the theme reached the sidebar");
+}
+
+/// A mailbox with hundreds of labels: the sidebar builds only the rows on
+/// screen, so redrawing it costs what a short one does; the keyboard still
+/// reaches the last label (the list scrolls to it).
+#[gpui::test]
+fn a_sidebar_with_hundreds_of_labels_builds_only_the_rows_on_screen(cx: &mut TestAppContext) {
+    use romail_app::ui::sidebar::SidebarRow;
+    use romail_core::backend::RemoteLabel;
+    use romail_core::{LabelId, LabelKind};
+    let (shell, provider, cx) = open_shell(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    let account = provider.list_accounts().unwrap()[0].id;
+    for n in 0..400 {
+        provider
+            .upsert_label(
+                account,
+                &RemoteLabel {
+                    id: LabelId::new(format!("local:many-{n}")),
+                    name: format!("Project {n:03}"),
+                    kind: LabelKind::User,
+                    color: None,
+                    show_in_sidebar: true,
+                },
+            )
+            .unwrap();
+    }
+    shell.update(cx, |shell, cx| {
+        shell
+            .mailbox()
+            .update(cx, |mailbox, cx| mailbox.reload_labels(account, cx))
+    });
+    cx.run_until_parked();
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let rows = sidebar.read_with(cx, |s, cx| s.rows(cx).len());
+    assert!(rows > 400, "{rows} rows");
+
+    // One redraw of the sidebar builds about a screenful of rows.
+    let before = sidebar.read_with(cx, |s, _| s.items_built());
+    sidebar.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let built = sidebar.read_with(cx, |s, _| s.items_built()) - before;
+    assert!(
+        (1..=80).contains(&built),
+        "{built} of {rows} rows were built for one frame"
+    );
+
+    // The last label is a key away and scrolled into view.
+    keys(cx, "shift-tab");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Sidebar));
+    keys(cx, "shift-g");
+    let (selected, last) =
+        sidebar.read_with(cx, |s, cx| (s.selected_row(cx), s.rows(cx).last().cloned()));
+    assert!(matches!(&last, Some(SidebarRow::Label { .. })), "{last:?}");
+    assert_eq!(selected, last, "the cursor is on the last label");
+    assert!(sidebar.read_with(cx, |s, _| s.scroll_top()) > 400. * 20.);
+    keys(cx, "g g");
+    assert_eq!(sidebar.read_with(cx, |s, _| s.scroll_top()), 0.);
 }
 
 /// The smallest window shows one pane at a time and the keys still walk

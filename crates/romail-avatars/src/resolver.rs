@@ -331,6 +331,9 @@ impl AvatarResolver for DefaultResolver {
                         max_source_edge: 12_000,
                         max_alloc_bytes: 512 * 1024 * 1024,
                         max_edge: 512,
+                        // The user's own choice of file, still within the
+                        // SVG profile.
+                        svg: true,
                     },
                     Alpha::Straight,
                 )?;

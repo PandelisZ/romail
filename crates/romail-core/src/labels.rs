@@ -16,6 +16,7 @@
 use crate::error::{Error, Result};
 use crate::ids::LabelId;
 use crate::model::Label;
+use std::collections::HashMap;
 
 /// Separator between the segments of a nested label name.
 pub const LABEL_SEPARATOR: char = '/';
@@ -306,23 +307,37 @@ pub fn build_label_tree(labels: &[Label]) -> Vec<LabelTreeNode> {
     let mut user: Vec<&Label> = labels.iter().filter(|l| !l.is_system()).collect();
     // Parents before children, so implicit nodes are only created when no
     // real label exists for a prefix.
-    user.sort_by_key(|l| (label_depth(&l.name), l.name.to_lowercase()));
+    user.sort_by_cached_key(|l| (label_depth(&l.name), l.name.to_lowercase()));
+    // Where each prefix already sits (normalised as `label_names_match`
+    // compares: trimmed, case-insensitive), as indices from the roots: one
+    // lookup per segment instead of a scan of its siblings, so hundreds of
+    // labels on one level stay linear. Nodes are only appended until
+    // `finish` sorts them, so the indices stay valid.
+    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+    fn level_at<'a>(roots: &'a mut Vec<LabelTreeNode>, at: &[usize]) -> &'a mut Vec<LabelTreeNode> {
+        let mut level = roots;
+        for &i in at {
+            level = &mut level[i].children;
+        }
+        level
+    }
     for label in user {
         let segments = label_segments(&label.name);
-        let mut level = &mut roots;
         let mut path = String::new();
+        let mut key = String::new();
+        let mut at: Vec<usize> = Vec::new();
         for (depth, segment) in segments.iter().enumerate() {
             if depth > 0 {
                 path.push(LABEL_SEPARATOR);
+                key.push(LABEL_SEPARATOR);
             }
             path.push_str(segment);
+            key.push_str(&segment.trim().to_lowercase());
             let is_last = depth + 1 == segments.len();
-            let pos = match level
-                .iter()
-                .position(|n| label_names_match(&n.leaf, segment))
-            {
-                Some(pos) => pos,
+            let here = match index.get(&key) {
+                Some(here) => here.clone(),
                 None => {
+                    let level = level_at(&mut roots, &at);
                     level.push(LabelTreeNode {
                         name: path.clone(),
                         leaf: (*segment).to_owned(),
@@ -331,19 +346,24 @@ pub fn build_label_tree(labels: &[Label]) -> Vec<LabelTreeNode> {
                         children: Vec::new(),
                         subtree_unread: 0,
                     });
-                    level.len() - 1
+                    let mut here = at.clone();
+                    here.push(level.len() - 1);
+                    index.insert(key.clone(), here.clone());
+                    here
                 }
             };
-            if is_last && level[pos].label.is_none() {
-                level[pos].label = Some(label.clone());
-                level[pos].name = label.name.clone();
-                level[pos].leaf = (*segment).to_owned();
+            let (last, parents) = here.split_last().expect("at least one index");
+            let node = &mut level_at(&mut roots, parents)[*last];
+            if is_last && node.label.is_none() {
+                node.label = Some(label.clone());
+                node.name = label.name.clone();
+                node.leaf = (*segment).to_owned();
             }
-            level = &mut level[pos].children;
+            at = here;
         }
     }
     fn finish(nodes: &mut [LabelTreeNode]) -> u32 {
-        nodes.sort_by_key(|n| n.leaf.to_lowercase());
+        nodes.sort_by_cached_key(|n| n.leaf.to_lowercase());
         let mut total = 0u32;
         for node in nodes.iter_mut() {
             let own = node.label.as_ref().map_or(0, |l| l.threads_unread);
@@ -413,6 +433,87 @@ mod tests {
         assert!(validate_label_name(&"x".repeat(MAX_LABEL_NAME_CHARS + 1)).is_err());
         // A reserved word is fine as a nested segment.
         assert_eq!(validate_label_name("Work/Inbox").unwrap(), "Work/Inbox");
+    }
+
+    /// The indexed tree builder gives exactly the tree of the plain
+    /// sibling-scanning one it replaced (kept here as the reference), on
+    /// hundreds of labels with case and whitespace variants, implicit
+    /// parents and children listed before their parents.
+    #[test]
+    fn the_indexed_tree_matches_the_sibling_scan_on_many_labels() {
+        fn reference(labels: &[Label]) -> Vec<LabelTreeNode> {
+            let mut roots: Vec<LabelTreeNode> = Vec::new();
+            let mut user: Vec<&Label> = labels.iter().filter(|l| !l.is_system()).collect();
+            user.sort_by_key(|l| (label_depth(&l.name), l.name.to_lowercase()));
+            for label in user {
+                let segments = label_segments(&label.name);
+                let mut level = &mut roots;
+                let mut path = String::new();
+                for (depth, segment) in segments.iter().enumerate() {
+                    if depth > 0 {
+                        path.push(LABEL_SEPARATOR);
+                    }
+                    path.push_str(segment);
+                    let is_last = depth + 1 == segments.len();
+                    let pos = match level
+                        .iter()
+                        .position(|n| label_names_match(&n.leaf, segment))
+                    {
+                        Some(pos) => pos,
+                        None => {
+                            level.push(LabelTreeNode {
+                                name: path.clone(),
+                                leaf: (*segment).to_owned(),
+                                depth,
+                                label: None,
+                                children: Vec::new(),
+                                subtree_unread: 0,
+                            });
+                            level.len() - 1
+                        }
+                    };
+                    if is_last && level[pos].label.is_none() {
+                        level[pos].label = Some(label.clone());
+                        level[pos].name = label.name.clone();
+                        level[pos].leaf = (*segment).to_owned();
+                    }
+                    level = &mut level[pos].children;
+                }
+            }
+            fn finish(nodes: &mut [LabelTreeNode]) -> u32 {
+                nodes.sort_by_key(|n| n.leaf.to_lowercase());
+                let mut total = 0u32;
+                for node in nodes.iter_mut() {
+                    let own = node.label.as_ref().map_or(0, |l| l.threads_unread);
+                    node.subtree_unread = own.saturating_add(finish(&mut node.children));
+                    total = total.saturating_add(node.subtree_unread);
+                }
+                total
+            }
+            finish(&mut roots);
+            roots
+        }
+        let mut labels = vec![label("INBOX", "INBOX", 3)];
+        let mut n = 0;
+        for i in 0..400u32 {
+            n += 1;
+            labels.push(label(&format!("Label_{n}"), &format!("Top {i:03}"), i % 7));
+        }
+        for i in 0..60u32 {
+            // Children whose parents are implicit, mentioned in other
+            // casings, with stray spaces, and duplicates of a real label.
+            for name in [
+                format!("Proj {i}/Sub/Leaf"),
+                format!("proj {i}/sub"),
+                format!("PROJ {i} /Other"),
+                format!("Top {i:03}/Child"),
+                format!("top {i:03}"),
+            ] {
+                n += 1;
+                labels.push(label(&format!("Label_{n}"), &name, n % 5));
+            }
+        }
+        assert_eq!(build_label_tree(&labels), reference(&labels));
     }
 
     #[test]
