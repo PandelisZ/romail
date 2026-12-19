@@ -768,6 +768,64 @@ fn the_demo_seed_is_valid_agent_output(cx: &mut TestAppContext) {
 
 // ---- the canvas in the shell (integration) ---------------------------------
 
+/// In the app the engine is installed once it is ready, after the window
+/// and its sidebar are on screen. The Canvas row then appears at the top in
+/// view, not spliced in above the fold (the sidebar is a virtualised list
+/// that keeps its first row in place when rows are inserted). Note: on the
+/// test platform this passes with or without `Sidebar::sync_list`'s
+/// at-the-top rule; the release app without it hid the row (seen live at
+/// the final check), so this guards the outcome, not that mechanism.
+#[gpui::test]
+fn a_canvas_installed_after_the_window_opens_shows_its_row_at_the_top(cx: &mut TestAppContext) {
+    use romail_app::ui::shell::Shell;
+    use romail_app::ui::sidebar::SidebarRow;
+    install_app(cx);
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    assert!(
+        !sidebar.read_with(cx, |s, cx| matches!(
+            s.rows(cx).first(),
+            Some(SidebarRow::Canvas { .. })
+        )),
+        "no Canvas row before the engine is installed"
+    );
+
+    // By then the app has revealed the sidebar's cursor at least once,
+    // which anchors the list at its top row: move the cursor to the first
+    // row from the keyboard.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(romail_app::ui::shell::Pane::Sidebar, window, cx)
+    });
+    for _ in 0..12 {
+        cx.simulate_keystrokes("k");
+    }
+    cx.run_until_parked();
+    assert_eq!(sidebar.read_with(cx, |s, _| s.cursor()), 0);
+    assert_eq!(sidebar.read_with(cx, |s, _| s.scroll_top()), 0.);
+
+    cx.update(|_, cx| {
+        demo::install_demo_blocking(cx);
+    });
+    shell.update(cx, |shell, cx| shell.canvas_installed(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(sidebar.read_with(cx, |s, cx| matches!(
+        s.rows(cx).first(),
+        Some(SidebarRow::Canvas { .. })
+    )));
+    assert_eq!(
+        sidebar.read_with(cx, |s, _| s.scroll_top()),
+        0.,
+        "the Canvas row is in view at the top"
+    );
+}
+
 /// `g b` shows the canvas in place of the list and the reader, with its
 /// row pinned and highlighted in the sidebar; choosing a mailbox (or `g i`)
 /// gives the window back to the mail; an embed opens its conversation in

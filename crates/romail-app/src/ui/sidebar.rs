@@ -906,8 +906,20 @@ impl Sidebar {
             .take_while(|(a, b)| key(a) == key(b))
             .count();
         if prefix + suffix != old.len() || prefix + suffix != rows.len() {
+            // A row that appears above the top while the list is scrolled
+            // all the way up (the Canvas row, installed once the engine is
+            // ready) is shown, not slipped in above the fold: the splice
+            // alone would keep the old first row at the top.
+            let top = self.list.logical_scroll_top();
+            let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
             self.list
                 .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
+            if at_top {
+                self.list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+            }
         }
         let mut selectable = 0;
         self.shown_selectable = rows
