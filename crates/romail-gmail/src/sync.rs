@@ -20,7 +20,7 @@
 //! condvar in between (no busy polling). For backends with push it also owns
 //! a second thread blocked in `MailBackend::wait_for_push`.
 
-use crate::mime::build::new_message_id;
+use crate::mime::build::{new_message_id, new_upload_message_id};
 use crate::mime::build_rfc822;
 use crate::util::backoff_delay;
 use parking_lot::{Condvar, Mutex};
@@ -1458,11 +1458,34 @@ impl SyncEngine {
             return Ok(());
         }
         let from = self.sender_address()?;
+        // Every upload of one draft carries the same `Message-ID`, stored
+        // before the first request leaves: when the answer to an upload is
+        // lost (dropped connection, the app quitting) the retry lets the
+        // backend recognise the copy the server already stored and replace
+        // it, instead of leaving it behind as a second draft.
+        for _ in 0..3 {
+            if draft.upload_message_id.is_some() {
+                break;
+            }
+            draft.upload_message_id = Some(new_upload_message_id(&from));
+            match self.store.get_draft(self.account_id, &draft.id)? {
+                Some(current) if current.updated_at == draft.updated_at => {
+                    self.store.save_draft(&draft)?;
+                }
+                // Edited this instant: mark what is there now.
+                Some(current) => draft = current,
+                None => return Ok(()), // discarded
+            }
+        }
+        if draft.is_blank() {
+            return Ok(());
+        }
         for _ in 0..3 {
             let mut upload: Draft = draft.clone();
-            // The server's draft copy gets an id of its own, so looking a
-            // sent message up by `send_message_id` can never find a draft.
-            upload.send_message_id = None;
+            // The server's draft copy gets an id of its own (never the one
+            // the message is sent under), so looking a sent message up by
+            // `send_message_id` can never find a draft.
+            upload.send_message_id = draft.upload_message_id.clone();
             let attachment_bytes: u64 = upload.attachments.iter().map(|a| a.size).sum();
             if attachment_bytes > DRAFT_UPLOAD_ATTACHMENT_LIMIT {
                 upload.attachments.clear();
@@ -1503,7 +1526,12 @@ impl SyncEngine {
             }
             // Edited while we were uploading? Upload the newer content too.
             match self.store.get_draft(self.account_id, &reference.id)? {
-                Some(latest) if latest.updated_at != draft.updated_at => draft = latest,
+                Some(mut latest) if latest.updated_at != draft.updated_at => {
+                    if latest.upload_message_id.is_none() {
+                        latest.upload_message_id = draft.upload_message_id.clone();
+                    }
+                    draft = latest;
+                }
                 _ => break,
             }
         }

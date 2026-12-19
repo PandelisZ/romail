@@ -1974,8 +1974,16 @@ impl Render for TextInput {
         } else {
             self.label.clone()
         };
-        // A secret is never handed to assistive technology.
-        let value = (!self.masked).then(|| SharedString::from(self.content.clone()));
+        // A secret is never handed to assistive technology: a masked field
+        // has an empty value whatever is typed (its role makes it a secure
+        // text field). It must have a value all the same, or the adapter
+        // reads the drawn text, which is the placeholder, as the value;
+        // the placeholder has its own attribute.
+        let value = Some(if self.masked {
+            SharedString::default()
+        } else {
+            SharedString::from(self.content.clone())
+        });
         div()
             .id("text-input")
             .key_context(context)

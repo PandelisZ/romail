@@ -368,10 +368,18 @@ impl Reader {
     ) {
         self.close_pickers(window, cx);
         let (items, choices): (Vec<PickerItem>, Vec<Choice>) = rows.into_iter().unzip();
+        // A yes/no question is a question, not a search: it is titled
+        // with it and has no filter field.
+        let question = confirm == "confirm";
         let view = cx.new(|cx| {
-            Picker::new(title, items, window, cx)
+            let picker = Picker::new(title.clone(), items, window, cx)
                 .confirm_hint(confirm)
-                .empty_text("Nothing matches")
+                .empty_text("Nothing matches");
+            if question {
+                picker.question(title)
+            } else {
+                picker
+            }
         });
         let subscriptions = [
             cx.subscribe_in(&view, window, |this, _, event: &PickerEvent, window, cx| {
@@ -426,8 +434,11 @@ impl Reader {
     // ---- unsubscribe ----
 
     /// Ask whether to unsubscribe from the list of the open conversation.
-    pub(super) fn confirm_unsubscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Public for the shell: the command also runs while the keyboard is in
+    /// the conversation list, on the conversation the reader previews.
+    pub fn confirm_unsubscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.thread.clone() else {
+            toast::show(Toast::new(self.nothing_open()), cx);
             return;
         };
         let Some((index, method)) = unsubscribe_target(&thread) else {
@@ -510,12 +521,62 @@ impl Reader {
 
     // ---- block ----
 
-    /// Ask whether to block the sender of the current message.
-    pub(super) fn confirm_block_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((account, email, _)) = self.current_sender(cx) else {
+    /// Ask whether to block the sender of the current message; when that
+    /// one is the user's own (the reply at the end of a conversation), the
+    /// newest correspondent of the conversation. Says so when there is
+    /// nobody to block. Public for the shell, like
+    /// [`Reader::confirm_unsubscribe`].
+    pub fn confirm_block_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread.is_none() {
+            toast::show(Toast::new(self.nothing_open()), cx);
+            return;
+        }
+        let sender = self
+            .current_sender(cx)
+            .or_else(|| self.newest_correspondent(cx));
+        let Some((account, email, _)) = sender else {
+            toast::show(
+                Toast::new("Every message here is yours: there is nobody to block"),
+                cx,
+            );
             return;
         };
         self.confirm_block(account, email, window, cx);
+    }
+
+    /// What to say when a command needs a conversation and none is shown.
+    fn nothing_open(&self) -> &'static str {
+        if self.loading {
+            "The conversation is still loading"
+        } else {
+            "Select a conversation first"
+        }
+    }
+
+    /// The sender of the newest message that is not the user's own.
+    fn newest_correspondent(&self, cx: &App) -> Option<(AccountId, String, String)> {
+        let thread = self.thread.as_ref()?;
+        let account = thread.detail.summary.key.account_id;
+        let me = self
+            .mailbox
+            .read(cx)
+            .account(account)
+            .map(|account| account.email.clone());
+        thread
+            .detail
+            .messages
+            .iter()
+            .rev()
+            .map(|entry| &entry.message.from)
+            .find(|from| !me.as_ref().is_some_and(|me| from.same_mailbox(me)))
+            .filter(|from| !from.email.trim().is_empty())
+            .map(|from| {
+                (
+                    account,
+                    from.email.trim().to_ascii_lowercase(),
+                    from.display().to_owned(),
+                )
+            })
     }
 
     fn confirm_block(

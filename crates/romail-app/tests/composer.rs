@@ -3,6 +3,7 @@
 
 mod stack;
 
+mod hang_guard;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use romail_app::app::{self, LaunchOptions};
 use romail_app::demo::{DemoAi, DemoProvider};
@@ -35,6 +36,7 @@ fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, DemoProvider, &mut Vis
             cx,
         );
     });
+    hang_guard::arm();
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     (shell, provider, cx)
@@ -888,6 +890,7 @@ fn an_inline_reply_starts_compact_and_pops_out(cx: &mut TestAppContext) {
         mode: ComposeMode::Reply,
     };
     // What the reader does to dock a reply under the conversation.
+    hang_guard::arm();
     let (inline, cx) = cx.add_window_view(|window, cx| Composer::inline(intent, window, cx));
     cx.run_until_parked();
     assert_eq!(
@@ -1062,6 +1065,7 @@ fn a_scheduled_message_is_reopened_edited_and_put_back(cx: &mut TestAppContext) 
     let intent = ComposeIntent::New {
         account: account.id,
     };
+    hang_guard::arm();
     let (composer, cx) = cx.add_window_view(|window, cx| {
         Composer::with_layout(intent, ComposerLayout::Window, window, cx)
     });

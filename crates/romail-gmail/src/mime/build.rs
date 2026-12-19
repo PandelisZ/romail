@@ -81,8 +81,28 @@ pub fn estimated_encoded_size(draft: &Draft) -> u64 {
 /// A fresh `Message-ID` value (without angle brackets) for mail sent by
 /// `from`.
 pub fn new_message_id(from: &Address) -> String {
-    let domain = from
-        .email
+    format!(
+        "{}@{}",
+        uuid::Uuid::new_v4().simple(),
+        message_id_domain(from)
+    )
+}
+
+/// A fresh `Message-ID` value for the *uploads* of one draft written by
+/// `from` (`Draft::upload_message_id`): unique per draft, the same for
+/// every version of it, and never an id a message is sent under.
+pub fn new_upload_message_id(from: &Address) -> String {
+    format!(
+        "draft-{}@{}",
+        uuid::Uuid::new_v4().simple(),
+        message_id_domain(from)
+    )
+}
+
+/// The right-hand side of ids generated for `from`: the sender's domain
+/// when it is a plain host name.
+fn message_id_domain(from: &Address) -> &str {
+    from.email
         .rsplit('@')
         .next()
         .filter(|d| {
@@ -90,8 +110,7 @@ pub fn new_message_id(from: &Address) -> String {
                 && d.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         })
-        .unwrap_or("romail.invalid");
-    format!("{}@{}", uuid::Uuid::new_v4().simple(), domain)
+        .unwrap_or("romail.invalid")
 }
 
 /// `id` if it can stand in a `Message-ID` header as is.

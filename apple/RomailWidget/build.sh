@@ -30,6 +30,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BRIDGE_SRC="$HERE/../RomailWidgetBridge/Bridge.swift"
+WIDGET_ASSETS="$HERE/../../assets/widget"
 MIN_MACOS="14.0"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 
@@ -99,6 +100,15 @@ appex)
         -parse-as-library -application-extension -module-name RomailWidget \
         -Xlinker -e -Xlinker _NSExtensionMain \
         "$HERE"/Sources/*.swift
+
+    # The placeholder picture of the message states (Views.swift,
+    # `placeholderImage`): light and dark, 1x and 2x.
+    if compgen -G "$WIDGET_ASSETS/widget-placeholder*.png" > /dev/null; then
+        mkdir -p "$APPEX/Contents/Resources"
+        cp "$WIDGET_ASSETS"/widget-placeholder*.png "$APPEX/Contents/Resources/"
+    else
+        echo "build.sh: no placeholder picture in $WIDGET_ASSETS; the widget draws a glyph" >&2
+    fi
 
     GROUP_KEY=""
     if [[ -n "$TEAM_ID" ]]; then
@@ -181,7 +191,7 @@ preview)
         -swift-version 5 -module-name RomailWidgetPreview \
         "$HERE/Sources/Snapshot.swift" "$HERE/Sources/Views.swift" "$HERE/Preview/main.swift" \
         -o "$TMP/preview"
-    "$TMP/preview" ${POSITIONAL[@]+"${POSITIONAL[@]}"}
+    ROMAIL_WIDGET_ASSETS="$WIDGET_ASSETS" "$TMP/preview" ${POSITIONAL[@]+"${POSITIONAL[@]}"}
     rm -rf "$TMP"
     ;;
 

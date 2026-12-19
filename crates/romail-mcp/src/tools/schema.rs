@@ -397,7 +397,7 @@ fn defs() -> Vec<Def> {
         Def {
             name: names::DELETE_LABEL,
             title: "Delete a label",
-            description: "Delete a user label from an account. Conversations keep their mail and only lose the label; sub-labels are kept.",
+            description: "Delete a user label from an account. Conversations keep their mail and only lose the label; sub-labels are kept. On a plain IMAP account a label is a folder: its mail is moved to the Archive folder before the folder is deleted.",
             schema: object(
                 json!({
                     "account": account(),

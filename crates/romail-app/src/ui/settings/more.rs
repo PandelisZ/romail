@@ -53,6 +53,13 @@ const WEEKDAYS: [&str; 7] = [
 /// A recording stops by itself this long after the last key.
 pub const RECORD_PAUSE: Duration = Duration::from_millis(1200);
 
+/// After a recording ends, a plain `enter` is swallowed for this long. The
+/// row says "`enter` finishes", and a recording also finishes by itself
+/// after [`RECORD_PAUSE`]: the `enter` of somebody who was a moment slower
+/// than that must not start a second recording (whose next `enter` would
+/// then have been taken for the shortcut).
+pub const RECORD_SETTLE: Duration = Duration::from_millis(1500);
+
 /// The filter being put together under "New filter".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilterDraft {
@@ -296,6 +303,8 @@ pub(super) struct Extra {
     filter_draft: FilterDraft,
     filter_problem: Option<String>,
     recording: Option<Recording>,
+    /// Swallows the late `enter` after a recording: see [`RECORD_SETTLE`].
+    settling: Option<(Subscription, Task<()>)>,
     shortcut_note: Option<ShortcutNote>,
 }
 
@@ -878,7 +887,19 @@ impl Settings {
                 "Answer automatically",
                 vacation.enabled,
             )
-            .help(if vacation.active_at(Timestamp::now()) {
+            // What Gmail does now, which is what was saved: an edit that is
+            // not saved yet changes nothing there.
+            .help(if self.extra.vacation_dirty {
+                match vacation.enabled {
+                    true if vacation.subject.trim().is_empty()
+                        && vacation.body.trim().is_empty() =>
+                    {
+                        "Write a subject or a message, then save to switch it on."
+                    }
+                    true => "Answers once saved.",
+                    false => "Stops answering once saved.",
+                }
+            } else if vacation.active_at(Timestamp::now()) {
                 "The responder is answering now."
             } else if vacation.enabled {
                 "Switched on; outside its dates at the moment."
@@ -975,11 +996,18 @@ impl Settings {
                     continue;
                 }
                 seen.push(shortcut.action);
-                let all: Vec<String> = effective
+                // One action can have the same key in two contexts (`down`
+                // in the lists and in the reader): shown once.
+                let mut all: Vec<String> = Vec::new();
+                for keys in effective
                     .iter()
                     .filter(|s| s.action == shortcut.action && !s.keys.is_empty())
                     .map(|s| s.display_keys())
-                    .collect();
+                {
+                    if !all.contains(&keys) {
+                        all.push(keys);
+                    }
+                }
                 let keys = all.join("  or  ");
                 let customizable = defaults
                     .iter()
@@ -1084,23 +1112,30 @@ impl Settings {
         ) {
             return;
         }
+        // `enter` and `escape` on their own end the recording; they are
+        // never the shortcut. (`enter` with nothing pressed yet changes
+        // nothing, like `escape`.)
         let bare = !keystroke.modifiers.modified();
         if bare && key == "escape" {
             self.cancel_recording(cx);
             return;
         }
-        if bare && key == "enter" && !recording.strokes.is_empty() {
-            self.finish_recording(cx);
+        if bare && key == "enter" {
+            if recording.strokes.is_empty() {
+                self.cancel_recording(cx);
+            } else {
+                self.finish_recording(cx);
+            }
             return;
         }
         recording.strokes.push(keymap::keystroke_to_keys(keystroke));
         if recording.strokes.len() >= MAX_SEQUENCE {
-            self.finish_recording(cx);
+            self.finish_unprompted(cx);
             return;
         }
         recording._timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RECORD_PAUSE).await;
-            this.update(cx, |this, cx| this.finish_recording(cx)).ok();
+            this.update(cx, |this, cx| this.finish_unprompted(cx)).ok();
         });
         cx.notify();
     }
@@ -1108,6 +1143,16 @@ impl Settings {
     pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
         if self.extra.recording.take().is_some() {
             cx.notify();
+        }
+    }
+
+    /// The recording ended without the user's `enter` (the pause ran out,
+    /// or the sequence is as long as it may be): the `enter` that may
+    /// still be on its way belongs to it.
+    fn finish_unprompted(&mut self, cx: &mut Context<Self>) {
+        if self.extra.recording.is_some() {
+            self.finish_recording(cx);
+            self.settle(cx);
         }
     }
 
@@ -1122,6 +1167,44 @@ impl Settings {
         }
         let keys = recording.strokes.join(" ");
         self.set_shortcut(&recording.action, &keys, cx);
+        // The row just gained a line (what it is now, or why not): keep
+        // all of it on screen.
+        self.reveal_cursor(cx);
+    }
+
+    /// For [`RECORD_SETTLE`] after a recording, a plain `enter` does
+    /// nothing; any other key ends the wait and works as usual.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let intercept = cx.intercept_keystrokes(move |event, _window, cx| {
+            let keystroke = &event.keystroke;
+            if matches!(
+                keystroke.key.as_str(),
+                "" | "shift" | "control" | "alt" | "platform" | "function" | "cmd" | "ctrl" | "fn"
+            ) {
+                return;
+            }
+            let late_enter = keystroke.key == "enter" && !keystroke.modifiers.modified();
+            this.update(cx, |this, cx| {
+                if this.extra.settling.take().is_some() && late_enter {
+                    cx.stop_propagation();
+                }
+            })
+            .ok();
+        });
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RECORD_SETTLE).await;
+            this.update(cx, |this, _| this.extra.settling = None).ok();
+        });
+        self.extra.settling = Some((intercept, timer));
+    }
+
+    /// Scroll so that the cursor row, with the note under it, is on screen.
+    fn reveal_cursor(&mut self, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(index) = self.cursor_index(&rows) {
+            self.scroll.scroll_to_item(index);
+        }
     }
 
     /// Give `action` the shortcut `keys` (binding syntax, e.g. `"g i"` or

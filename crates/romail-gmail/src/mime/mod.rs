@@ -10,7 +10,9 @@ pub mod build;
 pub mod parse;
 pub mod render;
 
-pub use build::{MAX_MESSAGE_BYTES, build_rfc822, estimated_encoded_size, is_valid_email};
+pub use build::{
+    MAX_MESSAGE_BYTES, build_rfc822, estimated_encoded_size, is_valid_email, new_upload_message_id,
+};
 pub use parse::{
     ParsedRaw, RawAttachment, decode_entities, parse_gmail_message, parse_rfc822, part_data,
 };

@@ -1614,6 +1614,107 @@ fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
     assert_eq!(view, MailboxView::Contact(sender));
 }
 
+/// The palette leaves the keyboard in the list after `j`/`k`: "Block this
+/// sender…" and "Unsubscribe from this list…" run from there too, on the
+/// conversation the reader shows, and say why when there is nothing to do.
+#[gpui::test]
+fn block_and_unsubscribe_also_run_from_the_list(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let me: Vec<String> = fixture
+        .provider
+        .list_accounts()
+        .unwrap()
+        .iter()
+        .map(|account| account.email.to_lowercase())
+        .collect();
+    let details = inbox_details(&fixture.provider);
+    let theirs = details
+        .iter()
+        .find(|detail| {
+            detail
+                .messages
+                .iter()
+                .all(|entry| !me.contains(&entry.message.from.email.to_lowercase()))
+        })
+        .expect("mail from somebody else")
+        .summary
+        .key
+        .clone();
+    fixture.provider.set_unsubscribe(
+        &theirs,
+        UnsubscribeInfo {
+            url: Some("https://lists.example.com/u/abc123".into()),
+            mailto: None,
+            one_click: true,
+        },
+    );
+    let to_list = |cx: &mut VisualTestContext| {
+        fixture.shell.update_in(cx, |shell, window, cx| {
+            shell.focus_pane(Pane::ThreadList, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
+    };
+    read_thread(&fixture, &theirs, cx);
+    to_list(cx);
+
+    // Unsubscribe: the confirmation opens; escape sends nothing and the
+    // keyboard is back in the list.
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.choice_picker().is_some()),
+        "the confirmation opened from the list"
+    );
+    keys(cx, "escape");
+    assert!(fixture.provider.unsubscribe_calls().is_empty());
+    assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
+
+    // Block: the same, and enter blocks.
+    cx.dispatch_action(romail_app::keymap::BlockSender);
+    cx.run_until_parked();
+    let choices = fixture.reader.read_with(cx, |reader, _| {
+        reader
+            .choice_picker()
+            .map(|(_, choices)| choices.to_vec())
+            .unwrap_or_default()
+    });
+    assert!(
+        matches!(choices.first(), Some(Choice::Block { .. })),
+        "{choices:?}"
+    );
+    keys(cx, "enter");
+    assert_eq!(
+        fixture
+            .provider
+            .list_blocked_senders(AccountScope::All)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
+
+    // A conversation without the header: said so, from the list as well.
+    let plain = details
+        .iter()
+        .map(|detail| detail.summary.key.clone())
+        .find(|key| *key != theirs)
+        .unwrap();
+    read_thread(&fixture, &plain, cx);
+    to_list(cx);
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    assert!(
+        toasts(&fixture.shell, cx)
+            .iter()
+            .any(|toast| toast.contains("does not offer a way to unsubscribe")),
+        "{:?}",
+        toasts(&fixture.shell, cx)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Print
 // ---------------------------------------------------------------------------

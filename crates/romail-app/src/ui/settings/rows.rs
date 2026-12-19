@@ -162,6 +162,9 @@ pub enum Control {
     Header,
     /// Explanatory text.
     Note,
+    /// Explanatory text with a brand picture beside it: what a page or a
+    /// section is for. The picture is decorative; the text says it all.
+    Art(Picture),
     /// A read-only value.
     Info(String),
     Toggle(bool),
@@ -198,6 +201,14 @@ pub enum Control {
     },
 }
 
+/// The picture of a [`Control::Art`] row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Illustration(crate::brand::Illustration),
+    /// The app icon (About).
+    AppIcon,
+}
+
 /// A new value for a row, produced by the keyboard or the mouse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -222,9 +233,11 @@ impl Row {
     /// A secret is "set" or "not set", never its value.
     pub fn spoken(&self) -> String {
         let value = match &self.control {
-            Control::Header | Control::Note | Control::Button { .. } | Control::Toggle(_) => {
-                String::new()
-            }
+            Control::Header
+            | Control::Note
+            | Control::Art(_)
+            | Control::Button { .. }
+            | Control::Toggle(_) => String::new(),
             Control::Info(value) => value.clone(),
             Control::Choice { options, selected } => {
                 options.get(*selected).cloned().unwrap_or_default()
@@ -298,6 +311,18 @@ impl Row {
     }
     pub fn note(text: impl Into<String>) -> Self {
         Self::new(RowId::Static, text, Control::Note)
+    }
+    /// A note with a brand illustration beside it.
+    pub fn art(illustration: crate::brand::Illustration, text: impl Into<String>) -> Self {
+        Self::new(
+            RowId::Static,
+            text,
+            Control::Art(Picture::Illustration(illustration)),
+        )
+    }
+    /// The app icon with `text` beside it.
+    pub fn about(text: impl Into<String>) -> Self {
+        Self::new(RowId::Static, text, Control::Art(Picture::AppIcon))
     }
     pub fn info(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self::new(RowId::Static, label, Control::Info(value.into()))
@@ -394,7 +419,7 @@ impl Row {
     pub fn is_selectable(&self) -> bool {
         !matches!(
             self.control,
-            Control::Header | Control::Note | Control::Info(_)
+            Control::Header | Control::Note | Control::Art(_) | Control::Info(_)
         )
     }
 

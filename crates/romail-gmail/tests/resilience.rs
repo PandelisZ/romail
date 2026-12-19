@@ -1045,3 +1045,84 @@ fn an_overdue_scheduled_send_whose_answer_was_lost_is_not_repeated() {
     assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 1);
     assert!(rig.store.get_draft(rig.id(), &draft.id).unwrap().is_none());
 }
+
+/// Every upload of one draft carries the same `Message-ID`, whatever the
+/// composer round-trips and however often the text changes: that is what
+/// lets a backend whose upload answer was lost (IMAP `APPEND`) recognise
+/// the copy the server already has instead of leaving a second draft.
+#[test]
+fn every_upload_of_a_draft_carries_the_same_message_id() {
+    let app = App::ready(3);
+    let id = app.account;
+    let uploaded = |subject: &str, body: &str| {
+        app.mock
+            .drafts(EMAIL)
+            .into_iter()
+            .map(|(_, m)| m)
+            .find(|m| m.subject == subject && m.plain.as_deref().is_some_and(|p| p.contains(body)))
+    };
+    let wait_for = |subject: &str, body: &str| {
+        assert!(
+            wait_until(Duration::from_secs(20), || uploaded(subject, body)
+                .is_some()),
+            "{subject} / {body} was not uploaded"
+        );
+        uploaded(subject, body).unwrap().message_id
+    };
+
+    // The composer keeps its own copy of the draft and saves that; it never
+    // sees what the service stored alongside.
+    let mut composer = app.service.new_draft(id).unwrap();
+    composer.to = vec![Address::bare("priya.raman@northwind.example")];
+    composer.subject = "Stable".into();
+    composer.body = "First version".into();
+    app.service.save_draft(&composer).unwrap();
+    let first = wait_for("Stable", "First version");
+    let domain = format!("@{}>", EMAIL.rsplit('@').next().unwrap());
+    assert!(
+        first.starts_with("<draft-") && first.ends_with(&domain),
+        "{first}"
+    );
+
+    composer.body = "Second version".into();
+    composer.upload_message_id = None;
+    app.service.save_draft(&composer).unwrap();
+    assert_eq!(wait_for("Stable", "Second version"), first);
+    // A caller cannot swap the id either: what is stored wins.
+    composer.body = "Third version".into();
+    composer.upload_message_id = Some("planted@example.com".into());
+    app.service.save_draft(&composer).unwrap();
+    assert_eq!(wait_for("Stable", "Third version"), first);
+    let stable: Vec<_> = app
+        .mock
+        .drafts(EMAIL)
+        .into_iter()
+        .filter(|(_, m)| m.subject == "Stable")
+        .collect();
+    assert_eq!(stable.len(), 1, "one draft on the server");
+
+    // Another draft has another id.
+    let mut other = app.service.new_draft(id).unwrap();
+    other.to = composer.to.clone();
+    other.subject = "Other".into();
+    other.body = "Something else".into();
+    app.service.save_draft(&other).unwrap();
+    assert_ne!(wait_for("Other", "Something else"), first);
+
+    // The message is sent under an id of its own.
+    app.service.send_draft(&composer).unwrap();
+    let sent = || {
+        app.mock
+            .messages(EMAIL)
+            .into_iter()
+            .find(|m| m.has_label("SENT") && m.subject == "Stable")
+    };
+    assert!(wait_until(Duration::from_secs(20), || sent().is_some()));
+    let sent = sent().unwrap();
+    assert_ne!(sent.message_id, first);
+    assert!(
+        !sent.message_id.starts_with("<draft-"),
+        "{}",
+        sent.message_id
+    );
+}

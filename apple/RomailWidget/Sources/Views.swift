@@ -2,6 +2,7 @@
 // same code is rendered by the extension and by the command-line preview
 // tool in ../Preview.
 
+import AppKit
 import SwiftUI
 
 enum WidgetSize {
@@ -97,15 +98,58 @@ struct RomailWidgetView: View {
     }
 }
 
+/// The brand picture for the widget's message states (no snapshot yet, no
+/// account, update needed): `assets/widget/widget-placeholder*.png`, which
+/// `build.sh appex` copies into the extension's Resources. Looked up in the
+/// bundle first; the command-line preview has no bundle and names the
+/// directory in `ROMAIL_WIDGET_ASSETS`. `nil` when the files are not there.
+func placeholderImage(dark: Bool) -> NSImage? {
+    let name = dark ? "widget-placeholder-dark" : "widget-placeholder"
+    if let image = Bundle.main.image(forResource: name) {
+        return image
+    }
+    guard let directory = ProcessInfo.processInfo.environment["ROMAIL_WIDGET_ASSETS"] else {
+        return nil
+    }
+    let base = URL(fileURLWithPath: directory, isDirectory: true)
+    for file in ["\(name)@2x.png", "\(name).png"] {
+        if let image = NSImage(contentsOf: base.appendingPathComponent(file)) {
+            return image
+        }
+    }
+    return nil
+}
+
+/// The placeholder picture, for the appearance the widget is drawn in. A
+/// build without the picture falls back to a plain envelope glyph.
+struct PlaceholderArt: View {
+    @Environment(\.colorScheme) private var scheme
+    var side: CGFloat = 48
+
+    var body: some View {
+        if let image = placeholderImage(dark: scheme == .dark) {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: side, height: side)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "envelope.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 struct MessageView: View {
     var title: String
     var detail: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: "envelope.fill")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.tint)
+            PlaceholderArt()
             Text(title).font(.system(size: 14, weight: .semibold))
             Text(detail)
                 .font(.system(size: 12))

@@ -14,7 +14,7 @@ use crate::keymap::context;
 use crate::theme::{Theme, radius, space, text};
 use gpui::{
     Anchor, AnyElement, App, Deferred, Div, FontWeight, IntoElement, MouseButton, Pixels,
-    RenderOnce, SharedString, Window, anchored, deferred, div, prelude::*, px,
+    RenderOnce, ScrollHandle, SharedString, Window, anchored, deferred, div, prelude::*, px,
 };
 use smallvec::SmallVec;
 
@@ -106,6 +106,7 @@ pub struct ModalFrame {
     max_height: Option<Pixels>,
     reserve: Pixels,
     padded: bool,
+    scroll: Option<ScrollHandle>,
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
@@ -120,6 +121,7 @@ impl ModalFrame {
             max_height: None,
             reserve: px(0.),
             padded: true,
+            scroll: None,
             header: None,
             footer: None,
             children: SmallVec::new(),
@@ -152,6 +154,16 @@ impl ModalFrame {
     /// No body padding (lists that run edge to edge).
     pub fn flush(mut self) -> Self {
         self.padded = false;
+        self
+    }
+    /// The body is as tall as its content and scrolls when the window is
+    /// too short for it, with the title and the footer staying put. For
+    /// forms whose height changes (a result block appearing under the
+    /// fields): without it the part that does not fit is cut off. Keep the
+    /// handle in the view; `handle.scroll_to_bottom()` reveals what was
+    /// added at the end.
+    pub fn scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.scroll = Some(handle.clone());
         self
     }
     /// Replaces the title row (e.g. a search field).
@@ -234,15 +246,41 @@ impl RenderOnce for ModalFrame {
                         .child(title),
                 )
             })
-            .child(
-                div()
+            // The body never paints outside its box: what does not fit is
+            // clipped (or scrolls), it does not run on under the footer.
+            .child(match self.scroll {
+                None => div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .when(self.padded, |el| el.p(space::S4).gap(space::S3))
                     .children(self.children),
-            )
+                Some(handle) => div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        // Content height when there is room, less when the
+                        // frame is at its limit: then this is what scrolls.
+                        div()
+                            .id("modal-body")
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .when(self.padded, |el| el.p(space::S4).gap(space::S3))
+                            .children(self.children),
+                    )
+                    .child(super::scroll::scrollbar(&handle, cx)),
+            })
             .when_some(self.footer, |el, footer| {
                 el.child(
                     div()

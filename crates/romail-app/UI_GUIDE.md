@@ -434,6 +434,16 @@ key next to a control with `keymap::display_keys("cmd-enter")` (`⌘↵`) or
   `theme.selection_inactive` when it does not (`ListRow::pane_focused`).
 * Inside a form, `tab` / `shift-tab` move between text fields
   (`TextInput` is a tab stop).
+* The keyboard always ends up in a pane. GPUI focuses the innermost
+  focusable element under a mouse-down; outside the panes that would be the
+  shell root, where no single-letter shortcut applies, so the root cancels
+  its own focus-on-click (chrome clicks leave focus where it was). When
+  focus is on nothing, on the root, or on an element that is no longer
+  drawn (a closed picker, the inline reply), `Shell::restore_pane_focus`
+  hands it back to the last pane: after such a frame, on window
+  activation, and on GPUI's focus-lost event. A new view that closes
+  itself needs no focus code of its own for this, but should still give
+  focus back to where it came from.
 
 ## 8. Theme
 

@@ -69,6 +69,9 @@ pub struct OutboxRow {
     pub title: SharedString,
     /// Subject of the conversation or draft it concerns, when known.
     pub subject: SharedString,
+    /// The second line: for a message (scheduled or being sent), who it
+    /// goes to and how it starts; otherwise what the entry does.
+    pub detail: SharedString,
     /// "Failed", "Sends at 14:05", "Next try at 14:07".
     pub state: SharedString,
     /// The account's tag, when there is more than one account.
@@ -416,7 +419,8 @@ impl MailViews {
         }
     }
 
-    fn selected_entry(&self) -> Option<OutboxRow> {
+    /// The Outbox or Scheduled entry under the cursor.
+    pub fn selected_entry(&self) -> Option<OutboxRow> {
         match self.kind? {
             AuxKind::Outbox => self.outbox().get(self.cursor).map(|row| (*row).clone()),
             AuxKind::Scheduled => self.scheduled().get(self.cursor).map(|row| (*row).clone()),
@@ -634,6 +638,7 @@ fn load_outbox(
             }
         }
         let subject = subject_of(store, &entry);
+        let detail = message_line(store, &entry).unwrap_or_else(|| entry.mutation.title());
         let state = if entry.is_failed() {
             "Failed".to_owned()
         } else if let Some(at) = entry.mutation.sends_at() {
@@ -650,6 +655,7 @@ fn load_outbox(
         rows.push(OutboxRow {
             title: entry.mutation.title().into(),
             subject: subject.into(),
+            detail: detail.into(),
             state: state.into(),
             account: tags.get(&entry.account_id).cloned().unwrap_or_default(),
             entry,
@@ -661,6 +667,38 @@ fn load_outbox(
         rows,
         failed,
         waiting,
+    })
+}
+
+/// "To Priya Raman, Kenji — Morning! Here is the…": who a queued message
+/// goes to and how it starts. `None` for entries that are not a message.
+fn message_line(store: &dyn MailStore, entry: &PendingMutation) -> Option<String> {
+    let draft_id = entry.mutation.draft_id()?;
+    let draft = store.get_draft(entry.account_id, draft_id).ok().flatten()?;
+    let names: Vec<String> = draft
+        .to
+        .iter()
+        .chain(&draft.cc)
+        .chain(&draft.bcc)
+        .map(|address| address.display().to_owned())
+        .collect();
+    let to = if names.is_empty() {
+        "No recipients".to_owned()
+    } else {
+        format!("To {}", names.join(", "))
+    };
+    let start: String = draft
+        .body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(140)
+        .collect();
+    Some(if start.is_empty() {
+        to
+    } else {
+        format!("{to} — {start}")
     })
 }
 
@@ -753,10 +791,13 @@ fn outbox_row(
     } else {
         (IconName::Refresh, theme.text_muted)
     };
-    let second: SharedString = match (&row.entry.last_error, failed) {
-        (Some(error), true) => error.clone().into(),
-        _ => row.title.clone(),
-    };
+    let error = row
+        .entry
+        .last_error
+        .clone()
+        .filter(|_| failed)
+        .map(SharedString::from);
+    let second: SharedString = error.clone().unwrap_or_else(|| row.detail.clone());
     let first = if row.subject.is_empty() {
         row.title.clone()
     } else {
@@ -767,6 +808,10 @@ fn outbox_row(
         spoken.push_str(&format!(", Account {}", row.account));
     }
     row_frame(ix, spoken, selected, focused, on_click, theme)
+        // The server's whole answer, which the row cuts off.
+        .when_some(error, |el, error| {
+            el.tooltip(crate::ui::components::tooltip::note(error))
+        })
         .child(Icon::new(icon).size(px(15.)).color(color))
         .child(
             div()

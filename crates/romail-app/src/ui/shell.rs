@@ -100,7 +100,7 @@ pub const READER_MIN_WIDTH: f32 = 340.;
 
 /// Room the toolbar leaves at its leading edge for the traffic lights when
 /// no sidebar column carries them (see `app::TRAFFIC_LIGHTS`).
-const TRAFFIC_LIGHTS_WIDTH: f32 = 82.;
+const TRAFFIC_LIGHTS_WIDTH: f32 = 92.;
 
 /// Widths of the fixed-size panes (the reader takes what is left).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,10 +236,13 @@ impl Shell {
         let list_split = cx.new(|_| split(saved.list_width, theme.list_width, 280., 640.));
         let ai_split = cx.new(|_| split(saved.ai_panel_width, theme.ai_panel_width, 260., 520.));
 
+        let list_views = crate::ui::thread_list::views::MailViews::global(cx);
         let subscriptions = vec![
             cx.subscribe_in(&thread_list, window, Self::on_thread_list_event),
             cx.observe_in(&mailbox, window, Self::on_mailbox_changed),
             cx.observe(&toasts, |_, _, cx| cx.notify()),
+            // The header names the list pane's view (Outbox, Contacts…).
+            cx.observe(&list_views, |_, _, cx| cx.notify()),
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
             cx.observe(&sidebar_split, |this, _, cx| this.save_layout(cx)),
             cx.observe(&list_split, |this, _, cx| this.save_layout(cx)),
@@ -248,6 +251,17 @@ impl Shell {
                 Theme::sync_with_system(window, cx);
             }),
             cx.observe_window_bounds(window, |_, window, cx| save_window_bounds(window, cx)),
+            // Coming back to the window: the keys go to a pane, whatever
+            // happened to focus meanwhile.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.restore_pane_focus(window, cx);
+                }
+            }),
+            // The focused element went away (a picker, the inline reply).
+            cx.on_focus_lost(window, |this, window, cx| {
+                this.restore_pane_focus(window, cx);
+            }),
             cx.observe_pending_input(window, |this, window, cx| {
                 this.pending_keys = window
                     .pending_input_keystrokes()
@@ -368,6 +382,52 @@ impl Shell {
         self.last_pane = pane;
         window.focus(&handle, cx);
         cx.notify();
+    }
+
+    /// Keyboard focus is nowhere a key can do anything: on nothing, on the
+    /// window's root (the chrome around the panes), or on an element that
+    /// is no longer drawn (a closed picker or inline composer, a dropped
+    /// view). Single-letter shortcuts are scoped to the panes, so they
+    /// would all fall through. Not stray while an overlay or the
+    /// onboarding screen holds the keyboard.
+    pub fn focus_is_stray(&self, window: &Window, cx: &App) -> bool {
+        if self.overlay.is_some() || !self.has_accounts(cx) {
+            return false;
+        }
+        if self.focused_pane(window, cx).is_some() {
+            return false;
+        }
+        match window.focused(cx) {
+            None => true,
+            Some(handle) => handle == self.focus_handle || !handle.is_rendered(window),
+        }
+    }
+
+    /// Give the keyboard back to the pane that had it last (the list when
+    /// that was the assistant and it is closed) if focus is stray: see
+    /// [`Self::focus_is_stray`]. Runs after every frame that finds focus
+    /// stray, on window activation, and when the focused element goes away,
+    /// so the next key always lands in a pane.
+    pub fn restore_pane_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_is_stray(window, cx) {
+            return;
+        }
+        let pane = match self.last_pane {
+            Pane::AiPanel if !self.ai_open => Pane::ThreadList,
+            pane => pane,
+        };
+        let handle = match pane {
+            Pane::Sidebar => self.sidebar.focus_handle(cx),
+            Pane::ThreadList => self.thread_list.focus_handle(cx),
+            Pane::Reader => self.reader.focus_handle(cx),
+            Pane::AiPanel => self.ai_panel.focus_handle(cx),
+        };
+        // Already there, only not drawn yet (a narrow window bringing the
+        // pane on screen): the next frame settles it.
+        if window.focused(cx).as_ref() == Some(&handle) {
+            return;
+        }
+        self.focus_pane(pane, window, cx);
     }
 
     /// The panes on screen for this window width (all of them when it is
@@ -820,6 +880,31 @@ impl Shell {
         }
     }
 
+    /// Run a reader command that asks in a dialog (block, unsubscribe)
+    /// while the keyboard is in another pane. It acts on the conversation
+    /// the reader shows, which is the one under the list's cursor; the
+    /// dialog is the reader's, so the reader is brought on screen for it in
+    /// a narrow window, and the keyboard goes back to where it was.
+    fn reader_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        ask: impl FnOnce(&mut Reader, &mut Window, &mut Context<Reader>),
+    ) {
+        let back = window.focused(cx);
+        let reader = self.reader.clone();
+        reader.update(cx, |reader, cx| ask(reader, window, cx));
+        if !reader.read(cx).has_dialog() {
+            // Nothing to ask (the reader said why).
+            return;
+        }
+        reader.update(cx, |reader, _| reader.return_focus_to(back));
+        if !self.panes_shown(window, cx).contains(&Pane::Reader) {
+            self.last_pane = Pane::Reader;
+            cx.notify();
+        }
+    }
+
     // ---- AI panel ----
 
     pub fn set_ai_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -984,6 +1069,20 @@ impl Shell {
         toast::show(Toast::new(format!("Theme: {}", mode.label())), cx);
     }
 
+    /// What the window header calls the list on screen. The Outbox,
+    /// Scheduled and Contacts lists take the place of the mailbox in the
+    /// list pane, so they name the header while they are shown.
+    pub fn header_title(&self, cx: &App) -> String {
+        let aux = crate::ui::thread_list::views::MailViews::try_global(cx)
+            .and_then(|views| views.read(cx).kind());
+        let mailbox = self.mailbox.read(cx);
+        match (&mailbox.query().view, aux) {
+            (_, Some(kind)) => kind.title().to_owned(),
+            (MailboxView::Search(_), None) => "Search".to_owned(),
+            (_, None) => mailbox.title(),
+        }
+    }
+
     // ---- rendering ----
 
     /// The unified toolbar over the content column. `leading_window_controls`
@@ -1011,10 +1110,7 @@ impl Shell {
             MailboxView::Search(text) => Some(text.clone().into()),
             _ => None,
         };
-        let title: SharedString = match &searched {
-            Some(_) => "Search".into(),
-            None => mailbox.title().into(),
-        };
+        let title: SharedString = self.header_title(cx).into();
         let syncing = mailbox.accounts_in_scope().any(|account| {
             mailbox.sync_status(account.id).is_some_and(|status| {
                 matches!(
@@ -1031,6 +1127,11 @@ impl Shell {
             16.
         };
         let key = |keys: &str| km::display_keys(keys);
+        // Before the first account (onboarding) there is no mailbox to name,
+        // search or write from: the toolbar is empty but for Settings.
+        let mail = self.has_accounts(cx);
+        let title: SharedString = if mail { title } else { SharedString::default() };
+        let scope: SharedString = if mail { scope } else { SharedString::default() };
         div()
             .id("titlebar")
             .role(Role::Toolbar)
@@ -1079,58 +1180,60 @@ impl Shell {
                     ),
             )
             // The search "field" is a button: the real input lives in the overlay.
-            .child(
-                div()
-                    .a11y(
-                        "titlebar-search",
-                        Role::Button,
-                        match &searched {
-                            Some(text) => {
-                                SharedString::from(format!("Search mail, showing {text}"))
-                            }
-                            None => "Search mail".into(),
-                        },
-                    )
-                    .aria_keyshortcuts("/")
-                    .flex()
-                    .flex_shrink_1()
-                    .min_w(px(96.))
-                    .overflow_hidden()
-                    .items_center()
-                    .gap(space::S2)
-                    .w(px(320.))
-                    .h(theme.control_height)
-                    .px(space::S3)
-                    // A capsule, like the system's toolbar search field.
-                    .rounded(radius::FULL)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.control_fill)
-                    .shadow(theme.shadow_control())
-                    .text_size(text::SM)
-                    .text_color(theme.text_muted)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.control_fill_hover))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(km::Search), cx))
-                    .child(
-                        Icon::new(IconName::Search)
-                            .size(px(13.))
-                            .color(theme.text_muted),
-                    )
-                    // While results are listed, the field shows what was
-                    // searched for, as a search field would.
-                    .child(match &searched {
-                        Some(text) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.text)
-                            .child(text.clone()),
-                        None => div().flex_1().min_w_0().truncate().child("Search mail"),
-                    })
-                    .child(KeyHint::new("/").subtle()),
-            )
+            .when(mail, |el| {
+                el.child(
+                    div()
+                        .a11y(
+                            "titlebar-search",
+                            Role::Button,
+                            match &searched {
+                                Some(text) => {
+                                    SharedString::from(format!("Search mail, showing {text}"))
+                                }
+                                None => "Search mail".into(),
+                            },
+                        )
+                        .aria_keyshortcuts("/")
+                        .flex()
+                        .flex_shrink_1()
+                        .min_w(px(96.))
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(space::S2)
+                        .w(px(320.))
+                        .h(theme.control_height)
+                        .px(space::S3)
+                        // A capsule, like the system's toolbar search field.
+                        .rounded(radius::FULL)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.control_fill)
+                        .shadow(theme.shadow_control())
+                        .text_size(text::SM)
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.control_fill_hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(km::Search), cx))
+                        .child(
+                            Icon::new(IconName::Search)
+                                .size(px(13.))
+                                .color(theme.text_muted),
+                        )
+                        // While results are listed, the field shows what was
+                        // searched for, as a search field would.
+                        .child(match &searched {
+                            Some(text) => div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.text)
+                                .child(text.clone()),
+                            None => div().flex_1().min_w_0().truncate().child("Search mail"),
+                        })
+                        .child(KeyHint::new("/").subtle()),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1139,31 +1242,33 @@ impl Shell {
                     .justify_end()
                     .gap(space::S0_5)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        IconButton::new("titlebar-compose", IconName::Compose)
-                            .tooltip("Compose", Some(&key("c")))
-                            .action(Box::new(km::Compose)),
-                    )
-                    .child(
-                        IconButton::new("titlebar-sync", IconName::Refresh)
-                            .tooltip(
-                                if syncing { "Syncing…" } else { "Sync now" },
-                                Some(&key("cmd-r")),
-                            )
-                            .selected(syncing)
-                            .action(Box::new(km::SyncNow)),
-                    )
-                    .child(
-                        IconButton::new("titlebar-palette", IconName::Command)
-                            .tooltip("Command palette", Some(&key("cmd-k")))
-                            .action(Box::new(km::ToggleCommandPalette)),
-                    )
-                    .child(
-                        IconButton::new("titlebar-ai", IconName::Sparkles)
-                            .tooltip("Assistant", Some(&key("cmd-j")))
-                            .selected(self.ai_open)
-                            .action(Box::new(km::ToggleAiPanel)),
-                    )
+                    .when(mail, |el| {
+                        el.child(
+                            IconButton::new("titlebar-compose", IconName::Compose)
+                                .tooltip("Compose", Some(&key("c")))
+                                .action(Box::new(km::Compose)),
+                        )
+                        .child(
+                            IconButton::new("titlebar-sync", IconName::Refresh)
+                                .tooltip(
+                                    if syncing { "Syncing…" } else { "Sync now" },
+                                    Some(&key("cmd-r")),
+                                )
+                                .selected(syncing)
+                                .action(Box::new(km::SyncNow)),
+                        )
+                        .child(
+                            IconButton::new("titlebar-palette", IconName::Command)
+                                .tooltip("Command palette", Some(&key("cmd-k")))
+                                .action(Box::new(km::ToggleCommandPalette)),
+                        )
+                        .child(
+                            IconButton::new("titlebar-ai", IconName::Sparkles)
+                                .tooltip("Assistant", Some(&key("cmd-j")))
+                                .selected(self.ai_open)
+                                .action(Box::new(km::ToggleAiPanel)),
+                        )
+                    })
                     .child(
                         IconButton::new("titlebar-settings", IconName::Settings)
                             .tooltip("Settings", Some(&key("cmd-,")))
@@ -1186,8 +1291,32 @@ impl Shell {
             "No accounts" => theme.text_faint,
             _ => theme.warning,
         };
+        let aux = crate::ui::thread_list::views::MailViews::try_global(cx)
+            .and_then(|views| views.read(cx).kind());
+        use crate::ui::thread_list::views::AuxKind;
         let hints: &[(&str, &str)] = match self.focused_pane(window, cx) {
             _ if self.overlay.is_some() => &[("escape", "close")],
+            // The Outbox, Scheduled and Contacts lists have their own keys.
+            Some(Pane::ThreadList) if aux == Some(AuxKind::Outbox) => &[
+                ("j", "next"),
+                ("k", "previous"),
+                ("enter", "retry"),
+                ("#", "discard"),
+                ("g i", "inbox"),
+            ],
+            Some(Pane::ThreadList) if aux == Some(AuxKind::Scheduled) => &[
+                ("j", "next"),
+                ("k", "previous"),
+                ("enter", "edit"),
+                ("#", "cancel sending"),
+                ("g i", "inbox"),
+            ],
+            Some(Pane::ThreadList) if aux == Some(AuxKind::Contacts) => &[
+                ("j", "next"),
+                ("k", "previous"),
+                ("enter", "show mail"),
+                ("g i", "inbox"),
+            ],
             Some(Pane::ThreadList) => &[
                 ("j", "next"),
                 ("k", "previous"),
@@ -1412,6 +1541,12 @@ impl Render for Shell {
         self.perf.begin_frame();
         if let Some(pane) = self.focused_pane(window, cx) {
             self.last_pane = pane;
+        } else if self.focus_is_stray(window, cx) {
+            // Every focus change redraws, so this catches whatever left the
+            // keyboard nowhere before the next key arrives.
+            cx.defer_in(window, |this, window, cx| {
+                this.restore_pane_focus(window, cx)
+            });
         }
         // The summary is shown once: in the assistant panel while that is
         // on screen, above the conversation otherwise.
@@ -1446,6 +1581,15 @@ impl Render for Shell {
             .id("romail-shell")
             .key_context(context::ROOT)
             .track_focus(&self.focus_handle)
+            // A click on the chrome (toolbar, status bar, the space by the
+            // traffic lights, a divider) must not take the keyboard away
+            // from the pane that has it: GPUI focuses the innermost
+            // focusable element under a mouse-down, which outside the
+            // panes is this root, where no mail shortcut applies. A pane
+            // under the pointer has already taken focus by then (its own
+            // mouse-down runs first), so this only stops the root.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default())
             // ---- overlays ----
             .on_action(cx.listener(Self::cancel))
             .on_action(
@@ -1679,6 +1823,20 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &km::AiAsk, window, cx| {
                 this.focus_pane(Pane::AiPanel, window, cx);
+            }))
+            // ---- the conversation in the reader, from any pane ----
+            // The reader handles these itself while it has the keyboard;
+            // from the list or the sidebar (where the palette leaves the
+            // keyboard) they arrive here.
+            .on_action(cx.listener(|this, _: &km::Unsubscribe, window, cx| {
+                this.reader_dialog(window, cx, |reader, window, cx| {
+                    reader.confirm_unsubscribe(window, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &km::BlockSender, window, cx| {
+                this.reader_dialog(window, cx, |reader, window, cx| {
+                    reader.confirm_block_current(window, cx);
+                });
             }))
             // ---- app chrome ----
             .on_action(cx.listener(|this, _: &km::TogglePerfOverlay, _, cx| {

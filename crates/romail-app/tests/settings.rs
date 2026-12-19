@@ -2,6 +2,7 @@
 //! the in-memory demo provider. Nothing here talks to Google: the OAuth
 //! steps are exercised up to and from the service boundary.
 
+mod hang_guard;
 use gpui::{
     AnyView, Context, Entity, Focusable, TestAppContext, VisualTestContext, Window, div,
     prelude::*, px,
@@ -65,6 +66,7 @@ fn open_settings(
     let provider = DemoProvider::with_size(30);
     install(&provider, cx, |_| {});
     let slot: Rc<RefCell<Option<Entity<Settings>>>> = Rc::default();
+    hang_guard::arm();
     let (_host, cx) = cx.add_window_view({
         let slot = slot.clone();
         move |window, cx| {
@@ -85,6 +87,7 @@ fn open_shell_with(
     tweak: impl FnOnce(&mut AppConfig),
 ) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
     install(&provider, cx, tweak);
+    hang_guard::arm();
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     (shell, provider, cx)
@@ -736,6 +739,21 @@ fn the_shortcuts_page_lists_the_keymap(cx: &mut TestAppContext) {
         .filter(|s| rows.iter().any(|row| row.label == s.title))
         .count();
     assert_eq!(listed, all.iter().filter(|s| !s.alias).count());
+    // A key an action has in two contexts is listed once ("j or ↓", not
+    // "j or ↓ or ↓").
+    for row in &rows {
+        if let Control::Keys { keys, .. } | Control::Info(keys) = &row.control {
+            let mut parts: Vec<&str> = keys.split("  or  ").collect();
+            let count = parts.len();
+            parts.sort_unstable();
+            parts.dedup();
+            assert_eq!(parts.len(), count, "{}: {keys}", row.label);
+        }
+    }
+    assert_eq!(
+        keys_for("Next"),
+        Some(format!("j  or  {}", keymap::display_keys("down")))
+    );
 }
 
 #[gpui::test]
@@ -826,6 +844,7 @@ fn open_flow(
     install(&provider, cx, tweak);
     cx.update(|cx| before(&provider, cx));
     let slot: Rc<RefCell<Option<Entity<AddAccountFlow>>>> = Rc::default();
+    hang_guard::arm();
     let (_host, cx) = cx.add_window_view({
         let slot = slot.clone();
         move |window, cx| {
@@ -1093,6 +1112,7 @@ fn the_onboarding_pages_turn_and_stop_at_the_ends(cx: &mut TestAppContext) {
     use romail_app::ui::onboarding::{Onboarding, Step};
     let provider = DemoProvider::empty();
     install(&provider, cx, |_| {});
+    hang_guard::arm();
     let (screen, cx) = cx.add_window_view(|_, cx| Onboarding::new(cx));
     cx.update(|window, cx| window.focus(&screen.focus_handle(cx), cx));
     cx.run_until_parked();
@@ -1162,6 +1182,7 @@ mod confirmations {
         let broker = Arc::new(ConfirmationBroker::new());
         let request = ask(&broker, id);
         let slot: Rc<RefCell<Option<Entity<McpConfirm>>>> = Rc::default();
+        hang_guard::arm();
         let (_host, cx) = cx.add_window_view({
             let slot = slot.clone();
             let broker = broker.clone();

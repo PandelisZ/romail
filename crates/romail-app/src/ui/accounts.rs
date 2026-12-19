@@ -238,6 +238,8 @@ pub struct AddAccountFlow {
     color_suggested: bool,
     /// Move the keyboard to the step's field on the next render.
     pending_focus: bool,
+    /// The sheet's body: it scrolls when the window is too short for it.
+    body_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -356,6 +358,7 @@ impl AddAccountFlow {
             color: None,
             color_suggested: false,
             pending_focus: false,
+            body_scroll: gpui::ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         if let Purpose::Update(account) = &this.purpose {
@@ -545,6 +548,11 @@ impl AddAccountFlow {
         cx.notify();
     }
 
+    /// The scroll position of the sheet's body (tests and hosts).
+    pub fn body_scroll(&self) -> &gpui::ScrollHandle {
+        &self.body_scroll
+    }
+
     /// What the form asks the service to try. `Err` is a sentence about the
     /// input; nothing was sent anywhere.
     fn build_request(&self, cx: &App) -> Result<ConnectionRequest, String> {
@@ -622,6 +630,7 @@ impl AddAccountFlow {
                 };
                 window.focus(&field.focus_handle(cx), cx);
                 self.problem = Some(problem);
+                self.body_scroll.scroll_to_bottom();
                 cx.notify();
                 return;
             }
@@ -712,11 +721,15 @@ impl AddAccountFlow {
                     )
                 }));
                 self.state = FlowState::Form;
+                // What went wrong is the last thing in the form: on screen,
+                // whatever the window's height.
+                self.body_scroll.scroll_to_bottom();
             }
             Err(Error::Cancelled) => self.state = FlowState::Form,
             Err(error) => {
                 self.problem = Some(error.to_string());
                 self.state = FlowState::Form;
+                self.body_scroll.scroll_to_bottom();
             }
         }
         cx.notify();
@@ -1805,6 +1818,9 @@ impl Render for AddAccountFlow {
                 ModalFrame::new()
                     .title(self.title())
                     .width(px(580.))
+                    // The form grows (Advanced, the result of the test):
+                    // in a short window it scrolls above the buttons.
+                    .scroll(&self.body_scroll)
                     .child(
                         div()
                             .text_size(text::BASE)

@@ -461,6 +461,134 @@ fn drafts_and_sending_on_a_plain_server() {
     assert_eq!(fetched[0].messages.len(), 4);
 }
 
+/// On a plain server the folder is the only copy of its mail, and IMAP
+/// `DELETE` destroys the messages with the folder: deleting a label must
+/// move them to the archive first.
+#[test]
+fn deleting_a_label_keeps_the_mail_that_was_in_the_folder() {
+    for config in [
+        MockConfig::plain(),
+        MockConfig {
+            uidplus: false,
+            move_ext: false,
+            ..MockConfig::plain()
+        },
+        MockConfig::bare(),
+    ] {
+        let server = MockServer::start(config);
+        populate(&server);
+        server.put(
+            "Projects",
+            &from("Priya", "Roadmap", "q3", "<p1@x>", 600),
+            &["\\Seen"],
+        );
+        server.put(
+            "Projects",
+            &from("Kenji", "Offsite", "dates", "<p2@x>", 700),
+            &[],
+        );
+        let client = open(&server);
+        let backend = client.backend.as_ref();
+        let mut cache = Cache::new();
+        cache.initial_sync(backend).unwrap();
+        let before = server.messages().len();
+
+        backend.delete_label(&LabelId::new("Projects")).unwrap();
+
+        assert!(!server.mailboxes().iter().any(|m| m == "Projects"));
+        assert_eq!(server.messages().len(), before, "no message was lost");
+        for (id, unread) in [("<p1@x>", false), ("<p2@x>", true)] {
+            let copies = server.by_message_id(id);
+            assert_eq!(copies.len(), 1, "{copies:?}");
+            assert!(copies[0].in_mailbox("Archive"), "{copies:?}");
+            assert_eq!(copies[0].has_flag("\\Seen"), !unread);
+        }
+        // The cache follows: same subjects, now without the label.
+        cache.sync(backend).unwrap();
+        cache.assert_matches_plain(&server);
+        assert!(cache.subjects().contains("Roadmap") && cache.subjects().contains("Offsite"));
+
+        // An empty folder is simply deleted; a missing one is not an error.
+        backend
+            .create_label(&romail_core::backend::LabelSpec {
+                name: "Empty".into(),
+                color: None,
+                show_in_sidebar: true,
+            })
+            .unwrap();
+        backend.delete_label(&LabelId::new("Empty")).unwrap();
+        backend.delete_label(&LabelId::new("Empty")).unwrap();
+        assert!(!server.mailboxes().iter().any(|m| m == "Empty"));
+
+        // The archive folder itself is refused while it holds mail.
+        let refused = backend.delete_label(&LabelId::new("Archive"));
+        assert!(
+            matches!(refused, Err(romail_core::Error::Invalid(_))),
+            "{refused:?}"
+        );
+        assert_eq!(server.messages().len(), before);
+        // System folders stay refused.
+        for id in [sys::TRASH, "Trash", sys::INBOX, "INBOX"] {
+            let _ = backend.delete_label(&LabelId::new(id));
+        }
+        assert!(backend.delete_label(&LabelId::new("Trash")).is_err());
+        for kept in ["Trash", "INBOX"] {
+            assert!(server.mailboxes().iter().any(|m| m == kept), "{kept}");
+        }
+        assert_eq!(server.messages().len(), before);
+    }
+}
+
+/// As on Gmail: a draft upload whose answer was lost is replaced by the
+/// retry instead of staying behind as a second draft.
+#[test]
+fn a_lost_draft_upload_is_replaced_by_the_retry_on_a_plain_server() {
+    for config in [
+        MockConfig::plain(),
+        MockConfig {
+            uidplus: false,
+            ..MockConfig::plain()
+        },
+    ] {
+        let server = MockServer::start(config);
+        populate(&server);
+        let client = open(&server);
+        let backend = client.backend.as_ref();
+        let before = server.messages().len();
+
+        server.fail_next("APPEND", 1, romail_imap::mock::MockAction::DropMidResponse);
+        let lost = backend.create_draft(&rfc822("Plan", "v1", "<up1@romail>", ""), None);
+        assert!(
+            matches!(lost, Err(romail_core::Error::Network(_))),
+            "{lost:?}"
+        );
+        assert_eq!(server.in_mailbox("Drafts").len(), 1, "the server stored it");
+        let saved = backend
+            .create_draft(&rfc822("Plan", "v2", "<up1@romail>", ""), None)
+            .unwrap();
+        assert_eq!(server.in_mailbox("Drafts").len(), 1);
+
+        server.fail_next("APPEND", 1, romail_imap::mock::MockAction::DropMidResponse);
+        assert!(
+            backend
+                .update_draft(&saved.id, &rfc822("Plan", "v3", "<up1@romail>", ""), None)
+                .is_err()
+        );
+        assert_eq!(server.in_mailbox("Drafts").len(), 2);
+        backend
+            .update_draft(&saved.id, &rfc822("Plan", "v4", "<up1@romail>", ""), None)
+            .unwrap();
+        let drafts = server.in_mailbox("Drafts");
+        assert_eq!(drafts.len(), 1, "{drafts:?}");
+        assert!(
+            String::from_utf8(server.raw(drafts[0].id).unwrap())
+                .unwrap()
+                .contains("v4")
+        );
+        assert_eq!(server.messages().len(), before + 1);
+    }
+}
+
 #[test]
 fn everything_works_over_starttls() {
     let server = MockServer::plain();

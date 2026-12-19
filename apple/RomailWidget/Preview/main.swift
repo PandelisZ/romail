@@ -61,6 +61,7 @@ func main() {
         render(state, size, name, points, dark: false, to: out)
     }
     render(.missing, .medium, "missing", CGSize(width: 364, height: 170), dark: true, to: out)
+    render(.missing, .small, "missing-small", CGSize(width: 170, height: 170), dark: false, to: out)
 }
 
 MainActor.assumeIsolated { main() }

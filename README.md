@@ -213,13 +213,24 @@ which also shows them. The essentials:
 
 ## What was verified, and what was not
 
-State at the last full check (Apple silicon, release build, mock Gmail API
-server and mock IMAP/SMTP server; **no real Google account was ever used**,
-so nothing here is a statement about real Gmail):
+State at the final check of this round (19 Dec 2026; Apple silicon, release
+build, mock Gmail API server and mock IMAP/SMTP server; **no real Google
+account was ever used**, so nothing here is a statement about real Gmail,
+real IMAP servers or Google's real error texts):
 
-- `cargo test --workspace`: 56 test binaries, 1201 tests, 0 failed, 0 ignored. `cargo clippy --workspace
-  --all-targets` and `cargo fmt --check` are clean.
-- End-to-end on the app's real service stack against the mock servers
+- `cargo test --workspace --no-fail-fast`, run twice on the final tree:
+  57 test binaries (doc tests included), 1,224 passed, 0 failed, 0 ignored, both
+  times. `cargo clippy --workspace --all-targets` (also with
+  `--all-features`) and `cargo fmt --all --check` are clean;
+  `cargo build --workspace --release` builds without warnings.
+- Every window test suite of `romail-app` now runs under a hard deadline
+  (`tests/hang_guard`, 180 s, exit code 124 with the test's name), so a
+  test that stops making progress fails instead of running for hours (T1).
+  The cause found for the hung `thread_list` scrolling test was a
+  load/evict feedback loop in the list's page cache; it is closed and a
+  backstop stops any page from being reloaded by frames alone more than a
+  few times (`a_page_that_keeps_vanishing_is_not_reloaded_for_ever`).
+- End to end on the app's real service stack against the mock servers
   (`crates/romail-app/tests/e2e_*.rs`):
   - an IMAP account: added with an app password (also with spaces), every
     failure named (wrong password, app password required, IMAP off, IMAP off
@@ -231,6 +242,9 @@ so nothing here is a statement about real Gmail):
     label other clients see, waking after a restart; local search and
     `X-GM-RAW` search; changes made offline replayed once; an IMAP account
     and a Gmail API account sharing a label;
+  - on a plain (non-Gmail) IMAP server, deleting a label first moves the
+    folder's mail to Archive, and a draft upload whose answer was lost
+    leaves exactly one draft after the retry (also on Gmail);
   - the features: snooze and waking after a restart, a scheduled message
     sent once after a restart and one cancelled, mute, one-click unsubscribe
     reaching the mock endpoint only when asked (and refused over plain
@@ -245,67 +259,68 @@ so nothing here is a statement about real Gmail):
     reaches the running app's services: tools listed, a conversation read
     with its code withheld, snooze applied and synced, a send declined in
     the app.
-- A bundle signed with a Developer ID (hardened runtime, App Group
-  entitlement, not notarised) was built with `scripts/bundle.sh --team-id
-  --sign` and launched in demo mode: three accounts including the IMAP one,
-  the MCP server listening, a clean quit on SIGTERM. Gatekeeper reports it
-  as "Unnotarized Developer ID", as expected.
-- **Not seen live this round:** a system notification on screen (macOS
-  shows the permission prompt once; it was not answered), the widget placed
-  on a desktop, the print panel, the system accent colour and Reduce
-  Transparency / Increase Contrast changing while the app runs, and a
-  one-time code on the real clipboard being cleared by the watchdog after a
-  kill (covered by the platform crate's tests with a real helper process).
-  In `docs/screenshots`, `inbox`, `palette`, `reply`, `search` and
-  `settings` were recaptured from this build in demo mode; `code-mail`,
-  `edit-draft`, `notch-code` and `small-window` predate this round's theme.
+- Seen live on this machine (demo data, release build or the signed bundle):
+  - `dist/Romail.app` signed with the local Developer ID (hardened runtime,
+    App Group, not notarised; `codesign --verify --deep --strict` passes,
+    Gatekeeper says "Unnotarized Developer ID") launched in demo mode with
+    three accounts, one of them over IMAP, and the MCP server listening;
+  - the same bundle with an empty data directory opens on the first-run
+    screen, and "Add your account" shows the e-mail + app password form
+    with the 2-Step Verification / app-password steps; typing a Gmail
+    address fills `imap.gmail.com:993` / `smtp.gmail.com:465` under
+    Advanced, where "Sign in with Google (OAuth client required)" lives
+    (`docs/screenshots/add-account*.png`). No real credentials were entered;
+  - single-letter shortcuts keep working after clicks on the toolbar, the
+    status bar and the reader (the focus fix of this round);
+  - in earlier passes of this round: the notch popup drawn without taking
+    keyboard focus, the clipboard emptied within a second of `kill -9`
+    with a demo code on it, the MCP bridge from inside the signed bundle
+    (initialize, tools/list, search, a send raising the in-app prompt;
+    Deny and Send both answered and audited), `cmd-p` opening the system
+    print sheet with a preview of the conversation, and the accessibility
+    tree read and pressed through the macOS accessibility API.
+- **Not seen live:** a system notification on screen (macOS asks for
+  permission once; the prompt was not answered), the widget placed on a
+  desktop, the system accent colour and Reduce Transparency / Increase
+  Contrast changing while the app runs, fullscreen and Spaces, and a
+  VoiceOver session by a person. `code-mail.png` and `notch-code.png` in
+  `docs/screenshots` predate this round's theme (recapturing them puts a
+  code on the clipboard); the other screenshots are from this round.
 - Roder was exercised live in an earlier round (summaries, questions,
   cancel, and two prompt-injection runs that ran no tool) with Roder 0.7.6;
   not repeated.
 
-Measured on a cache of 54,004 conversations / 89,442 messages (126 MB
-database), three accounts, release build, machine in normal use:
+Measured at the final check, release build, machine in normal use (load
+average 7 - 11 from unrelated jobs):
 
-| What | Measured | Target in ARCHITECTURE.md |
+| What | Measured | Target |
 | --- | --- | --- |
-| Process start to the first display frame carrying inbox rows (`--offline --startup-trace=exit`, 10 runs) | 212 - 334 ms, median 278, 9 of 10 under 300 (before this round's work: 278 - 437 ms in 3 runs, 335 - 450 ms in the round before) | 300 ms |
-| ... of which: first page built into the first frame | at 118 - 210 ms | |
-| Frame build time moving through the list with the overlay on (whole window rebuilt every frame), no sync running, 2,424 frames | median 1.7 ms, p95 3.2, p99 4.8, max 17.3 (4 frames over 8.3) | 8.3 ms |
-| The same during the first sync and the download of older mail for three accounts, mock servers in the same process, 3 runs of about 3,630 frames | median 2.2 - 2.3 ms, p95 4.9 - 5.4, p99 7.7 - 8.3, max 15.8 - 22.1 (24 - 35 frames over 8.3, 0 - 3 over 16.7) | 8.3 ms |
+| Process start to the first display frame carrying inbox rows (`--offline --startup-trace=exit`, 36,200 conversations / 60,595 messages / 97 MB cache, 11 runs) | 191 - 276 ms, median 204; all 11 under 300 | 300 ms |
+| Frame build time during the first sync and the download of older mail, three demo accounts (two Gmail API, one IMAP), mock servers in the same process | 2 runs of 30 s (about 3,650 frames): median 2.1 ms, p99 4.9 - 5.1, max 12.6 - 19.8, 5 frames over 8.3 ms, 0 - 2 over 16.7; one run of 110 s (13,339 frames): median 2.2, p99 5.2, max 13.8, 15 over 8.3, 0 over 16.7 | 8.3 ms |
+| Search as you type, first 8 rows, on the 36,200-conversation cache (one or two letters, `the`, `for`, `you`; 7 runs each) | median 0.4 - 0.8 ms, max 1.7 ms. The "N results" count (up to 500) follows separately: 2 - 37 ms, cancelled when the next key arrives | 30 ms |
+| Opening a large HTML mail (release test, test platform) | 1 MB: 41 ms to the first frame, +18 MB peak, +3 MB kept; 5 MB: 66 ms, +39 MB peak, +6 MB kept; 20 MB: 68 ms, +54 MB peak, +6 MB kept (the renderer converts the first 2 MB) | |
+| Idle CPU, `--offline`, 60 s | 0.00 CPU-s | |
+| Idle CPU, `--demo` (in-process mock servers and IDLE), 60 s | 0.77 CPU-s | |
+| Memory (phys_footprint), default window, `--offline` | 74 - 78 MB | 250 MB |
 
-Where a cold start goes (median of the 10 runs): 14 ms before `main`,
-16 ms opening the database and composing the services, 47 ms creating the
-AppKit application (GPUI's platform set-up), 15 ms to
-`applicationDidFinishLaunching`, 2 ms for Romail's own set-up, 55 ms
-creating the window, under 1 ms building the views with the prefetched
-page, then about 117 ms (81 - 139) until the first display-link frame, the
-one that puts the already built page on screen. What changed: the first page and the accounts are read
-on a background thread while AppKit starts and are in the very first frame
-(before, the first frame was empty and the page followed 40 to 150 ms
-later); the menu bar is built after the window opens; the sync workers, the
-MCP server and the search for Roder wait for the first page. The remaining
-time is AppKit, GPUI window creation and the window server.
+Where a cold start goes (a typical run): about 50 ms to GPUI's application
+set-up, 15 ms to `applicationDidFinishLaunching`, under 2 ms for Romail's own
+set-up, 37 ms creating the window, under 1 ms building the views with the
+page read in the background meanwhile, then about 88 ms until the first
+display-link frame puts it on screen. Earlier in this round, on a busier
+machine, other runs took 245 - 669 ms; the spread is AppKit, GPUI window
+creation and the window server, not Romail's work (about 20 - 30 ms).
 
-The long frames during a sync were sampled: the main thread spends its time
-in ordinary layout and paint (opening a conversation while the overlay
-forces full rebuilds), 3% in handling sync events; they come from the three
-sync workers and the in-process mock servers competing for the CPU, not
-from work on the UI thread. One real cost was removed anyway: a list
-refresh that finds the same rows no longer rebuilds them.
+Store micro-benchmarks (`cargo bench -p romail-store`, 100k messages):
+inbox first page 0.16 ms, open database plus first page 0.54 ms, opening a
+conversation 6 - 17 µs; search first page of 100: one or two letters
+1.6 - 1.9 ms, typical word 1.2 ms, worst-case common word 2.0 ms, common
+long prefix 17.6 ms; local archive 0.13 ms.
 
-Figures from the round before, not re-measured: opening a conversation
-median 0.3 ms (max 13); local search 2 - 24 ms for selective words, 80 - 130
-ms for one or two letters or a very common word (target 30 ms: **missed**);
-idle CPU under 0.01 s per minute; memory 82 MB after start, 231 MB after
-heavy navigation.
-
-Store micro-benchmarks (`cargo bench -p romail-store`, 100k messages): inbox
-first page 0.25 - 0.33 ms, open database plus first page 1.1 ms, typical
-search word 1.9 ms, worst-case common word 9.5 ms, local archive 0.16 ms.
-
-Opening a very large HTML mail was not re-timed after the reader was
-virtualised; a test asserts that a 20,000-paragraph body builds fewer than
-200 rows per frame.
+Measured earlier in this round, not repeated at the final check: memory
+206 - 226 MB under sustained use at the default window size, and 256 - 261
+MB with a window filling a 3024 x 1964 display (GPU surface memory, over
+the 250 MB budget).
 
 ## How it is built
 
@@ -392,6 +407,14 @@ the widget, `apple/` holds the Swift sources of the widget.
 - One-click unsubscribe is sent only to `https` targets, without cookies,
   and only after you confirm; it was exercised against the mock endpoint
   only.
-- Printing (`cmd-p`) hands sanitised HTML to the system print panel; the
-  panel was not operated during testing.
+- Printing (`cmd-p`) builds the page from the sanitised message text (no
+  web view) and opens the system print panel; it was opened once in demo
+  mode, nothing was printed.
+- On a plain (non-Gmail) IMAP server a label is a folder. Deleting it moves
+  its mail to the Archive folder first; snooze and mute move messages
+  between folders, so a message's original folder is not remembered.
+- On a plain SMTP server, if the answer to a send is lost after the server
+  accepted the message, the retry can send it again (Gmail files the sent
+  copy itself, which the retry finds; plain servers get it appended only
+  after a confirmed send).
 - macOS only (14+), tested on Apple silicon.

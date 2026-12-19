@@ -835,6 +835,15 @@ pub struct Draft {
     /// changes: an edited draft is a different message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_message_id: Option<String>,
+    /// The `Message-ID` (without angle brackets) every upload of this
+    /// draft to the server's Drafts carries, for the whole life of the
+    /// draft. It is what makes a draft upload repeatable: when the answer
+    /// to an upload is lost, the retry (even of edited content) lets the
+    /// backend recognise and replace the copy the server already stored
+    /// instead of leaving it behind as a second draft. Never the id the
+    /// message is sent under (that is `send_message_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_message_id: Option<String>,
     /// The formatted document when the user used rich text; `body` is then
     /// its plain-text mirror (`RichText::to_plain`). `None` for plain-text
     /// drafts. See [`crate::richtext`] for how it is sent.
@@ -864,6 +873,7 @@ impl Draft {
             created_at: now,
             updated_at: now,
             send_message_id: None,
+            upload_message_id: None,
             rich: None,
         }
     }
@@ -939,14 +949,19 @@ impl Draft {
 /// line, what follows it. Without this a sent reply is summarised by the
 /// header of the mail it answers instead of by what was written.
 ///
+/// Snippets are cut to a length (by Gmail, or by the backend that made
+/// them), and with real mail the attribution is long (date, name and
+/// address), so the cut usually falls *inside* it, before "wrote:". Such an
+/// unfinished attribution at the end is removed as well: see
+/// [`cut_attribution_tail`].
+///
 /// The store applies it when it writes `messages.snippet` and derives
 /// `ThreadSummary::snippet`, so every consumer (thread list, search overlay,
 /// MCP, notifications, widget) sees the cleaned text.
 pub fn clean_snippet(snippet: &str) -> &str {
-    const MAX_HEADER: usize = 160;
     const WROTE: &str = " wrote:";
     let Some(end) = snippet.find(WROTE) else {
-        return snippet;
+        return cut_attribution_tail(snippet);
     };
     // The "On " that starts the attribution: the last one before "wrote:"
     // at the start of the text or after white space.
@@ -958,7 +973,7 @@ pub fn clean_snippet(snippet: &str) -> &str {
     let Some(start) = start else {
         return snippet;
     };
-    if end - start > MAX_HEADER {
+    if end - start > MAX_ATTRIBUTION {
         return snippet;
     }
     let before = snippet[..start].trim_end();
@@ -968,6 +983,65 @@ pub fn clean_snippet(snippet: &str) -> &str {
     let after =
         snippet[end + WROTE.len()..].trim_start_matches(|c: char| c == '>' || c.is_whitespace());
     if after.is_empty() { snippet } else { after }
+}
+
+/// The longest "On … wrote:" line taken for an attribution, in bytes.
+const MAX_ATTRIBUTION: usize = 160;
+
+/// `snippet` without an attribution line that the length limit cut off
+/// before its "wrote:" ("…thanks On Thu, 17 Dec 2026 at 10:02, Priya Ra").
+/// What is removed is the last "On …" that
+///
+/// * follows other text (an attribution alone is all there is to show),
+/// * runs to the end of the snippet without finishing a sentence (a
+///   complete "On Friday, we ship." is somebody's own words and stays),
+/// * is no longer than an attribution, and
+/// * looks like a date and a name: it has a digit or the start of an
+///   address, or it has a comma and starts a sentence.
+///
+/// When the test is wrong, the cost is the last unfinished sentence of a
+/// snippet that was cut off anyway.
+fn cut_attribution_tail(snippet: &str) -> &str {
+    // An ellipsis is how a backend marks the cut: not part of the text.
+    let text = snippet
+        .trim_end()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim_end();
+    let candidates = text
+        .rmatch_indices("On ")
+        .map(|(at, _)| at)
+        .filter(|at| text[..*at].ends_with(char::is_whitespace));
+    for start in candidates {
+        let before = text[..start].trim_end();
+        let tail = &text[start..];
+        if before.is_empty() || tail.len() > MAX_ATTRIBUTION {
+            return snippet;
+        }
+        if tail_is_cut_attribution(before, tail) {
+            return before;
+        }
+    }
+    snippet
+}
+
+fn tail_is_cut_attribution(before: &str, tail: &str) -> bool {
+    // A sentence ends inside the tail, or the tail is a finished sentence:
+    // prose. A full stop inside an address ("<priya@x.") is neither.
+    let last_word = tail.rsplit(char::is_whitespace).next().unwrap_or(tail);
+    let in_address = last_word.contains(['@', '<']);
+    let finished = tail.ends_with(['?', '!']) || (tail.ends_with('.') && !in_address);
+    let sentence_inside = tail.contains("? ")
+        || tail.contains("! ")
+        || tail
+            .match_indices(". ")
+            .any(|(at, _)| tail[at + 2..].starts_with(char::is_uppercase));
+    if finished || sentence_inside {
+        return false;
+    }
+    let dated = tail.contains(|c: char| c == '@' || c == '<' || c.is_ascii_digit());
+    let starts_sentence = before.ends_with(['.', '?', '!', ':', '…', ')']);
+    dated || (tail.contains(',') && starts_sentence)
 }
 
 /// Subject for a reply: prefixes `Re: ` unless already present (any case).
@@ -1073,6 +1147,52 @@ mod tests {
             clean_snippet("Très bien — à samedi. On Fri, Zoë wrote: > d’accord"),
             "Très bien — à samedi."
         );
+    }
+
+    #[test]
+    fn an_attribution_cut_off_by_the_snippet_length_is_removed() {
+        // What Gmail and the mock store keep: the first N characters, which
+        // end inside the attribution, before "wrote:".
+        for (cut, clean) in [
+            (
+                "Who owns the rollout plan? On an earlier day, someone ",
+                "Who owns the rollout plan?",
+            ),
+            (
+                "Sounds great, thanks On Thu, Dec 17, 2026 at 10:02 AM Priya Raman <priya.ra",
+                "Sounds great, thanks",
+            ),
+            ("Sounds good!\nOn 17/12/2026 10:02, Priya", "Sounds good!"),
+            (
+                "Thanks (see below) On Thu, Dec 17, 2026 at 10:02 AM Priya…",
+                "Thanks (see below)",
+            ),
+            (
+                "Très bien — à samedi. On Fri, 18 déc. 2026 à",
+                "Très bien — à samedi.",
+            ),
+        ] {
+            assert_eq!(clean_snippet(cut), clean, "{cut:?}");
+        }
+        // Wherever the limit falls in a full attribution, none of it is left.
+        let full = "See you then. On Thu, 17 Dec 2026 at 10:02, Priya Raman <priya@x.example> wrote: > Shall we";
+        let attribution = full.find(" On ").unwrap();
+        for end in attribution + " On Thu,".len()..=full.len() {
+            assert_eq!(clean_snippet(&full[..end]), "See you then.", "cut at {end}");
+        }
+        // Somebody's own words stay, finished or not; so does an
+        // attribution that is all there is.
+        for text in [
+            "On Friday, we ship.",
+            "We are late. On Friday, 18 December we ship.",
+            "We are late. On Friday we ship and then",
+            "It Depends On the plan, as always",
+            "Let us talk. On reflection I would rather wait",
+            "Fine. On Monday, yes. Then we",
+            "On Thu, 17 Dec 2026 at 10:02, Priya",
+        ] {
+            assert_eq!(clean_snippet(text), text, "{text:?}");
+        }
     }
 
     #[test]

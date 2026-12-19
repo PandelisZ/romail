@@ -13,6 +13,8 @@ pub struct Tooltip {
     label: SharedString,
     /// Display form (`⌘K`, `e`).
     key: Option<SharedString>,
+    /// A longer text, wrapped in a bubble of bounded width ([`note`]).
+    wraps: bool,
 }
 
 impl Render for Tooltip {
@@ -25,7 +27,13 @@ impl Render for Tooltip {
                 .items_center()
                 .gap(space::S2)
                 .px(space::S2)
-                .h(px(24.))
+                .map(|el| {
+                    if self.wraps {
+                        el.max_w(px(380.)).py(space::S1_5)
+                    } else {
+                        el.h(px(24.))
+                    }
+                })
                 .rounded(radius::MD)
                 .border_1()
                 .border_color(theme.border_strong)
@@ -50,6 +58,26 @@ pub fn text(
     let key = key.map(|k| SharedString::from(k.to_owned()));
     move |_window, cx| {
         let (label, key) = (label.clone(), key.clone());
-        cx.new(|_| Tooltip { label, key }).into()
+        cx.new(|_| Tooltip {
+            label,
+            key,
+            wraps: false,
+        })
+        .into()
+    }
+}
+
+/// Builder for `.tooltip(..)` showing a longer text (a server's error
+/// message), wrapped over several lines.
+pub fn note(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label = label.into();
+    move |_window, cx| {
+        let label = label.clone();
+        cx.new(|_| Tooltip {
+            label,
+            key: None,
+            wraps: true,
+        })
+        .into()
     }
 }

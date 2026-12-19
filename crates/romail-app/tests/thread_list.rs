@@ -1326,6 +1326,11 @@ fn the_sidebar_opens_scheduled_and_enter_edits_while_hash_cancels(cx: &mut TestA
     let account = provider.list_accounts().unwrap()[0].id;
     let mut draft = romail_core::Draft::new(DraftId::new("local:scheduled-1"), account);
     draft.subject = "Quarterly numbers".into();
+    draft.to = vec![romail_core::Address::new(
+        "Priya Raman",
+        "priya@example.com",
+    )];
+    draft.body = "Here are the\nnumbers for Q4.".into();
     let send_at = Timestamp::now().plus(Duration::from_secs(26 * 3600));
     provider.inject_scheduled(&draft, send_at);
     let mut later = romail_core::Draft::new(DraftId::new("local:scheduled-2"), account);
@@ -1383,6 +1388,12 @@ fn the_sidebar_opens_scheduled_and_enter_edits_while_hash_cancels(cx: &mut TestA
             "soonest first"
         );
         assert!(rows[0].state.starts_with("Sends "), "{}", rows[0].state);
+        // Who it goes to and how it starts, not "Send scheduled message".
+        assert_eq!(
+            rows[0].detail.as_ref(),
+            "To Priya Raman — Here are the numbers for Q4."
+        );
+        assert_eq!(rows[1].detail.as_ref(), "No recipients");
     });
 
     // enter asks for the draft to be edited.

@@ -2029,6 +2029,35 @@ impl ThreadList {
                         "Press esc to go back to the Inbox".to_owned(),
                     )
                 }
+                // Nothing connected (the last account was removed while
+                // the window stayed open).
+                _ if mailbox.accounts().is_empty() && !mailbox.loading().accounts => {
+                    art = Some(Illustration::EmptyNoAccount);
+                    (
+                        IconName::User,
+                        "No account yet".to_owned(),
+                        "Add one with your address and an app password".to_owned(),
+                    )
+                }
+                // Nothing cached and no network to fetch it over: say that,
+                // not "nothing here".
+                _ if all_offline(
+                    mailbox
+                        .accounts_in_scope()
+                        .map(|account| mailbox.sync_status(account.id)),
+                ) =>
+                {
+                    art = Some(Illustration::EmptyOffline);
+                    (
+                        IconName::Warning,
+                        "You are offline".to_owned(),
+                        format!(
+                            "Nothing in {} is stored on this Mac. New mail arrives when the \
+                             connection is back.",
+                            mailbox.title()
+                        ),
+                    )
+                }
                 // An empty list during the first download is not an
                 // empty mailbox.
                 _ if first_sync.is_some() => (
@@ -2114,6 +2143,21 @@ impl ThreadList {
             })
             .into_any_element()
     }
+}
+
+/// Every account in view has no usable network (and there is at least one
+/// account): an empty list then means "not fetched", not "nothing there".
+pub fn all_offline<'a>(
+    statuses: impl Iterator<Item = Option<&'a romail_core::SyncStatus>>,
+) -> bool {
+    let mut any = false;
+    for status in statuses {
+        if status.map(|status| status.phase) != Some(romail_core::SyncPhase::Offline) {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// What to say under "Downloading your mail…" while an account in view is

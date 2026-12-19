@@ -1,6 +1,7 @@
 //! The text input, driven through GPUI's test window: real key dispatch
 //! through the editing keymap and the platform input handler.
 
+mod hang_guard;
 use gpui::{ClipboardItem, Entity, EntityInputHandler, TestAppContext, VisualTestContext, px};
 use romail_app::app::{self, LaunchOptions};
 use romail_app::ui::text_input::rich::{Fragment, LineKind};
@@ -15,6 +16,7 @@ fn open(
     build: fn(&mut gpui::Window, &mut gpui::Context<TextInput>) -> TextInput,
 ) -> (Entity<TextInput>, &mut VisualTestContext) {
     cx.update(|cx| app::init(&LaunchOptions::default(), cx));
+    hang_guard::arm();
     let (input, cx) = cx.add_window_view(build);
     input.update_in(cx, |input, window, cx| input.focus(window, cx));
     cx.run_until_parked();

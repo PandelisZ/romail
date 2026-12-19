@@ -1161,16 +1161,27 @@ pub(super) fn delete_label(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
     if label.kind == LabelKind::System {
         return Err(ToolError::invalid("system labels cannot be deleted"));
     }
+    // Where a label is a folder (plain IMAP), the folder is the only place
+    // its mail is: say where that mail goes, since deleting moves it.
+    let folders_are_labels = !ctx
+        .service
+        .account_capabilities(account.id)?
+        .multiple_labels;
+    let kept = if folders_are_labels {
+        format!(
+            "{} are in this folder; they are moved to the Archive folder before the folder is deleted",
+            label.threads_total
+        )
+    } else {
+        format!(
+            "{} carry this label; they are kept and only lose the label",
+            label.threads_total
+        )
+    };
     let mut details = vec![
         detail("Account", account.email.clone()),
         detail("Label", label.name.clone()),
-        detail(
-            "Conversations",
-            format!(
-                "{} carry this label; they are kept and only lose the label",
-                label.threads_total
-            ),
-        ),
+        detail("Conversations", kept),
     ];
     let children: Vec<String> = label_descendants(index.labels(account.id), &label.name)
         .into_iter()

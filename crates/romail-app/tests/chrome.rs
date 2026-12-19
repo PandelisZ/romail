@@ -8,6 +8,7 @@
 //! and the Gmail settings API; the Outbox and Contacts tests run on the
 //! demo provider.
 
+mod hang_guard;
 use gpui::{
     Action as _, AnyView, Context, DismissEvent, Entity, EventEmitter, Focusable, Render,
     TestAppContext, VisualTestContext, Window, div, prelude::*,
@@ -497,6 +498,7 @@ where
     V: Render + Focusable + EventEmitter<DismissEvent>,
 {
     let slot: Rc<RefCell<Option<Entity<V>>>> = Rc::default();
+    hang_guard::arm();
     let (_host, cx) = cx.add_window_view({
         let slot = slot.clone();
         move |window, cx| {
@@ -671,6 +673,38 @@ fn a_refused_password_is_explained_and_can_be_corrected(cx: &mut TestAppContext)
     assert!(matches!(state(&flow, cx), FlowState::Added(_)));
     assert!(flow.read_with(cx, |flow, _| flow.failure().is_none()));
     assert_eq!(fake.attempts().len(), 2);
+}
+
+/// With Advanced open in a short window, the result of the connection test
+/// was painted under the footer buttons. The body now scrolls above the
+/// footer and a finished test scrolls its result into view.
+#[gpui::test]
+fn the_result_of_a_test_is_scrolled_into_view_above_the_buttons(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    install_fake(&fake, cx, |_| {});
+    let (flow, _dismissed, cx) = open_view(cx, AddAccountFlow::new);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(560.)));
+    flow.update(cx, |flow, cx| flow.set_advanced(true, cx));
+    cx.run_until_parked();
+    fake.script(Script::Fail(
+        ConnectionStage::ImapConnect,
+        ConnectionErrorKind::Unreachable,
+        "imap.gmail.comx: failed to lookup address information",
+    ));
+    connect(cx, "ada@gmail.com", APP_PASSWORD);
+    assert!(flow.read_with(cx, |flow, _| flow.failure().is_some()));
+    // Let the scroll request be applied by a frame.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (offset, max) = flow.read_with(cx, |flow, _| {
+        let handle = flow.body_scroll();
+        (handle.offset().y, handle.max_offset().y)
+    });
+    assert!(
+        max > gpui::px(0.),
+        "the form is taller than the sheet: it scrolls"
+    );
+    assert_eq!(-offset, max, "scrolled to the end, where the result is");
 }
 
 #[gpui::test]
@@ -1214,9 +1248,24 @@ fn the_vacation_responder_is_edited_and_saved(cx: &mut TestAppContext) {
         "nothing to save"
     );
 
+    let status = |settings: &Entity<Settings>, cx: &mut VisualTestContext| {
+        row(settings, &RowId::VacationEnabled, cx)
+            .and_then(|row| row.help)
+            .unwrap_or_default()
+    };
     select(&settings, RowId::VacationEnabled, cx);
     keys(cx, "enter");
     assert!(row(&settings, &RowId::VacationSave, cx).is_some());
+    // Switched on here is not answering at Gmail: the status says what
+    // saving would do, and that it needs something to send.
+    assert_eq!(
+        status(&settings, cx),
+        "Write a subject or a message, then save to switch it on."
+    );
+    select(&settings, RowId::VacationSave, cx);
+    keys(cx, "enter");
+    assert!(settings.read_with(cx, |s, _| s.vacation_problem().is_some()));
+    assert_eq!(fake.store.vacation(account.id).unwrap(), None);
     select(&settings, RowId::VacationSubject, cx);
     keys(cx, "enter");
     type_text(cx, "Away until January");
@@ -1247,6 +1296,7 @@ fn the_vacation_responder_is_edited_and_saved(cx: &mut TestAppContext) {
     assert!(settings.read_with(cx, |s, _| s.vacation_problem().is_none()));
     // Nothing reached Gmail yet.
     assert_eq!(fake.store.vacation(account.id).unwrap(), None);
+    assert_eq!(status(&settings, cx), "Answers once saved.");
 
     select(&settings, RowId::VacationSave, cx);
     keys(cx, "enter");
@@ -1260,6 +1310,7 @@ fn the_vacation_responder_is_edited_and_saved(cx: &mut TestAppContext) {
         saved
     );
     assert!(row(&settings, &RowId::VacationSave, cx).is_none());
+    assert_ne!(status(&settings, cx), "Answers once saved.");
 }
 
 #[gpui::test]
@@ -1440,10 +1491,92 @@ fn a_shortcut_is_recorded_checked_and_persisted(cx: &mut TestAppContext) {
     assert!(config(cx).keymap.is_empty());
 }
 
+/// The live sequence that bound "Next message" to `enter`: Return, a key,
+/// then a Return that came after the recording had already ended by itself.
+#[gpui::test]
+fn enter_is_never_recorded_and_a_late_enter_does_not_record_again(cx: &mut TestAppContext) {
+    use romail_app::ui::settings::more::{RECORD_PAUSE, RECORD_SETTLE};
+    use std::time::Duration;
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let fake = Fake::new();
+    fake.add_imap_account("ada@gmail.com");
+    install_fake(&fake, cx, |config| config.paths.data_dir = data_dir.clone());
+    let (settings, cx) = open_settings(Page::Shortcuts, cx);
+    let next = keymap::NextMessage.name();
+    let open = keymap::OpenSelected.name();
+    let recording = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, _| s.recording().map(str::to_owned))
+    };
+    assert_eq!(bound_keys(next, cx), ["n"]);
+    let open_keys = bound_keys(open, cx);
+
+    select(&settings, shortcut(next), cx);
+    keys(cx, "enter");
+    keys(cx, "y");
+    assert_eq!(recording(cx).as_deref(), Some(next));
+    // The pause runs out: bound, recording over.
+    cx.executor()
+        .advance_clock(RECORD_PAUSE + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(recording(cx), None);
+    assert_eq!(bound_keys(next, cx), ["y"]);
+    // The Return meant to finish it arrives a moment later: nothing starts.
+    keys(cx, "enter");
+    assert_eq!(recording(cx), None, "the late enter is swallowed");
+    // And one more does start a recording (the wait ended with that key)…
+    keys(cx, "enter");
+    assert_eq!(recording(cx).as_deref(), Some(next));
+    // …in which enter with nothing pressed changes nothing.
+    keys(cx, "enter");
+    assert_eq!(recording(cx), None);
+    assert_eq!(bound_keys(next, cx), ["y"]);
+    assert_eq!(bound_keys(open, cx), open_keys);
+    assert_eq!(
+        config(cx).keymap.get(next),
+        Some(&["y".to_owned()][..]),
+        "enter was not recorded"
+    );
+
+    // Without the pause: Return, key, Return ends it, and stays ended.
+    keys(cx, "enter");
+    keys(cx, "cmd-shift-y");
+    keys(cx, "enter");
+    assert_eq!(recording(cx), None);
+    assert_eq!(bound_keys(next, cx).len(), 1);
+    assert_ne!(bound_keys(next, cx), ["y"]);
+
+    // A full sequence ends the recording by itself too, and the enter
+    // typed out of habit after it is swallowed; later ones work again.
+    keys(cx, "enter");
+    for key in ["g", "x", "y", "z"]
+        .iter()
+        .take(romail_core::keys::MAX_SEQUENCE)
+    {
+        keys(cx, key);
+    }
+    assert_eq!(recording(cx), None);
+    keys(cx, "enter");
+    assert_eq!(recording(cx), None);
+    cx.executor()
+        .advance_clock(RECORD_SETTLE + Duration::from_millis(50));
+    cx.run_until_parked();
+    keys(cx, "enter");
+    assert_eq!(recording(cx).as_deref(), Some(next));
+    keys(cx, "escape");
+    assert_eq!(recording(cx), None);
+
+    keys(cx, "backspace");
+    assert_eq!(bound_keys(next, cx), ["n"]);
+    assert!(config(cx).keymap.is_empty());
+}
+
 #[gpui::test]
 fn a_changed_shortcut_runs_and_help_and_palette_show_it(cx: &mut TestAppContext) {
     let provider = DemoProvider::with_size(12);
     install_demo(&provider, cx);
+    hang_guard::arm();
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     let overlay = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.overlay());
@@ -1498,6 +1631,7 @@ fn a_changed_shortcut_runs_and_help_and_palette_show_it(cx: &mut TestAppContext)
 fn outbox_and_contacts_open_from_the_keyboard(cx: &mut TestAppContext) {
     let provider = DemoProvider::with_size(12);
     install_demo(&provider, cx);
+    hang_guard::arm();
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     let overlay = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.overlay());

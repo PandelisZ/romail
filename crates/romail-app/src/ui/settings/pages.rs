@@ -4,6 +4,7 @@
 use super::prefs::{self, Density, describe_minute, describe_seconds, presets_with};
 use super::rows::{Row, RowId, TextKind};
 use super::{Page, Settings};
+use crate::brand::Illustration;
 use crate::format;
 use crate::keymap::display_keys;
 use crate::state::AppState;
@@ -205,6 +206,18 @@ impl Settings {
                 TextKind::Multiline,
             ));
         }
+        rows.push(Row::header("Desktop widget"));
+        rows.push(Row::art(
+            Illustration::WidgetPlaceholder,
+            "Unread counts and the newest conversations on your desktop or in Notification \
+             Centre: right-click the desktop, choose Edit Widgets and look for Romail. \
+             One-time codes never appear in it.",
+        ));
+        rows.push(Row::header("About"));
+        rows.push(Row::about(format!(
+            "Romail {}. A keyboard-first mail client for the Mac.",
+            env!("CARGO_PKG_VERSION")
+        )));
         rows
     }
 
@@ -212,6 +225,13 @@ impl Settings {
         let mailbox = self.mailbox.read(cx);
         let config = &AppState::get(cx).config;
         let mut rows = vec![Row::header("Accounts")];
+        if mailbox.accounts().is_empty() {
+            rows.push(Row::art(
+                Illustration::EmptyNoAccount,
+                "No account yet. Add one with your address and an app password: Romail keeps \
+                 the password in your Keychain and your mail on this Mac.",
+            ));
+        }
         for (index, account) in mailbox.accounts().iter().enumerate() {
             let id = account.id;
             let open = self.expanded.contains(&RowId::Account(id));
@@ -426,7 +446,8 @@ impl Settings {
         }
 
         rows.push(Row::header("Shared labels"));
-        rows.push(Row::note(
+        rows.push(Row::art(
+            Illustration::CalloutSharedLabels,
             "A shared label has one name and colour and is linked to a Gmail label in each \
              account that takes part. Selecting it shows one merged list.",
         ));
@@ -599,7 +620,13 @@ impl Settings {
         inner.push(Row::danger(
             RowId::LabelDelete(id.clone()),
             if self.confirm == Some(RowId::LabelDelete(id)) {
-                "Press again to delete (conversations keep their other labels)".to_owned()
+                // On a plain IMAP server a label is a folder: its mail is
+                // moved to Archive before the folder goes (romail-imap).
+                if self.capabilities(account).multiple_labels {
+                    "Press again to delete (conversations keep their other labels)".to_owned()
+                } else {
+                    "Press again to delete (its mail moves to the Archive folder)".to_owned()
+                }
             } else {
                 "Delete label…".to_owned()
             },
@@ -670,6 +697,11 @@ impl Settings {
                 notch_selected,
             ),
             Row::header("One-time codes"),
+            Row::art(
+                Illustration::CalloutCodes,
+                "When a sign-in code arrives by mail, Romail shows it at the top of the screen \
+                 and can copy it for you. The code stays on this Mac.",
+            ),
             Row::toggle(
                 RowId::OtpEnabled,
                 "Detect sign-in codes in new mail",
@@ -732,7 +764,8 @@ impl Settings {
         };
         vec![
             Row::header("Assistant (Roder)"),
-            Row::note(
+            Row::art(
+                Illustration::CalloutAi,
                 "Summaries, drafts and search help run through the Roder CLI on this Mac. Mail \
                  text is handed over as data; Roder runs without tools and cannot act on what \
                  a message says.",
@@ -783,7 +816,8 @@ impl Settings {
         };
         let mut rows = vec![
             Row::header("MCP server for local agents"),
-            Row::note(
+            Row::art(
+                Illustration::CalloutMcp,
                 "Lets agents on this Mac read and act on your mail through Romail. It listens \
                  on 127.0.0.1 only and every client needs the access token.",
             ),

@@ -97,6 +97,8 @@ pub struct State {
     pub unsubscribed: Vec<MessageId>,
     /// Accounts connected over IMAP (no server-side filters).
     pub imap_accounts: Vec<AccountId>,
+    /// Of those, the ones on a plain IMAP server (folders are labels).
+    pub plain_imap_accounts: Vec<AccountId>,
     /// Gmail API accounts authorised without the settings scope.
     pub unscoped_accounts: Vec<AccountId>,
     next: u64,
@@ -432,7 +434,9 @@ impl State {
     }
 
     fn capabilities(&self, account: AccountId) -> Capabilities {
-        if self.imap_accounts.contains(&account) {
+        if self.plain_imap_accounts.contains(&account) {
+            Capabilities::imap(MailProvider::Other)
+        } else if self.imap_accounts.contains(&account) {
             Capabilities::imap(MailProvider::Gmail)
         } else if self.unscoped_accounts.contains(&account) {
             Capabilities::gmail_api_without_settings()

@@ -164,6 +164,9 @@ pub struct Picker {
     stay_hint: Option<SharedString>,
     /// A remark at the right of the footer.
     footer_note: Option<SharedString>,
+    /// A confirmation: the header is this question instead of a filter
+    /// field, and typing filters nothing (see [`Picker::question`]).
+    question: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,6 +201,7 @@ impl Picker {
             confirm_hint: "choose".into(),
             stay_hint: None,
             footer_note: None,
+            question: None,
             _subscriptions: vec![subscription],
         }
     }
@@ -216,6 +220,13 @@ impl Picker {
     }
     pub fn footer_note(mut self, note: impl Into<SharedString>) -> Self {
         self.footer_note = Some(note.into());
+        self
+    }
+    /// Ask `question` (Block …? Unsubscribe …?) over the choices. The
+    /// keyboard stays in the (hidden) field so the picker's keys work, but
+    /// what is typed does not filter the answers.
+    pub fn question(mut self, question: impl Into<SharedString>) -> Self {
+        self.question = Some(question.into());
         self
     }
 
@@ -261,6 +272,7 @@ impl Picker {
         cx: &mut Context<Self>,
     ) {
         match event {
+            TextInputEvent::Changed if self.question.is_some() => {}
             TextInputEvent::Changed => {
                 let query = input.read(cx).text().to_owned();
                 self.matches = filter_items(&self.items, &query);
@@ -426,13 +438,27 @@ impl Render for Picker {
                     .width(px(460.))
                     .max_height(px(420.))
                     .flush()
-                    .header(
-                        div().p(space::S2).child(
+                    .header(match &self.question {
+                        None => div().p(space::S2).child(
                             TextField::new(&self.input)
                                 .icon(IconName::Search)
                                 .borderless(),
                         ),
-                    )
+                        Some(question) => div()
+                            .px(space::S4)
+                            .py(space::S3)
+                            .text_size(crate::theme::text::BASE)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(crate::ui::a11y::text("picker-question", question.clone()))
+                            // Drawn (it holds the keyboard) but not seen.
+                            .child(
+                                div()
+                                    .h(px(0.))
+                                    .overflow_hidden()
+                                    .child(TextField::new(&self.input).borderless()),
+                            ),
+                    })
                     .child(if empty {
                         div()
                             .p(space::S5)

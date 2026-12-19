@@ -1247,7 +1247,7 @@ impl Settings {
     ) -> Option<AnyElement> {
         let id = row.id.clone();
         Some(match &row.control {
-            Control::Header | Control::Note => return None,
+            Control::Header | Control::Note | Control::Art(_) => return None,
             Control::Info(value) => div()
                 .max_w(px(360.))
                 .text_color(theme.text_muted)
@@ -1494,6 +1494,8 @@ impl Settings {
         })
     }
 
+    // The scale factor is for the bitmaps of `Control::Art` rows.
+    #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
         index: usize,
@@ -1501,6 +1503,7 @@ impl Settings {
         selected: bool,
         focused: bool,
         theme: &Theme,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let indent = space::S4 + px(18.) * f32::from(row.indent);
@@ -1527,6 +1530,36 @@ impl Settings {
                     .text_size(text::SM)
                     .text_color(theme.text_muted)
                     .child(row.label.clone())
+                    .into_any_element();
+            }
+            Control::Art(picture) => {
+                // Decorative: only the text is in the accessibility tree.
+                let (image, side) = match picture {
+                    rows::Picture::Illustration(art) => (art.image(theme.dark, scale), 64.),
+                    rows::Picture::AppIcon => (crate::brand::app_icon(theme.dark, 56., scale), 56.),
+                };
+                return div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::S3)
+                    .px(space::S4)
+                    .pb(space::S2)
+                    .child(
+                        gpui::img(image)
+                            .flex_none()
+                            .size(px(side))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                    .child(
+                        div()
+                            .a11y_text(("settings-art", index), row.label.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(text::SM)
+                            .text_color(theme.text_muted)
+                            .child(row.label.clone()),
+                    )
                     .into_any_element();
             }
             _ => {}
@@ -1662,7 +1695,15 @@ impl Render for Settings {
         let nav: Vec<_> = nav.collect();
         let mut elements: Vec<AnyElement> = Vec::with_capacity(rows.len());
         for (index, row) in rows.iter().enumerate() {
-            elements.push(self.render_row(index, row, cursor == Some(index), focused, &theme, cx));
+            elements.push(self.render_row(
+                index,
+                row,
+                cursor == Some(index),
+                focused,
+                &theme,
+                window.scale_factor(),
+                cx,
+            ));
         }
         let hint = |keys: &str, label: &'static str| {
             div()

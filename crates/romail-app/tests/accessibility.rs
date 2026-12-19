@@ -11,7 +11,7 @@
 //! attached, so walking the app with a client attached (every test here)
 //! also proves the ids of the views it visits are unique.
 
-mod hang_guard;
+use support::hang_guard;
 mod support;
 
 use gpui::accesskit::{Action, Live, Node, NodeId, Role, TreeUpdate};
@@ -669,8 +669,16 @@ fn a_typed_password_never_reaches_the_tree(cx: &mut TestAppContext) {
         "the password is in the accessibility tree"
     );
     let (_, password) = typed.all(Role::PasswordInput).into_iter().next().unwrap();
-    assert_eq!(password.value(), None);
+    // An empty value, typed or not: never the placeholder (which the
+    // adapter would otherwise read off the drawn text), never the secret.
+    assert_eq!(password.value(), Some(""));
+    assert_eq!(password.placeholder(), Some(APP_PASSWORD_EXAMPLE));
+    let (_, empty) = form.all(Role::PasswordInput).into_iter().next().unwrap();
+    assert_eq!(empty.value(), Some(""));
 }
+
+/// The example the app-password field shows as its placeholder.
+const APP_PASSWORD_EXAMPLE: &str = "abcd efgh ijkl mnop";
 
 #[gpui::test]
 fn pickers_and_the_other_list_views_are_readable(cx: &mut TestAppContext) {

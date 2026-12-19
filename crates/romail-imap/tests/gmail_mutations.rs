@@ -716,3 +716,71 @@ fn a_connection_the_server_closed_while_unused_is_replaced_quietly() {
     assert_eq!(backend.profile().unwrap().messages_total, total);
     assert_eq!(server.imap_connections_total(), 2);
 }
+
+/// The connection drops after the server stored the draft but before the
+/// answer arrives: the retry must not leave the first copy behind, also
+/// when the draft was edited in between (uploads of one draft share their
+/// `Message-ID`).
+#[test]
+fn a_draft_upload_whose_answer_was_lost_leaves_one_draft_after_the_retry() {
+    let server = MockServer::gmail();
+    server.seed(4, 3);
+    let client = open(&server);
+    let backend = client.backend.as_ref();
+    let mut cache = Cache::new();
+    cache.initial_sync(backend).unwrap();
+    let before = server.messages().len();
+
+    // Creating.
+    server.fail_next("APPEND", 1, MockAction::DropMidResponse);
+    let lost = backend.create_draft(&draft("Plan", "first version", "<up1@romail>"), None);
+    assert!(matches!(lost, Err(Error::Network(_))), "{lost:?}");
+    assert_eq!(server.in_mailbox(DRAFTS).len(), 1, "the server stored it");
+    let saved = backend
+        .create_draft(
+            &draft("Plan", "first version, edited", "<up1@romail>"),
+            None,
+        )
+        .unwrap();
+    let on_server = server.in_mailbox(DRAFTS);
+    assert_eq!(on_server.len(), 1, "{on_server:?}");
+    assert_eq!(mid(on_server[0].id), saved.message_id);
+    assert_eq!(server.by_message_id("<up1@romail>").len(), 1);
+    assert_eq!(server.messages().len(), before + 1);
+    assert!(server.in_mailbox(TRASH).is_empty());
+    let text = String::from_utf8(server.raw(on_server[0].id).unwrap()).unwrap();
+    assert!(text.contains("first version, edited"));
+
+    // Updating (APPEND the new version, then delete the old one).
+    server.fail_next("APPEND", 1, MockAction::DropMidResponse);
+    let lost = backend.update_draft(&saved.id, &draft("Plan", "second", "<up1@romail>"), None);
+    assert!(matches!(lost, Err(Error::Network(_))), "{lost:?}");
+    assert_eq!(server.in_mailbox(DRAFTS).len(), 2, "old version and orphan");
+    let updated = backend
+        .update_draft(&saved.id, &draft("Plan", "third", "<up1@romail>"), None)
+        .unwrap();
+    let on_server = server.in_mailbox(DRAFTS);
+    assert_eq!(on_server.len(), 1, "{on_server:?}");
+    assert_eq!(mid(on_server[0].id), updated.message_id);
+    assert_eq!(server.messages().len(), before + 1);
+    assert!(server.in_mailbox(TRASH).is_empty());
+    let text = String::from_utf8(server.raw(on_server[0].id).unwrap()).unwrap();
+    assert!(text.contains("third") && !text.contains("second"));
+
+    // A different draft is never touched by this.
+    let other = backend
+        .create_draft(&draft("Other", "unrelated", "<up2@romail>"), None)
+        .unwrap();
+    backend
+        .update_draft(&updated.id, &draft("Plan", "fourth", "<up1@romail>"), None)
+        .unwrap();
+    let ids: BTreeSet<MessageId> = server
+        .in_mailbox(DRAFTS)
+        .iter()
+        .map(|m| mid(m.id))
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&other.message_id));
+    cache.sync(backend).unwrap();
+    cache.assert_matches_gmail(&server);
+}

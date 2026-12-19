@@ -4,6 +4,7 @@
 #   scripts/bundle.sh [--out <dir>] [--version <x.y.z>] [--build <n>]
 #                     [--team-id <TEAMID>] [--sign <identity>]
 #                     [--arch <arm64|x86_64>] [--no-widget] [--skip-build]
+#                     [--no-layered-icon]
 #                     [--no-timestamp] [--register]
 #
 # Produces <dir>/Romail.app (default dir: dist/) containing
@@ -16,7 +17,10 @@
 #   Contents/Resources/Romail.icns   assets/app-icon/AppIcon.icns, or built from
 #                                    assets/app-icon/AppIcon-1024.png, or (if
 #                                    neither exists) a placeholder drawn here
-#   Contents/Resources/assets/       assets/ without source/ and prompts/
+#   Contents/Resources/Assets.car    the layered icon (assets/app-icon/Romail.icon)
+#                                    compiled by actool, for the dark and tinted
+#                                    appearances; skipped with --no-layered-icon
+#                                    or without Xcode
 #
 # Signing: ad-hoc ("-") by default. Notifications, the notch popup, the
 # clipboard and the romail:// scheme work with an ad-hoc signature; the
@@ -45,6 +49,7 @@ TEAM_ID=""
 SIGN="-"
 ARCH=""
 WIDGET=1
+LAYERED_ICON=1
 CARGO_BUILD=1
 REGISTER=0
 TIMESTAMP="--timestamp"
@@ -58,6 +63,7 @@ while [[ $# -gt 0 ]]; do
         --sign) SIGN="$2"; shift 2 ;;
         --arch) ARCH="$2"; shift 2 ;;
         --no-widget) WIDGET=0; shift ;;
+        --no-layered-icon) LAYERED_ICON=0; shift ;;
         --skip-build) CARGO_BUILD=0; shift ;;
         --no-timestamp) TIMESTAMP="--timestamp=none"; shift ;;
         --register) REGISTER=1; shift ;;
@@ -120,10 +126,25 @@ else
     done
     iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Romail.icns"
 fi
-# Everything the app loads at run time, minus the masters and the prompts.
-if [[ -d "$ROOT/assets" ]]; then
-    rsync -a --exclude 'source/' --exclude 'prompts/' --exclude '*.md' --exclude '.DS_Store' \
-        --prune-empty-dirs "$ROOT/assets/" "$APP/Contents/Resources/assets/"
+# The art the app shows is compiled into the binary (crates/romail-app/src/
+# brand.rs embeds it), and the widget's placeholder is copied into the
+# extension by its own build: nothing else of assets/ belongs in the bundle.
+
+# The layered icon (assets/app-icon/Romail.icon), compiled into an asset
+# catalog: with CFBundleIconName the system draws the icon itself and with
+# it the dark and tinted appearances. Romail.icns stays as CFBundleIconFile
+# for everything that does not read the catalog. Needs Xcode's actool.
+ICON_NAME=""
+if [[ "$LAYERED_ICON" == 1 && -d "$ICON_DIR/Romail.icon" ]] && xcrun --find actool >/dev/null 2>&1; then
+    if TMPDIR="$WORK" "$ROOT/assets/scripts/compile-icon.sh" "$WORK/layered" Romail >/dev/null 2>"$WORK/actool.log" \
+        && [[ -f "$WORK/layered/Assets.car" ]]; then
+        cp "$WORK/layered/Assets.car" "$APP/Contents/Resources/Assets.car"
+        ICON_NAME="Romail"
+        ICON_SOURCE="$ICON_SOURCE + Romail.icon (dark, tinted)"
+    else
+        echo "bundle.sh: could not compile the layered icon; the bundle has the flat icon only" >&2
+        sed 's/^/    /' "$WORK/actool.log" >&2 || true
+    fi
 fi
 
 # ---- 3. Info.plist -----------------------------------------------------------------
@@ -159,6 +180,9 @@ cat > "$PLIST" <<PLIST_END
 PLIST_END
 if [[ -n "$TEAM_ID" ]]; then
     /usr/libexec/PlistBuddy -c "Add :RomailAppGroup string $TEAM_ID.$BUNDLE_ID" "$PLIST"
+fi
+if [[ -n "$ICON_NAME" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $ICON_NAME" "$PLIST"
 fi
 plutil -lint "$PLIST" >/dev/null
 

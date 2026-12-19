@@ -3,6 +3,9 @@
 //! AI engine.
 #![allow(dead_code)]
 
+#[path = "../hang_guard/mod.rs"]
+pub mod hang_guard;
+
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 use romail_app::app::{self, LaunchOptions};
@@ -23,6 +26,8 @@ pub fn open_services(
     services: Services,
     cx: &mut TestAppContext,
 ) -> (Entity<Shell>, &mut VisualTestContext) {
+    // No window test may run for ever (T1).
+    hang_guard::arm();
     cx.update(|cx| {
         AppState::install(services, cx);
         app::init(

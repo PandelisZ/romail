@@ -523,21 +523,35 @@ impl AppPassword {
         AppPassword(secret.into())
     }
 
-    /// Clean what the user pasted: surrounding whitespace is removed, and
-    /// for a **Google app password** (shown as four groups of four letters,
-    /// `abcd efgh ijkl mnop`) so are the spaces between the groups.
-    /// Other passwords keep inner spaces. `Error::Invalid` when nothing is
-    /// left.
+    /// Clean what the user pasted. Surrounding whitespace always goes.
+    ///
+    /// * **Gmail**: a Google app password is shown as four groups of four
+    ///   letters (`abcd efgh ijkl mnop`) and is not case-sensitive, so all
+    ///   whitespace is removed and the letters are lower-cased.
+    /// * **Any other provider**: the password is sent as typed, inner
+    ///   spaces and case included, because the server may care about both.
+    ///   The one exception is input that is *exactly* how Google displays
+    ///   an app password (four lower-case groups of four letters separated
+    ///   by single spaces): a Google Workspace address on a custom domain
+    ///   is not recognised as Gmail, and there the spaces are display only.
+    ///
+    /// `Error::Invalid` when nothing is left.
     pub fn from_user_input(input: &str, provider: MailProvider) -> Result<Self> {
         let trimmed = input.trim();
         let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
         if compact.is_empty() {
             return Err(Error::Invalid("Enter the app password.".into()));
         }
-        let google_shape = compact.len() == GOOGLE_APP_PASSWORD_LEN
-            && compact.chars().all(|c| c.is_ascii_alphabetic());
-        if provider == MailProvider::Gmail || google_shape {
-            Ok(AppPassword(compact.to_ascii_lowercase()))
+        if provider == MailProvider::Gmail {
+            return Ok(AppPassword(compact.to_ascii_lowercase()));
+        }
+        let groups: Vec<&str> = trimmed.split(' ').collect();
+        let displayed_google_password = groups.len() == GOOGLE_APP_PASSWORD_LEN / 4
+            && groups
+                .iter()
+                .all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_lowercase()));
+        if displayed_google_password {
+            Ok(AppPassword(compact))
         } else {
             Ok(AppPassword(trimmed.to_owned()))
         }
@@ -1100,8 +1114,27 @@ mod tests {
         assert!(p.looks_like_google_app_password());
         assert_eq!(format!("{p:?}"), "AppPassword(<redacted>)");
 
-        // The Google shape is recognised whatever provider was guessed.
+        // Exactly how Google displays one is recognised whatever provider
+        // was guessed (a Workspace address on a custom domain).
         let p = AppPassword::from_user_input("abcd efgh ijkl mnop", MailProvider::Other).unwrap();
+        assert_eq!(p.expose(), "abcdefghijklmnop");
+        // Anything else on a non-Gmail server is sent as typed: such
+        // servers are case-sensitive and may allow spaces.
+        for typed in [
+            "HorseBatteryStap",
+            "QwErTyUiOpAsDfGh",
+            "ABCD EFGH IJKL MNOP",
+            "abcdefgh ijklmnop",
+            "abcd  efgh ijkl mnop",
+            "My Secret Pass Phrase",
+        ] {
+            for provider in [MailProvider::Other, MailProvider::Fastmail] {
+                let p = AppPassword::from_user_input(typed, provider).unwrap();
+                assert_eq!(p.expose(), typed, "{provider:?}");
+            }
+        }
+        // On Gmail the same input is a Google app password in capitals.
+        let p = AppPassword::from_user_input("ABCD EFGH IJKL MNOP", MailProvider::Gmail).unwrap();
         assert_eq!(p.expose(), "abcdefghijklmnop");
         // Other passwords keep their inner spaces and case.
         let p = AppPassword::from_user_input(" Correct Horse 9 ", MailProvider::Fastmail).unwrap();

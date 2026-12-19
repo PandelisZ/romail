@@ -569,6 +569,7 @@ impl Inner {
         draft.id = self.resolve_draft_id(account, &draft.id);
         draft.updated_at = Timestamp::now();
         draft.send_message_id = self.send_marker_for(&draft)?;
+        draft.upload_message_id = self.upload_marker_for(&draft)?;
         self.store.save_draft(&draft)?;
         let receipt = self.queue_scheduled(account, &draft.id, send_at)?;
         // The new time replaces any earlier send of this draft.

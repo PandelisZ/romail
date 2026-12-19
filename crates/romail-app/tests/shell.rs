@@ -6,6 +6,7 @@
 //! (including multi-key sequences), pane focus cycles, overlays take and
 //! give back focus, actions go through the service and can be undone.
 
+mod hang_guard;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use romail_app::app::{self, LaunchOptions};
 use romail_app::demo::{DemoAi, DemoProvider};
@@ -34,6 +35,7 @@ fn open_with(
             cx,
         );
     });
+    hang_guard::arm();
     let (shell, cx) = cx.add_window_view(Shell::new);
     // Let the background loads finish and be applied.
     cx.run_until_parked();
@@ -129,6 +131,7 @@ fn mail_loads_off_the_ui_thread_and_the_list_starts_focused(cx: &mut TestAppCont
     });
     assert_eq!((accounts, loading), (0, true));
 
+    hang_guard::arm();
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     let (len, loading, accounts) = shell.read_with(cx, |shell, cx| {
@@ -948,4 +951,93 @@ fn a_small_window_shows_the_pane_in_use(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
     cx.run_until_parked();
     assert_eq!(shown(cx), [Pane::Sidebar, Pane::ThreadList, Pane::Reader]);
+}
+
+/// The user's report: n, u, r… did nothing after clicking around the
+/// window. A click on the chrome focused the window's root, where no mail
+/// shortcut applies; focus could also be left on nothing (a closed picker)
+/// or survive window switches in that state. Wherever focus goes, the next
+/// key must reach a pane.
+#[gpui::test]
+fn shortcuts_keep_working_after_clicks_on_the_chrome_and_lost_focus(cx: &mut TestAppContext) {
+    use gpui::{Focusable, Modifiers, point, px};
+    let (shell, _provider, cx) = open_shell(cx);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    let size = cx.update(|window, _| window.viewport_size());
+    // j moves the list cursor: the probe that a single letter arrived.
+    let j_moves = |cx: &mut VisualTestContext, what: &str| {
+        let before = selected(&shell, cx);
+        keys(cx, "j");
+        assert_eq!(selected(&shell, cx), before + 1, "j after {what}");
+    };
+    j_moves(cx, "start-up");
+
+    // The toolbar (between the title and the search field), the status
+    // bar and the strip by the traffic lights.
+    for (what, at) in [
+        ("a click on the toolbar", point(size.width * 0.45, px(12.))),
+        (
+            "a click on the status bar",
+            point(size.width * 0.5, size.height - px(6.)),
+        ),
+        ("a click by the traffic lights", point(px(90.), px(12.))),
+    ] {
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList), "{what}");
+        j_moves(cx, what);
+    }
+
+    // The reader keeps the keyboard through a click on the chrome too.
+    keys(cx, "enter");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    cx.simulate_click(point(size.width * 0.45, px(12.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    keys(cx, "u");
+    assert_eq!(
+        focused_pane(&shell, cx),
+        Some(Pane::ThreadList),
+        "u went back"
+    );
+
+    // Focus put on the root, or on nothing at all, comes back to the pane
+    // that had it before the next key.
+    let root = shell.read_with(cx, |shell, cx| shell.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&root, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        focused_pane(&shell, cx),
+        Some(Pane::ThreadList),
+        "root focus"
+    );
+    j_moves(cx, "focus on the root");
+    keys(cx, "enter");
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader), "blurred");
+    keys(cx, "u");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // Away from the window and back, with focus lost meanwhile.
+    cx.deactivate_window();
+    cx.update(|window, cx| window.blur(cx));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(
+        focused_pane(&shell, cx),
+        Some(Pane::ThreadList),
+        "reactivated"
+    );
+    j_moves(cx, "re-activation");
+
+    // Every overlay hands the keyboard back to a pane when it closes.
+    for open in ["cmd-k", "?", "cmd-,", "/", "cmd-k escape cmd-,"] {
+        keys(cx, open);
+        assert!(overlay(&shell, cx).is_some(), "{open} opened an overlay");
+        keys(cx, "escape");
+        assert_eq!(overlay(&shell, cx), None, "{open}");
+        assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList), "{open}");
+        j_moves(cx, open);
+    }
 }

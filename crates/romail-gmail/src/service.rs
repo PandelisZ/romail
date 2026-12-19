@@ -384,6 +384,28 @@ impl Inner {
             .and_then(|stored| stored.send_message_id))
     }
 
+    /// The `Message-ID` the uploads of this draft carry
+    /// (`Draft::upload_message_id`): what is stored wins, since composers
+    /// round-trip drafts and may or may not carry the field; a draft that
+    /// has none yet gets a fresh one here, before anything is queued. A
+    /// value the caller supplied is never taken: backends delete other
+    /// drafts that carry the id (`MailBackend::create_draft`), so it must
+    /// be one Romail made for this draft.
+    pub(crate) fn upload_marker_for(&self, draft: &Draft) -> Result<Option<String>> {
+        if let Some(stored) = self
+            .store
+            .get_draft(draft.account_id, &draft.id)?
+            .and_then(|stored| stored.upload_message_id)
+        {
+            return Ok(Some(stored));
+        }
+        let from = match self.store.get_account(draft.account_id)? {
+            Some(account) => Address::new(account.display_name, account.email),
+            None => Address::bare(""),
+        };
+        Ok(Some(mime::new_upload_message_id(&from)))
+    }
+
     fn has_pending_upload(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
         Ok(self
             .store
@@ -1747,6 +1769,7 @@ impl MailService for GmailService {
         draft.id = self.inner.resolve_draft_id(account, &draft.id);
         draft.updated_at = Timestamp::now();
         draft.send_message_id = self.inner.send_marker_for(&draft)?;
+        draft.upload_message_id = self.inner.upload_marker_for(&draft)?;
         self.inner.store.save_draft(&draft)?;
         // A compose window holding nothing but the signature is not worth
         // a server draft.
@@ -1808,6 +1831,7 @@ impl MailService for GmailService {
         draft.id = self.inner.resolve_draft_id(account, &draft.id);
         draft.updated_at = Timestamp::now();
         draft.send_message_id = self.inner.send_marker_for(&draft)?;
+        draft.upload_message_id = self.inner.upload_marker_for(&draft)?;
         self.inner.store.save_draft(&draft)?;
         // The send supersedes pending uploads and any earlier queued or
         // scheduled send.

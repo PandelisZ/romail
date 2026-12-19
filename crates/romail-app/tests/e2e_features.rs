@@ -12,6 +12,7 @@
 
 mod stack;
 
+mod hang_guard;
 use romail_core::config::{AppConfig, Paths};
 use romail_core::event::ServiceEvent;
 use romail_core::filters::{FilterAction, FilterCriteria, FilterSpec, VacationSettings};
@@ -981,6 +982,7 @@ fn a_rebound_shortcut_is_saved_to_config_and_works_after_a_restart(cx: &mut gpui
         AppState::install(services, cx);
         init(&LaunchOptions::default(), cx);
     });
+    hang_guard::arm();
     let (_shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
     let aux =

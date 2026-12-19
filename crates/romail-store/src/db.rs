@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -36,14 +36,20 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         sql: crate::schema::V5_ROUND3,
         then: Some(v5_rebuild),
     },
+    // v6: snippets whose length limit cut the quoted "On … wrote:" header
+    // before "wrote:" (which v5 could not recognise): cleaned again.
+    Migration {
+        sql: "",
+        then: Some(v6_clean_cut_snippets),
+    },
 ];
 
 /// The Rust half of v5: recreate the full-text index with prefix indexes
 /// and refill it, after rewriting stored snippets that still start with or
 /// end in a quoted "On … wrote:" header (`model::clean_snippet`; new rows
-/// are cleaned on write). One pass over the cached messages: about 25 us
-/// per message, so a 100k-message cache upgrades in two to three seconds,
-/// once.
+/// are cleaned on write). One pass
+/// over the cached messages: about 25 us per message, so a 100k-message
+/// cache upgrades in two to three seconds, once.
 fn v5_rebuild(conn: &Connection) -> R<()> {
     use romail_core::model::clean_snippet;
     conn.execute_batch(crate::schema::FTS_TABLE)?;
@@ -97,6 +103,48 @@ fn v5_rebuild(conn: &Connection) -> R<()> {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "rebuilt the full-text index with prefix indexes"
         );
+    }
+    Ok(())
+}
+
+/// The Rust half of v6: run `model::clean_snippet`, which now also removes
+/// an attribution the snippet length cut off before "wrote:", over every
+/// stored snippet that has an "On " in it, and reindex the messages that
+/// changed. Only snippets with that word are read.
+fn v6_clean_cut_snippets(conn: &Connection) -> R<()> {
+    use romail_core::model::clean_snippet;
+    let read = |sql: &str| -> R<Vec<(i64, String, String)>> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    };
+    let mut cleaned = 0usize;
+    for (rowid, _, snippet) in
+        read("SELECT rowid, '', snippet FROM messages WHERE instr(snippet, 'On ') > 0")?
+    {
+        let clean = clean_snippet(&snippet);
+        if clean != snippet {
+            conn.execute(
+                "UPDATE messages SET snippet = ?2 WHERE rowid = ?1",
+                rusqlite::params![rowid, clean],
+            )?;
+            crate::write::reindex_message(conn, rowid)?;
+            cleaned += 1;
+        }
+    }
+    for (account, thread, snippet) in
+        read("SELECT account_id, id, snippet FROM threads WHERE instr(snippet, 'On ') > 0")?
+    {
+        let clean = clean_snippet(&snippet);
+        if clean != snippet {
+            conn.execute(
+                "UPDATE threads SET snippet = ?3 WHERE account_id = ?1 AND id = ?2",
+                rusqlite::params![account, thread, clean],
+            )?;
+        }
+    }
+    if cleaned > 0 {
+        tracing::info!(snippets_cleaned = cleaned, "cleaned cut-off quote headers");
     }
     Ok(())
 }

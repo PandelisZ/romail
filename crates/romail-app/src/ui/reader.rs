@@ -407,6 +407,8 @@ struct HostedLinkPicker {
 
 pub struct Reader {
     focus_handle: FocusHandle,
+    /// See [`Reader::return_focus_to`].
+    picker_return: Option<FocusHandle>,
     mailbox: Entity<Mailbox>,
     service: Arc<dyn MailService>,
     /// The conversation as a virtualised list: see [`ReaderRow`].
@@ -473,8 +475,10 @@ impl Reader {
         let mailbox = AppState::mailbox(cx);
         let subscription = cx.subscribe(&mailbox, Self::on_mailbox_event);
         let (extras, extras_subscription) = extras::Extras::new(cx);
+        let views = crate::ui::thread_list::views::MailViews::global(cx);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
+            picker_return: None,
             service: AppState::service(cx),
             mailbox,
             list: ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW)),
@@ -502,7 +506,13 @@ impl Reader {
             link_picker: None,
             extras,
             inline_reply: None,
-            _subscriptions: vec![subscription, extras_subscription],
+            _subscriptions: vec![
+                subscription,
+                extras_subscription,
+                // With the Outbox or Scheduled list in the list pane, the
+                // reader shows the entry under its cursor.
+                cx.observe(&views, |_, _, cx| cx.notify()),
+            ],
         };
         this.load(true, cx);
         this
@@ -715,6 +725,7 @@ impl Reader {
             window,
             |this, _, _: &gpui::DismissEvent, window, cx| {
                 this.inline_reply = None;
+                this.remeasure_footer();
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
             },
@@ -726,7 +737,16 @@ impl Reader {
             composer,
             _dismissed: dismissed,
         });
+        self.remeasure_footer();
         cx.notify();
+    }
+
+    /// The footer row (the reply buttons) is drawn differently while a
+    /// reply is written inline: its measured height is stale.
+    fn remeasure_footer(&self) {
+        if let Some(last) = self.rows.len().checked_sub(1) {
+            self.list.remeasure_items(last..last + 1);
+        }
     }
 
     /// Whether a reply is being written under the conversation.
@@ -1347,9 +1367,27 @@ impl Reader {
             | self.link_picker.take().is_some()
             | self.extras.close();
         if open {
-            window.focus(&self.focus_handle, cx);
+            // Back to where the dialog was asked for (the conversation
+            // list, when the command came from there).
+            let back = self
+                .picker_return
+                .take()
+                .unwrap_or_else(|| self.focus_handle.clone());
+            window.focus(&back, cx);
             cx.notify();
         }
+    }
+
+    /// One of the reader's dialogs (snooze, block, unsubscribe, labels,
+    /// links) is on screen.
+    pub fn has_dialog(&self) -> bool {
+        self.label_picker.is_some() || self.link_picker.is_some() || self.extras.overlay().is_some()
+    }
+
+    /// Where the keyboard goes when the dialog on screen closes, instead of
+    /// into the reader: for a dialog opened from another pane.
+    pub fn return_focus_to(&mut self, handle: Option<FocusHandle>) {
+        self.picker_return = handle;
     }
 
     // ---- rendering ----
@@ -2111,6 +2149,11 @@ impl Reader {
     /// that ends in a draft offers to continue it first.
     fn render_footer(&self, cx: &App) -> AnyElement {
         let _ = cx;
+        // The reply being written sits right below: its buttons would only
+        // be cut off by it, and they would start another reply.
+        if self.inline_reply.is_some() {
+            return div().h(space::S4).flex_none().into_any_element();
+        }
         let ends_in_draft = self
             .thread
             .as_ref()
@@ -2161,6 +2204,93 @@ impl Reader {
             .into_any_element()
     }
 
+    /// An Outbox or Scheduled entry: what it is, where it stands, and the
+    /// server's whole answer when it failed (the list row cuts it off).
+    fn render_entry(
+        entry: &crate::ui::thread_list::views::OutboxRow,
+        in_scheduled: bool,
+        frame: gpui::Div,
+        theme: &Theme,
+    ) -> AnyElement {
+        let hint = |keys: &str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(KeyHint::keys(keys))
+                .child(label)
+        };
+        let failed = entry.is_failed();
+        let title = if entry.subject.is_empty() {
+            entry.title.clone()
+        } else {
+            entry.subject.clone()
+        };
+        let error = entry.entry.last_error.clone().filter(|_| failed);
+        frame
+            .child(
+                Icon::new(if failed {
+                    IconName::Warning
+                } else {
+                    IconName::Clock
+                })
+                .size(px(26.))
+                .color(if failed {
+                    theme.danger
+                } else {
+                    theme.text_muted
+                }),
+            )
+            .child(
+                div()
+                    .text_color(theme.text)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(a11y::text("reader-entry-title", title)),
+            )
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_size(text::SM)
+                    .text_color(theme.text_muted)
+                    .child(a11y::text(
+                        "reader-entry-detail",
+                        format!("{} · {}", entry.detail, entry.state),
+                    )),
+            )
+            .when_some(error, |el, error| {
+                el.child(
+                    div()
+                        .max_w(px(420.))
+                        .text_size(text::SM)
+                        .text_color(theme.danger)
+                        .child(a11y::text(
+                            "reader-entry-error",
+                            format!("The server said: {error}"),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_x(space::S5)
+                    .gap_y(space::S2)
+                    .pt(space::S2)
+                    .text_size(text::SM)
+                    // What the list's keys do here (`ThreadList`, `MailViews::activate`).
+                    .when(in_scheduled, |el| {
+                        el.child(hint("enter", "edit"))
+                            .child(hint("#", "cancel sending"))
+                    })
+                    .when(!in_scheduled, |el| {
+                        el.when(failed, |el| el.child(hint("enter", "try again")))
+                            .child(hint("#", "discard"))
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let hint = |keys: &str, label: &'static str| {
@@ -2206,11 +2336,22 @@ impl Reader {
                 )
                 .into_any_element();
         }
+        if let Some((kind, entry)) = crate::ui::thread_list::views::MailViews::try_global(cx)
+            .and_then(|views| {
+                let views = views.read(cx);
+                Some((views.kind()?, views.selected_entry()?))
+            })
+        {
+            let scheduled = kind == crate::ui::thread_list::views::AuxKind::Scheduled;
+            return Self::render_entry(&entry, scheduled, frame, &theme);
+        }
         frame
+            // The mark, quietly: decorative, the text below says it.
             .child(
-                Icon::new(IconName::MailOpen)
-                    .size(px(28.))
-                    .color(theme.text_faint),
+                gpui::img(crate::brand::mark(theme.dark))
+                    .flex_none()
+                    .size(px(36.))
+                    .opacity(0.7),
             )
             .child(a11y::text(
                 "reader-empty",

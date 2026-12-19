@@ -1103,6 +1103,48 @@ impl ImapBackend {
         Ok(name)
     }
 
+    /// Move everything in `folder` (plain server) to the archive folder, so
+    /// that deleting the folder loses no mail. `Error::Invalid` for the
+    /// archive folder itself while it holds mail, and when the folder
+    /// cannot be emptied.
+    fn empty_folder_into_archive(
+        &self,
+        conn: &mut Conn,
+        folders: &Folders,
+        folder: &Folder,
+    ) -> Op<()> {
+        // New mail can be filed into the folder while it is being emptied.
+        for _ in 0..3 {
+            // A fresh SELECT: a cached selection may predate new arrivals.
+            conn.select(&folder.name, None)?;
+            let mut uids = conn.run(Cmd::new("UID SEARCH").raw("ALL"))?.search_uids();
+            if uids.is_empty() {
+                return Ok(());
+            }
+            if folder.role == Role::Archive {
+                return Err(Error::Invalid(
+                    "The archive folder still holds mail. Move its messages elsewhere before deleting it."
+                        .into(),
+                )
+                .into());
+            }
+            uids.sort_unstable();
+            let archive = self.archive_folder(conn, folders)?;
+            if archive == folder.name {
+                return Err(Error::Invalid(
+                    "This folder holds mail and there is no other folder to keep it in.".into(),
+                )
+                .into());
+            }
+            conn.ensure_selected(&folder.name)?;
+            self.move_uids(conn, &uids, &archive)?;
+        }
+        Err(Error::Invalid(
+            "The folder keeps receiving mail and could not be emptied; it was not deleted.".into(),
+        )
+        .into())
+    }
+
     /// Apply `delta` to messages of a plain server: flags in place, a label
     /// change as a move between folders.
     fn plain_modify(
@@ -1347,6 +1389,48 @@ impl ImapBackend {
         Ok(())
     }
 
+    /// Delete every draft in Drafts that carries the `Message-ID` of
+    /// `rfc822` except `kept`.
+    fn remove_other_copies(
+        &self,
+        conn: &mut Conn,
+        folders: &Folders,
+        kept: &Row,
+        rfc822: &[u8],
+    ) -> Op<()> {
+        let Some(message_id) = mime::parse_headers(rfc822).message_id else {
+            return Ok(());
+        };
+        let drafts = self.drafts_folder(folders)?;
+        let ctx = self.enter(conn, folders, drafts)?;
+        let search = if folders.gmail {
+            Cmd::new("UID SEARCH")
+                .raw("X-GM-RAW")
+                .string(&format!("rfc822msgid:{message_id}"))
+        } else {
+            Cmd::new("UID SEARCH")
+                .raw("HEADER Message-ID")
+                .string(&message_id)
+        };
+        let mut others: Vec<u32> = conn
+            .run(search)?
+            .search_uids()
+            .into_iter()
+            .filter(|uid| *uid != kept.uid)
+            .collect();
+        others.sort_unstable();
+        let mut stale = Vec::new();
+        for set in seqsets(&others, 100) {
+            stale.extend(self.light_rows(conn, ctx, &set, "")?);
+        }
+        for row in stale {
+            if row.message_id != kept.message_id {
+                self.remove_draft(conn, folders, &DraftId::new(row.message_id.as_str()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn save_draft(&self, replaces: Option<&DraftId>, rfc822: &[u8]) -> Result<RemoteDraftRef> {
         self.with_conn(None, |conn| {
             let folders = self.folder_list(conn, false)?;
@@ -1356,6 +1440,12 @@ impl ImapBackend {
                 .ok_or_else(|| {
                     Error::Internal("the server stored the draft but it cannot be found".into())
                 })?;
+            // An earlier upload whose answer was lost (the connection
+            // dropped after the server had stored it) left a copy nobody
+            // has an id for. Uploads of one draft share their `Message-ID`,
+            // so every other draft carrying it is such a copy, or the
+            // version being replaced: only the one just stored stays.
+            self.remove_other_copies(conn, &folders, &row, rfc822)?;
             if let Some(old) = replaces
                 && old.as_str() != row.message_id.as_str()
             {
@@ -1619,6 +1709,13 @@ impl MailBackend for ImapBackend {
             };
             if folder.role != Role::Other && folder.role != Role::Archive {
                 return Err(Error::Invalid("System folders cannot be deleted.".into()).into());
+            }
+            if !folders.gmail {
+                // On Gmail `DELETE` only removes the label. Here the folder
+                // is the only place its messages are, and `DELETE` destroys
+                // them with it: they go to the archive first, which is what
+                // "losing the label" means for a folder.
+                self.empty_folder_into_archive(conn, &folders, folder)?;
             }
             if conn
                 .selected

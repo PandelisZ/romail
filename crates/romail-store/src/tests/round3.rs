@@ -2234,8 +2234,8 @@ fn a_v4_database_is_upgraded_with_its_mail_search_index_and_snippets() {
     }
 
     let s = SqliteStore::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 5);
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(s.schema_version().unwrap(), 6);
+    assert_eq!(SCHEMA_VERSION, 6);
     // Mail, order, outbox and labels are untouched.
     assert_eq!(listed(&s, a, "INBOX"), inbox_before);
     assert_eq!(s.list_mutations(AccountScope::All).unwrap().len(), 1);
@@ -2290,8 +2290,60 @@ fn a_v4_database_is_upgraded_with_its_mail_search_index_and_snippets() {
     let wal = dir.path().join("romail.db-wal");
     assert!(!wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0);
     let s = SqliteStore::open(&path).unwrap();
-    assert_eq!(s.stats().unwrap().schema_version, 5);
+    assert_eq!(s.stats().unwrap().schema_version, SCHEMA_VERSION);
     assert_eq!(found(&s, "quarterly figures"), ["t-reply"]);
+}
+
+/// v6: a v5 cache keeps snippets whose length limit cut the quote header
+/// before "wrote:", which v5 did not recognise. The upgrade cleans them in
+/// the message and its thread, and the index no longer finds the header.
+#[test]
+fn a_v5_database_loses_quote_headers_cut_off_by_the_snippet_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("romail.db");
+    let a;
+    {
+        let s = SqliteStore::open(&path).unwrap();
+        a = account(&s, "me@example.com");
+        system_labels(&s, a);
+        let reply = message(
+            a,
+            "reply",
+            "t-reply",
+            "bob@x.org",
+            "Re: Rollout",
+            T0,
+            &["INBOX"],
+        );
+        apply(&s, a, vec![reply]);
+    }
+    let cut = "Who owns the rollout plan? On Thu, 17 Dec 2026 at 10:02, Zebediah <zeb@x.or";
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE messages SET snippet = ?1 WHERE id = 'reply'", [cut])
+            .unwrap();
+        conn.execute(
+            "UPDATE threads SET snippet = ?1 WHERE id = 't-reply'",
+            [cut],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA user_version = 5;").unwrap();
+    }
+    let s = SqliteStore::open(&path).unwrap();
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(
+        s.get_message(a, &MessageId::new("reply"))
+            .unwrap()
+            .unwrap()
+            .snippet,
+        "Who owns the rollout plan?"
+    );
+    assert_eq!(
+        summary(&s, a, "t-reply").snippet,
+        "Who owns the rollout plan?"
+    );
+    assert!(found(&s, "zebediah").is_empty());
+    check_invariants(&s);
 }
 
 #[test]
@@ -2329,7 +2381,7 @@ fn a_failed_migration_leaves_the_database_as_it_was() {
     conn.execute_batch("DROP TABLE blocked_senders").unwrap();
     drop(conn);
     let s = SqliteStore::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 5);
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(
         MailStore::get_setting(&s, "k").unwrap().as_deref(),
         Some("v")

@@ -1776,3 +1776,44 @@ async fn with_default_settings_every_outbound_or_destructive_addition_asks_first
     assert!(message.contains("different request"), "{message}");
     assert!(host.fake.state.lock().unsubscribed.is_empty());
 }
+
+/// On a plain IMAP account a label is a folder and the folder is the only
+/// place its mail is: the approval says where that mail goes instead of
+/// "they only lose the label".
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_label_says_what_happens_to_the_mail_on_each_kind_of_account() {
+    let host = TestHost::new();
+    ask_everything(&host);
+    let server = start(&host);
+    let client = connect(&server).await;
+
+    // Gmail (API or IMAP): labels are labels.
+    let approver = answer_next(&host, ConfirmationDecision::Denied);
+    call(
+        &client,
+        "delete_label",
+        json!({"account": "ada@home.example", "label": "Family"}),
+    )
+    .await;
+    let shown = approver.join().unwrap();
+    let kept = detail_of(&shown, "Conversations");
+    assert!(kept.contains("only lose the label"), "{kept}");
+
+    host.fake.change(|s| {
+        s.imap_accounts.push(HOME);
+        s.plain_imap_accounts.push(HOME);
+    });
+    let approver = answer_next(&host, ConfirmationDecision::Denied);
+    call(
+        &client,
+        "delete_label",
+        json!({"account": "ada@home.example", "label": "Family"}),
+    )
+    .await;
+    let shown = approver.join().unwrap();
+    let kept = detail_of(&shown, "Conversations");
+    assert!(
+        kept.contains("moved to the Archive folder") && !kept.contains("only lose the label"),
+        "{kept}"
+    );
+}
