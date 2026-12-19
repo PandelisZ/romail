@@ -659,6 +659,50 @@ fn automate(
     .detach();
 }
 
+/// `--perf-report` with `ROMAIL_PERF_SCENARIO=canvas`: today's briefing
+/// made long (sections of paragraphs, to-dos and bullets).
+fn lengthen_briefing(canvas: &dyn romail_canvas::Canvas) {
+    use romail_canvas::blocks::{Block, Span};
+    use romail_canvas::doc::Position;
+    let day = crate::ui::canvas::model::today();
+    let Ok(doc) = canvas.briefing_doc(day) else {
+        return;
+    };
+    let mut blocks = Vec::new();
+    for n in 0..100 {
+        blocks.push((
+            None,
+            Block::Heading {
+                level: 2,
+                text: vec![Span::plain(format!("Section {n}"))],
+            },
+        ));
+        blocks.push((
+            None,
+            Block::Paragraph {
+                text: vec![Span::plain(
+                    "A longer paragraph of the briefing, the kind the agent writes when a \
+                     conversation needs context: who asked, what is due and what was said.",
+                )],
+            },
+        ));
+        blocks.push((
+            None,
+            Block::Bullet {
+                depth: 0,
+                text: vec![Span::plain(format!("Point {n}"))],
+            },
+        ));
+    }
+    let _ = canvas.apply_user_ops(
+        &doc.id,
+        vec![romail_canvas::CanvasOp::Insert {
+            position: Position::End,
+            blocks,
+        }],
+    );
+}
+
 /// `--perf-report`: with the overlay on (so every frame rebuilds the whole
 /// window), move the cursor through the list for `seconds` while whatever
 /// the backend is doing goes on, then print the distribution and quit.
@@ -675,14 +719,47 @@ fn perf_report(seconds: u64, window: WindowHandle<Shell>, cx: &mut App) {
                 monitor
             })
             .ok();
+        // `ROMAIL_PERF_SCENARIO`: what to exercise (default: the list).
+        let scenario = std::env::var("ROMAIL_PERF_SCENARIO").unwrap_or_default();
+        let setup: &[&str] = match scenario.as_str() {
+            // The Canvas on a long briefing (300 more blocks).
+            "canvas" => {
+                cx.update(|cx| {
+                    if let Some(canvas) = crate::ui::canvas::canvas(cx) {
+                        lengthen_briefing(canvas.as_ref());
+                    }
+                });
+                &["g b"]
+            }
+            // Contacts: a picture on every row.
+            "contacts" => &["g c"],
+            _ => &[],
+        };
+        for keys in setup {
+            for part in keys.split(' ') {
+                if let Some(keystroke) = parse_keystroke(part) {
+                    any.update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(keystroke, cx);
+                    })
+                    .ok();
+                }
+            }
+            executor.timer(Duration::from_millis(300)).await;
+        }
         let started = std::time::Instant::now();
         let mut step = 0u64;
         while started.elapsed() < Duration::from_secs(seconds) {
-            // Mostly down, sometimes back up, now and then another list.
-            let key = match step % 40 {
-                30..=37 => "k",
-                38 => "g s",
-                39 => "g i",
+            let key = match (scenario.as_str(), step % 40) {
+                // Open the palette, let its spring settle, close it.
+                ("palette", n) if n % 2 == 0 => "cmd-k",
+                ("palette", _) => "escape",
+                // Down a long list (or document) and back up.
+                ("canvas" | "contacts", 0..=24) => "j",
+                ("canvas" | "contacts", _) => "k",
+                // Mostly down, sometimes back up, now and then another list.
+                (_, 30..=37) => "k",
+                (_, 38) => "g s",
+                (_, 39) => "g i",
                 _ => "j",
             };
             for part in key.split(' ') {
@@ -694,7 +771,8 @@ fn perf_report(seconds: u64, window: WindowHandle<Shell>, cx: &mut App) {
                 }
             }
             step += 1;
-            executor.timer(Duration::from_millis(40)).await;
+            let pause = if scenario == "palette" { 400 } else { 40 };
+            executor.timer(Duration::from_millis(pause)).await;
         }
         if let Some(monitor) = monitor {
             println!("frame build times, {seconds} s: {}", monitor.report());

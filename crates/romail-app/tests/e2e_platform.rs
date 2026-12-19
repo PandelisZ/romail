@@ -54,6 +54,9 @@ fn logs() -> &'static LogBuffer {
             .with_max_level(tracing::Level::TRACE)
             .with_writer(buffer.clone())
             .with_ansi(false)
+            // No timestamps: their microseconds could spell the code's six
+            // digits by chance and fail the leak check for nothing.
+            .without_time()
             .init();
         buffer
     })
@@ -233,7 +236,11 @@ fn a_two_factor_mail_is_detected_copied_and_announced() {
 
     // ---- nothing was logged, by any crate, at any level ----
     let logged = log_text();
-    assert!(!logged.contains(CODE), "the code leaked into the logs");
+    let leaks: Vec<&str> = logged.lines().filter(|line| line.contains(CODE)).collect();
+    assert!(
+        leaks.is_empty(),
+        "the code leaked into the logs: {leaks:#?}"
+    );
     assert!(
         !format!("{seen:?}").contains(CODE),
         "events carry no code text"

@@ -869,6 +869,19 @@ pub(crate) fn open_search_overlay(
 
 /// Height of the result list for `rows` rows: sized to content up to the
 /// list's maximum (the frame's padding included), or the empty message.
+/// Rows `first..last` to build for a list scrolled `scrolled` px into a
+/// viewport `viewport` px tall (`fallback` before it was laid out), with a
+/// margin either side.
+fn visible_rows(scrolled: f32, viewport: f32, fallback: f32, count: usize) -> (usize, usize) {
+    const MARGIN: usize = 4;
+    let viewport = if viewport > 0. { viewport } else { fallback };
+    let top = (scrolled.max(0.) / ROW_HEIGHT).floor() as usize;
+    let shown = (viewport / ROW_HEIGHT).ceil() as usize + 1;
+    let first = top.saturating_sub(MARGIN).min(count);
+    let last = (top + shown + MARGIN).min(count);
+    (first, last.max(first))
+}
+
 fn list_height(rows: usize) -> f32 {
     if rows == 0 {
         EMPTY_HEIGHT
@@ -916,10 +929,19 @@ impl Render for CommandPalette {
             PaletteScope::Accounts => IconName::User,
         };
         let light = motion::effects::Light::of(&theme);
-        let rows: Vec<_> = self
-            .rows
+        // Only the rows in view (and a few either side) are built: up to
+        // MAX_ROWS results would otherwise be rebuilt on every frame of the
+        // open and glide animations. Spacers keep the scroll height.
+        let (first, last) = visible_rows(
+            -f32::from(self.scroll.offset().y),
+            f32::from(self.scroll.bounds().size.height),
+            frame.list_height,
+            self.rows.len(),
+        );
+        let rows: Vec<_> = self.rows[first..last]
             .iter()
             .enumerate()
+            .map(|(n, row)| (first + n, row))
             .map(|(row_ix, row)| {
                 let item = &self.items[row.item];
                 let selected = row_ix == self.selected;
@@ -1061,7 +1083,13 @@ impl Render for CommandPalette {
                                         .pl(space::S1)
                                         .pr(space::S3)
                                         .child(highlight)
-                                        .children(rows),
+                                        .child(div().flex_none().h(px(ROW_HEIGHT * first as f32)))
+                                        .children(rows)
+                                        .child(
+                                            div().flex_none().h(px(
+                                                ROW_HEIGHT * (self.rows.len() - last) as f32
+                                            )),
+                                        ),
                                 ),
                             )
                             .into_any_element()
@@ -1101,6 +1129,21 @@ impl Render for CommandPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_rows_in_view_are_built() {
+        // Not laid out yet: the expected height decides.
+        assert_eq!(visible_rows(0., 0., 320., 240), (0, 15));
+        // Scrolled to row 100 of 240 in a 10-row viewport.
+        assert_eq!(
+            visible_rows(100. * ROW_HEIGHT, 10. * ROW_HEIGHT, 0., 240),
+            (96, 115)
+        );
+        // Near the end, and fewer rows than fit.
+        assert_eq!(visible_rows(235. * ROW_HEIGHT, 320., 0., 240), (231, 240));
+        assert_eq!(visible_rows(0., 470., 0., 3), (0, 3));
+        assert_eq!(visible_rows(0., 470., 0., 0), (0, 0));
+    }
 
     fn item(title: &str, detail: &str, kind: Kind, recent: bool) -> PaletteItem {
         PaletteItem {

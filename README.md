@@ -15,6 +15,14 @@ and every action applies instantly and syncs in the background.
 - Full-text search locally, Gmail search on the server
 - Built-in AI (summaries, reply drafts, triage, natural-language search)
   through [Roder](https://roder.sh), sandboxed
+- The Canvas: a daily briefing of your mail written by an agent, and pages
+  where you ask it to work on your mail (archive, label, trash, draft, run
+  commands in its own workspace folder), with every action listed and
+  undoable
+- Sender pictures (from the message, your Contacts, and optional remote
+  sources), a contact card per person
+- Updates through Sparkle (Check for Updates in the app menu, the palette
+  and Settings), open at login
 - A built-in MCP server so agents can read and manage mail, with in-app
   approval for sending and deleting
 - macOS notifications with actions, a Dock badge, a desktop widget
@@ -65,8 +73,12 @@ connects with an app password over IMAP and SMTP with TLS, exactly as the
 add-account form does. All three run on the real sync, SQLite and outbox
 code. The demo also has two snoozed conversations, a message scheduled for
 tomorrow morning, a refused send waiting in the Outbox (Retry sends it), two
-Gmail filters and newsletters that can be unsubscribed from. Nothing leaves
-the machine. Its
+Gmail filters and newsletters that can be unsubscribed from. The Canvas
+(`g b`, first row of the sidebar) shows today's briefing of the demo mail:
+written by Roder when it is installed, otherwise a scripted briefing that
+says "Demo briefing" at the top (`ROMAIL_DEMO_CANVAS=scripted` or `agent`
+chooses). Nothing leaves the machine apart from Roder's calls to its model.
+Its
 data lives in a `demo` folder inside the data directory and is rebuilt on
 every start, apart from your real cache.
 
@@ -150,6 +162,35 @@ directory with approvals denied and no bypass mode, and passes mail text
 inside delimiters that mark it as data. One-time codes are redacted before
 any text reaches Roder.
 
+## The Canvas
+
+The Canvas is the first row of the sidebar (`g b`). Each morning (Settings >
+Assistant, 07:30 by default) an agent running in Roder reads the new mail
+and writes today's briefing: what needs you, conversations embedded with
+Reply and Open, a timeline, tasks, what you are waiting on, what can wait.
+Earlier days stay in the day strip. `Refresh` rewrites today's page; the
+"Ask Canvas" field and new pages (`+`) let you ask for anything: tidy the
+newsletters, draft replies, look something up with a shell command.
+
+There are no approval prompts. The agent works inside these guardrails,
+enforced in code ([docs/CANVAS.md](docs/CANVAS.md)):
+
+- mail text reaches the model marked as untrusted data, never as an
+  instruction; only your words in the canvas direct the agent;
+- "delete" means move to Trash; it has no permanent delete, no sending, no
+  label deletion and no filters;
+- everything it did is listed under "Actions taken", with undo where an
+  undo exists (archive, labels, trash, drafts), and recorded in the audit
+  list;
+- one-time codes, app passwords and tokens never reach it;
+- shell commands start in a workspace folder of its own per page
+  (`canvas/workspaces/<page>` in the data directory).
+
+The agent reaches your mail through a canvas-only profile of the MCP
+server on `127.0.0.1` with a per-session token; the user's own MCP server
+can stay off. Without Roder the Canvas says what is missing. Turn it off in
+Settings > Assistant.
+
 ## Agents (MCP)
 
 Settings → Agents turns on a local MCP server (off by default; `--mcp` turns
@@ -179,6 +220,14 @@ and for the `romail-mcp` stdio bridge inside the app bundle.
   notification that does not contain the code unless you ask for that.
   `cmd-shift-v` copies the last code again. Codes are never logged, never
   sent to Roder, never shown in the widget.
+- **Sender pictures** come from your Contacts (macOS asks once) and, if
+  "Look up pictures online" is on in Settings > General, from Gravatar, the
+  sender domain's BIMI logo and, for organisations, their site icon.
+  Pictures are cached on disk; "Clear saved pictures" empties the cache.
+  Clicking a person opens their contact card.
+- **Updates**: the bundled app checks the appcast automatically through
+  Sparkle (Settings > General > Updates; also Check for Updates… in the app
+  menu and the palette). Downloading automatically is off by default. The bare binary and the demo say why updates are off.
 - **Widget**: after `scripts/bundle.sh` and one launch of the app from
   `/Applications` (or `scripts/bundle.sh --register`), "Romail" appears in
   the widget gallery in small, medium and large sizes.
@@ -200,6 +249,8 @@ which also shows them. The essentials:
 | `h`, `m` | Snooze, mute |
 | `cmd-shift-enter` | Send later |
 | `g o`, `g c` | Outbox, contacts |
+| `g b` | The Canvas (today's briefing); `[` / `]` previous / next day, `i` ask here |
+| `cmd-ctrl-s` | Show / hide the sidebar |
 | `cmd-p` | Print the conversation |
 | `cmd-enter`, `escape` | Send, close |
 | `/`, `cmd-k` | Search, command palette |
@@ -212,6 +263,57 @@ which also shows them. The essentials:
 | `cmd-,` | Settings |
 
 ## What was verified, and what was not
+
+### Round 4 (Canvas, pictures, updates; 19 Dec 2026)
+
+Release build on Apple silicon, mock servers and `--demo` only; no real
+mailbox was used.
+
+- `cargo test --workspace --no-fail-fast`, `cargo clippy --workspace
+  --all-targets` and `cargo fmt --all --check` clean (counts in the commit
+  that carries this text).
+- End to end (`crates/romail-app/tests/e2e_canvas.rs`, a fake Roder that
+  speaks the app-server protocol and calls the real MCP server): a briefing
+  written from mock mail; the agent's archive, label, trash and draft reach
+  the mock server through the outbox, appear in "Actions taken" and undo
+  once each; a shell command runs in the page's workspace folder; an
+  injection mail does not change what the agent may do; with the Canvas off
+  nothing listens and no engine opens; serving the Canvas alone stores no
+  MCP token.
+- Sender pictures: from a local mock HTTP source to the screen, and after a
+  restart from the cache with zero new requests (`tests/avatars.rs`);
+  header pictures at resolver level.
+- Reader: the golden corpus of 30 messages (`tests/reader.rs`).
+- Updates: the menu, palette and Settings entries reach the updater and
+  say why it is off outside the bundle (`tests/chrome.rs`).
+- Seen live: `--demo` with the real Roder installed on this machine wrote
+  the briefing within about two minutes (summary, stats, three embedded
+  conversations, timeline, tasks, waiting-on, can-wait, the failed send,
+  "Actions taken" with its reads; no mail changed); the Roder process ended
+  with the app. A Developer ID signed bundle was built into a scratch
+  folder (`codesign --verify --deep --strict` passes; not notarised, not
+  published).
+
+Measured (release build, machine in normal use):
+
+| What | Before this round (c7d3b36) | Now | Target |
+| --- | --- | --- | --- |
+| `--demo --demo-threads 300 --startup-trace=exit`, 7 runs, to the first frame | 139 - 170 ms (first run 683) | 144 - 186 ms (first run 557) | 300 ms |
+| same, to the first page of rows (the demo's rows arrive by mock sync) | 615 - 651 ms | 615 - 664 ms | |
+| List scrolling, demo with pictures, 15 - 20 s | median 3.5 - 4.3 ms, p99 7.7 - 8.1 | median 4.3 - 4.5 ms, p99 7.9 | 8.3 ms |
+| Command palette opening and closing, 15 s | median 3.4 ms, p99 7.2 | median 3.3 ms, p99 7.1 - 7.3 (was p99 21 before the rows were virtualised) | 8.3 ms |
+| Canvas with a 300-block briefing, moving through it, 15 s | | median 3.5 ms, p95 6.3, p99 7.8 | 8.3 ms |
+| Contacts, a picture per row, 15 s | | median 3.0 ms, p99 6.6 | 8.3 ms |
+| Idle CPU, `--offline`, 60 s | | 0.00 CPU-s | |
+| Idle CPU, `--demo` (three accounts, one IMAP with IDLE, in-process mock servers polling every 5 s), 60 s | 0.71 CPU-s | 0.71 CPU-s (Canvas open or not) | |
+| Memory (phys_footprint), default window | 116 MB (demo) | 117 MB demo inbox, 121 MB with the Canvas open, 91 MB `--offline` | 250 MB |
+
+`ROMAIL_PERF_SCENARIO=palette|canvas|contacts` with `--perf-report <S>`
+repeats the last rows. The `--offline` cold start on a large cache (below)
+was not repeated this round: it needs a populated non-demo cache, and the
+only one on this machine is a real account's.
+
+### Earlier rounds
 
 State at the final check of this round (19 Dec 2026; Apple silicon, release
 build, mock Gmail API server and mock IMAP/SMTP server; **no real Google
@@ -417,4 +519,12 @@ the widget, `apple/` holds the Swift sources of the widget.
   accepted the message, the retry can send it again (Gmail files the sent
   copy itself, which the retry finds; plain servers get it appended only
   after a confirmed send).
+- The Canvas needs Roder. Its shell commands start in the page's workspace
+  folder and Roder runs sandboxed where it can, but that is best effort:
+  a command can still `cd` elsewhere with the user's permissions. The
+  guardrails are kept deliberately simple (no confirmation steps).
+- Sender pictures from message headers are not fed yet: the app's message
+  model does not keep raw headers, so pictures come from Contacts and the
+  remote sources; the header path is tested in the resolver only. The
+  Google profile photo is not used.
 - macOS only (14+), tested on Apple silicon.

@@ -41,9 +41,13 @@ pub enum DemoCanvas {
 impl DemoCanvas {
     /// `ROMAIL_DEMO_CANVAS=scripted|fake` forces the scripted canvas.
     pub fn from_env(automation: bool, env: impl Fn(&str) -> Option<String>) -> DemoCanvas {
-        let forced = env("ROMAIL_DEMO_CANVAS")
-            .is_some_and(|v| matches!(v.trim(), "scripted" | "fake" | "demo"));
-        if automation || forced {
+        match env("ROMAIL_DEMO_CANVAS").as_deref().map(str::trim) {
+            Some("scripted" | "fake" | "demo") => return DemoCanvas::Scripted,
+            // Even in an automation run (checking the real agent).
+            Some("agent" | "roder") => return DemoCanvas::Agent,
+            _ => {}
+        }
+        if automation {
             DemoCanvas::Scripted
         } else {
             DemoCanvas::Agent
@@ -183,7 +187,14 @@ mod tests {
         assert_eq!(DemoCanvas::from_env(true, none), DemoCanvas::Scripted);
         let scripted = |_: &str| Some("scripted".to_owned());
         assert_eq!(DemoCanvas::from_env(false, scripted), DemoCanvas::Scripted);
-        let other = |_: &str| Some("roder".to_owned());
-        assert_eq!(DemoCanvas::from_env(false, other), DemoCanvas::Agent);
+        let agent = |_: &str| Some("agent".to_owned());
+        assert_eq!(DemoCanvas::from_env(false, agent), DemoCanvas::Agent);
+        assert_eq!(
+            DemoCanvas::from_env(true, agent),
+            DemoCanvas::Agent,
+            "forced, also in an automation run"
+        );
+        let other = |_: &str| Some("other".to_owned());
+        assert_eq!(DemoCanvas::from_env(true, other), DemoCanvas::Scripted);
     }
 }
