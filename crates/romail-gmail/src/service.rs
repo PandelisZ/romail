@@ -1288,6 +1288,10 @@ impl MailService for GmailService {
         Ok(store.get_thread(key)?.unwrap_or(detail))
     }
 
+    fn load_thread_cached(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>> {
+        self.inner.store.get_thread(key)
+    }
+
     fn render_body(&self, body: &MessageBody) -> RenderedBody {
         mime::render_body(body)
     }

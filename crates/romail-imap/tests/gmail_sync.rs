@@ -708,3 +708,43 @@ fn labels_are_listed_created_renamed_and_deleted() {
     );
     let _ = client.provider.forget(&client.account);
 }
+
+#[test]
+fn opening_a_message_looks_only_in_all_mail_when_it_is_there() {
+    let server = MockServer::gmail();
+    server.seed(6, 2);
+    let in_trash = server.put(TRASH, &mail("Spammy", "Deleted thing", "bye"), &["\\Seen"]);
+    let client = open(&server);
+    let backend = client.backend.as_ref();
+    let mut cache = Cache::new();
+    cache.initial_sync(backend).unwrap();
+
+    let id = server.by_message_id("<seed-2-0-0@mock.example>")[0].id;
+    server.clear_log();
+    let full = backend
+        .get_messages(&[mid(id)], MessageFormat::Full)
+        .unwrap();
+    assert_eq!(full.len(), 1);
+    assert!(full[0].body.is_some());
+    let log = server.log();
+    let selects: Vec<&String> = log
+        .iter()
+        .filter(|l| {
+            l.to_ascii_uppercase().starts_with("SELECT")
+                || l.to_ascii_uppercase().starts_with("EXAMINE")
+        })
+        .collect();
+    assert!(
+        selects
+            .iter()
+            .all(|l| !l.contains("Trash") && !l.contains("Spam")),
+        "found in All Mail: Trash and Spam are not searched: {log:#?}"
+    );
+    assert!(selects.len() <= 1, "at most All Mail is selected: {log:#?}");
+
+    // A message only in Trash is still found.
+    let trashed = backend
+        .get_messages(&[mid(in_trash)], MessageFormat::Full)
+        .unwrap();
+    assert_eq!(trashed.len(), 1);
+}
