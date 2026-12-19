@@ -1,0 +1,731 @@
+//! Window-level tests of the Canvas pane, driven through GPUI's test
+//! harness against the fake canvas engine (`romail_canvas::fake`) seeded
+//! from the in-memory demo mailbox. Nothing here reaches a real mailbox,
+//! Roder or the network.
+//!
+//! They prove the editor and the keyboard model: navigation keys move a
+//! block cursor while letters typed into a block are text, typing shortcuts
+//! and the slash menu build blocks, edits reach the engine and undo, ask in
+//! place starts a run whose answer lands under the question, thread cards
+//! act on real (demo) threads, the agent's actions undo with one key, and
+//! past days are a key away.
+
+mod hang_guard;
+use gpui::{
+    ClipboardItem, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+    VisualTestContext, Window, div, prelude::*,
+};
+use romail_app::app::{self, LaunchOptions};
+use romail_app::demo::{DemoAi, DemoProvider};
+use romail_app::keymap;
+use romail_app::state::{AppState, Services};
+use romail_app::ui::canvas::{self, CanvasView, CanvasViewEvent, demo};
+use romail_canvas::blocks::{AgentState, Block, inline_text};
+use romail_canvas::fake::{FakeCanvas, Script};
+use romail_canvas::{Canvas, CanvasDoc, DocId, LocalDay};
+use romail_core::system_labels;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+fn install_app(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        AppState::install(
+            Services::from_demo(&DemoProvider::with_size(40), DemoAi::instant()),
+            cx,
+        );
+        app::init(
+            &LaunchOptions {
+                dark: Some(true),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    hang_guard::arm();
+}
+
+/// The window's root, as the shell's: the `Romail` key context, so
+/// `escape` and `cmd-z` (bound there) reach the canvas the way they do in
+/// the app.
+struct Root {
+    canvas: Entity<CanvasView>,
+}
+
+impl Render for Root {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context(keymap::context::ROOT)
+            .size_full()
+            .child(self.canvas.clone())
+    }
+}
+
+fn open_view(cx: &mut TestAppContext) -> (Entity<CanvasView>, &mut VisualTestContext) {
+    let (root, cx) = cx.add_window_view(|window, cx| Root {
+        canvas: cx.new(|cx| CanvasView::new(window, cx)),
+    });
+    cx.run_until_parked();
+    let view = root.read_with(cx, |root, _| root.canvas.clone());
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(view, cx), cx)
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The canvas on today's demo briefing.
+fn open_demo(
+    cx: &mut TestAppContext,
+) -> (Entity<CanvasView>, Arc<FakeCanvas>, &mut VisualTestContext) {
+    install_app(cx);
+    let fake = cx.update(demo::install_demo_blocking);
+    let (view, cx) = open_view(cx);
+    (view, fake, cx)
+}
+
+/// The canvas on an empty engine (today has no briefing yet).
+fn open_empty(
+    cx: &mut TestAppContext,
+) -> (Entity<CanvasView>, Arc<FakeCanvas>, &mut VisualTestContext) {
+    install_app(cx);
+    let fake = Arc::new(FakeCanvas::new());
+    cx.update(|cx| canvas::install(fake.clone(), cx));
+    let (view, cx) = open_view(cx);
+    (view, fake, cx)
+}
+
+fn keys(cx: &mut VisualTestContext, keystrokes: &str) {
+    cx.simulate_keystrokes(keystrokes);
+    cx.run_until_parked();
+}
+
+fn type_text(cx: &mut VisualTestContext, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            ' ' => cx.simulate_keystrokes("space"),
+            '-' => cx.simulate_keystrokes("-"),
+            c => cx.simulate_input(&c.to_string()),
+        }
+    }
+    cx.run_until_parked();
+}
+
+/// The document as the engine has it (not the view's copy).
+fn engine_doc(
+    view: &Entity<CanvasView>,
+    fake: &FakeCanvas,
+    cx: &mut VisualTestContext,
+) -> CanvasDoc {
+    let id = view.read_with(cx, |v, _| v.doc().expect("a document").id.clone());
+    fake.doc(&id).unwrap().expect("the engine has it")
+}
+
+fn kinds(doc: &CanvasDoc) -> Vec<&'static str> {
+    doc.blocks.iter().map(|n| n.block.kind()).collect()
+}
+
+fn texts(doc: &CanvasDoc) -> Vec<(&'static str, String)> {
+    doc.blocks
+        .iter()
+        .map(|n| {
+            let text = match &n.block {
+                Block::Heading { text, .. }
+                | Block::Paragraph { text }
+                | Block::Bullet { text, .. }
+                | Block::Numbered { text, .. }
+                | Block::Todo { text, .. }
+                | Block::Quote { text, .. } => inline_text(text),
+                Block::Ask { prompt, .. } => prompt.clone(),
+                Block::Code { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            (n.block.kind(), text)
+        })
+        .collect()
+}
+
+fn index_of(view: &Entity<CanvasView>, cx: &mut VisualTestContext, kind: &str) -> usize {
+    view.read_with(cx, |v, _| {
+        v.doc()
+            .unwrap()
+            .blocks
+            .iter()
+            .position(|n| n.block.kind() == kind)
+            .unwrap_or_else(|| panic!("no {kind} block"))
+    })
+}
+
+fn set_cursor(view: &Entity<CanvasView>, cx: &mut VisualTestContext, ix: usize) {
+    // Walk there with the keyboard, the way a user would.
+    let current = view.read_with(cx, |v, _| v.cursor());
+    let key = if ix >= current { "j" } else { "k" };
+    for _ in 0..current.abs_diff(ix) {
+        cx.simulate_keystrokes(key);
+    }
+    cx.run_until_parked();
+    // `j` steps through the entries of an actions-taken block first.
+    let mut guard = 0;
+    while view.read_with(cx, |v, _| v.cursor()) != ix && guard < 50 {
+        let current = view.read_with(cx, |v, _| v.cursor());
+        cx.simulate_keystrokes(if ix > current { "j" } else { "k" });
+        cx.run_until_parked();
+        guard += 1;
+    }
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), ix);
+}
+
+/// A new page, being edited (the cursor is in its first block).
+fn new_page(view: &Entity<CanvasView>, cx: &mut VisualTestContext) {
+    view.update(cx, |v, cx| v.new_page(cx));
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.editing_block().is_some()),
+        "a new page starts in its first block"
+    );
+}
+
+#[gpui::test]
+fn the_demo_briefing_has_every_kind_of_block(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    let doc = engine_doc(&view, &fake, cx);
+    let kinds = kinds(&doc);
+    for kind in [
+        "heading",
+        "paragraph",
+        "stats",
+        "thread_embed",
+        "callout",
+        "timeline",
+        "sender_stack",
+        "todo",
+        "bullet",
+        "chart",
+        "action_log",
+        "quote",
+        "agent_status",
+    ] {
+        assert!(kinds.contains(&kind), "missing {kind}: {kinds:?}");
+    }
+    assert_eq!(
+        kinds.last(),
+        Some(&"agent_status"),
+        "the run signs off at the end"
+    );
+    assert!(doc.generated_at.is_some());
+    // The view shows the same document, today.
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.doc().unwrap().blocks.len(), doc.blocks.len());
+        assert_eq!(v.day(), Some(canvas::model::today()));
+    });
+    // Thread cards refer to real demo threads, and their live state is read.
+    let live = view.read_with(cx, |v, cx| {
+        let accounts = AppState::mailbox(cx).read(cx).accounts().to_vec();
+        canvas::model::referenced_threads(v.doc().unwrap(), &accounts, 50)
+            .iter()
+            .filter(|k| v.live_thread(k).is_some())
+            .count()
+    });
+    assert!(
+        live >= 3,
+        "embedded threads resolve to cached threads ({live})"
+    );
+}
+
+#[gpui::test]
+fn navigation_keys_move_a_block_cursor_and_x_toggles_a_todo(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 0);
+    keys(cx, "j j");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 2);
+    keys(cx, "k");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 1);
+    keys(cx, "shift-g");
+    let len = view.read_with(cx, |v, _| v.doc().unwrap().blocks.len());
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), len - 1);
+    keys(cx, "g g");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 0);
+
+    let todo = index_of(&view, cx, "todo");
+    set_cursor(&view, cx, todo);
+    let checked = |doc: &CanvasDoc| match &doc.blocks[todo].block {
+        Block::Todo { checked, .. } => *checked,
+        other => panic!("not a todo: {other:?}"),
+    };
+    let before = checked(&engine_doc(&view, &fake, cx));
+    keys(cx, "x");
+    assert_eq!(checked(&engine_doc(&view, &fake, cx)), !before);
+    // cmd-z undoes the edit.
+    keys(cx, "cmd-z");
+    assert_eq!(checked(&engine_doc(&view, &fake, cx)), before);
+}
+
+#[gpui::test]
+fn typing_builds_blocks_with_markdown_shortcuts(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_empty(cx);
+    new_page(&view, cx);
+    type_text(cx, "Groceries");
+    keys(cx, "enter");
+    type_text(cx, "- milk");
+    keys(cx, "enter");
+    // The list continues.
+    type_text(cx, "eggs and j k x");
+    keys(cx, "enter");
+    // An empty item leaves the list.
+    keys(cx, "enter");
+    type_text(cx, "[] call the bakery");
+    // The to-do list continues; enter on the empty item leaves it.
+    keys(cx, "enter");
+    keys(cx, "enter");
+    type_text(cx, "## Notes");
+    keys(cx, "escape");
+    let doc = engine_doc(&view, &fake, cx);
+    let texts = texts(&doc);
+    assert_eq!(
+        texts,
+        vec![
+            ("heading", "Groceries".to_owned()),
+            ("bullet", "milk".to_owned()),
+            ("bullet", "eggs and j k x".to_owned()),
+            ("todo", "call the bakery".to_owned()),
+            ("heading", "Notes".to_owned()),
+        ],
+        "letters typed into a block are text, never navigation keys"
+    );
+    assert!(matches!(
+        doc.blocks[4].block,
+        Block::Heading { level: 2, .. }
+    ));
+    view.read_with(cx, |v, _| {
+        assert!(v.editing_block().is_none(), "escape leaves the block")
+    });
+}
+
+#[gpui::test]
+fn backspace_at_the_start_unwinds_a_block(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_empty(cx);
+    new_page(&view, cx);
+    type_text(cx, "Title");
+    keys(cx, "enter");
+    type_text(cx, "> wise words");
+    // Caret to the start, then backspace: the quote becomes text.
+    keys(cx, "cmd-left");
+    keys(cx, "backspace");
+    keys(cx, "escape");
+    assert_eq!(
+        texts(&engine_doc(&view, &fake, cx)),
+        vec![
+            ("heading", "Title".to_owned()),
+            ("paragraph", "wise words".to_owned()),
+        ]
+    );
+    // Backspace at the start of a paragraph joins it to the block above.
+    keys(cx, "enter");
+    keys(cx, "cmd-left");
+    keys(cx, "backspace");
+    keys(cx, "escape");
+    assert_eq!(
+        texts(&engine_doc(&view, &fake, cx)),
+        vec![("heading", "Titlewise words".to_owned())]
+    );
+}
+
+#[gpui::test]
+fn the_slash_menu_inserts_blocks(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_empty(cx);
+    new_page(&view, cx);
+    type_text(cx, "Plan");
+    keys(cx, "escape");
+    // `/` in navigation opens the menu; the query filters it.
+    keys(cx, "/");
+    assert!(view.read_with(cx, |v, _| v.menu_open()));
+    type_text(cx, "divider");
+    keys(cx, "enter");
+    assert!(!view.read_with(cx, |v, _| v.menu_open()));
+    assert_eq!(
+        kinds(&engine_doc(&view, &fake, cx)),
+        vec!["heading", "divider"]
+    );
+    // Typed `/` in an empty block turns that block into the pick.
+    keys(cx, "enter");
+    assert!(view.read_with(cx, |v, _| v.editing_block().is_some()));
+    type_text(cx, "/");
+    assert!(
+        view.read_with(cx, |v, _| v.menu_open()),
+        "typed / opens the menu"
+    );
+    type_text(cx, "to-do");
+    keys(cx, "enter");
+    type_text(cx, "ship it");
+    keys(cx, "escape");
+    assert_eq!(
+        texts(&engine_doc(&view, &fake, cx)),
+        vec![
+            ("heading", "Plan".to_owned()),
+            ("divider", String::new()),
+            ("todo", "ship it".to_owned()),
+        ]
+    );
+    // escape closes the menu without inserting anything.
+    keys(cx, "/");
+    keys(cx, "escape");
+    assert!(!view.read_with(cx, |v, _| v.menu_open()));
+    assert_eq!(engine_doc(&view, &fake, cx).blocks.len(), 3);
+}
+
+#[gpui::test]
+fn ask_in_place_streams_the_answer_under_the_question(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    keys(cx, "j");
+    keys(cx, "i");
+    let editing = view.read_with(cx, |v, _| v.cursor_block().map(|n| n.block.kind()));
+    assert_eq!(editing, Some("ask"));
+    type_text(cx, "what is new from Ana");
+    keys(cx, "enter");
+    let doc = engine_doc(&view, &fake, cx);
+    let ask = doc
+        .blocks
+        .iter()
+        .position(
+            |n| matches!(&n.block, Block::Ask { prompt, .. } if prompt == "what is new from Ana"),
+        )
+        .expect("the question stays in the document");
+    assert_eq!(ask, 2, "asked after the cursor");
+    // The run's status sits right under the question, the answer under it.
+    assert!(matches!(
+        &doc.blocks[ask + 1].block,
+        Block::AgentStatus {
+            state: AgentState::Done,
+            ..
+        }
+    ));
+    assert_eq!(doc.blocks[ask + 2].block.kind(), "paragraph");
+    assert_eq!(doc.blocks[ask + 3].block.kind(), "thread_embed");
+    // The view caught up with the engine.
+    view.read_with(cx, |v, _| assert_eq!(v.doc().unwrap().version, doc.version));
+}
+
+#[gpui::test]
+fn a_failed_run_shows_and_an_empty_ask_goes_away(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    let before = engine_doc(&view, &fake, cx).blocks.len();
+    keys(cx, "i");
+    keys(cx, "escape");
+    assert_eq!(
+        engine_doc(&view, &fake, cx).blocks.len(),
+        before,
+        "nothing asked, nothing kept"
+    );
+    fake.set_script(Script::Fail("Roder is signed out".into()));
+    keys(cx, "i");
+    type_text(cx, "anything");
+    keys(cx, "enter");
+    let doc = engine_doc(&view, &fake, cx);
+    assert!(doc.blocks.iter().any(|n| matches!(
+        &n.block,
+        Block::AgentStatus { state: AgentState::Failed { message }, .. } if message.contains("signed out")
+    )));
+}
+
+#[gpui::test]
+fn blocks_move_delete_and_undo(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    let ids = |doc: &CanvasDoc| doc.blocks.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
+    let original = ids(&engine_doc(&view, &fake, cx));
+    keys(cx, "j");
+    keys(cx, "alt-down");
+    let moved = ids(&engine_doc(&view, &fake, cx));
+    assert_eq!(moved[2], original[1]);
+    assert_eq!(moved[1], original[2]);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.cursor()),
+        2,
+        "the cursor follows the block"
+    );
+    keys(cx, "alt-up");
+    assert_eq!(ids(&engine_doc(&view, &fake, cx)), original);
+    // Delete two selected blocks, then undo.
+    keys(cx, "shift-j");
+    assert_eq!(view.read_with(cx, |v, _| v.selected_range()), 1..3);
+    keys(cx, "cmd-backspace");
+    let after = ids(&engine_doc(&view, &fake, cx));
+    assert_eq!(after.len(), original.len() - 2);
+    assert!(!after.contains(&original[1]) && !after.contains(&original[2]));
+    keys(cx, "cmd-z");
+    assert_eq!(ids(&engine_doc(&view, &fake, cx)), original);
+    // Redo.
+    keys(cx, "cmd-shift-z");
+    assert_eq!(ids(&engine_doc(&view, &fake, cx)).len(), original.len() - 2);
+}
+
+#[gpui::test]
+fn copy_and_paste_whole_blocks(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_empty(cx);
+    new_page(&view, cx);
+    type_text(cx, "Shopping");
+    keys(cx, "enter");
+    type_text(cx, "- bread");
+    keys(cx, "escape");
+    keys(cx, "k shift-j");
+    keys(cx, "cmd-c");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard()).expect("copied");
+    assert_eq!(copied.text().as_deref(), Some("# Shopping\n\n- bread"));
+    keys(cx, "cmd-v");
+    assert_eq!(
+        texts(&engine_doc(&view, &fake, cx)),
+        vec![
+            ("heading", "Shopping".to_owned()),
+            ("bullet", "bread".to_owned()),
+            ("heading", "Shopping".to_owned()),
+            ("bullet", "bread".to_owned()),
+        ]
+    );
+    // Markdown from elsewhere pastes as blocks.
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("- [ ] one\n- [x] two".into()))
+    });
+    keys(cx, "cmd-v");
+    let doc = engine_doc(&view, &fake, cx);
+    assert_eq!(doc.blocks.len(), 6);
+    assert!(matches!(
+        doc.blocks[5].block,
+        Block::Todo { checked: true, .. }
+    ));
+}
+
+#[gpui::test]
+fn thread_cards_act_on_the_real_thread(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let opened: Rc<RefCell<Vec<romail_core::ThreadKey>>> = Rc::default();
+    let sink = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &CanvasViewEvent, _| {
+            if let CanvasViewEvent::OpenThread(key) = event {
+                sink.borrow_mut().push(key.clone());
+            }
+        })
+        .detach();
+    });
+    let embed = index_of(&view, cx, "thread_embed");
+    set_cursor(&view, cx, embed);
+    let key = view.read_with(cx, |v, cx| {
+        let accounts = AppState::mailbox(cx).read(cx).accounts().to_vec();
+        match &v.cursor_block().unwrap().block {
+            Block::ThreadEmbed { thread, .. } => {
+                canvas::model::thread_key(thread, &accounts).unwrap()
+            }
+            _ => unreachable!(),
+        }
+    });
+    keys(cx, "enter");
+    assert_eq!(
+        opened.borrow().as_slice(),
+        std::slice::from_ref(&key),
+        "enter opens the conversation"
+    );
+    keys(cx, "e");
+    let store = cx.update(|_, cx| AppState::store(cx));
+    let summary = store
+        .get_thread_summaries(std::slice::from_ref(&key))
+        .unwrap()
+        .remove(0);
+    assert!(
+        !summary
+            .label_ids
+            .iter()
+            .any(|l| l.as_str() == system_labels::INBOX),
+        "e archives the card's conversation"
+    );
+    // The card shows the new state (read back from the cache).
+    let live = view
+        .read_with(cx, |v, _| v.live_thread(&key).cloned())
+        .unwrap();
+    assert!(
+        !live
+            .label_ids
+            .iter()
+            .any(|l| l.as_str() == system_labels::INBOX)
+    );
+    // On a block that is not a conversation, thread keys do nothing.
+    keys(cx, "g g");
+    keys(cx, "s");
+}
+
+#[gpui::test]
+fn z_undoes_what_the_agent_did(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    let log = index_of(&view, cx, "action_log");
+    set_cursor(&view, cx, log);
+    assert!(fake.undone().is_empty());
+    keys(cx, "z");
+    assert_eq!(fake.undone().len(), 1, "z undoes the focused action");
+    // The next z undoes the next one still undoable, not the same one.
+    keys(cx, "j");
+    keys(cx, "z");
+    let undone = fake.undone();
+    assert_eq!(undone.len(), 2);
+    assert_ne!(undone[0], undone[1]);
+}
+
+#[gpui::test]
+fn enter_on_an_action_opens_its_conversation_or_shows_the_command(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_demo(cx);
+    let opened: Rc<RefCell<Vec<romail_core::ThreadKey>>> = Rc::default();
+    let sink = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &CanvasViewEvent, _| {
+            if let CanvasViewEvent::OpenThread(key) = event {
+                sink.borrow_mut().push(key.clone());
+            }
+        })
+        .detach();
+    });
+    let log = index_of(&view, cx, "action_log");
+    let entries = view.read_with(cx, |v, _| match &v.doc().unwrap().blocks[log].block {
+        Block::ActionLog { entries, .. } => entries.clone(),
+        _ => unreachable!(),
+    });
+    let shell = entries
+        .iter()
+        .position(|e| e.kind == romail_canvas::actions::ActionKindTag::Shell)
+        .expect("the demo agent ran a command");
+    assert!(
+        !entries[0].threads.is_empty(),
+        "the first entry names its conversations"
+    );
+    set_cursor(&view, cx, log);
+    // On a mail action, enter opens its conversation and undoes nothing
+    // (undo is `z`).
+    keys(cx, "enter");
+    assert_eq!(
+        opened.borrow().len(),
+        1,
+        "enter opens the archived conversation"
+    );
+    assert!(fake.undone().is_empty(), "enter never undoes");
+    // On a command, enter shows what it ran and printed, and hides it again.
+    for _ in 0..shell {
+        keys(cx, "j");
+    }
+    assert_eq!(
+        view.read_with(cx, |v, _| v.cursor()),
+        log,
+        "still in the log"
+    );
+    let id = entries[shell].id;
+    assert!(!view.read_with(cx, |v, _| v.action_details_shown(id)));
+    keys(cx, "enter");
+    assert!(
+        view.read_with(cx, |v, _| v.action_details_shown(id)),
+        "enter shows the command and its output"
+    );
+    keys(cx, "enter");
+    assert!(!view.read_with(cx, |v, _| v.action_details_shown(id)));
+    assert_eq!(
+        opened.borrow().len(),
+        1,
+        "a command has no conversation to open"
+    );
+    // A command has no undo: `z` there undoes nothing.
+    keys(cx, "z");
+    assert!(
+        fake.undone().is_empty(),
+        "z on a command (no undo) leaves every action as it was"
+    );
+}
+
+#[gpui::test]
+fn the_headline_counts_what_the_badge_counts(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let headline = view.read_with(cx, |v, _| match &v.doc().unwrap().blocks[0].block {
+        Block::Heading { text, .. } => inline_text(text),
+        other => panic!("the briefing opens with its headline, not {}", other.kind()),
+    });
+    let badge = cx
+        .update(|_, cx| canvas::sidebar_entry(cx))
+        .and_then(|e| e.badge)
+        .expect("a badge");
+    // "3 replies and 2 to-dos need you today." next to "5 need you".
+    let numbers: Vec<usize> = headline
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    let total: usize = numbers.iter().sum();
+    assert_eq!(badge.as_ref(), format!("{total} need you"), "{headline}");
+}
+
+#[gpui::test]
+fn past_days_are_a_key_away(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let today = canvas::model::today();
+    keys(cx, "[");
+    let yesterday = romail_canvas::schedule::shift_day(today, -1).unwrap();
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.day(), Some(yesterday));
+        assert!(v.doc().is_none(), "no briefing was written that day");
+    });
+    // Tomorrow is not written yet: `]` from today stays.
+    keys(cx, "]");
+    assert_eq!(view.read_with(cx, |v, _| v.day()), Some(today));
+    keys(cx, "]");
+    assert_eq!(view.read_with(cx, |v, _| v.day()), Some(today));
+    keys(cx, "[ [ t");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.day(), Some(today));
+        assert!(v.doc().is_some_and(|d| !d.blocks.is_empty()));
+    });
+    // A day picked directly.
+    let day = LocalDay::parse("2026-01-02").unwrap();
+    view.update(cx, |v, cx| v.show_day(day, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.day()), Some(day));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.doc().map(|d| d.id.clone())),
+        None
+    );
+    let _ = DocId::briefing(day);
+}
+
+#[gpui::test]
+fn an_empty_day_offers_a_briefing_that_the_agent_writes(cx: &mut TestAppContext) {
+    let (view, fake, cx) = open_empty(cx);
+    view.read_with(cx, |v, _| {
+        assert!(
+            v.doc().is_some_and(|d| d.blocks.is_empty()),
+            "today exists, empty"
+        );
+    });
+    fake.set_script(Script::Answer(vec![Block::Paragraph {
+        text: vec![romail_canvas::Span::plain("All quiet.")],
+    }]));
+    view.update(cx, |v, cx| v.regenerate(cx));
+    cx.run_until_parked();
+    let doc = engine_doc(&view, &fake, cx);
+    assert_eq!(kinds(&doc), vec!["agent_status", "paragraph"]);
+    view.read_with(cx, |v, _| assert_eq!(v.doc().unwrap().blocks.len(), 2));
+    // The sidebar row's content.
+    let entry = cx
+        .update(|_, cx| canvas::sidebar_entry(cx))
+        .expect("Canvas is on");
+    assert_eq!(entry.title.as_ref(), "Canvas");
+    assert!(!entry.running);
+}
+
+#[gpui::test]
+fn the_badge_counts_what_needs_you(cx: &mut TestAppContext) {
+    let (_view, _fake, cx) = open_demo(cx);
+    let entry = cx
+        .update(|_, cx| canvas::sidebar_entry(cx))
+        .expect("Canvas is on");
+    // Three cards offer a reply, two to-dos are open.
+    assert_eq!(entry.badge.as_deref(), Some("5 need you"));
+}
+
+#[gpui::test]
+fn the_demo_seed_is_valid_agent_output(cx: &mut TestAppContext) {
+    install_app(cx);
+    let store = cx.update(|cx| AppState::store(cx));
+    let fake = FakeCanvas::new();
+    demo::seed(&fake, store.as_ref(), canvas::model::today())
+        .expect("the demo briefing passes the engine's agent rules");
+}

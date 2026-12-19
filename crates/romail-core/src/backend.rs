@@ -316,6 +316,20 @@ pub trait MailBackend: Send + Sync {
     /// afterwards and reconnects on demand.
     fn close(&self) {}
 
+    /// **(Round 4)** The id the server now uses for the message that `stale`
+    /// named before its mailbox was renumbered (IMAP UIDVALIDITY change; see
+    /// `Error::StaleTarget`), found by its RFC 5322 `Message-ID` in the same
+    /// mailbox. `None` when it is not there any more. Backends whose ids
+    /// never go stale keep the default.
+    fn find_renumbered(
+        &self,
+        stale: &MessageId,
+        rfc822_message_id: &str,
+    ) -> Result<Option<MessageId>> {
+        let _ = (stale, rfc822_message_id);
+        Ok(None)
+    }
+
     // ----- server-side settings (Gmail API only) -----------------------------
 
     /// `users.settings.filters.list`. `Error::MissingScope` without

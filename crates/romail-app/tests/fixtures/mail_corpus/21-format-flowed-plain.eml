@@ -1,0 +1,27 @@
+From: Maya Okafor <maya@okafor.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: Thoughts on the rollout (format=flowed)
+Date: Thu, 17 Dec 2026 09:14:00 +0000
+Message-ID: <flowed21@corpus.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"; format=flowed; delsp=no
+Content-Transfer-Encoding: 8bit
+
+Hi Alex, 
+
+I read the proposal over the weekend and I have a few thoughts that I 
+want to share before Thursday, mostly about the rollout order and the 
+way we communicate the change to the support team, who will get the 
+first wave of questions. 
+
+First, I think we should start with the smallest team rather than the 
+largest one. That way we learn cheaply. 
+
+> Should we migrate the archive first or last? I lean towards last 
+> because nobody reads it. 
+
+Last, agreed. 
+
+-- 
+Maya Okafor 
+okafor.example 

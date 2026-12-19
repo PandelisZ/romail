@@ -485,7 +485,7 @@ All in `crate::ui::components` (re-exported from the module root).
 |-----------|-----|
 | `Button::new(id, "Label")` | `.primary()` `.ghost()` `.danger()` `.small()` `.icon(IconName::X)` `.key("⌘↵")` `.tooltip(label, key)` `.selected(b)` `.disabled(b)` `.full_width()` `.on_click(..)` `.action(Box::new(A))` |
 | `IconButton::new(id, IconName::X)` | `.tooltip(label, Some(key))` `.selected(b)` `.small()` `.color(c)` `.on_click(..)` `.action(..)` |
-| `Icon::new(IconName::X)` | `.size(px)` `.color(c)`; 35 icons, see `icon.rs` |
+| `Icon::new(IconName::X)` | `.size(px)` `.color(c)`; 47 icons, one meaning each (A24: `Download` save attachment, `Printer`, `Folder`, `MoveTo` move to…, `PopOut`, `Filter` rules, `Bell`, `Canvas` briefing, `Link`, `AllMail`, `SharedLabel`, `Copy`; `Layers` is no longer reused for those), see `icon.rs` |
 | `ListRow::new(id)` | `.selected(b)` `.pane_focused(b)` `.leading(el)` `.trailing(el)` `.height(px)` `.indent(px)` `.flush()` `.on_click(..)` + children |
 | `Avatar::new(name)` | initials on a stable colour; `.size(px)` `.color(c)` |
 | `Badge::new(text)` / `Badge::count(n)` | `.tone(BadgeTone::Accent)` |
@@ -495,16 +495,28 @@ All in `crate::ui::components` (re-exported from the module root).
 | `ModalFrame::new()` | `.title()` `.width()` `.max_height()` `.flush()` `.header(el)` `.footer(el)` + children |
 | `popover(anchor, popover_panel(cx).child(..))` | floating menu |
 | `toast::show(Toast::new("Archived").action("Undo", "z", Box::new(Undo)), cx)` | also `Toast::success/warning/error`, `.duration(..)` |
-| `ScrollArea::new(id, &scroll_handle)` | vertical scrolling with an overlay scrollbar; parent needs a definite height (`flex_1().min_h_0()`); `scroll::scroll_by(&handle, px)` for keys |
+| `ScrollArea::new(id, &scroll_handle)` | vertical scrolling with an overlay scrollbar that is **hidden when idle** (fades in on any scroll or track hover, out ~1 s later; no layout space; no frames while idle); parent needs a definite height (`flex_1().min_h_0()`); `scroll::scroll_by(&handle, px)` for keys. Next to a `uniform_list`/`list`: `scroll::scrollbar(&handle, cx)` / `scroll::list_scrollbar(&state, cx)` (one call site per surface: the fade state is keyed by it) |
+| `ListRow::selection_fill(false)` | the list draws one gliding highlight instead of per-row fills (palette) |
 | `SplitPane::new(id, &split_state, FixedSide::Start, a, b)` | draggable divider; `SplitState::new(size, min, max)` lives in an entity |
 | `PerfMonitor` | the `cmd-alt-p` overlay; owned by the shell |
-| `motion::Spring::new(v, SpringConfig::SNAPPY)` | **(Round 4)** `.set_target(t)`, `.step(dt, theme.reduce_motion)` each frame while it returns `true` (call `window.request_animation_frame()` from `render` only then), `.value()`; snaps under Reduce Motion |
-| `motion::Tween::new(from, to, start, theme.duration(d), Easing::EaseOut)` | **(Round 4)** `.value_at(now)`, `.is_done(now)` |
-| `motion::IdleFade::SCROLLBAR` | **(Round 4)** the hidden-when-idle scrollbar rule: `.poke(now)` on scroll/hover, `.opacity(now)`, frames only while `.animating(now)`; `.fade_starts_at()` for a one-shot wake-up |
+| `ContextMenu::build(pos, window, cx, \|m\| m.item(MenuItem::new("Archive").icon(..).keys("e").action(..)))` | **(Round 4, A6)** right-click menu at the pointer: keyboard (`up`/`down`/`enter`/`escape`), shortcuts shown, read as a menu; choosing closes it, gives focus back and dispatches from there. Keep the entity while open, drop it on `DismissEvent` |
+| `motion::Animated::new(v, SpringConfig::SNAPPY)` | **(Round 4)** a spring with its own clock: `.set_target(t, now)`, `if .advance(now, prefs.reduce_motion) { window.request_animation_frame() }`, `.value()`. See section 12 |
+| `motion::Presence`, `motion::Pulse`, `motion::effects::{Sweep, GlassOverlay, StreamGlow}`, `motion::{Flourish, FlourishIcon}` | **(Round 4)** appear/disappear springs, one-shot timelines, the glass light, the AI-stream wash, action flourishes. See section 12 |
+| `motion::IdleFade::SCROLLBAR` | **(Round 4)** the hidden-when-idle rule (what `ScrollArea` and `scroll::scrollbar` use; nothing else needs it) |
+| `Icon::new(..).transformation(Transformation)` | scale/rotate/nudge/fade a glyph inside its box without layout change |
+| `Toast::for_action(&action, text)`, `.flourish(Flourish::Copied)`, `.icon(IconName::X)` | **(Round 4, A14)** the action's own glyph and flourish |
 
 Long lists use `gpui::uniform_list` with fixed-height rows (see
 `thread_list.rs`); the row builder must return `AnyElement` (edition 2024
 lifetime capture). The scrollbar is an indicator: it cannot be dragged yet.
+
+**Alignment (standing rule).** `Button`, `IconButton`, `ListRow`,
+`KeyHint` and the context menu put every icon in a square box of its own
+and centre icon, label and hint on the control's one centre line with flex
+centring; feature code never nudges a glyph with margins. A layout test in
+`components/button.rs` measures it (icon, label and hint centres within
+0.5 px, light and dark; icon buttons as tall as text buttons). A new row
+type gets the same: put `debug_selector`s on its parts and assert centres.
 
 ### Text input
 
@@ -575,3 +587,127 @@ fn archive_from_the_list(cx: &mut TestAppContext) {
 * Assert on behaviour, not on pixels; use `--screenshot` to look at pixels.
 * Test-only state should not leak: nothing is written to disk unless
   `persist::install` was given a path (tests never do).
+
+## 12. Motion
+
+Owner: motion. Code: `ui/components/motion` (`mod.rs` springs and
+timelines, `effects.rs` painters, `flourish.rs`, `palette.rs`). Contract:
+ARCHITECTURE.md 21.5. The user asked for playful, glass-like GPU motion on
+the command surface (section 0); these are the rules that keep it cheap.
+
+**Rules.**
+* *Decoration, never a gate.* State changes on the key press (the palette
+  selection, the archived row); motion only draws the way there. Nothing
+  waits for an animation, and a new target interrupts the old one
+  mid-flight (springs keep their velocity).
+* *Frames only while moving.* Call `window.request_animation_frame()` from
+  `render` only while `Animated::advance`, `Pulse::active` or
+  `IdleFade::animating` say so. A held state (the scrollbar's second of
+  visibility) is one timer, never a frame loop. An idle window renders
+  nothing; `--perf` must show no frames when nothing moves.
+* *Reduce Motion* (`motion::prefs(cx).reduce_motion`): springs snap,
+  `Pulse`s do not play (no sweeps, shimmers, flourishes), fades are
+  instant. *Reduce Transparency* (`.reduce_transparency`): no sheen, rim
+  light, sweep or shimmer; materials are flat and opaque.
+* *Time* is `motion::now(cx)` (the executor clock: tests advance it with
+  `cx.executor().advance_clock`). `ROMAIL_MOTION_SCALE=10` plays every
+  animation ten times slower, for screen captures and judging feel.
+* Per frame: a few float operations and a handful of quads. Animate
+  opacity, `.relative().top(..)` offsets, widths and heights of small
+  overlays, and icon `Transformation`s; never relayout a big pane per frame.
+
+**Patterns.**
+
+```rust
+// A value that springs (a field of the view):
+self.height.set_target(new_height, motion::now(cx));       // on change
+// in render:
+let prefs = motion::prefs(cx);
+if self.height.advance(motion::now(cx), prefs.reduce_motion) {
+    window.request_animation_frame();
+}
+div().h(px(self.height.value()))
+
+// A one-shot decoration (a block arriving, a briefing refreshed):
+self.sweep.play(motion::now(cx), prefs);                   // motion::effects::Sweep
+div().relative().child(..).child(
+    GlassOverlay::new(&theme, prefs, radius::PANEL).sweep(self.sweep.progress(now)))
+// or on any surface: motion::effects::sweep(progress, Light::of(&theme).specular, radius, 0.18)
+
+// Streamed AI text (AI panel, canvas agent blocks):
+self.glow.note_len(text.len(), now, prefs);                // StreamGlow
+block.when_some(self.glow.wash(&theme, now), |el, bg| el.bg(bg))
+
+// Action feedback:
+toast::show(Toast::for_action(&action, text), cx);         // glyph + flourish
+toast::show(Toast::success("Code copied").flourish(Flourish::Copied), cx);
+FlourishIcon::new(Flourish::Star, self.star_pulse.progress(now))  // in place
+```
+
+A `RenderOnce` component keeps its motion in keyed element state
+(`window.use_keyed_state(id, cx, ..)`, see `ModalFrame`): state lives while
+the element is drawn in consecutive frames, so every opening animates.
+
+**What uses it.** `ModalFrame` springs open (fade, rise, 97% → 100% width)
+with the glass light and one specular sweep; the command palette drives
+its frame from `motion::palette::PaletteMotion`: liquid open, a selection
+highlight that glides between rows and shimmers where it lands, a height
+that morphs to the results and a fresh sweep when the mode (`>`, `#`, `@`)
+changes. Toasts spring up, catch a sweep, play the action's flourish
+(archive drops in, trash shakes, send flies in, snooze winds, star pops
+with sparks, undo rewinds, copied pops with sparks) and spring away when
+dismissed. Context menus drop open from the pointer. Scrollbars follow the
+idle rule. **Hooks for other owners:** canvas blocks and briefings
+(`Sweep` + `GlassOverlay`, `StreamGlow` for agent output, `Presence` for
+blocks appearing), the reader (a `Sweep` on a newly arrived message card,
+`FlourishIcon` on its toolbar buttons), the AI panel (`StreamGlow`).
+
+**The Metal decision (A7).** The pinned GPUI exposes no custom shader or
+backdrop hook: its scene is shadows (blurred, inset), quads with two-stop
+linear gradients, paths, underlines, sprites, `surface`s (a
+`CVPixelBuffer`) and native views, all rendered into one `CAMetalLayer`.
+Everything above is built from those. True refraction or blur of the mail
+*behind* a panel is out of reach: an AppKit view or layer is composited
+either beneath GPUI's content (GPUI's `NativeView` is opaque and painted
+under it) or above all of it (covering the panel's own text), and nothing
+outside GPUI can read its drawable. A Metal pass presented through
+`surface` composites correctly but could only draw procedural content the
+gradient quads already draw, at the cost of a second command buffer and
+an `IOSurface` per frame and new failure modes on resize, fullscreen,
+Spaces and display changes. So no Metal layer was kept (none was built:
+the z-order argument settles it before robustness does), and
+`romail_platform::effects::available` stays `false`; see that module.
+Floating glass stays opaque (`Theme::glass_panel`) and gets its glass
+character from sheen, rim light, sweep and shadow.
+
+**Measuring.** `--perf` (or `cmd-alt-p`) shows frame build times; judge
+budgets with `--release`. `--perf-report <secs>` prints the distribution.
+For idle cost, open the overlay, let everything settle, close it and watch
+that the window stops drawing (Activity Monitor: ~0% CPU), or sample a
+`--demo` instance with `top -l 4 -s 3 -pid <pid> -stats pid,cpu,idlew`:
+the idle-wake-up count must stop growing once nothing moves. A focused
+text field's caret blinks (about two redraws a second); that is the text
+field's, not motion's.
+
+To look at motion frame by frame without screen recording, stretch time
+and take GPUI's own frame: `ROMAIL_MOTION_SCALE=3 romail --demo --data-dir
+<scratch> --keys "cmd-k # i n" --screenshot out.png` captures the frame
+about 720 ms after the last key, i.e. 240 ms into the animation at scale 3
+(scale 1, 2, 6, 12 give 720, 360, 120, 60 ms). Use a build with
+`--features screenshot`.
+
+*Measured (round 4, release build, `--demo`, 1320x820, Apple silicon):*
+`--perf-report 20` twice: median 1.5 / 2.3 ms, p99 3.2 / 5.6 ms, 2 and 3
+frames over 8.3 ms of about 2,450 (the first frames of the window), none
+over 16.7 ms. With the overlay on while the palette opens, glides, changes
+mode (`#`) and closes: avg 3.5 ms, p95 5.5, max 5.7. Idle with nothing
+open: no wake-ups after start-up (`idlew` flat); with the palette open
+and settled: only the caret's. The sweep, glide, morph and toast motion
+were checked from stretched-time frames in light and dark.
+
+**The sweep's shape.** A sweep is a wide, soft halo with a narrow core
+riding in its middle (`effects::paint_sweep`: four gradient quads; the
+core is `SWEEP_CORE` of the halo's half-width and `SWEEP_CORE_GAIN`
+brighter). The core is what makes it read as a glint on glass rather than
+a fog passing over; peak light stays between 10% and 25% (tested) so text
+under it stays readable while it passes.

@@ -1,0 +1,77 @@
+Content-Type: multipart/mixed; boundary="===============6035505497807519150=="
+MIME-Version: 1.0
+From: Jonas Weber <jonas@northwind.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: Audit files (5 attachments)
+Date: Thu, 17 Dec 2026 09:14:00 +0000
+Message-ID: <5500385245845743106@corpus.example>
+MIME-Version: 1.0
+
+--===============6035505497807519150==
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+SGkgQWxleCwKCkFsbCB0aGUgZmlsZXMgZm9yIHRoZSBhdWRpdCBhcmUgYXR0YWNoZWQ6IHRoZSBj
+b250cmFjdCwgdGhlIGJ1ZGdldCBzaGVldCwKdGhlIGV4cG9ydGVkIGxvZ3MgYW5kIHRoZSBvcmln
+aW5hbCB2ZW5kb3IgZW1haWwuCgpKb25hcwo=
+
+--===============6035505497807519150==
+Content-Type: application/pdf;
+ name*0*=utf-8''Northwind%20%E2%80%93%20Vendor%20contract%20%28signed%29%2020;
+ name*1*=26.pdf
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename*0*=utf-8''Northwind%20%E2%80%93%20Vendor%20contract%20%28signed%29;
+ filename*1*=%202026.pdf
+
+JVBERi0xLjQKJSVFT0YK
+
+--===============6035505497807519150==
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;
+ name="Budget Q1 2027.xlsx"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=utf-8''Budget%20Q1%202027.xlsx
+
+UEsDBGZha2U=
+
+--===============6035505497807519150==
+Content-Type: application/zip; name="logs-2026-12-17.zip"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=utf-8''logs-2026-12-17.zip
+
+UEsDBGZha2U=
+
+--===============6035505497807519150==
+Content-Type: image/png; name="screenshot 2026-12-17 at 09.12.44.png"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename="screenshot 2026-12-17 at 09.12.44.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAYAAABOzvzpAAAAZ0lEQVR42u3YsQ3AIBADQPafEaXI
+BChSGijIBqQGX+HSxV9lfanXPZNTAAAAAAAAgGCA3sdcpT3vMrv3AQAAAAAAgGSA0w/86wMAAAAA
+AADJAJYgAAAAAAAA4B9gCQIAAAAAAABxAB9W8Eg7P+kPdwAAAABJRU5ErkJggg==
+
+--===============6035505497807519150==
+Content-Type: message/rfc822
+MIME-Version: 1.0
+Content-Disposition: attachment; filename="Revised offer.eml"
+
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+From: Vendor Sales <sales@vendor.example>
+To: Jonas Weber <jonas@northwind.example>
+Subject: Revised offer
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <7523974354994600788@corpus.example>
+MIME-Version: 1.0
+
+SGVsbG8gSm9uYXMsCgpQbGVhc2UgZmluZCBvdXIgcmV2aXNlZCBvZmZlciBiZWxvdy4gVGhlIHBy
+aWNlIGlzIHZhbGlkIHVudGlsIEphbiAzMS4KClJlZ2FyZHMsClZlbmRvciBTYWxlcwo=
+
+--===============6035505497807519150==--

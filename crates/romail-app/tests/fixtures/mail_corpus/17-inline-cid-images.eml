@@ -1,0 +1,115 @@
+Content-Type: multipart/mixed; boundary="===============3417479351137851482=="
+MIME-Version: 1.0
+From: Priya Raman <priya@northwind.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: Sync latency chart (inline images)
+Date: Thu, 17 Dec 2026 09:14:00 +0000
+Message-ID: <3667603785126040391@corpus.example>
+MIME-Version: 1.0
+
+--===============3417479351137851482==
+Content-Type: multipart/alternative;
+ boundary="===============2471158788858385149=="
+MIME-Version: 1.0
+
+--===============2471158788858385149==
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+SGkgQWxleCwKCkhlcmUgaXMgdGhlIHN5bmMgbGF0ZW5jeSBjaGFydCBmb3IgbGFzdCB3ZWVrLiBU
+aGUgc3Bpa2Ugb24gVHVlc2RheSBpcyB0aGUgSURMRSByZWdyZXNzaW9uOgoKW2ltYWdlOiBTeW5j
+IGxhdGVuY3ksIERlYyA3LTEzXQoKQW5kIHRoZSBzYW1lIGRhdGEgcGVyIGFjY291bnQsIHdpdGhv
+dXQgYWx0IHRleHQ6CgpbaW1hZ2U6IGltYWdlLnBuZ10KCkZ1bGwgcmVwb3J0IGF0dGFjaGVkLgoK
+UHJpeWEKCltpbWFnZTogTm9ydGh3aW5kXQpQcml5YSBSYW1hbiDCtyBTUkUgwrcgTm9ydGh3aW5k
+Cg==
+
+--===============2471158788858385149==
+Content-Type: multipart/related;
+ boundary="===============6171843157029818051=="
+MIME-Version: 1.0
+
+--===============6171843157029818051==
+Content-Type: text/html; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGJvZHk+CjxwPkhpIEFsZXgsPC9wPgo8cD5IZXJlIGlzIHRoZSBzeW5jIGxhdGVuY3kg
+Y2hhcnQgZm9yIGxhc3Qgd2Vlay4gVGhlIHNwaWtlIG9uIFR1ZXNkYXkgaXMgdGhlIElETEUgcmVn
+cmVzc2lvbjo8L3A+CjxwPjxpbWcgc3JjPSJjaWQ6Y2hhcnQtbGF0ZW5jeUBub3J0aHdpbmQuZXhh
+bXBsZSIgd2lkdGg9IjQ4MCIgaGVpZ2h0PSIyNDAiIGFsdD0iU3luYyBsYXRlbmN5LCBEZWMgNy0x
+MyI+PC9wPgo8cD5BbmQgdGhlIHNhbWUgZGF0YSBwZXIgYWNjb3VudCwgd2l0aG91dCBhbHQgdGV4
+dDo8L3A+CjxwPjxpbWcgc3JjPSJjaWQ6Y2hhcnQtYWNjb3VudHNAbm9ydGh3aW5kLmV4YW1wbGUi
+IHdpZHRoPSI0ODAiIGhlaWdodD0iMjQwIj48L3A+CjxwPkZ1bGwgcmVwb3J0IGF0dGFjaGVkLjwv
+cD4KPHA+UHJpeWE8L3A+Cjx0YWJsZT48dHI+PHRkPjxpbWcgc3JjPSJjaWQ6c2lnLWxvZ29Abm9y
+dGh3aW5kLmV4YW1wbGUiIHdpZHRoPSI2NCIgaGVpZ2h0PSIyMCIgYWx0PSJOb3J0aHdpbmQiPjwv
+dGQ+PHRkIHN0eWxlPSJmb250LXNpemU6MTFweDtjb2xvcjojNzc3Ij5Qcml5YSBSYW1hbiAmbWlk
+ZG90OyBTUkUgJm1pZGRvdDsgTm9ydGh3aW5kPC90ZD48L3RyPjwvdGFibGU+CjwvYm9keT48L2h0
+bWw+
+
+--===============6171843157029818051==
+Content-Type: image/png
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-ID: <chart-latency@northwind.example>
+Content-Disposition: inline; filename="latency.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAPAAAAB4CAYAAADMtn8nAAACeElEQVR42u3dwW3CQBRFUReVBrJI
+KWmZAligLJDSQCRHLCwhC4WAjT3vz7nSa8DkMN4wGY6n82hmmRtGSbEBLAEsCWBJAEsASwJYEsCS
+AJYAlgSwJIAlgCUBLAlgSUUAHz7efUpSIuAL3mmSggBf4wVYCgX89f0DsZQE+BrvNIilAMC38AIs
+hQOGWGoc8F94IZZuAG7pjtt7eK8BX+ZeYHMvdNDp6xSWGnyFfgQvxFIBwBBLDQB+Fi/A0s6Al+CF
+WCoAGGIBvENvn4dV8AIsgHfAe9kaeCEWwAUAQyyAg/ECLICD8UIsgAsAhlgAB+MFWAC/CPAWeCEW
+wMGnL8QCuADe+W+HJYDDADuFBXAwXogFcDheiAUwwFI/gFvDC7EADscLsQAGWGoL8Jp31LaOd47Y
+vcLmXuiQk9dJLK/QAEv1AKfhhVgAzwCn4YVYAAefvgCre8DpeCEWwAUAQ6zuAFfCC7C6AlwNL8QC
+GGKpfcCV8bqGR6UBV8frFBbAEEvtAe4JL8QqBbhHvAALYIilfQH3jBdilQDcM16AFQvY6QuxQgHD
+C7EABljaGjC8ECsUMLwQKwhw6t3O7pU2m90LDa9TWKGv0PA+h3h6bo9MAjgY8LPTelX5TAZ4l21L
+wNBvBzPl+Q/wQp/whZD8zF75PAEGv8ulfCb/AgwH9GBmPv/BH7klfCF4ngCblQMOsFnwADYD2MwA
+NjOAzQA2M4DNDGAzA9gMYDMD2MwANgPYzAA2M4DNDGAzgM0MYDMD2MwANgPYzAA2M4DNADYzgM0M
+YDO7B/h4Oo9mlrnB/2qXcgNYAlgSwJIAlgCWBLAkgCUBLAEsCWBJS/sFdGfFA5S9RlUAAAAASUVO
+RK5CYII=
+
+--===============6171843157029818051==
+Content-Type: image/png
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-ID: <chart-accounts@northwind.example>
+Content-Disposition: inline; filename="image.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAPAAAAB4CAYAAADMtn8nAAACHklEQVR42u3cvQ2EMAyA0QzFAhQ3
+CiszAAXV7ZDrqRA/8Vl+n+QBkHkKBUrb9m83xuSc1iWlDWAJYEkASwJYAlgSwJIAlgSwBLAkgCUB
+LAEsCWBJAEsCWAJYEsCSAJYEsASwJIAlASyVBOxuXWPcCy3JJ7QkgCWAJQEsCeDo1s8cOhLAAAtg
+gAEWwAADLIABFsACWAADDLAABhhgAQywABbAAhhggAUwwBLAAAtggAEWwAADLIABFsACWAADDLBG
+AXa37rmJBmwHxr3QTmD5hAYYYAEMMMACGGABLIAPTcsaOgIYYIABFsAAAwwwwAADDDDAAhhggAEG
+GGCAAQYYYIABBhhggAUwwAADDDDAAAMMsAAGGGCAAQYYYIABBhjgvwBcbcEAAwwwwAADDDDAAAtg
+gO03P+Cr99FGL9i90O9Otf2WuxfaCewEdgL7hAYYYIABBhhggC0YYIABBhhggAEGGGABDLD9AmzB
+AAMMMMAAAwwwwAALYIDtN//zAgyw/QIMMMAAAwwwwAADDDDAAFswwAADDDDAAAMMsBfa8wIMsP0C
+DDDAAAMMMMAAAwywFxpgCwYY4JSA3RvsXmj7zfu8TmAnsP36hAYYYIABBhhggAEGGGCALRhggAEG
+GGCAAQbYC+15AQbYfgEGGGCAAQYYYIABBtgLXRnw6H9OjTHPTeuS0gawBLAkgCUBLAEsCWBJAEsC
+WAJYEsCS7vYD7MnQeuYDe9kAAAAASUVORK5CYII=
+
+--===============6171843157029818051==
+Content-Type: image/png
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-ID: <sig-logo@northwind.example>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAIAAAAAoCAYAAAA2cfJIAAAApElEQVR42u3ayw2AIBQFUYpy6cKl
+jdiy7WALEAx58M4kNHBnFn4oBQAAAACGOJ63WiGR7NZjraTihUC+CMgXAfkiIH8kgvO6q9N/Qsvv
+iYBMARA6O4AZ8lsjIFMAhArASRsANnv9EwD5IhAB+QLwEPj/xxsBCEAAAhCAABaJwL8AAQggagBR
+7gPAjSDsFIE1E0dgxcQRWC9pCNZKFIUVAAAAgMB8aNx6LkvXB70AAAAASUVORK5CYII=
+
+--===============6171843157029818051==--
+
+--===============2471158788858385149==--
+
+--===============3417479351137851482==
+Content-Type: application/pdf; name="sync-report-2026-w50.pdf"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="sync-report-2026-w50.pdf"
+
+JVBERi0xLjQKJSBmaWN0aW9uYWwgcmVwb3J0CjEgMCBvYmo8PD4+ZW5kb2JqCnRyYWlsZXI8PD4+
+CiUlRU9GCg==
+
+--===============3417479351137851482==--

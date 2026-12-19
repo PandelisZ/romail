@@ -206,6 +206,34 @@ impl Settings {
                 TextKind::Multiline,
             ));
         }
+        // A3: opt in to handling mail links; Romail never claims them by
+        // itself.
+        rows.push(Row::header("Mail links"));
+        let current = super::default_mail_app_text(cx);
+        let is_default = current == "Romail";
+        rows.push(Row::info("Default mail app", current));
+        if !is_default {
+            rows.push(
+                Row::button(
+                    RowId::MakeDefaultMailApp,
+                    "Make Romail the default mail app…",
+                )
+                .help(
+                    "Mail links (mailto:) then open a new message in Romail; nothing is sent \
+                     until you send it. macOS may ask you to confirm.",
+                ),
+            );
+        }
+        // R1: the reader's choice of part.
+        rows.push(Row::header("Reading"));
+        rows.push(
+            Row::toggle(
+                RowId::PreferPlainText,
+                "Prefer plain text",
+                config.reading.prefer_plain_text,
+            )
+            .help("Show the plain-text version of a message when it has one."),
+        );
         rows.push(Row::header("Desktop widget"));
         rows.push(Row::art(
             Illustration::WidgetPlaceholder,
@@ -752,25 +780,49 @@ impl Settings {
             .ai_status
             .as_ref()
             .or_else(|| self.mailbox.read(cx).ai_status());
+        let info = self.roder_info.clone().unwrap_or_default();
+        let signed_in = info.sign_in_text();
         let status = if self.ai_checking {
             "Checking…".to_owned()
         } else {
             match status {
                 None => "Checking…".to_owned(),
+                // A21: which provider it is signed in with, not only that
+                // the binary runs.
+                Some(AiStatus::Available { version }) if !signed_in.is_empty() => {
+                    format!("{signed_in} · Roder {version}")
+                }
                 Some(AiStatus::Available { version }) => format!("Roder {version} is ready"),
                 Some(AiStatus::Disabled) => "Turned off".to_owned(),
                 Some(AiStatus::Unavailable { message }) => message.clone(),
             }
         };
-        vec![
-            Row::header("Assistant (Roder)"),
+        let (models, selected) = super::assistant::model_options(&info, config.ai.model.as_deref());
+        let model_labels: Vec<String> = models
+            .iter()
+            .map(|m| super::assistant::model_label(m, &info))
+            .collect();
+        let canvas = &config.canvas;
+        let mut rows = vec![
+            Row::header("Assistant (no tools)"),
             Row::art(
                 Illustration::CalloutAi,
-                "Summaries, drafts and search help run through the Roder CLI on this Mac. Mail \
-                 text is handed over as data; Roder runs without tools and cannot act on what \
-                 a message says.",
+                "Summaries, drafts and search help run through Roder on this Mac with your own \
+                 subscription. Mail text is handed over as data, and this assistant runs \
+                 without tools: it cannot act on what a message says.",
             ),
             Row::toggle(RowId::AiEnabled, "Use the assistant", config.ai.enabled),
+            Row::info("Status", status),
+            Row::choice(RowId::AiModelChoice, "Model", model_labels, selected)
+                .help("The models your Roder set-up offers."),
+            Row::text(
+                RowId::AiModel,
+                "Other model",
+                config.ai.model.clone().unwrap_or_default(),
+                "roder/<provider>/<model>",
+                TextKind::Plain,
+            )
+            .help("Any Roder model reference, if it is not in the list."),
             Row::text(
                 RowId::RoderPath,
                 "Roder path",
@@ -783,17 +835,41 @@ impl Settings {
                 "~/.local/bin/roder, then PATH",
                 TextKind::Plain,
             ),
-            Row::text(
-                RowId::AiModel,
-                "Model",
-                config.ai.model.clone().unwrap_or_default(),
-                "Roder's default",
-                TextKind::Plain,
-            )
-            .help("A Roder model reference: roder/<provider>/<model>."),
-            Row::info("Status", status),
             Row::button(RowId::AiRecheck, "Check again"),
-        ]
+            // A21: honest about what the Canvas agent can do.
+            Row::header("Canvas agent"),
+            Row::note(
+                "The Canvas agent acts on your mail (archive, trash, label, organise, draft, \
+                 find) and has shell access. It runs through the same Roder sign-in and does \
+                 not stop to ask before it acts. These rules always hold:",
+            ),
+        ];
+        for guardrail in romail_core::canvas::GUARDRAILS {
+            let text = guardrail.trim_end_matches([';', '.']);
+            let mut chars = text.chars();
+            let text: String = match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            };
+            rows.push(Row::note(format!("•  {text}.")));
+        }
+        rows.extend([
+            Row::toggle(RowId::CanvasEnabled, "Use the Canvas", canvas.enabled),
+            Row::toggle(
+                RowId::CanvasBriefing,
+                "Daily briefing",
+                canvas.briefing_enabled,
+            )
+            .help("Written each morning, or when you first open the Canvas that day."),
+            Row::toggle(
+                RowId::CanvasUnattended,
+                "Let the scheduled briefing act on mail",
+                canvas.unattended_actions,
+            )
+            .help("Off: the briefing you did not ask for only reads. What you ask always acts."),
+            Row::toggle(RowId::CanvasWebSearch, "Web search", canvas.web_search),
+        ]);
+        rows
     }
 
     fn agent_rows(&self, cx: &App) -> Vec<Row> {

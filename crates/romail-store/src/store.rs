@@ -351,6 +351,15 @@ impl MailStore for SqliteStore {
         self.write(|c| outbox::fail_mutation(c, id, error))
     }
 
+    fn fail_mutation_as(
+        &self,
+        id: MutationId,
+        error: &str,
+        kind: romail_core::mutation::FailureKind,
+    ) -> Result<()> {
+        self.write(|c| outbox::fail_mutation_as(c, id, error, Some(kind)))
+    }
+
     fn cancel_mutation(&self, id: MutationId) -> Result<bool> {
         self.write(|c| outbox::complete_mutation(c, id))
     }

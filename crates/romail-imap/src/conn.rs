@@ -246,6 +246,16 @@ impl Conn {
         self.caps.contains(capability)
     }
 
+    /// Ends a wait for the server early (see [`crate::net::Waker`]).
+    pub fn waker(&mut self) -> crate::net::Waker {
+        self.io.waker()
+    }
+
+    /// Waits on this connection that ended without data from the server.
+    pub fn idle_wakeups(&self) -> u64 {
+        self.io.idle_wakeups()
+    }
+
     pub fn set_cancel(&mut self, cancel: Option<CancelToken>) {
         self.io.set_cancel(cancel);
     }

@@ -173,7 +173,8 @@ pub fn build_entries(
         let mut labels: Vec<&Label> = data
             .labels_of(account.id)
             .iter()
-            .filter(|label| !label.is_system())
+            // A12: never a system or reserved (`Romail/…`) label.
+            .filter(|label| romail_core::labels::is_user_label(label))
             .filter(|label| {
                 // A linked label is offered once, as its shared label.
                 !data
@@ -402,9 +403,16 @@ impl LabelPicker {
             (PickerKind::Move, 1) => "Move to…".to_owned(),
             (PickerKind::Move, n) => format!("Move {n} conversations to…"),
         };
+        let chip = super::picker::context_chip(
+            &known.iter().map(|s| s.subject.clone()).collect::<Vec<_>>(),
+            count,
+        );
         let picker = cx.new(|cx| {
-            let picker = Picker::new(placeholder, items, window, cx)
+            let mut picker = Picker::new(placeholder, items, window, cx)
                 .empty_text("No labels match. Create one with ⌘⇧N.");
+            if let Some(chip) = chip {
+                picker = picker.context(chip);
+            }
             match kind {
                 PickerKind::Label => picker
                     .confirm_hint("apply or remove")
@@ -478,6 +486,16 @@ impl LabelPicker {
             this.update(cx, |this, cx| match summaries {
                 Ok(summaries) => {
                     this.known = summaries;
+                    let chip = super::picker::context_chip(
+                        &this
+                            .known
+                            .iter()
+                            .map(|s| s.subject.clone())
+                            .collect::<Vec<_>>(),
+                        this.targets.len(),
+                    );
+                    this.picker
+                        .update(cx, |picker, cx| picker.set_context(chip, cx));
                     this.rebuild(cx);
                 }
                 Err(error) => tracing::warn!(%error, "reading the picker's threads failed"),

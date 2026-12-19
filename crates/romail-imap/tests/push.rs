@@ -320,3 +320,99 @@ fn a_server_without_idle_says_so_and_the_capabilities_agree() {
     client.backend.profile().unwrap();
     assert!(client.backend.capabilities().push);
 }
+
+/// Run `wait_for_push` on a thread of its own and report how many of that
+/// thread's waits ended without data from the server.
+fn wait_counting_wakeups(
+    backend: Arc<dyn MailBackend>,
+    timeout: Duration,
+    cancel: CancelToken,
+) -> std::thread::JoinHandle<(romail_core::Result<PushSignal>, Duration, u64)> {
+    std::thread::spawn(move || {
+        // Connect first so only the wait itself is counted.
+        backend.profile().unwrap();
+        let before = romail_imap::net::thread_idle_wakeups();
+        let started = Instant::now();
+        let result = backend.wait_for_push(timeout, &cancel);
+        let wakeups = romail_imap::net::thread_idle_wakeups() - before;
+        (result, started.elapsed(), wakeups)
+    })
+}
+
+#[test]
+fn an_idle_account_costs_no_wakeups_until_its_timeout() {
+    // Three accounts idling at once, as in the app; each wait sleeps in the
+    // kernel for its whole length. With the old 100 ms polling slice each
+    // would have woken about 15 times.
+    let servers: Vec<MockServer> = (0..3).map(|_| MockServer::gmail()).collect();
+    let clients: Vec<_> = servers.iter().map(open).collect();
+    let window = Duration::from_millis(1500);
+    let waiters: Vec<_> = clients
+        .iter()
+        .map(|c| wait_counting_wakeups(c.backend.clone(), window, CancelToken::new()))
+        .collect();
+    for waiter in waiters {
+        let (result, took, wakeups) = waiter.join().unwrap();
+        assert_eq!(result.unwrap(), PushSignal::Quiet);
+        assert!(took >= Duration::from_millis(1450), "{took:?}");
+        // The timeout itself is the only wake-up.
+        assert!(wakeups <= 1, "{wakeups} wake-ups in {took:?}");
+    }
+}
+
+#[test]
+fn cancelling_a_wait_wakes_it_at_once() {
+    let server = MockServer::gmail();
+    let client = open(&server);
+    let cancel = CancelToken::new();
+    let waiter = wait_counting_wakeups(
+        client.backend.clone(),
+        Duration::from_secs(60),
+        cancel.clone(),
+    );
+    common::eventually(Duration::from_secs(5), "the client to idle", || {
+        server.idling() == 1
+    });
+    // Let the wait settle into its sleep.
+    std::thread::sleep(Duration::from_millis(300));
+    let cancelled_at = Instant::now();
+    cancel.cancel();
+    let (result, _, wakeups) = waiter.join().unwrap();
+    let latency = cancelled_at.elapsed();
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    // No polling slice to sit out: the hook writes to the wait's pipe.
+    assert!(
+        latency < Duration::from_millis(50),
+        "cancel took {latency:?}"
+    );
+    assert!(wakeups <= 1, "{wakeups} wake-ups");
+}
+
+#[test]
+fn closing_the_backend_wakes_a_wait_at_once() {
+    let server = MockServer::gmail();
+    let client = open(&server);
+    let waiter = wait_counting_wakeups(
+        client.backend.clone(),
+        Duration::from_secs(60),
+        CancelToken::new(),
+    );
+    common::eventually(Duration::from_secs(5), "the client to idle", || {
+        server.idling() == 1
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let closed_at = Instant::now();
+    client.backend.close();
+    let (result, _, wakeups) = waiter.join().unwrap();
+    assert!(
+        matches!(result, Ok(PushSignal::Quiet) | Ok(PushSignal::Changed)),
+        "{result:?}"
+    );
+    // One round trip for DONE, not a polling slice.
+    let latency = closed_at.elapsed();
+    assert!(
+        latency < Duration::from_millis(100),
+        "close took {latency:?}"
+    );
+    assert!(wakeups <= 1, "{wakeups} wake-ups");
+}

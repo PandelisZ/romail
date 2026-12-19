@@ -713,6 +713,7 @@ impl Shell {
                 account,
                 to,
                 cc,
+                bcc, // app-items (A3): mailto bcc; minimal change, reported
                 subject,
                 body,
             } => {
@@ -723,7 +724,11 @@ impl Shell {
                 let Some(from) = from else {
                     return self.open_add_account(window, cx);
                 };
-                let blank = to.is_empty() && cc.is_empty() && subject.is_empty() && body.is_empty();
+                let blank = to.is_empty()
+                    && cc.is_empty()
+                    && bcc.is_empty()
+                    && subject.is_empty()
+                    && body.is_empty();
                 let intent = if blank {
                     ComposeIntent::New { account: from }
                 } else {
@@ -731,6 +736,7 @@ impl Shell {
                         account: from,
                         to: romail_core::Address::parse_list(&to).0,
                         cc: romail_core::Address::parse_list(&cc).0,
+                        bcc: romail_core::Address::parse_list(&bcc).0,
                         subject,
                         body,
                     }

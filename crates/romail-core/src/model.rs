@@ -628,6 +628,76 @@ pub struct MessageBody {
     pub html: Option<String>,
 }
 
+/// **(R10)** Decode RFC 3676 `format=flowed` text: a line that ends in a
+/// space is soft-wrapped and joins the next line of the same quote depth;
+/// space-stuffing is removed; with `delsp` the trailing space itself is
+/// deleted. The signature separator `-- ` is never joined. Quote markers
+/// (`>`) are kept once per output line. Linear in the input. Owner: reader
+/// (called by the MIME parsers of both backends so `MessageBody::plain`
+/// holds paragraphs, not wrapped lines).
+pub fn decode_format_flowed(text: &str, delsp: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    // The logical line being assembled: its quote depth and content.
+    let mut open: Option<(usize, String)> = None;
+    let finish = |out: &mut String, depth: usize, content: &str| {
+        for _ in 0..depth {
+            out.push('>');
+        }
+        if depth > 0 && !content.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(content);
+        out.push('\n');
+    };
+    for raw in text.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let depth = line.chars().take_while(|c| *c == '>').count();
+        let mut content = &line[depth..];
+        // Space-stuffing (and the space after the quote markers).
+        content = content.strip_prefix(' ').unwrap_or(content);
+        let signature = content == "-- ";
+        let soft = !signature && content.ends_with(' ');
+        let piece = if soft && delsp {
+            &content[..content.len() - 1]
+        } else {
+            content
+        };
+        match open.take() {
+            Some((open_depth, mut acc)) if open_depth == depth && !signature => {
+                acc.push_str(piece);
+                if soft {
+                    open = Some((depth, acc));
+                } else {
+                    finish(&mut out, depth, &acc);
+                }
+            }
+            previous => {
+                if let Some((open_depth, acc)) = previous {
+                    finish(&mut out, open_depth, acc.trim_end());
+                }
+                if soft {
+                    open = Some((depth, piece.to_owned()));
+                } else {
+                    finish(&mut out, depth, piece);
+                }
+            }
+        }
+    }
+    if let Some((depth, acc)) = open {
+        finish(&mut out, depth, acc.trim_end());
+    }
+    // `split` yields one line more than there are newlines.
+    let extra_newline = if text.ends_with('\n') {
+        out.ends_with("\n\n")
+    } else {
+        out.ends_with('\n')
+    };
+    if extra_newline {
+        out.pop();
+    }
+    out
+}
+
 impl MessageBody {
     pub fn is_empty(&self) -> bool {
         self.plain.as_deref().is_none_or(str::is_empty)
@@ -841,6 +911,11 @@ pub struct BlockAttrs {
     /// quote of this depth (R13); 0 = not quoted.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub quote_depth: u8,
+    /// **(R12)** A later paragraph of the same list item (`<li><p>a</p>
+    /// <p>b</p></li>`): drawn indented under the item, without a marker.
+    /// Only meaningful on a `ListItem`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuation: bool,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -895,8 +970,25 @@ impl BodyBlock {
 
     /// One block as plain text (no trailing newline): quoting in replies,
     /// AI context, MCP bodies, print fallbacks and tests.
+    ///
+    /// A link whose label names another domain than its target keeps the
+    /// real target in brackets: plain text (quotes, AI context, MCP) has no
+    /// warning badge (R15).
     pub fn plain_text(&self) -> String {
-        let join = |spans: &[TextSpan]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        let join = |spans: &[TextSpan]| {
+            let mut out = String::new();
+            for span in spans {
+                out.push_str(&span.text);
+                if let Some(link) = &span.link
+                    && crate::links::link_mismatch(&span.text, link)
+                {
+                    out.push_str(" [");
+                    out.push_str(link);
+                    out.push(']');
+                }
+            }
+            out
+        };
         match self.parts().1 {
             BodyBlock::Paragraph { spans }
             | BodyBlock::Heading { spans, .. }
@@ -1817,6 +1909,24 @@ mod tests {
         // Style flags that are false are omitted from the serialised form.
         let json = serde_json::to_string(&TextSpan::plain("x")).unwrap();
         assert_eq!(json, r#"{"text":"x"}"#);
+    }
+
+    #[test]
+    fn format_flowed_joins_soft_breaks_only() {
+        let text = "Hi team,\n\nThis is a long paragraph that \nwas soft-wrapped by the \nclient.\nHard break here.\n> quoted that \n> continues\n>> deeper\n-- \nSig line\n";
+        assert_eq!(
+            decode_format_flowed(text, false),
+            "Hi team,\n\nThis is a long paragraph that was soft-wrapped by the client.\nHard break here.\n> quoted that continues\n>> deeper\n-- \nSig line\n"
+        );
+        // DelSp: the space that marks the soft break is not content.
+        assert_eq!(decode_format_flowed("abc \ndef", true), "abcdef");
+        assert_eq!(decode_format_flowed("abc \ndef", false), "abc def");
+        // Space-stuffed lines lose the stuffing; depth changes end a line.
+        assert_eq!(
+            decode_format_flowed(" From here \n>quoted", false),
+            "From here\n> quoted"
+        );
+        assert_eq!(decode_format_flowed("", false), "");
     }
 
     #[test]

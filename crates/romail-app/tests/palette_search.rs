@@ -945,3 +945,67 @@ fn a_search_overtaken_by_typing_never_shows_its_results(cx: &mut TestAppContext)
     assert_eq!(overlay(&shell, cx), None);
     cx.run_until_parked();
 }
+
+/// A22: with a conversation open the palette says what its thread commands
+/// act on (a chip with the subject) and ranks them first among commands
+/// and on near-ties when typing; A12: reserved labels are never offered.
+#[gpui::test]
+fn the_palette_shows_a_context_chip_and_ranks_thread_commands_first(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    keys(cx, "enter");
+    assert!(
+        shell
+            .read_with(cx, |shell, cx| shell
+                .mailbox()
+                .read(cx)
+                .open_thread()
+                .cloned())
+            .is_some()
+    );
+    let palette = open_palette(&shell, cx);
+    assert_eq!(
+        palette.read_with(cx, |p, _| p.context_chip().map(|c| c.to_string())),
+        Some(thread.subject.clone())
+    );
+    let titles = palette.read_with(cx, |p, _| p.visible_titles());
+    let first_command = titles
+        .iter()
+        .position(|t| t == "Archive")
+        .expect("Archive is listed");
+    // The open conversation's commands lead the commands (recent
+    // conversations stay above them so `cmd-k enter` never archives).
+    let first_other_command = titles
+        .iter()
+        .position(|t| t.starts_with("Go to ") || t == "Compose" || t == "Settings…")
+        .unwrap_or(usize::MAX);
+    assert!(first_command < first_other_command, "{titles:?}");
+    let go_to_inbox = titles
+        .iter()
+        .position(|t| t.starts_with("Go to Inbox") || t == "Inbox")
+        .unwrap_or(usize::MAX);
+    assert!(first_command < go_to_inbox, "{titles:?}");
+    // Reserved labels are never offered (A12).
+    cx.simulate_input("#romail");
+    cx.run_until_parked();
+    let found = palette.read_with(cx, |p, _| p.visible_titles());
+    assert!(
+        !found
+            .iter()
+            .any(|t| t.contains("Snoozed") && t.starts_with("Romail") || t.starts_with("Romail/")),
+        "{found:?}"
+    );
+    keys(cx, "escape");
+
+    // With several conversations checked, the chip counts them.
+    keys(cx, "escape");
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx);
+    });
+    keys(cx, "x j x");
+    let palette = open_palette(&shell, cx);
+    assert_eq!(
+        palette.read_with(cx, |p, _| p.context_chip().map(|c| c.to_string())),
+        Some("2 conversations".to_owned())
+    );
+}

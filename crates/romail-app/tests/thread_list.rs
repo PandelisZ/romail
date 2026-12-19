@@ -1515,3 +1515,469 @@ fn the_contacts_row_lists_contacts_and_enter_shows_their_conversations(cx: &mut 
         .unwrap() as usize;
     assert_eq!(len, expected);
 }
+
+// ---------------------------------------------------------------------------
+// A6: the row's context menu and hover actions
+// ---------------------------------------------------------------------------
+
+fn row_centre(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point<gpui::Pixels> {
+    cx.run_until_parked();
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center()
+}
+
+#[gpui::test]
+fn a_right_click_opens_the_row_menu_and_choosing_an_item_acts_on_that_row(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let before = inbox_count(&provider);
+    let target = row(&shell, cx, 2);
+    let at = row_centre(cx, "thread-row-2");
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let list = list(&shell, cx);
+    let menu = list
+        .read_with(cx, |list, _| list.row_menu().cloned())
+        .expect("a right click opens the menu");
+    let labels: Vec<String> = menu.read_with(cx, |menu, _| {
+        menu.labels().iter().map(ToString::to_string).collect()
+    });
+    for wanted in [
+        "Archive",
+        "Move to Trash",
+        "Snooze…",
+        "Label…",
+        "Move to…",
+        "Star",
+        "Mute",
+        "Block Sender…",
+        "Unsubscribe…",
+        "Copy Link",
+    ] {
+        assert!(labels.iter().any(|l| l == wanted), "{wanted} in {labels:?}");
+    }
+    assert!(labels.iter().any(|l| l.starts_with("Mark as")));
+    // The menu acts on the row that was clicked.
+    assert_eq!(selected(&shell, cx), 2);
+    // Keyboard: the first item is Archive.
+    keys(cx, "down");
+    assert_eq!(
+        menu.read_with(cx, |menu, _| menu.selected_label().map(|l| l.to_string())),
+        Some("Archive".to_owned())
+    );
+    keys(cx, "enter");
+    assert!(list.read_with(cx, |list, _| list.row_menu().is_none()));
+    assert_eq!(inbox_count(&provider), before - 1);
+    assert!(
+        !summary(&provider, &target.key)
+            .label_ids
+            .iter()
+            .any(|l| l.as_str() == romail_core::system_labels::INBOX)
+    );
+}
+
+#[gpui::test]
+fn the_row_menu_acts_on_the_selection_the_row_is_part_of(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let before = inbox_count(&provider);
+    keys(cx, "x j x");
+    assert_eq!(selection(&shell, cx).len(), 2);
+    let at = row_centre(cx, "thread-row-1");
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let list = list(&shell, cx);
+    let menu = list
+        .read_with(cx, |list, _| list.row_menu().cloned())
+        .expect("a menu");
+    assert!(
+        menu.read_with(cx, |menu, _| menu
+            .labels()
+            .iter()
+            .any(|l| l == "Copy Links")),
+        "several conversations"
+    );
+    keys(cx, "down enter");
+    assert_eq!(inbox_count(&provider), before - 2, "both were archived");
+
+    // A row outside the selection: the menu is for that row alone.
+    keys(cx, "x j x");
+    assert_eq!(selection(&shell, cx).len(), 2);
+    let at = row_centre(cx, "thread-row-5");
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(selection(&shell, cx).is_empty());
+    assert_eq!(selected(&shell, cx), 5);
+    keys(cx, "escape");
+    assert!(list.read_with(cx, |list, _| list.row_menu().is_none()));
+}
+
+#[gpui::test]
+fn hovering_a_row_shows_archive_snooze_and_star_in_place_of_the_time(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let target = row(&shell, cx, 3);
+    let at = row_centre(cx, "thread-row-3");
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let list = list(&shell, cx);
+    assert_eq!(list.read_with(cx, |list, _| list.hovered_row()), Some(3));
+    // The star button stars that row.
+    let star = row_centre(cx, "row-hover-star");
+    let was = summary(&provider, &target.key).starred;
+    cx.simulate_click(star, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(summary(&provider, &target.key).starred, !was);
+    assert_eq!(selected(&shell, cx), 3);
+    // Alignment rule: the buttons centre on the line the time was on.
+    let archive = cx.debug_bounds("row-hover-archive").expect("archive");
+    let snooze = cx.debug_bounds("row-hover-snooze").expect("snooze");
+    assert!((archive.center().y - snooze.center().y).abs() < gpui::px(0.5));
+}
+
+// ---------------------------------------------------------------------------
+// A19: unified-scope labels grouped by account; A6: the label menu
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn all_accounts_groups_labels_under_their_account_with_unique_names(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let mailbox = shell.read_with(cx, |shell, _| shell.mailbox().clone());
+    mailbox.update(cx, |mailbox, cx| mailbox.set_scope(AccountScope::All, cx));
+    cx.run_until_parked();
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let rows = sidebar.read_with(cx, |sidebar, cx| sidebar.rows(cx));
+    let groups: Vec<&SidebarRow> = rows
+        .iter()
+        .filter(|row| matches!(row, SidebarRow::AccountGroup { .. }))
+        .collect();
+    assert!(groups.len() >= 2, "one sub-header per account: {rows:#?}");
+    let names: Vec<String> = rows
+        .iter()
+        .filter(|row| matches!(row, SidebarRow::Label { .. }))
+        .map(|row| row.spoken(false).to_string())
+        .collect();
+    assert!(!names.is_empty());
+    let unique: std::collections::HashSet<&String> = names.iter().collect();
+    assert_eq!(
+        unique.len(),
+        names.len(),
+        "every label is named apart: {names:#?}"
+    );
+    let accounts: Vec<String> = mailbox.read_with(cx, |mailbox, _| {
+        mailbox
+            .accounts()
+            .iter()
+            .map(|a| a.label().to_owned())
+            .collect()
+    });
+    for name in &names {
+        assert!(
+            accounts
+                .iter()
+                .any(|account| name.contains(account.as_str())),
+            "{name} says whose label it is"
+        );
+    }
+    // Reserved labels are never listed (A12).
+    assert!(!names.iter().any(|n| n.starts_with("Romail")), "{names:#?}");
+
+    // Collapsing a group hides its labels; the sub-header says so.
+    let first = groups[0].clone();
+    let SidebarRow::AccountGroup { account, .. } = &first else {
+        unreachable!()
+    };
+    let account = *account;
+    sidebar.update(cx, |sidebar, cx| sidebar.activate(&first, cx));
+    cx.run_until_parked();
+    let rows = sidebar.read_with(cx, |sidebar, cx| sidebar.rows(cx));
+    assert!(
+        !rows
+            .iter()
+            .any(|row| matches!(row, SidebarRow::Label { account: a, .. } if *a == account)),
+        "{rows:#?}"
+    );
+    let header = rows
+        .iter()
+        .find(|row| matches!(row, SidebarRow::AccountGroup { account: a, .. } if *a == account))
+        .unwrap();
+    assert!(header.spoken(false).contains("collapsed"));
+}
+
+#[gpui::test]
+fn a_right_click_on_a_label_offers_rename_colour_mark_read_and_delete(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let label = sidebar
+        .read_with(cx, |sidebar, cx| {
+            sidebar
+                .rows(cx)
+                .into_iter()
+                .find(|row| matches!(row, SidebarRow::Label { .. }))
+        })
+        .expect("a label in the sidebar");
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.open_label_menu(
+            &label,
+            gpui::point(gpui::px(40.), gpui::px(300.)),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let menu = sidebar
+        .read_with(cx, |sidebar, _| sidebar.label_menu().cloned())
+        .expect("the menu is open");
+    let labels: Vec<String> = menu.read_with(cx, |menu, _| {
+        menu.labels().iter().map(ToString::to_string).collect()
+    });
+    assert_eq!(
+        labels,
+        ["Rename…", "Colour…", "Mark All as Read", "Delete Label…"]
+    );
+    keys(cx, "escape");
+    assert!(sidebar.read_with(cx, |sidebar, _| sidebar.label_menu().is_none()));
+}
+
+/// A12: `Romail/Snoozed`, `Romail/Muted` and their `Romail` parent exist in
+/// the account once something is snoozed and muted, and are still never
+/// offered by the label picker, the move picker or the palette (labels
+/// form and `#` mode). The Snoozed and Muted views keep their own entries.
+#[gpui::test]
+fn reserved_labels_are_never_offered_in_pickers_or_the_palette(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use romail_app::ui::command_palette::CommandPalette;
+    use romail_app::ui::components::ModalPlacement;
+    use romail_app::ui::shell::OverlayKind;
+
+    let (shell, provider, cx) = open_shell(cx);
+    keys(cx, "j j");
+    let snoozed = cursor_thread(&shell, cx);
+    keys(cx, "h");
+    keys(cx, "enter");
+    let muted = cursor_thread(&shell, cx);
+    keys(cx, "m");
+    let account = snoozed.key.account_id;
+    assert!(provider.has_reserved_label(account, ReservedLabel::Snoozed));
+    assert!(provider.has_reserved_label(muted.key.account_id, ReservedLabel::Muted));
+    // The mailbox knows the reserved labels (so the checks below mean
+    // something): they are in the account's label list.
+    let known: Vec<String> = shell.read_with(cx, |shell, cx| {
+        shell
+            .mailbox()
+            .read(cx)
+            .labels(account)
+            .iter()
+            .map(|label| label.name.clone())
+            .collect()
+    });
+    assert!(
+        known
+            .iter()
+            .any(|name| ReservedLabel::is_reserved_name(name)),
+        "{known:?}"
+    );
+    let reserved_title = |title: &str| {
+        let lower = title.to_lowercase();
+        lower == "romail"
+            || lower.starts_with("romail/")
+            || lower.contains("romail/snoozed")
+            || lower.contains("romail/muted")
+            || lower == "snoozed"
+            || lower == "muted"
+    };
+
+    // The label and move pickers.
+    for key in ["l", "v"] {
+        keys(cx, key);
+        let picker = list(&shell, cx)
+            .read_with(cx, |list, _| list.label_picker().cloned())
+            .unwrap_or_else(|| panic!("`{key}` opens a picker"));
+        let rows = picker.read_with(cx, |picker, cx| picker.rows(cx));
+        assert!(rows.len() > 1, "{rows:?}");
+        assert!(
+            !rows.iter().any(|(title, _)| reserved_title(title)),
+            "`{key}` offers a reserved label: {rows:?}"
+        );
+        // Filtering for it finds nothing either.
+        type_text(cx, "romail");
+        let visible = picker.read_with(cx, |picker, cx| picker.picker().read(cx).visible_titles());
+        assert!(
+            !visible.iter().any(|title| reserved_title(title)),
+            "{visible:?}"
+        );
+        keys(cx, "escape");
+        assert!(list(&shell, cx).read_with(cx, |list, _| list.label_picker().is_none()));
+    }
+
+    // The palette's labels form and its `#` mode.
+    for labels_only in [true, false] {
+        let palette = shell.update_in(cx, |shell, window, cx| {
+            let view = cx.new(|cx| {
+                if labels_only {
+                    CommandPalette::labels(window, cx)
+                } else {
+                    CommandPalette::new(window, cx)
+                }
+            });
+            shell.open_overlay(
+                OverlayKind::CommandPalette,
+                ModalPlacement::Top,
+                view.clone(),
+                window,
+                cx,
+            );
+            view
+        });
+        cx.run_until_parked();
+        let all = palette.read_with(cx, |palette, _| palette.visible_titles());
+        assert!(!all.iter().any(|title| reserved_title(title)), "{all:?}");
+        if !labels_only {
+            type_text(cx, "#");
+        }
+        type_text(cx, "romail");
+        let found = palette.read_with(cx, |palette, _| palette.visible_titles());
+        assert!(
+            !found.iter().any(|title| reserved_title(title)),
+            "{found:?}"
+        );
+        keys(cx, "escape");
+    }
+}
+
+/// The centre line of a drawn element, if it was drawn this frame.
+fn centre_y(cx: &mut VisualTestContext, selector: String) -> Option<f32> {
+    let selector: &'static str = Box::leak(selector.into_boxed_str());
+    cx.debug_bounds(selector)
+        .map(|bounds| f32::from(bounds.center().y))
+}
+
+/// Standing rule: in every row of controls icons, labels, key hints and
+/// the text beside them share one centre line (within 0.5 pt). Checked on
+/// the rows this pane owns, in light and dark: the sidebar rows (icon,
+/// name, count), the status line (dot and text), the thread rows' first
+/// line (sender and time, and the hover buttons that replace the time)
+/// and the palette rows (icon, title, keys).
+#[gpui::test]
+fn list_sidebar_status_and_palette_rows_share_one_centre_line(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use romail_app::ui::command_palette::CommandPalette;
+    use romail_app::ui::components::ModalPlacement;
+    use romail_app::ui::shell::OverlayKind;
+
+    let (shell, _provider, cx) = open_shell(cx);
+    let check = |cx: &mut VisualTestContext, what: &str, ids: &[String]| -> usize {
+        let centres: Vec<(String, f32)> = ids
+            .iter()
+            .filter_map(|id| centre_y(cx, id.clone()).map(|y| (id.clone(), y)))
+            .collect();
+        if centres.len() < 2 {
+            return 0;
+        }
+        let first = centres[0].1;
+        for (id, y) in &centres {
+            assert!(
+                (y - first).abs() <= 0.5,
+                "{what}: {id} is centred at {y}, {} at {first}",
+                centres[0].0
+            );
+        }
+        1
+    };
+    for dark in [true, false] {
+        cx.update(|window, cx| {
+            use romail_app::theme::Theme;
+            Theme::install(if dark { Theme::dark() } else { Theme::light() }, cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+
+        // Sidebar rows.
+        let mut rows = 0;
+        for n in 0..40 {
+            let base = format!("sidebar-row-{n}");
+            rows += check(
+                cx,
+                "sidebar row",
+                &[
+                    format!("{base}-content"),
+                    format!("{base}-leading"),
+                    format!("{base}-trailing"),
+                ],
+            );
+        }
+        assert!(rows >= 5, "only {rows} sidebar rows were measured");
+
+        // The status line.
+        assert_eq!(
+            check(
+                cx,
+                "status line",
+                &[
+                    "sidebar-status-text".to_owned(),
+                    "sidebar-status-dot".to_owned()
+                ],
+            ),
+            1,
+            "the status line is drawn"
+        );
+
+        // Thread rows: sender and time on the first line.
+        let mut threads = 0;
+        for n in 0..12 {
+            threads += check(
+                cx,
+                "thread row",
+                &[
+                    format!("thread-row-{n}-who"),
+                    format!("thread-row-{n}-date"),
+                ],
+            );
+        }
+        assert!(threads >= 5, "only {threads} thread rows were measured");
+    }
+
+    // Hover buttons centre on the line the time was on.
+    let at = row_centre(cx, "thread-row-2");
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        check(
+            cx,
+            "hover buttons",
+            &[
+                "thread-row-2-who".to_owned(),
+                "row-hover-archive".to_owned(),
+                "row-hover-snooze".to_owned(),
+                "row-hover-star".to_owned(),
+            ],
+        ),
+        1
+    );
+
+    // Palette rows.
+    shell.update_in(cx, |shell, window, cx| {
+        let view = cx.new(|cx| CommandPalette::new(window, cx));
+        shell.open_overlay(
+            OverlayKind::CommandPalette,
+            ModalPlacement::Top,
+            view,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let mut options = 0;
+    for n in 0..12 {
+        let base = format!("palette-row-{n}");
+        options += check(
+            cx,
+            "palette row",
+            &[
+                format!("{base}-content"),
+                format!("{base}-leading"),
+                format!("{base}-trailing"),
+            ],
+        );
+    }
+    assert!(options >= 5, "only {options} palette rows were measured");
+    keys(cx, "escape");
+}

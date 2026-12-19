@@ -560,3 +560,56 @@ fn the_selection_in_the_composer_can_be_rewritten(cx: &mut TestAppContext) {
     assert_eq!(body_text(&view, cx), "i can not make it tmrw sry");
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
 }
+
+/// Leftover from round 3: at 560x420 the assistant strip never overlaps the
+/// composer's header or body, and both stay inside the window.
+#[gpui::test]
+fn the_assistant_strip_never_overlaps_the_composer_at_560_by_420(cx: &mut TestAppContext) {
+    let ai = TestAi::new();
+    ai.set_hold(true);
+    let (shell, _provider, cx) = open_with_ai(&ai, cx);
+    cx.simulate_resize(gpui::size(gpui::px(560.), gpui::px(420.)));
+    cx.run_until_parked();
+    keys(cx, "cmd-shift-r");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    let _view = draft(&shell, cx);
+    cx.run_until_parked();
+    let window = gpui::Bounds::new(
+        gpui::point(gpui::px(0.), gpui::px(0.)),
+        gpui::size(gpui::px(560.), gpui::px(420.)),
+    );
+    let check = |cx: &mut VisualTestContext, when: &str| {
+        let strip = cx
+            .debug_bounds("ai-assist-strip")
+            .expect("the strip is drawn");
+        let composer = cx
+            .debug_bounds("ai-assist-composer")
+            .expect("the composer is drawn");
+        assert!(
+            strip.bottom() <= composer.top(),
+            "{when}: strip {strip:?} overlaps composer {composer:?}"
+        );
+        for (name, bounds) in [("strip", strip), ("composer", composer)] {
+            assert!(
+                bounds.top() >= window.top() && bounds.bottom() <= window.bottom() + gpui::px(0.5),
+                "{when}: the {name} {bounds:?} leaves the window"
+            );
+        }
+    };
+    check(cx, "writing");
+    // A suggestion under review: the strip has its buttons.
+    let held = ai.last_held();
+    held.delta("Thanks, Priya. ");
+    held.send(AiEvent::Done {
+        output: AiOutput::Draft {
+            subject: None,
+            body: "Thanks, Priya. Friday works for me.".to_owned(),
+        },
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        _view.read_with(cx, |v, _| v.phase().clone()),
+        AssistPhase::Review
+    );
+    check(cx, "review");
+}

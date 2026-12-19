@@ -4,7 +4,8 @@
 //! romail://inbox[?account=<email>]
 //! romail://thread/<email>/<thread-id>
 //! romail://label/<email>/<label-id>
-//! romail://compose[?account=<email>&to=<list>&cc=<list>&subject=<s>&body=<s>]
+//! romail://compose[?account=<email>&to=<list>&cc=<list>&bcc=<list>&subject=<s>&body=<s>]
+//! mailto:<list>[?to=<list>&cc=<list>&bcc=<list>&subject=<s>&body=<s>]   (RFC 6068)
 //! ```
 //!
 //! Accounts are named by e-mail address (stable across reinstalls, and what
@@ -25,6 +26,10 @@ pub const MAX_LINK_BYTES: usize = 16 * 1024;
 const MAX_ID_CHARS: usize = 256;
 const MAX_SUBJECT_CHARS: usize = 998;
 const MAX_BODY_CHARS: usize = 8000;
+/// The scheme Romail handles when the user makes it the default mail app.
+pub const MAILTO_SCHEME: &str = "mailto";
+/// At most this many recipients (to + cc + bcc) in one `mailto:` link.
+pub const MAX_MAILTO_RECIPIENTS: usize = 50;
 
 /// A parsed `romail://` link.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +47,8 @@ pub enum DeepLink {
         /// parses them with `Address::parse_list`.
         to: String,
         cc: String,
+        /// Blind copies (`mailto:?bcc=`), same form as `to`.
+        bcc: String,
         subject: String,
         body: String,
     },
@@ -60,23 +67,93 @@ impl DeepLink {
             account: None,
             to: String::new(),
             cc: String::new(),
+            bcc: String::new(),
             subject: String::new(),
             body: String::new(),
         }
     }
 
-    /// **(A3, round 4)** Parse an RFC 6068 `mailto:` URL into a
-    /// [`DeepLink::Compose`] (pre-fill only, never sends). Same caps and
-    /// header-injection rules as `romail://compose`: only `to`, `cc`, `bcc`,
-    /// `subject` and `body` hfields are accepted (others are ignored), CR/LF
-    /// in any hfield other than `body` rejects the link, sizes are capped,
-    /// and the recipient count is capped. The composer adds `bcc` to
-    /// `DeepLink::Compose` when it implements this.
+    /// **(A3)** Parse an RFC 6068 `mailto:` URL into a [`DeepLink::Compose`]
+    /// (pre-fill only, never sends; `account` is `None`, the caller picks
+    /// it). The same caps and header-injection rules as `romail://compose`:
     ///
-    /// STUB (app-items: composer): returns `None` (refused) until then.
+    /// * only the `to`, `cc`, `bcc`, `subject` and `body` hfields are taken
+    ///   (names are case-insensitive, repeated recipient fields add up);
+    ///   every other hfield (`from`, `in-reply-to`, `x-*` …) is ignored, so
+    ///   a link can never set a header of its own;
+    /// * a control character (CR, LF, NUL …) in a recipient or the subject
+    ///   refuses the whole link; the body keeps line breaks (CRLF becomes
+    ///   LF) and tabs and refuses other control characters;
+    /// * the link is at most [`MAX_LINK_BYTES`], the subject 998 and the
+    ///   body 8000 characters, an address 256, and to + cc + bcc together at
+    ///   most [`MAX_MAILTO_RECIPIENTS`] addresses; anything over refuses the
+    ///   link rather than truncating what the user would send;
+    /// * `+` is a literal plus (RFC 6068), not a space.
     pub fn parse_mailto(url: &str) -> Option<DeepLink> {
-        let _ = url;
-        None
+        if url.len() > MAX_LINK_BYTES {
+            return None;
+        }
+        let url = url.trim();
+        let (scheme, rest) = url.split_once(':')?;
+        if !scheme.eq_ignore_ascii_case(MAILTO_SCHEME) {
+            return None;
+        }
+        let rest = rest.split('#').next().unwrap_or(rest);
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+
+        let mut to: Vec<String> = Vec::new();
+        let mut cc: Vec<String> = Vec::new();
+        let mut bcc: Vec<String> = Vec::new();
+        let mut subject: Option<String> = None;
+        let mut body: Option<String> = None;
+        mailto_recipients(&decode(path)?, &mut to)?;
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let name = decode(name)?.to_ascii_lowercase();
+            let value = decode(value)?;
+            match name.as_str() {
+                "to" => mailto_recipients(&value, &mut to)?,
+                "cc" => mailto_recipients(&value, &mut cc)?,
+                "bcc" => mailto_recipients(&value, &mut bcc)?,
+                "subject" => {
+                    if value.chars().any(char::is_control)
+                        || value.chars().count() > MAX_SUBJECT_CHARS
+                    {
+                        return None;
+                    }
+                    subject.get_or_insert(value);
+                }
+                "body" => {
+                    let value = value.replace("\r\n", "\n").replace('\r', "\n");
+                    if value
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t')
+                        || value.chars().count() > MAX_BODY_CHARS
+                    {
+                        return None;
+                    }
+                    body.get_or_insert(value);
+                }
+                // Not a field a link may set; dropped.
+                _ => {}
+            }
+        }
+        if to.len() + cc.len() + bcc.len() > MAX_MAILTO_RECIPIENTS {
+            return None;
+        }
+        Some(DeepLink::Compose {
+            account: None,
+            to: to.join(", "),
+            cc: cc.join(", "),
+            bcc: bcc.join(", "),
+            subject: subject.unwrap_or_default(),
+            body: body.unwrap_or_default(),
+        })
+    }
+
+    /// Parse either form Romail opens: a `romail://` link or a `mailto:`.
+    pub fn parse_any(url: &str) -> Option<DeepLink> {
+        DeepLink::parse(url).or_else(|| DeepLink::parse_mailto(url))
     }
 
     /// Parse a link. `None` for anything that is not a well-formed Romail
@@ -141,6 +218,7 @@ impl DeepLink {
                     account: account_param()?,
                     to: line("to", MAX_BODY_CHARS)?,
                     cc: line("cc", MAX_BODY_CHARS)?,
+                    bcc: line("bcc", MAX_BODY_CHARS)?,
                     subject: line("subject", MAX_SUBJECT_CHARS)?,
                     body: text("body", MAX_BODY_CHARS)?,
                 })
@@ -173,6 +251,7 @@ impl fmt::Display for DeepLink {
                 account,
                 to,
                 cc,
+                bcc,
                 subject,
                 body,
             } => {
@@ -182,6 +261,7 @@ impl fmt::Display for DeepLink {
                     ("account", account.as_deref().unwrap_or("")),
                     ("to", to.as_str()),
                     ("cc", cc.as_str()),
+                    ("bcc", bcc.as_str()),
                     ("subject", subject.as_str()),
                     ("body", body.as_str()),
                 ];
@@ -206,6 +286,34 @@ fn valid_email(s: &str) -> Option<String> {
         && s.chars().count() <= MAX_ID_CHARS
         && !s.chars().any(|c| c.is_whitespace() || c.is_control());
     ok.then(|| s.to_lowercase())
+}
+
+/// Add the comma-separated addresses of one `mailto:` field to `out`;
+/// `None` (refuse the link) for a control character, an entry without `@`
+/// or an oversized address.
+fn mailto_recipients(field: &str, out: &mut Vec<String>) -> Option<()> {
+    // Before trimming: a line break at either end is an injection attempt,
+    // not whitespace.
+    if field.chars().any(char::is_control) {
+        return None;
+    }
+    for entry in field.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.chars().any(char::is_control)
+            || !entry.contains('@')
+            || entry.chars().count() > MAX_ID_CHARS
+        {
+            return None;
+        }
+        out.push(entry.to_owned());
+        if out.len() > MAX_MAILTO_RECIPIENTS {
+            return None;
+        }
+    }
+    Some(())
 }
 
 fn valid_id(s: &str) -> Option<String> {
@@ -286,6 +394,7 @@ mod tests {
                 account: Some("ada@example.com".into()),
                 to: "bob@x.org, eve@y.org".into(),
                 cc: String::new(),
+                bcc: String::new(),
                 subject: "Hello there".into(),
                 body: "Line 1\nLine 2".into(),
             })
@@ -326,6 +435,114 @@ mod tests {
         }
     }
 
+    fn compose(to: &str, cc: &str, bcc: &str, subject: &str, body: &str) -> DeepLink {
+        DeepLink::Compose {
+            account: None,
+            to: to.into(),
+            cc: cc.into(),
+            bcc: bcc.into(),
+            subject: subject.into(),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn mailto_fills_the_composer_fields() {
+        assert_eq!(
+            DeepLink::parse_mailto("mailto:ada@example.com"),
+            Some(compose("ada@example.com", "", "", "", ""))
+        );
+        assert_eq!(
+            DeepLink::parse_mailto(
+                "MAILTO:ada@example.com,bob%40x.org?CC=carol@y.org&bcc=dan@z.org&to=eve@w.org\
+                 &subject=Hello%20there&body=Line%201%0D%0ALine%202%09tab&in-reply-to=%3Cx%3E\
+                 &from=mallory@evil.test&x-mailer=1"
+            ),
+            Some(compose(
+                "ada@example.com, bob@x.org, eve@w.org",
+                "carol@y.org",
+                "dan@z.org",
+                "Hello there",
+                "Line 1\nLine 2\ttab",
+            ))
+        );
+        // No address, only fields; `+` stays a plus; a fragment is ignored.
+        assert_eq!(
+            DeepLink::parse_mailto("mailto:?subject=1+1%3D2&body=a+b#frag"),
+            Some(compose("", "", "", "1+1=2", "a+b"))
+        );
+        assert_eq!(
+            DeepLink::parse_any("mailto:ada@example.com?subject=Hi"),
+            Some(compose("ada@example.com", "", "", "Hi", ""))
+        );
+        assert_eq!(
+            DeepLink::parse_any("romail://inbox"),
+            Some(DeepLink::Inbox { account: None })
+        );
+        // A mailto is never a `romail://` link and vice versa.
+        assert_eq!(DeepLink::parse("mailto:ada@example.com"), None);
+        assert_eq!(DeepLink::parse_mailto("romail://compose"), None);
+    }
+
+    #[test]
+    fn hostile_mailto_links_are_refused() {
+        let many: Vec<String> = (0..=MAX_MAILTO_RECIPIENTS)
+            .map(|i| format!("u{i}@example.com"))
+            .collect();
+        let many_to = format!("mailto:{}", many.join(","));
+        let many_split = format!(
+            "mailto:{}?cc={}&bcc={}",
+            many[..20].join(","),
+            many[20..40].join(","),
+            many[40..].join(",")
+        );
+        let long_body = format!("mailto:a@b.co?body={}", "a".repeat(MAX_BODY_CHARS + 1));
+        let long_subject = format!(
+            "mailto:a@b.co?subject={}",
+            "s".repeat(MAX_SUBJECT_CHARS + 1)
+        );
+        let huge = format!("mailto:a@b.co?body={}", "a".repeat(MAX_LINK_BYTES));
+        let long_address = format!("mailto:{}@b.co", "x".repeat(300));
+        let bad = [
+            "mailto:a@b.co?subject=Hi%0D%0ABcc:%20eve@evil.test",
+            "mailto:a@b.co?subject=Hi%0ABcc:eve@evil.test",
+            "mailto:a@b.co%0D%0ABcc:eve@evil.test",
+            "mailto:a@b.co?to=b@c.co%0D%0AX-Header:1",
+            "mailto:a@b.co?cc=c@d.co%00",
+            "mailto:a@b.co?bcc=%0Ae@f.co",
+            "mailto:a@b.co?body=nul%00byte",
+            "mailto:a@b.co?body=bell%07",
+            "mailto:not-an-address",
+            "mailto:a@b.co?to=nobody",
+            "mailto:a@b.co?subject=%ZZ",
+            "mailto:a@b.co?body=%FF",
+            "mailto:%E0%A4",
+            "https://a@b.co",
+            "mailto",
+            "",
+            many_to.as_str(),
+            many_split.as_str(),
+            long_body.as_str(),
+            long_subject.as_str(),
+            huge.as_str(),
+            long_address.as_str(),
+        ];
+        for url in bad {
+            assert_eq!(DeepLink::parse_mailto(url), None, "{url:?}");
+        }
+        // Exactly at the caps is fine.
+        let at_cap = format!(
+            "mailto:{}?body={}",
+            many[..MAX_MAILTO_RECIPIENTS].join(","),
+            "b".repeat(MAX_BODY_CHARS)
+        );
+        let Some(DeepLink::Compose { to, body, .. }) = DeepLink::parse_mailto(&at_cap) else {
+            panic!("a link at the caps parses");
+        };
+        assert_eq!(to.split(", ").count(), MAX_MAILTO_RECIPIENTS);
+        assert_eq!(body.len(), MAX_BODY_CHARS);
+    }
+
     #[test]
     fn display_round_trips() {
         let links = [
@@ -343,6 +560,7 @@ mod tests {
                 account: Some("ada@example.com".into()),
                 to: "\"Bob, Jr.\" <bob@x.org>".into(),
                 cc: "ève@y.org".into(),
+                bcc: "hidden@z.org".into(),
                 subject: "Ünïcode & symbols = 100%?".into(),
                 body: "Hello,\n\nline two + three\n".into(),
             },

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -41,6 +41,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: "",
         then: Some(v6_clean_cut_snippets),
+    },
+    // v7 (round 4): the outbox failure class, the Waiting membership and
+    // contacts that leave Spam and Trash out.
+    Migration {
+        sql: "",
+        then: Some(v7_backfill),
     },
 ];
 
@@ -146,6 +152,94 @@ fn v6_clean_cut_snippets(conn: &Connection) -> R<()> {
     if cleaned > 0 {
         tracing::info!(snippets_cleaned = cleaned, "cleaned cut-off quote headers");
     }
+    Ok(())
+}
+
+/// The Rust half of v7:
+///
+/// * A16: give every thread whose newest visible message (drafts aside) is
+///   the user's own its `WAITING` membership, through the same recompute
+///   that maintains it from now on. Only those threads are touched (one
+///   index probe per thread finds them).
+/// * A25: messages in Spam and Trash used to count towards contacts; from
+///   v7 they count for nobody. Where any exist, the table is recounted from
+///   the cached messages (about 10 us per message, once).
+fn v7_backfill(conn: &Connection) -> R<()> {
+    use crate::codec::flags;
+    use romail_core::ids::{AccountId, ThreadId};
+    let started = std::time::Instant::now();
+    // Idempotent, like every step since v6 (a test may rewind
+    // `user_version` over a database that already has the column).
+    let has_failure: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('outbox') WHERE name = 'failure'")?
+        .exists([])?;
+    if !has_failure {
+        conn.execute_batch(crate::schema::V7_ROUND4)?;
+    }
+    let hidden = flags::TRASH | flags::SPAM;
+    let mut by_account: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT t.account_id, t.id FROM threads t JOIN accounts a ON a.id = t.account_id
+             WHERE (SELECT (m.flags & ?1) <> 0
+                           OR lower(trim(m.from_email)) = lower(trim(a.email))
+                    FROM messages m
+                    WHERE m.account_id = t.account_id AND m.thread_id = t.id
+                      AND (m.flags & ?2) = 0
+                    ORDER BY m.date DESC, m.rowid DESC LIMIT 1)",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![flags::SENT, hidden | flags::DRAFT], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (account, thread) = row?;
+            by_account.entry(account).or_default().push(thread);
+        }
+    }
+    let mut waiting = 0usize;
+    for (account, threads) in by_account {
+        let mut tracker = crate::write::Tracker::new(AccountId(account));
+        for thread in threads {
+            crate::write::recompute_thread(conn, &mut tracker, &ThreadId(thread))?;
+            waiting += 1;
+        }
+        tracker.finish(conn)?;
+    }
+    // Recount from the messages rather than subtracting, so the step is
+    // idempotent; only needed where Spam or Trash holds anything at all.
+    let any_hidden = conn
+        .prepare("SELECT 1 FROM messages WHERE (flags & ?1) <> 0 AND (flags & ?2) = 0 LIMIT 1")?
+        .exists(rusqlite::params![hidden, flags::DRAFT])?;
+    let mut recounted = 0usize;
+    if any_hidden {
+        conn.execute("DELETE FROM contacts", [])?;
+        let mut by_account: std::collections::BTreeMap<i64, Vec<i64>> = Default::default();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, rowid FROM messages WHERE (flags & ?1) = 0 ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![hidden | flags::DRAFT], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (account, rowid) = row?;
+                by_account.entry(account).or_default().push(rowid);
+            }
+        }
+        for (account, rowids) in by_account {
+            let mut tracker = crate::write::Tracker::new(AccountId(account));
+            for rowid in rowids {
+                crate::write::count_stored_message(conn, &mut tracker, rowid, None, 1)?;
+                recounted += 1;
+            }
+        }
+    }
+    tracing::info!(
+        waiting,
+        recounted,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "v7: waiting membership and contact counts"
+    );
     Ok(())
 }
 

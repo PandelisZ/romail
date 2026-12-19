@@ -149,7 +149,9 @@ pub enum MockAction {
     Reply(String),
     /// Close the connection without answering.
     Drop,
-    /// Send half of the real answer, then close (IMAP).
+    /// Send half of the real answer, then close (IMAP). SMTP `BODY`: accept
+    /// and deliver the message, then close before the final reply (the
+    /// lost-answer case of a plain SMTP send).
     DropMidResponse,
     /// Never answer.
     Stall,
@@ -205,6 +207,12 @@ impl State {
     }
     pub(crate) fn take_smtp_fault(&mut self, verb: &str) -> Option<MockAction> {
         take(&mut self.smtp_faults, verb)
+    }
+    pub(crate) fn peek_smtp_fault(&self, verb: &str) -> Option<MockAction> {
+        self.smtp_faults
+            .iter()
+            .find(|f| f.verb.eq_ignore_ascii_case(verb) && f.remaining > 0)
+            .map(|f| f.action.clone())
     }
 }
 
@@ -677,7 +685,9 @@ impl MockServer {
     }
 
     /// As [`fail_next`](Self::fail_next) for SMTP commands (`EHLO`, `AUTH`,
-    /// `MAIL`, `RCPT`, `DATA`; `BODY` = after the message was transmitted).
+    /// `MAIL`, `RCPT`, `DATA`; `BODY` = after the message was transmitted;
+    /// see [`MockAction::DropMidResponse`] for a delivered message whose
+    /// answer is lost).
     pub fn smtp_fail_next(&self, verb: &str, times: usize, action: MockAction) {
         self.shared.state.lock().smtp_faults.push(Fault {
             verb: verb.to_owned(),

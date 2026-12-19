@@ -13,10 +13,20 @@
 //!
 //! There is no other way to reach a tool: `resources/read` is routed through
 //! [`call_tool`] as well.
+//!
+//! **(Round 4)** The canvas agent (a request whose bearer token resolved to
+//! a [`CanvasPrincipal`]) takes [`call_canvas_tool`] instead: rate limit →
+//! [`canvas_verdict`] (allow or refuse, never a confirmation) → validate →
+//! run with one-time codes always withheld → audit as client
+//! [`CANVAS_CLIENT`] → report to `CanvasToolHost::record_mail_action` with
+//! the undo actions of what ran. `canvas_*` tools go to
+//! `CanvasToolHost::call`. The user's MCP policies (read-only, ask/allow per
+//! action) govern external clients only.
 
 use crate::protocol::RpcError;
 use crate::redact::Redactor;
 use crate::tools::{self, Ctx, DraftAliases, Output, Plan, ToolError, catalog, iso};
+use romail_core::canvas::{CanvasMailAction, CanvasPrincipal, canvas_verdict};
 use romail_core::ids::AccountId;
 use romail_core::mcp::{
     AuditOutcome, ConfirmationState, DenyReason, GuardedAction, McpAuditEntry, McpHost,
@@ -137,7 +147,189 @@ fn context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
         redactor: Redactor::new(cfg.expose_one_time_codes, host.code_scanner()),
         cfg,
         drafts: drafts.clone(),
+        journal: Default::default(),
     }
+}
+
+/// The audit trail's client name for every canvas agent call.
+pub(crate) const CANVAS_CLIENT: &str = "Romail Canvas";
+
+/// The canvas agent's context: one-time codes are withheld whatever
+/// `expose_one_time_codes` says.
+fn canvas_context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
+    let mut ctx = context(host, drafts);
+    ctx.redactor = Redactor::new(false, host.code_scanner());
+    ctx
+}
+
+/// Whether `name` is one of the canvas engine's own tools.
+pub(crate) fn is_canvas_tool(host: &dyn McpHost, name: &str) -> bool {
+    name.starts_with("canvas_")
+        && host
+            .canvas_tools()
+            .is_some_and(|engine| engine.tools().iter().any(|t| t.name == name))
+}
+
+/// One `tools/call` from the canvas agent. See the module docs.
+pub(crate) fn call_canvas_tool(
+    host: &dyn McpHost,
+    drafts: &Arc<DraftAliases>,
+    principal: &CanvasPrincipal,
+    rate_ok: impl FnOnce(u32) -> bool,
+    params: &Value,
+) -> CallReply {
+    let started = Instant::now();
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return CallReply::Protocol(RpcError::invalid_params("tools/call needs a tool \"name\""));
+    };
+    let mut args: Map<String, Value> = match params.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return CallReply::Protocol(RpcError::invalid_params(
+                "\"arguments\" must be an object",
+            ));
+        }
+    };
+    let client = Some(CANVAS_CLIENT.to_owned());
+    let canvas_tool = is_canvas_tool(host, name);
+    if !canvas_tool && catalog::access(name).is_none() {
+        let audit = Audit {
+            host,
+            tool: "tools/call".into(),
+            client,
+            started,
+        };
+        audit.write(AuditOutcome::InvalidArguments, None, "unknown tool");
+        return CallReply::Protocol(RpcError::invalid_params(format!(
+            "Unknown tool: {}",
+            tools::truncate_chars(name, 64)
+        )));
+    }
+    let audit = Audit {
+        host,
+        tool: name.to_owned(),
+        client,
+        started,
+    };
+    let cfg = host.config();
+    if !rate_ok(cfg.rate_limit_per_minute) {
+        audit.write(AuditOutcome::RateLimited, None, "");
+        return CallReply::Result(error_result(
+            "Rate limit exceeded for Romail's MCP server. Wait a little before calling again.",
+        ));
+    }
+
+    if canvas_tool {
+        let Some(engine) = host.canvas_tools() else {
+            audit.write(AuditOutcome::Error, None, "canvas unavailable");
+            return CallReply::Result(error_result("The canvas is not available."));
+        };
+        return match engine.call(principal, name, Value::Object(args)) {
+            Ok(value) => {
+                audit.write(AuditOutcome::Ok, None, "");
+                // The engine's results are its own block model, not mail.
+                CallReply::Result(ok_result(&Output::trusted(value)))
+            }
+            Err(e) => {
+                let message = e.to_string();
+                audit.write(
+                    AuditOutcome::Error,
+                    None,
+                    &format!("error: {}", tools::truncate_chars(&message, 120)),
+                );
+                CallReply::Result(error_result(&message))
+            }
+        };
+    }
+
+    // A mail tool: allow or refuse, never ask.
+    if let Err(why) = canvas_verdict(principal, name) {
+        audit.write(AuditOutcome::PolicyDenied, None, "canvas profile");
+        return CallReply::Result(error_result(&why));
+    }
+    // There is nothing to confirm: a confirmation id is meaningless here.
+    args.remove("confirmation_id");
+    let ctx = canvas_context(host, drafts);
+    let plan = match tools::plan(&ctx, name, Value::Object(args)) {
+        Ok(plan) => plan,
+        Err(e) => {
+            report(host, principal, name, None, "", Err(&e), &ctx);
+            return tool_failed(&audit, None, "", &e);
+        }
+    };
+    let account = plan.account;
+    let summary = plan.audit.clone();
+    let result = (plan.run)(&ctx);
+    report(
+        host,
+        principal,
+        name,
+        account,
+        &summary,
+        result.as_ref().map(|_| ()),
+        &ctx,
+    );
+    match result {
+        Ok(output) => {
+            audit.write(AuditOutcome::Ok, account, &summary);
+            CallReply::Result(ok_result(&output))
+        }
+        Err(e) => tool_failed(&audit, account, &summary, &e),
+    }
+}
+
+/// Tell the canvas engine what a mail call did ("actions taken" block).
+/// The summary holds counts, label names and receipts' descriptions, never
+/// message content.
+fn report(
+    host: &dyn McpHost,
+    principal: &CanvasPrincipal,
+    tool: &str,
+    account: Option<AccountId>,
+    audit_summary: &str,
+    result: Result<(), &ToolError>,
+    ctx: &Ctx,
+) {
+    let Some(engine) = host.canvas_tools() else {
+        return;
+    };
+    let recorded = ctx.journal.take();
+    let summary = if !recorded.descriptions.is_empty() {
+        let n = recorded.threads.len();
+        format!(
+            "{} ({n} {})",
+            recorded.descriptions.join("; "),
+            if n == 1 {
+                "conversation"
+            } else {
+                "conversations"
+            }
+        )
+    } else if recorded.draft.is_some() {
+        "Draft saved".to_owned()
+    } else if audit_summary.is_empty() {
+        tool.to_owned()
+    } else {
+        format!("{tool}: {}", tools::truncate_chars(audit_summary, 200))
+    };
+    engine.record_mail_action(
+        principal,
+        CanvasMailAction {
+            tool: tool.to_owned(),
+            account,
+            summary,
+            threads: recorded
+                .threads
+                .into_iter()
+                .map(|k| (k.account_id, k.thread_id))
+                .collect(),
+            undo: recorded.undo,
+            draft: recorded.draft,
+            ok: result.is_ok(),
+            error: result.err().map(|e| e.message().to_owned()),
+        },
+    );
 }
 
 fn denied(reason: DenyReason) -> (AuditOutcome, String) {

@@ -207,14 +207,27 @@ fn charset_of(content_type: Option<&str>) -> Option<String> {
 }
 
 /// Decode body bytes in `charset` to UTF-8. UTF-8 and ASCII are handled
-/// directly; anything else goes through `mail-parser`'s charset tables by
-/// wrapping the bytes in a one-part message.
+/// directly; anything else goes through `mail-parser`'s charset tables
+/// (built with `full_encoding`) by wrapping the bytes in a one-part message.
+///
+/// **(R9)** Valid UTF-8 is not proof of UTF-8: 7-bit ISO-2022-JP always is.
+/// The label wins, except that a Latin-1/Windows-1252 label on bytes with
+/// UTF-8 multi-byte sequences is a mislabel (real Latin-1 text almost never
+/// forms valid UTF-8 sequences) and is read as UTF-8.
 fn decode_text(bytes: &[u8], charset: Option<&str>) -> String {
     let utf8 = matches!(
         charset,
         None | Some("utf-8" | "utf8" | "us-ascii" | "ascii")
     );
-    if utf8 || std::str::from_utf8(bytes).is_ok() {
+    let latin = matches!(
+        charset,
+        Some("iso-8859-1" | "latin1" | "latin-1" | "windows-1252" | "cp1252")
+    );
+    let valid = std::str::from_utf8(bytes).is_ok();
+    if utf8
+        || (latin && valid && !bytes.is_ascii())
+        || (valid && bytes.is_ascii() && !is_escape_charset(charset))
+    {
         return String::from_utf8_lossy(bytes).into_owned();
     }
     let charset = charset.unwrap_or("utf-8");
@@ -233,6 +246,71 @@ fn decode_text(bytes: &[u8], charset: Option<&str>) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// Charsets whose 7-bit form is not ASCII text (escape sequences or
+/// shifted encodings).
+fn is_escape_charset(charset: Option<&str>) -> bool {
+    charset.is_some_and(|c| {
+        c.starts_with("iso-2022")
+            || c.starts_with("utf-7")
+            || c == "hz-gb-2312"
+            || c.starts_with("csiso2022")
+    })
+}
+
+/// **(R10)** `format=flowed` (RFC 3676) parameters of a Content-Type:
+/// `Some(delsp)` when the text is flowed.
+fn flowed_of(content_type: Option<&str>) -> Option<bool> {
+    let ct = content_type?.to_ascii_lowercase();
+    let param = |name: &str| {
+        ct.split(';').skip(1).find_map(|p| {
+            let (key, value) = p.split_once('=')?;
+            (key.trim() == name).then(|| value.trim().trim_matches(['"', '\'']).to_owned())
+        })
+    };
+    (param("format").as_deref() == Some("flowed")).then(|| param("delsp").as_deref() == Some("yes"))
+}
+
+/// The plain text of a part, flowed text joined.
+fn plain_text(text: String, flowed: Option<bool>) -> String {
+    let text = normalize_newlines(text);
+    match flowed {
+        Some(delsp) => romail_core::decode_format_flowed(&text, delsp),
+        None => text,
+    }
+}
+
+/// The file name of an attached message: its subject (R11), never
+/// "noname".
+fn attached_message_name(subject: Option<&str>) -> String {
+    let subject = subject.map(clean_header_text).unwrap_or_default();
+    let subject: String = subject
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '\0') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(120)
+        .collect();
+    let subject = subject.trim();
+    if subject.is_empty() {
+        "Attached message.eml".to_owned()
+    } else {
+        format!("{subject}.eml")
+    }
+}
+
+/// A name for a part that has none: an invitation is "invite.ics" (R20),
+/// anything else "noname".
+fn unnamed_part_name(mime: &str) -> String {
+    match mime {
+        "text/calendar" | "application/ics" => "invite.ics".to_owned(),
+        _ => "noname".to_owned(),
+    }
+}
+
 fn normalize_newlines(text: String) -> String {
     if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n")
@@ -246,6 +324,44 @@ struct Collected {
     plain: Option<String>,
     html: Option<String>,
     attachments: Vec<Attachment>,
+    /// Indices of unnamed calendar parts (named "invite.ics" here).
+    unnamed_invites: Vec<usize>,
+}
+
+impl Collected {
+    /// Note that the attachment just pushed was an unnamed invitation.
+    fn note_unnamed_invite(&mut self, named: bool) {
+        let mime = self.attachments.last().map(|a| a.mime_type.as_str());
+        if !named && matches!(mime, Some("text/calendar" | "application/ics")) {
+            self.unnamed_invites.push(self.attachments.len() - 1);
+        }
+    }
+
+    /// Unnamed calendar parts that only repeat a named `.ics` attachment
+    /// (Google Calendar sends both) are dropped, so the invitation is one
+    /// chip, on every path. Returns the kept indices.
+    fn drop_repeated_invites(&mut self) -> Vec<usize> {
+        let named_invite = self.attachments.iter().enumerate().any(|(ix, a)| {
+            !self.unnamed_invites.contains(&ix)
+                && (a.mime_type == "text/calendar"
+                    || a.mime_type == "application/ics"
+                    || a.filename.to_ascii_lowercase().ends_with(".ics"))
+        });
+        let keep: Vec<usize> = (0..self.attachments.len())
+            .filter(|ix| !(named_invite && self.unnamed_invites.contains(ix)))
+            .collect();
+        if keep.len() != self.attachments.len() {
+            let all = std::mem::take(&mut self.attachments);
+            self.attachments = all
+                .into_iter()
+                .enumerate()
+                .filter(|(ix, _)| keep.contains(ix))
+                .map(|(_, a)| a)
+                .collect();
+        }
+        self.unnamed_invites.clear();
+        keep
+    }
 }
 
 impl Collected {
@@ -290,14 +406,14 @@ fn walk_payload(part: &Value, depth: usize, out: &mut Collected) {
         return;
     }
     let mime = part["mimeType"].as_str().unwrap_or("").to_ascii_lowercase();
-    if let Some(children) = part["parts"].as_array().filter(|c| !c.is_empty()) {
-        // multipart/* and message/rfc822 containers.
-        if mime.starts_with("multipart/") || part["filename"].as_str().unwrap_or("").is_empty() {
-            for child in children {
-                walk_payload(child, depth + 1, out);
-            }
-            return;
+    if let Some(children) = part["parts"].as_array().filter(|c| !c.is_empty())
+        && mime != "message/rfc822"
+        && (mime.starts_with("multipart/") || part["filename"].as_str().unwrap_or("").is_empty())
+    {
+        for child in children {
+            walk_payload(child, depth + 1, out);
         }
+        return;
     }
     let filename = part["filename"].as_str().unwrap_or("").trim();
     let body = &part["body"];
@@ -317,19 +433,24 @@ fn walk_payload(part: &Value, depth: usize, out: &mut Collected) {
         let Ok(bytes) = b64url_decode(data) else {
             return;
         };
-        let charset = charset_of(header_value(part, "Content-Type"));
+        let content_type = header_value(part, "Content-Type");
+        let charset = charset_of(content_type);
         let text = decode_text(&bytes, charset.as_deref());
         if mime == "text/html" {
             out.add_html(text);
         } else {
-            out.add_plain(text);
+            out.add_plain(plain_text(text, flowed_of(content_type)));
         }
         return;
     }
     if mime.starts_with("multipart/") {
         return; // empty container
     }
-    if filename.is_empty() && attachment_id.is_empty() && body["size"].as_u64().unwrap_or(0) == 0 {
+    if filename.is_empty()
+        && attachment_id.is_empty()
+        && body["size"].as_u64().unwrap_or(0) == 0
+        && mime != "message/rfc822"
+    {
         return; // nothing there
     }
     let content_id = header_value(part, "Content-ID")
@@ -348,10 +469,20 @@ fn walk_payload(part: &Value, depth: usize, out: &mut Collected) {
     out.attachments.push(Attachment {
         id: AttachmentId::new(attachment_id),
         part_id: part["partId"].as_str().unwrap_or("").to_owned(),
-        filename: if filename.is_empty() {
-            "noname".to_owned()
-        } else {
+        filename: if !filename.is_empty() {
             clean_header_text(filename)
+        } else if mime == "message/rfc822" {
+            // **(R11)** Gmail lists the attached message's headers on its
+            // first child part.
+            let subject = header_value(part, "Subject").or_else(|| {
+                part["parts"]
+                    .as_array()
+                    .and_then(|c| c.first())
+                    .and_then(|child| header_value(child, "Subject"))
+            });
+            attached_message_name(subject.map(decode_entities).as_deref())
+        } else {
+            unnamed_part_name(&mime)
         },
         mime_type: if mime.is_empty() {
             "application/octet-stream".to_owned()
@@ -362,6 +493,7 @@ fn walk_payload(part: &Value, depth: usize, out: &mut Collected) {
         content_id,
         inline,
     });
+    out.note_unnamed_invite(!filename.is_empty());
 }
 
 /// Decode the HTML character references Gmail leaves in `snippet`.
@@ -464,6 +596,7 @@ pub fn parse_gmail_message(
             if format == MessageFormat::Full {
                 let mut collected = Collected::default();
                 walk_payload(payload, 0, &mut collected);
+                collected.drop_repeated_invites();
                 let (body, attachments) = collected.body();
                 (fields, Some(body), attachments, true)
             } else {
@@ -565,9 +698,28 @@ fn walk_raw(
             }
             return;
         }
-        PartKind::Text if !disposition_attachment && !named => {
+        // **(R20)** Only text/plain is body text (as on the Gmail-API and
+        // IMAP paths); text/calendar and other text/* are attachments.
+        PartKind::Text
+            if !disposition_attachment
+                && !named
+                && part.content_type().is_none_or(|ct| {
+                    ct.ctype().eq_ignore_ascii_case("text")
+                        && ct
+                            .subtype()
+                            .is_none_or(|sub| sub.eq_ignore_ascii_case("plain"))
+                }) =>
+        {
             if let Some(text) = part.text() {
-                out.add_plain(text.into_owned());
+                let flowed = part.content_type().and_then(|ct| {
+                    ct.attribute("format")
+                        .filter(|f| f.eq_ignore_ascii_case("flowed"))
+                        .map(|_| {
+                            ct.attribute("delsp")
+                                .is_some_and(|d| d.eq_ignore_ascii_case("yes"))
+                        })
+                });
+                out.add_plain(plain_text(text.into_owned(), flowed));
             }
             return;
         }
@@ -607,12 +759,18 @@ fn walk_raw(
             .attachment_name()
             .map(clean_header_text)
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "noname".to_owned()),
+            .unwrap_or_else(|| match part.kind() {
+                // **(R11)** An attached message is named after its subject.
+                PartKind::Message(inner) => attached_message_name(inner.subject()),
+                _ if mime_type.starts_with("message/") => attached_message_name(None),
+                _ => unnamed_part_name(&mime_type),
+            }),
         mime_type,
         size: bytes.len() as u64,
         content_id,
         inline: !disposition_attachment && part.is_inline(),
     });
+    out.note_unnamed_invite(named);
     data.push(bytes);
 }
 
@@ -625,6 +783,13 @@ pub fn parse_rfc822(raw: &[u8]) -> Result<ParsedRaw> {
     let mut collected = Collected::default();
     let mut data = Vec::new();
     walk_raw(parsed.root_part(), "", 0, &mut collected, &mut data);
+    let keep = collected.drop_repeated_invites();
+    let data: Vec<Vec<u8>> = data
+        .into_iter()
+        .enumerate()
+        .filter(|(ix, _)| keep.contains(ix))
+        .map(|(_, d)| d)
+        .collect();
     let (body, metas) = collected.body();
     Ok(ParsedRaw {
         fields,
@@ -877,5 +1042,226 @@ mod tests {
             remote.body.unwrap().plain.as_deref(),
             Some("Hi ✓\nline two")
         );
+    }
+
+    /// One `format=full` message whose single body part carries `bytes`.
+    fn single_part(mime: &str, content_type: &str, bytes: &[u8]) -> Value {
+        json!({
+            "id": "m", "threadId": "t",
+            "payload": {
+                "mimeType": mime,
+                "headers": [{"name": "Content-Type", "value": content_type}],
+                "body": {"size": bytes.len(), "data": b64url_encode(bytes)}
+            }
+        })
+    }
+
+    /// A raw message with one text part in `charset`, transfer-encoded as
+    /// 8bit (bytes as they are).
+    fn raw_single(content_type: &str, subject: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut raw = format!(
+            "From: a@example.com\r\nSubject: {subject}\r\nContent-Type: {content_type}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend_from_slice(bytes);
+        raw
+    }
+
+    /// **(R9)** Legacy CJK charsets decode on the Gmail-API path and the
+    /// raw path; ISO-2022-JP is valid UTF-8 and must still be decoded.
+    #[test]
+    fn legacy_cjk_charsets_decode_on_both_paths() {
+        let cases: [(&str, &[u8], &str); 5] = [
+            (
+                "iso-2022-jp",
+                &[
+                    27, 36, 66, 36, 51, 36, 115, 36, 75, 36, 65, 36, 79, 64, 36, 51, 38, 27, 40, 66,
+                ],
+                "こんにちは世界",
+            ),
+            (
+                "shift_jis",
+                &[
+                    147, 250, 150, 123, 140, 234, 130, 204, 131, 129, 129, 91, 131, 139,
+                ],
+                "日本語のメール",
+            ),
+            (
+                "euc-kr",
+                &[199, 209, 177, 185, 190, 238, 32, 184, 222, 192, 207],
+                "한국어 메일",
+            ),
+            (
+                "big5",
+                &[164, 164, 164, 229, 182, 108, 165, 243],
+                "中文郵件",
+            ),
+            ("gbk", &[214, 208, 206, 196, 211, 202, 188, 254], "中文邮件"),
+        ];
+        for (charset, bytes, expected) in cases {
+            let ct = format!("text/plain; charset=\"{charset}\"");
+            let api = parse_gmail_message(
+                AccountId(1),
+                &single_part("text/plain", &ct, bytes),
+                MessageFormat::Full,
+            )
+            .unwrap();
+            assert_eq!(
+                api.body.unwrap().plain.as_deref(),
+                Some(expected),
+                "{charset} (API)"
+            );
+            let raw = parse_rfc822(&raw_single(&ct, "x", bytes)).unwrap();
+            assert_eq!(raw.body.plain.as_deref(), Some(expected), "{charset} (raw)");
+        }
+        // Headers: an RFC 2047 ISO-2022-JP subject.
+        let raw = parse_rfc822(&raw_single(
+            "text/plain; charset=utf-8",
+            "=?ISO-2022-JP?B?GyRCN29MPiVGJTklSBsoQg==?=",
+            b"x",
+        ))
+        .unwrap();
+        assert_eq!(raw.fields.subject, "件名テスト");
+        let api = parse_header_list(
+            &json!([{"name": "Subject", "value": "=?ISO-2022-JP?B?GyRCN29MPiVGJTklSBsoQg==?="}]),
+        );
+        assert_eq!(api.subject, "件名テスト");
+        // A Latin-1 label on UTF-8 bytes is a mislabel; on Latin-1 bytes it
+        // is honoured.
+        assert_eq!(decode_text("café".as_bytes(), Some("iso-8859-1")), "café");
+        assert_eq!(
+            decode_text(&[0x63, 0x61, 0x66, 0xE9], Some("iso-8859-1")),
+            "café"
+        );
+        assert_eq!(
+            decode_text(b"plain ascii", Some("windows-1252")),
+            "plain ascii"
+        );
+    }
+
+    /// **(R10)** format=flowed is joined on both paths; fixed text is not.
+    #[test]
+    fn format_flowed_is_decoded_on_both_paths() {
+        let flowed = b"Hello Jonas, here are a few \r\nthoughts that I \r\nwant to share.\r\n\r\n> quoted soft \r\n> break\r\n-- \r\nAda\r\n";
+        let ct = "text/plain; charset=utf-8; format=flowed";
+        let api = parse_gmail_message(
+            AccountId(1),
+            &single_part("text/plain", ct, flowed),
+            MessageFormat::Full,
+        )
+        .unwrap();
+        let expected = "Hello Jonas, here are a few thoughts that I want to share.\n\n> quoted soft break\n-- \nAda\n";
+        assert_eq!(api.body.unwrap().plain.as_deref(), Some(expected));
+        let raw = parse_rfc822(&raw_single(ct, "x", flowed)).unwrap();
+        assert_eq!(raw.body.plain.as_deref(), Some(expected));
+        // delsp=yes removes the space before the break.
+        let ct = "text/plain; format=\"flowed\"; delsp=yes";
+        let api = parse_gmail_message(
+            AccountId(1),
+            &single_part("text/plain", ct, "日本語 \r\nのメール".as_bytes()),
+            MessageFormat::Full,
+        )
+        .unwrap();
+        assert_eq!(api.body.unwrap().plain.as_deref(), Some("日本語のメール"));
+        // Without format=flowed, trailing spaces keep their line breaks.
+        let raw = parse_rfc822(&raw_single(
+            "text/plain; charset=utf-8",
+            "x",
+            b"one \r\ntwo",
+        ))
+        .unwrap();
+        assert_eq!(raw.body.plain.as_deref(), Some("one \ntwo"));
+    }
+
+    /// **(R11)** An attached message is a chip named after its subject on
+    /// both paths, and its text is not merged into the body.
+    #[test]
+    fn attached_messages_are_named_after_their_subject() {
+        let inner = "From: b@example.com\r\nSubject: Q4 numbers / draft\r\nContent-Type: text/plain\r\n\r\ninner text\r\n";
+        let raw = format!(
+            "From: a@example.com\r\nSubject: Fwd\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nouter text\r\n--B\r\nContent-Type: message/rfc822\r\n\r\n{inner}\r\n--B--\r\n"
+        );
+        let parsed = parse_rfc822(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.body.plain.as_deref(), Some("outer text"));
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(
+            parsed.attachments[0].meta.filename,
+            "Q4 numbers - draft.eml"
+        );
+        assert_eq!(parsed.attachments[0].meta.mime_type, "message/rfc822");
+        assert!(String::from_utf8_lossy(&parsed.attachments[0].data).contains("inner text"));
+
+        let api = json!({
+            "id": "m", "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "parts": [
+                    {"partId": "0", "mimeType": "text/plain", "body": {"size": 10, "data": b64url_encode(b"outer text")}},
+                    {"partId": "1", "mimeType": "message/rfc822", "filename": "",
+                     "body": {"size": 120},
+                     "parts": [{"partId": "1.0", "mimeType": "text/plain",
+                                "headers": [{"name": "Subject", "value": "Q4 numbers / draft"}],
+                                "body": {"size": 10, "data": b64url_encode(b"inner text")}}]}
+                ]
+            }
+        });
+        let api = parse_gmail_message(AccountId(1), &api, MessageFormat::Full).unwrap();
+        let body = api.body.unwrap();
+        assert_eq!(body.plain.as_deref(), Some("outer text"));
+        assert_eq!(api.message.attachments.len(), 1);
+        assert_eq!(
+            api.message.attachments[0].filename,
+            "Q4 numbers - draft.eml"
+        );
+        // Without a subject the chip still has a name.
+        assert_eq!(attached_message_name(None), "Attached message.eml");
+    }
+
+    /// **(R20)** text/calendar inside multipart/alternative is not body
+    /// text on the raw path, as on the Gmail-API path.
+    #[test]
+    fn only_text_plain_is_body_text_on_the_raw_path() {
+        let raw = "From: a@example.com\r\nSubject: Invite\r\nContent-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nYou are invited\r\n--B\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n--B--\r\n";
+        let parsed = parse_rfc822(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.body.plain.as_deref(), Some("You are invited"));
+        assert!(
+            parsed
+                .attachments
+                .iter()
+                .any(|a| a.meta.mime_type == "text/calendar")
+        );
+        assert_eq!(parsed.attachments[0].meta.filename, "invite.ics");
+        // With a named invite.ics attached as well, the invitation is one
+        // chip, not two.
+        let mixed = format!(
+            "From: a@example.com\r\nSubject: Invite\r\nContent-Type: multipart/mixed; boundary=M\r\n\r\n--M\r\n{}\r\n--M\r\nContent-Type: application/ics; name=\"invite.ics\"\r\nContent-Disposition: attachment; filename=\"invite.ics\"\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n--M--\r\n",
+            raw.split_once("\r\n\r\n")
+                .map(|(head, rest)| {
+                    let ct = head
+                        .lines()
+                        .find(|l| l.starts_with("Content-Type"))
+                        .unwrap_or_default();
+                    format!("{ct}\r\n\r\n{rest}")
+                })
+                .unwrap()
+        );
+        let parsed = parse_rfc822(mixed.as_bytes()).unwrap();
+        let names: Vec<&str> = parsed
+            .attachments
+            .iter()
+            .map(|a| a.meta.filename.as_str())
+            .collect();
+        assert_eq!(names, ["invite.ics"]);
+        assert_eq!(parsed.attachments[0].meta.mime_type, "application/ics");
+        assert_eq!(parsed.body.plain.as_deref(), Some("You are invited"));
+        let api = json!({
+            "id": "m", "threadId": "t",
+            "payload": {"mimeType": "multipart/alternative", "parts": [
+                {"partId": "0", "mimeType": "text/plain", "body": {"size": 15, "data": b64url_encode(b"You are invited")}},
+                {"partId": "1", "mimeType": "text/calendar", "body": {"size": 30, "data": b64url_encode(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR")}}
+            ]}
+        });
+        let api = parse_gmail_message(AccountId(1), &api, MessageFormat::Full).unwrap();
+        assert_eq!(api.body.unwrap().plain.as_deref(), Some("You are invited"));
     }
 }

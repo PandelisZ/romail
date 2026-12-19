@@ -291,7 +291,7 @@ impl Canvas for FakeCanvas {
         Ok(())
     }
     fn tool_host(&self) -> Arc<dyn CanvasToolHost> {
-        Arc::new(crate::tools::StubToolHost)
+        Arc::new(DemoToolHost)
     }
     fn principal_for_token(&self, _token: &str) -> Option<CanvasPrincipal> {
         None
@@ -307,6 +307,32 @@ impl Canvas for FakeCanvas {
         Ok(())
     }
     fn shutdown(&self) {}
+}
+
+/// The tool host of the scripted canvas: lists the canvas tools and
+/// refuses calls (no agent is connected to the demo canvas).
+pub struct DemoToolHost;
+
+impl CanvasToolHost for DemoToolHost {
+    fn tools(&self) -> Vec<romail_core::canvas::CanvasToolSpec> {
+        crate::tools::specs()
+    }
+    fn call(
+        &self,
+        _principal: &CanvasPrincipal,
+        tool: &str,
+        _args: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        Err(Error::invalid(format!(
+            "{tool}: the demo canvas has no agent connection"
+        )))
+    }
+    fn record_mail_action(
+        &self,
+        _principal: &CanvasPrincipal,
+        _action: romail_core::canvas::CanvasMailAction,
+    ) {
+    }
 }
 
 #[cfg(test)]

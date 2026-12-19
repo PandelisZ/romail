@@ -2,28 +2,63 @@
 //!
 //! [`PreparedBody::new`] runs once per message on the background executor
 //! when a thread is loaded: it flattens every block's spans into one string
-//! with style and link ranges, drops empty blocks and works out which runs
-//! of quoted text fold away. [`render_prepared`] only turns that into
-//! elements.
+//! with style and link ranges, shortens raw URLs to readable labels, drops
+//! empty blocks, merges runs of images and buttons into one row, and works
+//! out which runs of reply history fold away. [`render_body_row`] and
+//! [`render_prepared`] only turn that into elements.
+//!
+//! **Reading layout (R2, R18).** Text is set at 15/24 in a column at most
+//! [`READING_MEASURE`] wide (at most about 80 characters), code at 13. The space
+//! above a block depends on its kind ([`PreparedBody::space_before`]).
 //!
 //! **Security.** Nothing here interprets HTML, fetches anything or follows
-//! a link by itself. Text comes from `MailService::render_body`; a link is
-//! opened only by an explicit click (or the `w` picker) and only when
-//! [`is_safe_link`] accepts its scheme. The hover text of a link always
-//! shows where it really goes, and says so when the visible text names a
-//! different site ([`link_mismatch`]).
+//! a link by itself. Text comes from `MailService::render_body_with`; a link
+//! is opened only by an explicit click (or the `w` picker) and only when
+//! [`is_safe_link`] accepts its scheme. Remote images are never loaded:
+//! they are placeholders (decision D2 is open). Inline `cid:` images are
+//! drawn once [`super::inline_images`] has decoded the message's own part
+//! (R7); until then, or if that fails, they are placeholders too. The
+//! hover text of a link always shows where it really goes (through known
+//! tracking redirects, decoded locally), and a link whose text names
+//! another site carries a warning badge with the real host
+//! ([`romail_core::links::link_mismatch`]).
 
+use super::inline_images::{InlinePicture, InlinePictures, InlineState};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _};
-use crate::ui::components::{Icon, IconName, tooltip};
+use crate::ui::components::{Button, Icon, IconName, tooltip};
 use gpui::{
-    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveText, Role,
-    SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveText, Pixels,
+    Role, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, prelude::*,
+    px, relative,
 };
-use romail_core::{BodyBlock, RenderedBody, TextSpan};
+use romail_core::links;
+use romail_core::{
+    BlockAttrs, BodyBlock, CellAlign, ImageSource, RenderedBody, TableBlock, TextSpan,
+};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// The widest a body's text column gets (R2): at most about 80 characters
+/// of 15 px text (the system font averages about 6.6 px a character). The
+/// message card stays full width; the column is left-aligned.
+pub const READING_MEASURE: Pixels = px(520.);
+/// Tables, code and pictures may use more width than prose: they are read
+/// by column or by line, not as running text.
+pub const WIDE_MEASURE: Pixels = px(760.);
+/// Body text: size and line height (R2).
+pub const BODY_SIZE: Pixels = px(15.);
+pub const BODY_LINE: Pixels = px(24.);
+/// Code and preformatted text.
+pub const CODE_SIZE: Pixels = px(13.);
+pub const CODE_LINE: Pixels = px(20.);
+/// Fine print and signatures.
+pub const SMALL_SIZE: Pixels = px(13.);
+pub const SMALL_LINE: Pixels = px(20.);
+
+/// The longest a shortened link label gets, in characters.
+const LINK_LABEL_CHARS: usize = 48;
 
 /// Link targets the reader is willing to hand to the system.
 pub fn is_safe_link(url: &str) -> bool {
@@ -37,56 +72,78 @@ pub fn is_safe_link(url: &str) -> bool {
 pub fn link_host(target: &str) -> Option<String> {
     let trimmed = target.trim();
     let lower = trimmed.to_ascii_lowercase();
-    let rest = if let Some(rest) = lower.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = lower.strip_prefix("http://") {
-        rest
-    } else if lower.contains("://") || lower.starts_with("mailto:") {
+    if lower.starts_with("mailto:") {
+        return None;
+    }
+    let host = if lower.starts_with("https://") || lower.starts_with("http://") {
+        links::target_host(trimmed)?
+    } else if lower.contains("://") {
         return None;
     } else {
-        lower.as_str()
+        links::target_host(&format!("https://{trimmed}"))?
     };
-    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default();
-    let host = host.strip_prefix("www.").unwrap_or(host);
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
     let plausible = host.contains('.')
         && !host.starts_with('.')
         && !host.ends_with('.')
         && host
             .chars()
             .all(|c| c.is_alphanumeric() || c == '.' || c == '-');
-    plausible.then(|| host.to_owned())
+    plausible.then_some(host)
 }
 
 /// The visible text of a link names one site and the link goes to another
-/// (`paypal.com` leading to `evil.example`): the classic phishing shape.
+/// (`paypal.com` or "Visit paypal.com today" leading to `evil.example`):
+/// the classic phishing shape. File names (`CHANGELOG.md`) are not sites
+/// (R15).
 pub fn link_mismatch(visible: &str, url: &str) -> bool {
-    let visible = visible.trim();
-    if visible.contains(char::is_whitespace) {
-        return false;
-    }
-    match (link_host(visible), link_host(url)) {
-        (Some(shown), Some(actual)) => shown != actual,
-        _ => false,
+    links::link_mismatch(visible, url)
+}
+
+/// Where a link really goes: the destination of a well-known redirector
+/// (Google, SafeLinks, URL Defense), decoded locally, or the link itself.
+/// Any other host that merely names a destination in its query is not
+/// trusted to go there, so it stays what the link is.
+fn destination(url: &str) -> String {
+    if links::is_trusted_redirect(url) {
+        links::unwrap_redirect(url).unwrap_or_else(|| url.to_owned())
+    } else {
+        url.to_owned()
     }
 }
 
 /// What hovering a link shows: the real destination, flagged when the text
-/// suggests another one.
+/// suggests another one, and named when a tracker sits in between.
 pub fn link_tooltip(visible: &str, url: &str) -> String {
     const MAX: usize = 160;
-    let mut shown: String = url.chars().take(MAX).collect();
-    if url.chars().count() > MAX {
-        shown.push('…');
-    }
-    if link_mismatch(visible, url) {
-        format!(
-            "Careful: this link goes to {}, not where its text says. {shown}",
-            link_host(url).unwrap_or_default()
-        )
-    } else {
+    let shorten = |text: &str| {
+        let mut shown: String = text.chars().take(MAX).collect();
+        if text.chars().count() > MAX {
+            shown.push('…');
+        }
         shown
+    };
+    let host = link_host(url).unwrap_or_default();
+    if link_mismatch(visible, url) {
+        return format!(
+            "Careful: this link goes to {host}, not where its text says. {}",
+            shorten(url)
+        );
+    }
+    match links::unwrap_redirect(url) {
+        Some(real) if links::is_trusted_redirect(url) => {
+            let real_host = link_host(&real).unwrap_or_default();
+            format!("Goes to {real_host} (through {host}). {}", shorten(&real))
+        }
+        // A tracker that names a destination: both, and which one opens.
+        Some(real) => {
+            let real_host = link_host(&real).unwrap_or_default();
+            format!(
+                "Opens {host}, which says it leads to {real_host}. {}",
+                shorten(url)
+            )
+        }
+        None => shorten(url),
     }
 }
 
@@ -99,6 +156,8 @@ pub struct RunStyle {
     pub strikethrough: bool,
     pub code: bool,
     pub link: bool,
+    /// The warning badge after a deceptive link (R15).
+    pub warning: bool,
 }
 
 impl RunStyle {
@@ -113,6 +172,24 @@ pub struct PreparedLink {
     pub url: SharedString,
     pub tooltip: SharedString,
     pub mismatch: bool,
+    /// The host the link really leads to (through tracking redirects).
+    pub host: SharedString,
+}
+
+impl PreparedLink {
+    fn new(range: Range<usize>, visible: &str, url: &str) -> Self {
+        let real = destination(url);
+        Self {
+            tooltip: link_tooltip(visible, url).into(),
+            mismatch: link_mismatch(visible, url),
+            host: link_host(&real)
+                .or_else(|| real.strip_prefix("mailto:").map(str::to_owned))
+                .unwrap_or_else(|| real.clone())
+                .into(),
+            url: url.to_owned().into(),
+            range,
+        }
+    }
 }
 
 /// Spans flattened to one string with style and link ranges (byte offsets
@@ -124,41 +201,86 @@ pub struct PreparedText {
     pub links: Arc<[PreparedLink]>,
 }
 
+/// Drop characters that can disguise text.
+fn clean(text: &str) -> String {
+    text.chars().filter(|c| !is_hidden_control(*c)).collect()
+}
+
 impl PreparedText {
     pub fn new(spans: &[TextSpan]) -> Self {
         let mut out = String::new();
         let mut runs: Vec<(Range<usize>, RunStyle)> = Vec::new();
         let mut links: Vec<PreparedLink> = Vec::new();
         for span in spans {
-            let start = out.len();
             // Control characters have no business in display text; bidi
             // overrides in particular can make a link read as another one.
-            out.extend(span.text.chars().filter(|c| !is_hidden_control(*c)));
-            let range = start..out.len();
-            if range.is_empty() {
+            let written = clean(&span.text);
+            if written.is_empty() {
                 continue;
             }
             let link = span.link.as_deref().filter(|url| is_safe_link(url));
-            let style = RunStyle {
+            let mut style = RunStyle {
                 bold: span.bold,
                 italic: span.italic,
                 underline: span.underline,
                 strikethrough: span.strikethrough,
                 code: span.code,
-                link: link.is_some(),
+                link: false,
+                warning: false,
             };
-            if !style.is_plain() {
-                runs.push((range.clone(), style));
+            let Some(url) = link else {
+                let start = out.len();
+                out.push_str(&written);
+                if !style.is_plain() {
+                    runs.push((start..out.len(), style));
+                }
+                continue;
+            };
+            // (R14) Space around a link is not part of it: no underline
+            // runs over it and neighbouring links never touch.
+            let core = written.trim();
+            let lead = &written[..written.len() - written.trim_start().len()];
+            let trail = &written[written.trim_end().len()..];
+            // Nothing to keep apart at the start of the text.
+            if !out.is_empty() {
+                out.push_str(lead);
             }
-            if let Some(url) = link {
-                let visible = &out[range.clone()];
-                links.push(PreparedLink {
-                    tooltip: link_tooltip(visible, url).into(),
-                    mismatch: link_mismatch(visible, url),
-                    url: url.to_owned().into(),
-                    range,
-                });
+            if core.is_empty() {
+                out.push_str(trail);
+                continue;
             }
+            // (R3) A raw URL as the text reads as host and trimmed path;
+            // the full destination is in the tooltip.
+            let shown = if links::label_is_url(core, url) {
+                let target = if core == url.trim() {
+                    destination(url)
+                } else {
+                    core.to_owned()
+                };
+                clean(&links::display_label(&target, LINK_LABEL_CHARS))
+            } else {
+                core.to_owned()
+            };
+            let start = out.len();
+            out.push_str(&shown);
+            let range = start..out.len();
+            style.link = true;
+            runs.push((range.clone(), style));
+            let prepared = PreparedLink::new(range, core, url);
+            if prepared.mismatch {
+                // (R15) A badge with the real host, outside the link.
+                let start = out.len();
+                out.push_str(&format!("\u{00A0}⚠\u{00A0}{}\u{00A0}", prepared.host));
+                runs.push((
+                    start..out.len(),
+                    RunStyle {
+                        warning: true,
+                        ..RunStyle::default()
+                    },
+                ));
+            }
+            links.push(prepared);
+            out.push_str(trail);
         }
         // Trailing whitespace would only add blank lines.
         let trimmed = out.trim_end().len();
@@ -190,6 +312,97 @@ fn is_hidden_control(c: char) -> bool {
         || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// An image: a placeholder, or (R7) a picture decoded from the message's
+/// own `cid:` attachment once [`super::inline_images`] has it. Remote
+/// images are never loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedImage {
+    /// What the chip says: the alt text, or "Image".
+    pub label: SharedString,
+    pub has_alt: bool,
+    pub remote: bool,
+    /// The normalised `Content-ID` of an inline (`cid:`) image.
+    pub content_id: Option<SharedString>,
+    pub link: Option<PreparedLink>,
+    /// Declared size, capped for drawing.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedButton {
+    pub label: SharedString,
+    pub link: PreparedLink,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedTable {
+    pub header: Vec<PreparedText>,
+    pub rows: Vec<Vec<PreparedText>>,
+    pub align: Vec<CellAlign>,
+    /// Share of the width per column (sums to 1).
+    pub widths: Vec<f32>,
+    pub truncated: bool,
+}
+
+impl Eq for PreparedTable {}
+
+impl PreparedTable {
+    fn new(table: &TableBlock) -> Self {
+        let prepare = |cells: &[romail_core::TableCell]| -> Vec<PreparedText> {
+            cells.iter().map(|c| PreparedText::new(&c.spans)).collect()
+        };
+        let header = prepare(&table.header);
+        let rows: Vec<Vec<PreparedText>> = table.rows.iter().map(|r| prepare(r)).collect();
+        let columns = rows
+            .iter()
+            .map(Vec::len)
+            .chain(std::iter::once(header.len()))
+            .max()
+            .unwrap_or(0);
+        // Column widths follow the longest cell, within limits, so short
+        // number columns do not get half the table. Every column also pays
+        // for its padding (about three characters), so a short cell such
+        // as a date is not wrapped ("Dec / 01").
+        const PADDING: usize = 3;
+        let mut chars = vec![4 + PADDING; columns];
+        for row in rows.iter().chain(std::iter::once(&header)) {
+            for (column, cell) in row.iter().enumerate() {
+                let longest = cell
+                    .text
+                    .lines()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                chars[column] = chars[column].max(longest.min(40) + PADDING + 1);
+            }
+        }
+        let total: usize = chars.iter().sum::<usize>().max(1);
+        let widths = chars.iter().map(|c| *c as f32 / total as f32).collect();
+        let mut align = table.align.clone();
+        align.resize(columns, CellAlign::Start);
+        Self {
+            header,
+            rows,
+            align,
+            widths,
+            truncated: table.truncated,
+        }
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &PreparedText> {
+        self.header.iter().chain(self.rows.iter().flatten())
+    }
+}
+
+/// The header of a forwarded message (R11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedForward {
+    pub from: SharedString,
+    pub details: SharedString,
+    pub subject: Option<SharedString>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedBlock {
     Paragraph(PreparedText),
@@ -203,17 +416,89 @@ pub enum PreparedBlock {
     },
     ListItem {
         depth: u8,
+        /// Empty for a later paragraph of the same item (R12).
         marker: SharedString,
         text: PreparedText,
     },
     Preformatted(SharedString),
     Rule,
-    Image(SharedString),
+    /// One row of image placeholders (R6, R19): consecutive images are
+    /// drawn together.
+    Images(Vec<PreparedImage>),
+    /// One row of call-to-action buttons (R14).
+    Buttons(Vec<PreparedButton>),
+    Table(Arc<PreparedTable>),
+    Forwarded(PreparedForward),
 }
 
 impl PreparedBlock {
-    fn is_quote(&self) -> bool {
-        matches!(self, PreparedBlock::Quote { .. })
+    fn texts(&self) -> Vec<&PreparedText> {
+        match self {
+            PreparedBlock::Paragraph(text)
+            | PreparedBlock::Heading { text, .. }
+            | PreparedBlock::Quote { text, .. }
+            | PreparedBlock::ListItem { text, .. } => vec![text],
+            PreparedBlock::Table(table) => table.texts().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The kind, for tests that look up a block's bounds.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            PreparedBlock::Paragraph(_) => "paragraph",
+            PreparedBlock::Heading { .. } => "heading",
+            PreparedBlock::Quote { .. } => "quote",
+            PreparedBlock::ListItem { .. } => "list-item",
+            PreparedBlock::Preformatted(_) => "preformatted",
+            PreparedBlock::Rule => "rule",
+            PreparedBlock::Images(_) => "images",
+            PreparedBlock::Buttons(_) => "buttons",
+            PreparedBlock::Table(_) => "table",
+            PreparedBlock::Forwarded(_) => "forwarded",
+        }
+    }
+
+    fn is_text(&self) -> bool {
+        !matches!(
+            self,
+            PreparedBlock::Images(_) | PreparedBlock::Rule | PreparedBlock::Buttons(_)
+        )
+    }
+}
+
+/// How a block is presented, from the converter's [`BlockAttrs`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockStyle {
+    /// Fine print, footers, signatures: muted and smaller (R18, R10).
+    pub muted: bool,
+    pub small: bool,
+    pub signature: bool,
+    /// Reply history: folds behind "Show quoted text" (R13, R16).
+    pub history: bool,
+    /// A newsletter's blockquote: drawn as a quote, never folded (R13).
+    pub pull_quote: bool,
+    /// Right-to-left text: right-aligned, markers on the right (R8).
+    pub rtl: bool,
+    /// Quote bars to draw left of a non-quote block inside a quote.
+    pub quote_depth: u8,
+    /// Whether the converter said anything about this block (bodies from
+    /// older converters fold their quotes the old way).
+    pub explicit: bool,
+}
+
+impl BlockStyle {
+    fn new(attrs: &BlockAttrs) -> Self {
+        Self {
+            muted: attrs.muted || attrs.signature,
+            small: attrs.small || attrs.signature,
+            signature: attrs.signature,
+            history: attrs.history,
+            pull_quote: attrs.pull_quote,
+            rtl: attrs.rtl,
+            quote_depth: attrs.quote_depth.min(5),
+            explicit: *attrs != BlockAttrs::default(),
+        }
     }
 }
 
@@ -229,10 +514,15 @@ pub struct QuoteFold {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreparedBody {
     pub blocks: Vec<PreparedBlock>,
+    /// Presentation of each block (same length as `blocks`).
+    pub styles: Vec<BlockStyle>,
     pub folds: Vec<QuoteFold>,
     pub blocked_remote_images: u32,
     /// Every safe link of the body in reading order (the `w` picker).
     pub links: Vec<(SharedString, PreparedLink)>,
+    /// The body is mostly images that are not loaded (R6): the banner
+    /// offers its first link.
+    pub mostly_images: Option<PreparedLink>,
 }
 
 /// Quote runs shorter than this stay visible unless they end the message.
@@ -256,16 +546,25 @@ fn is_attribution(text: &str) -> bool {
         || lower.starts_with("---------- forwarded message")
 }
 
-fn find_folds(blocks: &[PreparedBlock]) -> Vec<QuoteFold> {
+/// Whether a block is folded-away reply history: marked so by the
+/// converter, or (bodies without attributes) any quote.
+fn is_foldable(block: &PreparedBlock, style: &BlockStyle) -> bool {
+    if style.pull_quote {
+        return false;
+    }
+    style.history || (!style.explicit && matches!(block, PreparedBlock::Quote { .. }))
+}
+
+fn find_folds(blocks: &[PreparedBlock], styles: &[BlockStyle]) -> Vec<QuoteFold> {
     let mut folds = Vec::new();
     let mut index = 0;
     while index < blocks.len() {
-        if !blocks[index].is_quote() {
+        if !is_foldable(&blocks[index], &styles[index]) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < blocks.len() && blocks[index].is_quote() {
+        while index < blocks.len() && is_foldable(&blocks[index], &styles[index]) {
             index += 1;
         }
         let trailing = index == blocks.len();
@@ -275,7 +574,12 @@ fn find_folds(blocks: &[PreparedBlock]) -> Vec<QuoteFold> {
         let lines = blocks[start..index]
             .iter()
             .map(|block| match block {
-                PreparedBlock::Quote { text, .. } => text.text.lines().count().max(1),
+                PreparedBlock::Quote { text, .. }
+                | PreparedBlock::Paragraph(text)
+                | PreparedBlock::ListItem { text, .. }
+                | PreparedBlock::Heading { text, .. } => text.text.lines().count().max(1),
+                PreparedBlock::Preformatted(text) => text.lines().count().max(1),
+                PreparedBlock::Table(table) => table.rows.len() + 1,
                 _ => 1,
             })
             .sum();
@@ -283,6 +587,7 @@ fn find_folds(blocks: &[PreparedBlock]) -> Vec<QuoteFold> {
             && folds
                 .last()
                 .is_none_or(|fold: &QuoteFold| fold.blocks.end < start)
+            && !styles[start - 1].history
             && matches!(&blocks[start - 1], PreparedBlock::Paragraph(text) if is_attribution(&text.text));
         folds.push(QuoteFold {
             blocks: if with_attribution { start - 1 } else { start }..index,
@@ -434,6 +739,37 @@ pub enum BodyRow {
     Fold(usize),
 }
 
+fn prepare_image(image: &romail_core::ImageBlock) -> PreparedImage {
+    let alt = clean(&image.alt);
+    let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label: String = if alt.is_empty() {
+        "Image".into()
+    } else if alt.chars().count() > 60 {
+        alt.chars().take(59).chain(std::iter::once('…')).collect()
+    } else {
+        alt.clone()
+    };
+    let link = image
+        .link
+        .as_deref()
+        .filter(|url| is_safe_link(url))
+        .map(|url| PreparedLink::new(0..0, &alt, url));
+    PreparedImage {
+        label: label.into(),
+        has_alt: !alt.is_empty(),
+        remote: matches!(image.source, ImageSource::Remote { .. }),
+        content_id: match &image.source {
+            ImageSource::Inline { content_id } => {
+                Some(super::inline_images::normalize_cid(content_id).into())
+            }
+            _ => None,
+        },
+        link,
+        width: image.width,
+        height: image.height,
+    }
+}
+
 impl PreparedBody {
     /// The rows to draw, top to bottom. Folded quote runs are replaced by
     /// their toggle unless `show_quotes`.
@@ -459,12 +795,11 @@ impl PreparedBody {
     }
 
     pub fn new(body: &RenderedBody) -> Self {
-        let mut blocks = Vec::with_capacity(body.blocks.len());
+        let mut blocks: Vec<PreparedBlock> = Vec::with_capacity(body.blocks.len());
+        let mut styles: Vec<BlockStyle> = Vec::with_capacity(body.blocks.len());
         for block in &body.blocks {
-            // STUB (reader): round-4 presentation attributes (rtl, small,
-            // muted, signature, history, pull-quote, quote depth) are
-            // ignored until R8/R10/R13/R16/R18 draw them.
-            let (_attrs, block) = block.parts();
+            let (attrs, block) = block.parts();
+            let style = BlockStyle::new(&attrs);
             let prepared = match block {
                 BodyBlock::Paragraph { spans } => {
                     PreparedBlock::Paragraph(PreparedText::new(spans))
@@ -484,45 +819,54 @@ impl PreparedBody {
                 } => PreparedBlock::ListItem {
                     depth: (*depth).max(1),
                     marker: match ordinal {
+                        _ if attrs.continuation => "".into(),
                         Some(n) => format!("{n}.").into(),
                         None => "•".into(),
                     },
                     text: PreparedText::new(spans),
                 },
                 BodyBlock::Preformatted { text } => {
-                    let cleaned: String = text.chars().filter(|c| !is_hidden_control(*c)).collect();
-                    PreparedBlock::Preformatted(cleaned.trim_end().to_owned().into())
+                    PreparedBlock::Preformatted(clean(text).trim_end().to_owned().into())
                 }
                 BodyBlock::Rule => PreparedBlock::Rule,
                 BodyBlock::ImagePlaceholder { alt } => {
-                    let alt: String = alt.chars().filter(|c| !is_hidden_control(*c)).collect();
-                    PreparedBlock::Image(if alt.trim().is_empty() {
-                        "Image not loaded".into()
-                    } else {
-                        format!("Image not loaded: {}", alt.trim()).into()
-                    })
+                    PreparedBlock::Images(vec![prepare_image(&romail_core::ImageBlock {
+                        alt: alt.clone(),
+                        ..Default::default()
+                    })])
                 }
-                // STUB (reader): round-4 blocks drawn as their text until
-                // R4 (tables), R6/R7/R19 (images), R11 (forwarded cards) and
-                // R14 (buttons) give them real rows.
-                BodyBlock::Image(image) => {
-                    let alt: String = image
-                        .alt
-                        .chars()
-                        .filter(|c| !is_hidden_control(*c))
-                        .collect();
-                    PreparedBlock::Image(if alt.trim().is_empty() {
-                        "Image not loaded".into()
-                    } else {
-                        format!("Image not loaded: {}", alt.trim()).into()
-                    })
-                }
+                BodyBlock::Image(image) => PreparedBlock::Images(vec![prepare_image(image)]),
                 BodyBlock::Button { label, link } => {
-                    PreparedBlock::Paragraph(PreparedText::new(&[TextSpan {
-                        text: label.clone(),
-                        link: Some(link.clone()),
-                        ..TextSpan::default()
-                    }]))
+                    let label = clean(label).trim().to_owned();
+                    if is_safe_link(link) && !label.is_empty() {
+                        PreparedBlock::Buttons(vec![PreparedButton {
+                            link: PreparedLink::new(0..0, &label, link),
+                            label: label.into(),
+                        }])
+                    } else {
+                        PreparedBlock::Paragraph(PreparedText::new(&[TextSpan::plain(label)]))
+                    }
+                }
+                BodyBlock::Table(table) => {
+                    let table = PreparedTable::new(table);
+                    if table.texts().all(PreparedText::is_blank) {
+                        continue;
+                    }
+                    PreparedBlock::Table(Arc::new(table))
+                }
+                BodyBlock::Forwarded(header) => {
+                    let mut details = Vec::new();
+                    if let Some(date) = header.date.as_deref() {
+                        details.push(clean(date));
+                    }
+                    if let Some(to) = header.to.as_deref() {
+                        details.push(format!("to {}", clean(to)));
+                    }
+                    PreparedBlock::Forwarded(PreparedForward {
+                        from: clean(&header.from).into(),
+                        details: details.join(" · ").into(),
+                        subject: header.subject.as_deref().map(|s| clean(s).into()),
+                    })
                 }
                 other => PreparedBlock::Paragraph(PreparedText::new(&[TextSpan::plain(
                     other.plain_text(),
@@ -532,38 +876,114 @@ impl PreparedBody {
                 PreparedBlock::Paragraph(text) | PreparedBlock::Heading { text, .. } => {
                     text.is_blank()
                 }
+                PreparedBlock::Quote { text, .. } | PreparedBlock::ListItem { text, .. } => {
+                    text.is_blank()
+                }
                 PreparedBlock::Preformatted(text) => text.trim().is_empty(),
                 _ => false,
             };
-            if !blank {
-                split_long_block(prepared, &mut blocks);
+            if blank {
+                continue;
+            }
+            // Consecutive images and buttons share one row.
+            match (blocks.last_mut(), prepared) {
+                (Some(PreparedBlock::Images(row)), PreparedBlock::Images(more))
+                    if styles.last() == Some(&style) =>
+                {
+                    row.extend(more);
+                }
+                (Some(PreparedBlock::Buttons(row)), PreparedBlock::Buttons(more))
+                    if styles.last() == Some(&style) && row.len() < 6 =>
+                {
+                    row.extend(more);
+                }
+                (_, prepared) => {
+                    let before = blocks.len();
+                    split_long_block(prepared, &mut blocks);
+                    styles.resize(blocks.len().max(before), style);
+                }
             }
         }
-        let folds = find_folds(&blocks);
+        debug_assert_eq!(blocks.len(), styles.len());
+        let folds = find_folds(&blocks, &styles);
         let mut links = Vec::new();
         for block in &blocks {
-            let text = match block {
-                PreparedBlock::Paragraph(text)
-                | PreparedBlock::Heading { text, .. }
-                | PreparedBlock::Quote { text, .. }
-                | PreparedBlock::ListItem { text, .. } => text,
-                _ => continue,
-            };
-            for link in text.links.iter() {
-                let visible: SharedString = text.text[link.range.clone()].to_owned().into();
-                links.push((visible, link.clone()));
+            match block {
+                PreparedBlock::Images(images) => {
+                    for image in images {
+                        if let Some(link) = &image.link {
+                            links.push((image.label.clone(), link.clone()));
+                        }
+                    }
+                }
+                PreparedBlock::Buttons(buttons) => {
+                    for button in buttons {
+                        links.push((button.label.clone(), button.link.clone()));
+                    }
+                }
+                other => {
+                    for text in other.texts() {
+                        for link in text.links.iter() {
+                            let visible: SharedString =
+                                text.text[link.range.clone()].to_owned().into();
+                            links.push((visible, link.clone()));
+                        }
+                    }
+                }
             }
         }
+        let images: usize = blocks
+            .iter()
+            .map(|b| match b {
+                PreparedBlock::Images(images) => images.len(),
+                _ => 0,
+            })
+            .sum();
+        let text_blocks = blocks.iter().filter(|b| b.is_text()).count();
+        let mostly_images = (images >= 2 && text_blocks < 2)
+            .then(|| links.first().map(|(_, link)| link.clone()))
+            .flatten();
         Self {
             blocks,
+            styles,
             folds,
             blocked_remote_images: body.blocked_remote_images,
             links,
+            mostly_images,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// Presentation of block `index`.
+    pub fn style(&self, index: usize) -> BlockStyle {
+        self.styles.get(index).copied().unwrap_or_default()
+    }
+
+    /// The space above block `index` (R18): blocks of one list sit close,
+    /// headings get room above and stay with what follows, paragraphs are
+    /// apart.
+    pub fn space_before(&self, index: usize) -> Pixels {
+        if index == 0 {
+            return px(0.);
+        }
+        let (Some(prev), Some(cur)) = (self.blocks.get(index - 1), self.blocks.get(index)) else {
+            return px(0.);
+        };
+        let (prev_style, cur_style) = (self.style(index - 1), self.style(index));
+        let quoted = |block: &PreparedBlock, style: &BlockStyle| {
+            matches!(block, PreparedBlock::Quote { .. }) || style.quote_depth > 0
+        };
+        match (prev, cur) {
+            (_, PreparedBlock::Heading { level, .. }) if *level <= 3 => px(20.),
+            (PreparedBlock::Heading { .. }, _) => px(8.),
+            (PreparedBlock::ListItem { .. }, PreparedBlock::ListItem { .. }) => px(4.),
+            _ if quoted(prev, &prev_style) && quoted(cur, &cur_style) => px(8.),
+            _ if prev_style.small && cur_style.small => px(4.),
+            _ => px(12.),
+        }
     }
 
     /// The text as the user reads it with quotes shown, one block per line
@@ -585,13 +1005,47 @@ impl PreparedBody {
                     continue;
                 }
                 PreparedBlock::ListItem { marker, text, .. } => {
-                    out.push_str(marker);
-                    out.push(' ');
+                    if marker.is_empty() {
+                        out.push_str("  ");
+                    } else {
+                        out.push_str(marker);
+                        out.push(' ');
+                    }
                     out.push_str(&text.text);
                 }
                 PreparedBlock::Preformatted(text) => out.push_str(text),
                 PreparedBlock::Rule => out.push_str("---"),
-                PreparedBlock::Image(_) => continue,
+                PreparedBlock::Images(_) => continue,
+                PreparedBlock::Buttons(buttons) => {
+                    let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_ref()).collect();
+                    out.push_str(&labels.join(" · "));
+                }
+                PreparedBlock::Table(table) => {
+                    let line = |cells: &[PreparedText]| {
+                        cells
+                            .iter()
+                            .map(|c| c.text.as_ref())
+                            .collect::<Vec<_>>()
+                            .join("\t")
+                    };
+                    if !table.header.is_empty() {
+                        out.push_str(&line(&table.header));
+                        out.push('\n');
+                    }
+                    for row in &table.rows {
+                        out.push_str(&line(row));
+                        out.push('\n');
+                    }
+                    continue;
+                }
+                PreparedBlock::Forwarded(header) => {
+                    out.push_str("Forwarded message from ");
+                    out.push_str(&header.from);
+                    if let Some(subject) = &header.subject {
+                        out.push_str(": ");
+                        out.push_str(subject);
+                    }
+                }
             }
             out.push('\n');
         }
@@ -601,20 +1055,47 @@ impl PreparedBody {
 }
 
 fn highlight(style: RunStyle, theme: &Theme) -> HighlightStyle {
+    if style.warning {
+        return HighlightStyle {
+            color: Some(theme.danger),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            background_color: Some(theme.danger.opacity(0.12)),
+            ..Default::default()
+        };
+    }
     HighlightStyle {
         color: style.link.then_some(theme.accent),
         font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
         font_style: style.italic.then_some(FontStyle::Italic),
         background_color: style.code.then_some(theme.surface_active),
-        underline: (style.underline || style.link).then(|| UnderlineStyle {
-            thickness: px(1.),
-            ..Default::default()
-        }),
+        // (R3) Links are accent-coloured with a subtle underline; an
+        // explicit underline in the text stays a full-strength one.
+        underline: if style.underline {
+            Some(UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            })
+        } else if style.link {
+            Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(theme.accent.opacity(0.4)),
+                wavy: false,
+            })
+        } else {
+            None
+        },
         strikethrough: style.strikethrough.then(|| StrikethroughStyle {
             thickness: px(1.),
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// Open `link` if it is still safe: the only way a body opens anything.
+fn open_link(url: &str, cx: &mut App) {
+    if is_safe_link(url) {
+        cx.open_url(url);
     }
 }
 
@@ -650,8 +1131,8 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
         .on_click(ranges, move |index, _window, cx| {
             // An explicit click on a link that the sanitiser and
             // `is_safe_link` both accepted: hand it to the system.
-            if let Some(link) = click_links.get(index).filter(|l| is_safe_link(&l.url)) {
-                cx.open_url(&link.url);
+            if let Some(link) = click_links.get(index) {
+                open_link(&link.url, cx);
             }
         })
         .tooltip(move |index, window, cx| {
@@ -677,9 +1158,7 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
             .absolute()
             .inset_0()
             .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                if is_safe_link(&url) {
-                    cx.open_url(&url);
-                }
+                open_link(&url, cx);
             })
     });
     div()
@@ -689,45 +1168,512 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Strong direction of a character, for [`rtl_chunks`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Strong {
+    Ltr,
+    Rtl,
+    Neutral,
+}
+
+fn strong(c: char) -> Strong {
+    let rtl = matches!(c as u32,
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF);
+    if rtl {
+        Strong::Rtl
+    } else if c.is_alphabetic() {
+        Strong::Ltr
+    } else {
+        Strong::Neutral
+    }
+}
+
+fn word_direction(word: &str) -> Strong {
+    word.chars()
+        .map(strong)
+        .find(|d| *d != Strong::Neutral)
+        .unwrap_or(Strong::Neutral)
+}
+
+/// Longest right-to-left text laid out word by word; anything longer is
+/// left to the text system (its lines then read bottom-up, R8's known
+/// limit).
+const RTL_FLOW_MAX_BYTES: usize = 8_000;
+
+/// **(R8)** A right-to-left paragraph split into the pieces laid out from
+/// the right, line by line in logical order: each right-to-left word is a
+/// piece, a run of left-to-right words (with the numbers and punctuation
+/// between them) stays one piece so it reads left to right. Hard line
+/// breaks start a new line (outer `Vec`). Byte ranges into `text`.
+pub fn rtl_chunks(text: &str) -> Vec<Vec<Range<usize>>> {
+    let mut lines = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        let mut chunks: Vec<(Range<usize>, Strong)> = Vec::new();
+        let mut at = 0;
+        for word in line.split(' ') {
+            let start = offset + at;
+            at += word.len() + 1;
+            if word.is_empty() {
+                continue;
+            }
+            let range = start..start + word.len();
+            let direction = word_direction(word);
+            match chunks.last_mut() {
+                // Join a left-to-right run (numbers and punctuation after
+                // a left-to-right word belong to it).
+                Some((last, Strong::Ltr)) if direction != Strong::Rtl => last.end = range.end,
+                _ => chunks.push((range, direction)),
+            }
+        }
+        // A neutral tail of a left-to-right run that ends the run before
+        // right-to-left text stays with it; nothing more to resolve here.
+        lines.push(chunks.into_iter().map(|(range, _)| range).collect());
+        offset += line.len() + 1;
+    }
+    lines
+}
+
+impl PreparedText {
+    /// The part of the text in `range` (on character boundaries), with its
+    /// styles and links.
+    pub fn slice(&self, range: Range<usize>) -> PreparedText {
+        let clip = |r: &Range<usize>| -> Option<Range<usize>> {
+            let start = r.start.max(range.start);
+            let end = r.end.min(range.end);
+            (start < end).then(|| start - range.start..end - range.start)
+        };
+        PreparedText {
+            text: self
+                .text
+                .get(range.clone())
+                .unwrap_or_default()
+                .to_owned()
+                .into(),
+            runs: self
+                .runs
+                .iter()
+                .filter_map(|(r, style)| clip(r).map(|r| (r, *style)))
+                .collect(),
+            links: self
+                .links
+                .iter()
+                .filter_map(|link| {
+                    clip(&link.range).map(|r| PreparedLink {
+                        range: r,
+                        ..link.clone()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+}
+
+/// Text of a block: right-to-left blocks flow from the right in logical
+/// line order (R8); everything else is one text element.
+fn render_flow(prepared: &PreparedText, rtl: bool, id: usize, cx: &App) -> AnyElement {
+    if !rtl || prepared.text.len() > RTL_FLOW_MAX_BYTES {
+        return render_text(prepared, id, cx);
+    }
+    let lines = rtl_chunks(&prepared.text);
+    let mut n = 0usize;
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .children(lines.into_iter().map(|chunks| {
+            div()
+                .flex()
+                .flex_row_reverse()
+                .flex_wrap()
+                .gap_x(px(4.))
+                .min_h(BODY_LINE)
+                .children(chunks.into_iter().map(|range| {
+                    n += 1;
+                    let piece = prepared.slice(range);
+                    // Unique ids per piece (blocks are < 100,000 per
+                    // message, pieces < 8,000 per block).
+                    render_text(&piece, (1 << 40) + id * 8_192 + n, cx)
+                }))
+        }))
+        .into_any_element()
+}
+
 /// Links of one paragraph exposed to assistive technology (a paragraph
 /// with more is a link farm; the text itself is still read in full).
 const MAX_SPOKEN_LINKS: usize = 32;
 
-fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
+/// A small picture-frame glyph: images are not attachments (R19).
+fn image_glyph(color: gpui::Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .relative()
+        .w(px(13.))
+        .h(px(10.))
+        .rounded(px(2.))
+        .border_1()
+        .border_color(color)
+        .child(
+            div()
+                .absolute()
+                .top(px(1.5))
+                .right(px(1.5))
+                .size(px(3.))
+                .rounded_full()
+                .bg(color),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(1.))
+                .left(px(1.5))
+                .w(px(6.))
+                .h(px(3.))
+                .bg(color),
+        )
+}
+
+/// A declared image size (CSS pixels = points) scaled down to fit the
+/// reading column, aspect kept; never below a visible minimum.
+pub fn fit_to_column(width: f32, height: f32) -> (f32, f32) {
+    let max = f32::from(WIDE_MEASURE);
+    let (w, h) = (width.max(1.), height.max(1.));
+    let scale = (max / w).min(1.);
+    ((w * scale).max(8.), (h * scale).max(8.))
+}
+
+/// (R7) An inline image drawn from its decoded bytes, at its declared
+/// size (or its pixel size) scaled down to the reading column.
+fn render_picture(
+    image: &PreparedImage,
+    picture: &InlinePicture,
+    id: usize,
+    cx: &App,
+) -> AnyElement {
     let theme = Theme::get(cx);
-    match block {
-        PreparedBlock::Paragraph(text) => div().child(render_text(text, id, cx)).into_any_element(),
-        PreparedBlock::Heading { level, text } => {
-            let (size, line) = match level {
-                1 => (px(20.), px(28.)),
-                2 => (px(17.), px(25.)),
-                3 => (text::LG, px(22.)),
-                _ => (text::BODY, px(21.)),
-            };
+    let (w, h) = picture.display_size(image.width, image.height);
+    let label: SharedString = image.label.clone();
+    let mut frame = div()
+        .id(("body-picture", id))
+        .debug_selector(|| "body-picture".to_owned())
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .rounded(radius::SM)
+        .overflow_hidden()
+        .role(Role::Image)
+        .aria_label(label.clone())
+        .child(
+            gpui::img(gpui::ImageSource::Render(picture.image.clone()))
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain),
+        );
+    if let Some(link) = &image.link {
+        let url = link.url.clone();
+        frame = frame
+            .role(Role::Link)
+            .cursor_pointer()
+            .border_1()
+            .border_color(theme.border)
+            .on_click(move |_, _, cx| open_link(&url, cx))
+            .tooltip(tooltip::text(link.tooltip.clone(), None));
+    } else if image.has_alt {
+        frame = frame.tooltip(tooltip::text(label, None));
+    }
+    frame.into_any_element()
+}
+
+fn render_images(
+    images: &[PreparedImage],
+    pictures: Option<&InlinePictures>,
+    id: usize,
+    cx: &App,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    // A lone large image keeps a box of (about) its declared shape; small
+    // or undescribed ones are compact chips in one wrapping row.
+    let single_large = images.len() == 1
+        && images[0]
+            .width
+            .zip(images[0].height)
+            .is_some_and(|(w, h)| w >= 200 && h >= 80);
+    let chips = images.iter().enumerate().map(|(n, image)| {
+        let inline = image
+            .content_id
+            .as_ref()
+            .zip(pictures)
+            .and_then(|(cid, pictures)| pictures.state(cid));
+        if let Some(InlineState::Ready(picture)) = &inline {
+            return render_picture(image, picture, id * 64 + n, cx);
+        }
+        let label: SharedString = match inline {
+            Some(InlineState::Pending) if !image.has_alt => "Loading image…".into(),
+            _ => image.label.clone(),
+        };
+        let tip: SharedString = match (&image.link, image.remote, &inline) {
+            (_, _, Some(InlineState::Failed)) => {
+                "Image from the message that could not be shown (unreadable or too large).".into()
+            }
+            (_, _, Some(_)) => "Image from the message, loading…".into(),
+            (Some(link), _, None) => format!(
+                "{} Not loaded: Romail never loads remote content.",
+                link.tooltip
+            )
+            .into(),
+            (None, true, None) => {
+                "Remote image, not loaded: Romail never loads remote content.".into()
+            }
+            (None, false, None) => "Image from the message, not shown.".into(),
+        };
+        let mut chip = div()
+            .id(("body-image", id * 64 + n))
+            .debug_selector(|| "body-image".to_owned())
+            .flex()
+            .items_center()
+            .gap(space::S1_5)
+            .px(space::S2)
+            .min_h(px(24.))
+            .max_w_full()
+            .rounded(radius::SM)
+            .border_1()
+            .border_dashed()
+            .border_color(theme.border)
+            .text_size(text::SM)
+            .line_height(px(18.))
+            .text_color(if image.link.is_some() {
+                theme.accent
+            } else {
+                theme.text_faint
+            })
+            .child(image_glyph(theme.text_faint))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(a11y::text(("body-image-label", id * 64 + n), label.clone())),
+            )
+            .tooltip(tooltip::text(tip, None));
+        let reserve = matches!(inline, Some(InlineState::Pending))
+            .then(|| image.width.zip(image.height))
+            .flatten()
+            .filter(|(w, h)| *w >= 32 && *h >= 32);
+        if let Some((w, h)) = reserve {
+            // The picture is on its way: keep its box so the text below
+            // does not jump when it arrives.
+            let (w, h) = fit_to_column(w as f32, h as f32);
+            chip = chip.w(px(w)).h(px(h)).justify_center();
+        } else if single_large {
+            let (w, h) = images[0].width.zip(images[0].height).unwrap_or((0, 0));
+            let height = (h as f32 * (f32::from(WIDE_MEASURE) / (w as f32).max(1.))).min(h as f32);
+            chip = chip
+                .w(px((w as f32).min(f32::from(WIDE_MEASURE))))
+                .h(px(height.clamp(32., 120.)))
+                .justify_center();
+        }
+        if let Some(link) = &image.link {
+            let url = link.url.clone();
+            let hover = theme.surface_hover;
+            chip = chip
+                .role(Role::Link)
+                .aria_label(label)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, _, cx| open_link(&url, cx));
+        }
+        chip.into_any_element()
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(space::S1_5)
+        .children(chips)
+        .into_any_element()
+}
+
+fn render_buttons(buttons: &[PreparedButton], id: usize, cx: &App) -> AnyElement {
+    let _ = cx;
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(space::S2)
+        .children(buttons.iter().enumerate().map(|(n, button)| {
+            let url = button.link.url.clone();
+            Button::new(("body-button", id * 16 + n), button.label.clone())
+                .icon(if button.link.mismatch {
+                    IconName::Warning
+                } else {
+                    IconName::Link
+                })
+                .tooltip(button.link.tooltip.clone(), None)
+                .on_click(move |_, _, cx| open_link(&url, cx))
+        }))
+        .into_any_element()
+}
+
+fn render_table(table: &PreparedTable, id: usize, cx: &App) -> AnyElement {
+    let theme = Theme::get(cx);
+    let row = |cells: &[PreparedText], row_ix: usize, header: bool| {
+        div()
+            .flex()
+            .w_full()
+            .border_b_1()
+            .border_color(if header {
+                theme.border
+            } else {
+                theme.border_subtle
+            })
+            .children(cells.iter().enumerate().map(|(column, cell)| {
+                let align = table.align.get(column).copied().unwrap_or_default();
+                let width = table.widths.get(column).copied().unwrap_or(0.);
+                div()
+                    .flex_none()
+                    .w(relative(width))
+                    .min_w_0()
+                    .px(space::S2)
+                    .py(space::S1)
+                    .when(header, |el| {
+                        el.font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                    })
+                    .map(|el| match align {
+                        CellAlign::End => el.text_right(),
+                        CellAlign::Center => el.text_center(),
+                        CellAlign::Start => el,
+                    })
+                    .child(render_text(cell, id * 4096 + row_ix * 16 + column, cx))
+            }))
+    };
+    let mut grid = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .text_size(px(14.))
+        .line_height(px(21.));
+    if !table.header.is_empty() {
+        grid = grid.child(row(&table.header, 0, true));
+    }
+    for (n, cells) in table.rows.iter().enumerate().take(255) {
+        grid = grid.child(row(cells, n + 1, false));
+    }
+    if table.truncated {
+        grid = grid.child(
             div()
                 .pt(space::S1)
+                .text_size(text::SM)
+                .text_color(theme.text_faint)
+                .child("Table shortened"),
+        );
+    }
+    grid.into_any_element()
+}
+
+fn render_forwarded(header: &PreparedForward, id: usize, cx: &App) -> AnyElement {
+    let theme = Theme::get(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S0_5)
+        .px(space::S3)
+        .py(space::S2)
+        .rounded(radius::MD)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_hover)
+        .text_size(SMALL_SIZE)
+        .line_height(SMALL_LINE)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_color(theme.text_muted)
+                .child(
+                    Icon::new(IconName::Forward)
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                )
+                .child("Forwarded from")
+                .child(
+                    div()
+                        .text_color(theme.text)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(a11y::text(("body-fwd-from", id), header.from.clone())),
+                ),
+        )
+        .when_some(header.subject.clone(), |el, subject| {
+            el.child(div().text_color(theme.text).child(subject))
+        })
+        .when(!header.details.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_color(theme.text_faint)
+                    .child(header.details.clone()),
+            )
+        })
+        .into_any_element()
+}
+
+/// Quote bars for `depth` levels in front of `content`.
+fn with_quote_bars(depth: u8, pull: bool, content: AnyElement, theme: &Theme) -> AnyElement {
+    let mut el = div().flex();
+    for _ in 0..depth.min(5) {
+        el = el.child(
+            div()
+                .flex_none()
+                .w(if pull { px(3.) } else { px(2.) })
+                .mr(space::S3)
+                .rounded_full()
+                .bg(if pull {
+                    theme.accent.opacity(0.5)
+                } else {
+                    theme.border_strong
+                }),
+        );
+    }
+    el.child(div().flex_1().min_w_0().child(content))
+        .into_any_element()
+}
+
+fn render_block(
+    block: &PreparedBlock,
+    style: BlockStyle,
+    pictures: Option<&InlinePictures>,
+    id: usize,
+    cx: &App,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    let content = match block {
+        PreparedBlock::Paragraph(text) => div()
+            .child(render_flow(text, style.rtl, id, cx))
+            .into_any_element(),
+        PreparedBlock::Heading { level, text } => {
+            // (R18) Reading type scale.
+            let (size, line) = match level {
+                1 => (px(22.), px(28.)),
+                2 => (px(18.), px(26.)),
+                3 => (px(16.), px(24.)),
+                _ => (BODY_SIZE, BODY_LINE),
+            };
+            div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(size)
                 .line_height(line)
                 .when(*level >= 5, |el| el.text_color(theme.text_muted))
-                .child(render_text(text, id, cx))
+                .child(render_flow(text, style.rtl, id, cx))
                 .into_any_element()
         }
         PreparedBlock::Quote { depth, text } => {
-            // One bar per quote level.
-            let mut el = div().flex().text_color(theme.text_muted);
-            for _ in 0..(*depth).min(5) {
-                el = el.child(
-                    div()
-                        .flex_none()
-                        .w(px(2.))
-                        .mr(space::S2)
-                        .rounded_full()
-                        .bg(theme.border_strong),
-                );
-            }
-            el.child(div().flex_1().min_w_0().child(render_text(text, id, cx)))
-                .into_any_element()
+            let body = div()
+                .when(!style.pull_quote, |el| el.text_color(theme.text_muted))
+                .when(style.pull_quote, |el| el.italic())
+                .child(render_flow(text, style.rtl, id, cx))
+                .into_any_element();
+            return finish_block(
+                with_quote_bars(*depth, style.pull_quote, body, theme),
+                style,
+                theme,
+            );
         }
         PreparedBlock::ListItem {
             depth,
@@ -735,26 +1681,36 @@ fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
             text,
         } => div()
             .flex()
+            .when(style.rtl, |el| el.flex_row_reverse())
             .gap(space::S2)
-            .ml(space::S4 * f32::from(depth.saturating_sub(1).min(5)) + space::S1)
+            .ml(space::S5 * f32::from(depth.saturating_sub(1).min(5)) + space::S1)
             .child(
                 div()
                     .flex_none()
-                    .min_w(px(14.))
+                    .min_w(px(16.))
+                    .when(style.rtl, |el| el.text_right())
                     .text_color(theme.text_faint)
                     .child(marker.clone()),
             )
-            .child(div().flex_1().min_w_0().child(render_text(text, id, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(render_flow(text, style.rtl, id, cx)),
+            )
             .into_any_element(),
         PreparedBlock::Preformatted(text) => div()
+            .id(("body-pre-scroll", id))
+            .overflow_x_scroll()
             .p(space::S3)
             .rounded(radius::MD)
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface_hover)
             .font_family(theme.font_mono.clone())
-            .text_size(text::SM)
-            .line_height(px(18.))
+            .text_size(CODE_SIZE)
+            .line_height(CODE_LINE)
+            .whitespace_nowrap()
             .child(a11y::text(("body-pre", id), text.clone()))
             .into_any_element(),
         PreparedBlock::Rule => div()
@@ -762,33 +1718,47 @@ fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
             .my(space::S1)
             .bg(theme.border)
             .into_any_element(),
-        PreparedBlock::Image(label) => div()
-            .flex()
-            .items_center()
-            .gap(space::S1_5)
-            .text_size(text::SM)
-            .text_color(theme.text_faint)
-            .child(
-                Icon::new(IconName::File)
-                    .size(px(12.))
-                    .color(theme.text_faint),
-            )
-            .child(a11y::text(("body-image", id), label.clone()))
-            .into_any_element(),
-    }
+        PreparedBlock::Images(images) => render_images(images, pictures, id, cx),
+        PreparedBlock::Buttons(buttons) => render_buttons(buttons, id, cx),
+        PreparedBlock::Table(table) => render_table(table, id, cx),
+        PreparedBlock::Forwarded(header) => render_forwarded(header, id, cx),
+    };
+    let content = if style.quote_depth > 0 {
+        let inner = div()
+            .when(!style.pull_quote, |el| el.text_color(theme.text_muted))
+            .child(content)
+            .into_any_element();
+        with_quote_bars(style.quote_depth, style.pull_quote, inner, theme)
+    } else {
+        content
+    };
+    finish_block(content, style, theme)
+}
+
+/// Block-level presentation: muted, small, right-to-left.
+fn finish_block(content: AnyElement, style: BlockStyle, theme: &Theme) -> AnyElement {
+    div()
+        .when(style.muted, |el| el.text_color(theme.text_muted))
+        .when(style.small, |el| {
+            el.text_size(SMALL_SIZE).line_height(SMALL_LINE)
+        })
+        .when(style.rtl, |el| el.text_right())
+        .child(content)
+        .into_any_element()
 }
 
 /// The click handler of a "show quoted text" toggle.
 pub type ToggleQuotes = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
-/// Text styling shared by every body row.
+/// Text styling shared by every body row (R2): 15/24 body text.
 pub fn body_text_style(el: gpui::Div, theme: &Theme) -> gpui::Div {
-    el.text_size(text::BODY)
-        .line_height(px(21.))
+    el.text_size(BODY_SIZE)
+        .line_height(BODY_LINE)
         .text_color(theme.text)
 }
 
-/// Draw one row of a prepared body (see [`PreparedBody::rows`]).
+/// Draw one row of a prepared body (see [`PreparedBody::rows`]): its space
+/// above and its content, in a column no wider than [`READING_MEASURE`].
 /// `message_index` only makes element ids unique.
 pub fn render_body_row(
     body: &PreparedBody,
@@ -796,13 +1766,24 @@ pub fn render_body_row(
     message_index: usize,
     show_quotes: bool,
     on_toggle: &Rc<ToggleQuotes>,
+    pictures: Option<&InlinePictures>,
     cx: &App,
 ) -> AnyElement {
     let theme = Theme::get(cx);
-    match row {
+    let (space_above, content, kind) = match row {
         BodyRow::Block(index) => match body.blocks.get(index) {
-            Some(block) => render_block(block, message_index * 100_000 + index, cx),
-            None => div().into_any_element(),
+            Some(block) => (
+                body.space_before(index),
+                render_block(
+                    block,
+                    body.style(index),
+                    pictures,
+                    message_index * 100_000 + index,
+                    cx,
+                ),
+                block.kind_name(),
+            ),
+            None => return div().into_any_element(),
         },
         BodyRow::Fold(fold_ix) => {
             let Some(fold) = body.folds.get(fold_ix) else {
@@ -817,7 +1798,7 @@ pub fn render_body_row(
                 format!("Show quoted text ({} lines)", fold.lines).into()
             };
             let hover = theme.surface_active;
-            div()
+            let toggle = div()
                 .flex()
                 .child(
                     div()
@@ -833,6 +1814,7 @@ pub fn render_body_row(
                         .rounded(radius::FULL)
                         .bg(theme.surface_hover)
                         .text_size(text::XS)
+                        .line_height(px(20.))
                         .text_color(theme.text_muted)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
@@ -844,9 +1826,25 @@ pub fn render_body_row(
                         )
                         .child(label),
                 )
-                .into_any_element()
+                .into_any_element();
+            let first = body.folds.get(fold_ix).is_some_and(|f| f.blocks.start == 0);
+            (if first { px(0.) } else { px(12.) }, toggle, "fold")
         }
-    }
+    };
+    // Prose keeps the reading measure; grids, code and pictures may be
+    // wider.
+    let measure = if matches!(kind, "table" | "preformatted" | "images") {
+        WIDE_MEASURE
+    } else {
+        READING_MEASURE
+    };
+    div()
+        .w_full()
+        .max_w(measure)
+        .pt(space_above)
+        .debug_selector(move || format!("body-row-{kind}"))
+        .child(content)
+        .into_any_element()
 }
 
 /// Draw a whole prepared body in one column (small bodies and previews; the
@@ -862,12 +1860,10 @@ pub fn render_prepared(
 ) -> AnyElement {
     let theme = Theme::get(cx);
     let on_toggle: Rc<ToggleQuotes> = Rc::new(on_toggle_quotes);
-    body_text_style(div().flex().flex_col().gap(space::S2), theme)
-        .children(
-            body.rows(show_quotes)
-                .into_iter()
-                .map(|row| render_body_row(body, row, message_index, show_quotes, &on_toggle, cx)),
-        )
+    body_text_style(div().flex().flex_col(), theme)
+        .children(body.rows(show_quotes).into_iter().map(|row| {
+            render_body_row(body, row, message_index, show_quotes, &on_toggle, None, cx)
+        }))
         .into_any_element()
 }
 
@@ -999,9 +1995,19 @@ mod tests {
             "https://example.com/welcome"
         ));
         assert!(!link_mismatch("Click here", "https://example.com"));
-        assert!(!link_mismatch(
+        // (R15, deliberate change) a domain inside a sentence is checked
+        // too; file names are not domains.
+        assert!(link_mismatch(
             "see example.com today",
             "https://other.example"
+        ));
+        assert!(link_mismatch(
+            "Visit paypal.com today",
+            "https://evil.example/"
+        ));
+        assert!(!link_mismatch(
+            "CHANGELOG.md",
+            "https://github.com/acme/app/pull/1/files#diff-3"
         ));
 
         let tip = link_tooltip("paypal.com", "https://evil.example/x");
@@ -1128,7 +2134,7 @@ mod tests {
             "heading levels are clamped"
         );
         assert!(
-            matches!(&prepared.blocks[5], PreparedBlock::Image(label) if label.as_ref() == "Image not loaded: logo")
+            matches!(&prepared.blocks[5], PreparedBlock::Images(images) if images.len() == 1 && images[0].label.as_ref() == "logo" && images[0].has_alt && !images[0].remote)
         );
         assert_eq!(
             prepared.to_plain_text(),
@@ -1246,5 +2252,318 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(short.blocks.len(), 1);
+    }
+
+    fn styled(block: BodyBlock, attrs: BlockAttrs) -> BodyBlock {
+        block.styled(attrs)
+    }
+
+    fn link_span(text: &str, url: &str) -> TextSpan {
+        TextSpan {
+            text: text.into(),
+            link: Some(url.into()),
+            ..Default::default()
+        }
+    }
+
+    /// (R3) Raw URLs read as host and trimmed path; tracking redirects are
+    /// unwrapped for the label, the tooltip and the picker's host, but the
+    /// link itself is unchanged.
+    #[test]
+    fn raw_urls_get_short_labels_and_redirects_show_their_destination() {
+        let url = "https://paperline.letters.example/p/the-quiet-economics-of-small-things?utm_source=x&token=eyJ1c2VyIjoxfQ";
+        let prepared = PreparedText::new(&[span("Read: "), link_span(url, url)]);
+        let label = &prepared.text[prepared.links[0].range.clone()];
+        assert!(
+            label.starts_with("paperline.letters.example/p/the-quiet-econ"),
+            "{label}"
+        );
+        assert!(label.chars().count() <= LINK_LABEL_CHARS);
+        assert_eq!(prepared.links[0].url.as_ref(), url);
+        assert!(
+            prepared.links[0].tooltip.contains("utm_source"),
+            "the full URL is in the tooltip"
+        );
+
+        let google =
+            "https://www.google.com/url?q=https://northwind.example/handbook/onboarding&sa=D&usg=x";
+        let prepared = PreparedText::new(&[link_span(google, google)]);
+        assert_eq!(
+            prepared.text.as_ref(),
+            "northwind.example/handbook/onboarding"
+        );
+        assert_eq!(prepared.links[0].host.as_ref(), "northwind.example");
+        assert_eq!(
+            prepared.links[0].url.as_ref(),
+            google,
+            "the original is opened"
+        );
+        assert!(
+            prepared.links[0]
+                .tooltip
+                .starts_with("Goes to northwind.example (through google.com)")
+        );
+        assert!(!prepared.links[0].mismatch);
+
+        // Labelled links keep their label.
+        let prepared = PreparedText::new(&[link_span("the docs", url)]);
+        assert_eq!(prepared.text.as_ref(), "the docs");
+    }
+
+    /// (R15) A deceptive link gets a badge with the real host, outside the
+    /// link; (R14) space around a link is not underlined.
+    #[test]
+    fn deceptive_links_carry_a_badge_and_links_never_cover_spaces() {
+        let prepared = PreparedText::new(&[
+            span("Log in at "),
+            link_span(
+                "www.paypal.com ",
+                "https://secure-paypa1-review.example/signin",
+            ),
+            span("now"),
+        ]);
+        assert_eq!(
+            prepared.text.as_ref(),
+            "Log in at www.paypal.com\u{a0}⚠\u{a0}secure-paypa1-review.example\u{a0} now"
+        );
+        let link = &prepared.links[0];
+        assert!(link.mismatch);
+        // The claim is shown as written, so the badge can contradict it.
+        assert_eq!(&prepared.text[link.range.clone()], "www.paypal.com");
+        let badge = prepared.runs.iter().find(|(_, s)| s.warning).unwrap();
+        assert!(prepared.text[badge.0.clone()].contains("secure-paypa1-review.example"));
+        assert!(
+            badge.0.start >= link.range.end,
+            "the badge is not part of the link"
+        );
+
+        let prepared = PreparedText::new(&[
+            link_span(" MEN ", "https://a.example/men"),
+            link_span("WOMEN", "https://a.example/women"),
+        ]);
+        for link in prepared.links.iter() {
+            let text = &prepared.text[link.range.clone()];
+            assert_eq!(text.trim(), text);
+        }
+        assert_eq!(prepared.text.as_ref(), "MEN WOMEN");
+    }
+
+    /// (R6, R19) Images collapse into one row, keep their (safe) links and
+    /// never claim to be attachments; buttons share a row; a body that is
+    /// mostly images offers its first link.
+    #[test]
+    fn images_and_buttons_share_rows() {
+        let image = |alt: &str, link: Option<&str>| {
+            BodyBlock::Image(Box::new(romail_core::ImageBlock {
+                alt: alt.into(),
+                source: ImageSource::Remote {
+                    url: "https://img.example/a.png".into(),
+                },
+                link: link.map(str::to_owned),
+                width: Some(600),
+                height: Some(300),
+            }))
+        };
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![
+                image("Line-up", Some("https://tickets.example/buy")),
+                image("", Some("javascript:alert(1)")),
+                image("Map", None),
+                BodyBlock::Button {
+                    label: "Buy tickets".into(),
+                    link: "https://tickets.example/buy".into(),
+                },
+                BodyBlock::Button {
+                    label: "Evil".into(),
+                    link: "javascript:alert(1)".into(),
+                },
+            ],
+            blocked_remote_images: 3,
+        });
+        let PreparedBlock::Images(images) = &body.blocks[0] else {
+            panic!("{:?}", body.blocks[0]);
+        };
+        assert_eq!(images.len(), 3);
+        assert_eq!(
+            images[0].link.as_ref().unwrap().url.as_ref(),
+            "https://tickets.example/buy"
+        );
+        assert!(images[1].link.is_none(), "unsafe links are dropped");
+        assert_eq!(images[1].label.as_ref(), "Image");
+        assert!(images.iter().all(|i| i.remote));
+        let PreparedBlock::Buttons(buttons) = &body.blocks[1] else {
+            panic!("{:?}", body.blocks[1]);
+        };
+        assert_eq!(buttons.len(), 1);
+        // The unsafe button is plain text.
+        assert!(
+            matches!(&body.blocks[2], PreparedBlock::Paragraph(t) if t.text.as_ref() == "Evil" && t.links.is_empty())
+        );
+        assert_eq!(body.links.len(), 2);
+        assert_eq!(
+            body.mostly_images.as_ref().map(|l| l.url.as_ref()),
+            Some("https://tickets.example/buy")
+        );
+        assert_eq!(body.blocks.len(), body.styles.len());
+    }
+
+    /// (R13) Pull-quotes stay; reply history folds; lists in quotes keep
+    /// their markers; (R12) later paragraphs of an item have no marker.
+    #[test]
+    fn history_folds_and_pull_quotes_stay() {
+        let history = BlockAttrs {
+            history: true,
+            ..Default::default()
+        };
+        let pull = BlockAttrs {
+            pull_quote: true,
+            ..Default::default()
+        };
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![
+                para("Intro"),
+                styled(quote(1, "one"), pull),
+                styled(quote(1, "two"), pull),
+                styled(quote(1, "three"), pull),
+                BodyBlock::ListItem {
+                    depth: 1,
+                    ordinal: Some(1),
+                    spans: vec![span("First")],
+                },
+                styled(
+                    BodyBlock::ListItem {
+                        depth: 1,
+                        ordinal: Some(1),
+                        spans: vec![span("still first")],
+                    },
+                    BlockAttrs {
+                        continuation: true,
+                        ..Default::default()
+                    },
+                ),
+                para("Thanks"),
+                styled(para("On Mon, Ada wrote:"), history),
+                styled(quote(1, "please bring:"), history),
+                styled(
+                    BodyBlock::ListItem {
+                        depth: 1,
+                        ordinal: None,
+                        spans: vec![span("a laptop")],
+                    },
+                    BlockAttrs {
+                        history: true,
+                        quote_depth: 1,
+                        ..Default::default()
+                    },
+                ),
+            ],
+            blocked_remote_images: 0,
+        });
+        assert_eq!(
+            body.folds,
+            vec![QuoteFold {
+                blocks: 7..10,
+                lines: 3
+            }]
+        );
+        assert!(
+            matches!(&body.blocks[5], PreparedBlock::ListItem { marker, .. } if marker.is_empty())
+        );
+        assert!(
+            matches!(&body.blocks[9], PreparedBlock::ListItem { marker, .. } if marker.as_ref() == "•")
+        );
+        assert_eq!(body.style(9).quote_depth, 1);
+        assert!(body.to_plain_text().contains("1. First\n  still first"));
+    }
+
+    /// (R18) The space above a block depends on its kind.
+    #[test]
+    fn spacing_depends_on_the_kind_of_block() {
+        let item = |text: &str| BodyBlock::ListItem {
+            depth: 1,
+            ordinal: None,
+            spans: vec![span(text)],
+        };
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![
+                para("First paragraph"),
+                para("Second paragraph"),
+                BodyBlock::Heading {
+                    level: 2,
+                    spans: vec![span("Section")],
+                },
+                item("one"),
+                item("two"),
+                para("After the list"),
+                quote(1, "q1"),
+                quote(1, "q2"),
+            ],
+            blocked_remote_images: 0,
+        });
+        let gaps: Vec<f32> = (0..body.blocks.len())
+            .map(|i| f32::from(body.space_before(i)))
+            .collect();
+        assert_eq!(gaps, vec![0., 12., 20., 8., 4., 12., 12., 8.]);
+    }
+
+    #[test]
+    fn rtl_text_flows_word_by_word_and_keeps_latin_runs_together() {
+        let text = "שלום אלכס, הבא MacBook Pro 14 עם Xcode 17.\nשורה שנייה";
+        let lines = rtl_chunks(text);
+        let pieces: Vec<Vec<&str>> = lines
+            .iter()
+            .map(|line| line.iter().map(|r| &text[r.clone()]).collect())
+            .collect();
+        assert_eq!(
+            pieces,
+            vec![
+                vec!["שלום", "אלכס,", "הבא", "MacBook Pro 14", "עם", "Xcode 17."],
+                vec!["שורה", "שנייה"],
+            ]
+        );
+        // Slicing keeps link and style ranges, rebased.
+        let prepared = PreparedText::new(&[
+            span("לפרטים נוספים: "),
+            link_span("לחצו כאן", "https://workshop.example/he"),
+        ]);
+        let lines = rtl_chunks(&prepared.text);
+        let last = lines[0].last().unwrap().clone();
+        let piece = prepared.slice(last);
+        assert_eq!(piece.text.as_ref(), "כאן");
+        assert_eq!(piece.links.len(), 1);
+        assert_eq!(piece.links[0].range, 0..piece.text.len());
+        assert_eq!(piece.links[0].url.as_ref(), "https://workshop.example/he");
+        assert!(piece.runs.iter().all(|(r, _)| r.end <= piece.text.len()));
+    }
+
+    #[test]
+    fn tables_get_column_shares_and_alignment() {
+        let cell = |t: &str| romail_core::TableCell {
+            spans: vec![span(t)],
+        };
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![BodyBlock::Table(Box::new(TableBlock {
+                header: vec![cell("Date"), cell("Description"), cell("Amount")],
+                rows: vec![vec![
+                    cell("Dec 01"),
+                    cell("Coffee Roasters Ltd — beans, 1 kg"),
+                    cell("−€24.90"),
+                ]],
+                align: vec![CellAlign::Start, CellAlign::Start, CellAlign::End],
+                truncated: false,
+            }))],
+            blocked_remote_images: 0,
+        });
+        let PreparedBlock::Table(table) = &body.blocks[0] else {
+            panic!()
+        };
+        let sum: f32 = table.widths.iter().sum();
+        assert!((sum - 1.).abs() < 0.001);
+        assert!(table.widths[1] > table.widths[0] && table.widths[1] > table.widths[2]);
+        assert_eq!(table.align[2], CellAlign::End);
+        assert_eq!(
+            body.to_plain_text(),
+            "Date\tDescription\tAmount\nDec 01\tCoffee Roasters Ltd — beans, 1 kg\t−€24.90"
+        );
     }
 }

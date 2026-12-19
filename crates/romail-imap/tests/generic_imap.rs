@@ -787,3 +787,105 @@ fn a_changed_uidvalidity_on_a_plain_server_forces_a_resync() {
             .is_empty()
     );
 }
+
+/// The plain-SMTP lost answer: the server took the whole message and the
+/// connection died before its final reply. The client cannot know whether
+/// it was accepted, so it neither retries nor files a Sent copy: it says
+/// "may have been sent" and the outbox leaves the choice to the user.
+#[test]
+fn a_lost_final_smtp_reply_is_may_have_been_sent_and_never_retried() {
+    use romail_imap::mock::MockAction;
+    let server = MockServer::plain();
+    populate(&server);
+    let client = open(&server);
+    let backend = client.backend.as_ref();
+    let message = rfc822("Lost", "hello", "<lost-1@romail>", "");
+
+    server.smtp_fail_next("BODY", 1, MockAction::DropMidResponse);
+    let err = backend.send_message(&message, None).unwrap_err();
+    assert!(
+        matches!(&err, romail_core::Error::MaybeSent(text) if text.contains("may have been sent")),
+        "{err:?}"
+    );
+    assert!(!err.is_transient(), "never retried automatically");
+    // It did leave, exactly once, and nothing was filed under Sent.
+    assert_eq!(server.sent().len(), 1);
+    assert!(server.by_message_id("<lost-1@romail>").is_empty());
+    assert_eq!(server.count("APPEND"), 0);
+
+    // The connection dying before the end of the message is not that: the
+    // server cannot have accepted it, so the outbox may retry.
+    server.smtp_fail_next("DATA", 1, MockAction::Drop);
+    let err = backend.send_message(&message, None).unwrap_err();
+    assert!(err.is_transient(), "{err:?}");
+    assert_eq!(server.sent().len(), 1);
+}
+
+/// A change addressed by message ids of a mailbox that was renumbered
+/// (UIDVALIDITY changed) must not silently touch nothing.
+#[test]
+fn a_change_to_renumbered_messages_is_a_stale_target_not_a_silent_no_op() {
+    let server = MockServer::plain();
+    populate(&server);
+    let client = open(&server);
+    let backend = client.backend.as_ref();
+    let mut cache = Cache::new();
+    cache.initial_sync(backend).unwrap();
+    let old = cache.by_header("<l1@x>").message.id.clone();
+    server.renumber("INBOX");
+    let err = loop {
+        match backend.modify_messages(std::slice::from_ref(&old), &delta(&[sys::STARRED], &[])) {
+            // The server hung up while renumbering.
+            Err(e) if e.is_transient() => continue,
+            other => break other.unwrap_err(),
+        }
+    };
+    assert!(
+        matches!(&err, romail_core::Error::StaleTarget(mailbox) if mailbox == "INBOX"),
+        "{err:?}"
+    );
+    assert!(!err.is_transient());
+    assert!(
+        !server.by_message_id("<l1@x>")[0].has_flag("\\Flagged"),
+        "nothing changed"
+    );
+    // The outbox can find it again by its Message-ID, in the same folder,
+    // and the change then lands.
+    let renumbered = backend
+        .find_renumbered(&old, "<l1@x>")
+        .unwrap()
+        .expect("still in the Inbox");
+    assert_ne!(renumbered, old);
+    assert!(
+        backend
+            .find_renumbered(&old, "<nobody@x>")
+            .unwrap()
+            .is_none()
+    );
+    backend
+        .modify_messages(
+            std::slice::from_ref(&renumbered),
+            &delta(&[sys::STARRED], &[]),
+        )
+        .unwrap();
+    assert!(server.by_message_id("<l1@x>")[0].has_flag("\\Flagged"));
+    backend
+        .modify_messages(
+            std::slice::from_ref(&renumbered),
+            &delta(&[], &[sys::STARRED]),
+        )
+        .unwrap();
+    // After a sync the new id works.
+    let applied = match cache.sync(backend) {
+        Ok(applied) => applied,
+        Err(e) if e.is_transient() => cache.sync(backend).unwrap(),
+        Err(e) => panic!("{e}"),
+    };
+    assert!(applied.resynced);
+    let new = cache.by_header("<l1@x>").message.id.clone();
+    assert_eq!(new, renumbered, "the id the resync reports");
+    backend
+        .modify_messages(&[new], &delta(&[sys::STARRED], &[]))
+        .unwrap();
+    assert!(server.by_message_id("<l1@x>")[0].has_flag("\\Flagged"));
+}

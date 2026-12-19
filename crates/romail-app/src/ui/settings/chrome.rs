@@ -12,15 +12,20 @@
 use super::rows::RowId;
 use super::{Page, StartAt};
 use crate::keymap::{
-    CustomizeShortcuts, EditConnection, GoToContacts, GoToOutbox, GoToSnoozed, MailToKeep,
-    ManageBlockedSenders, ManageFilters, RetryAllFailed, ToggleBackfillPaused, VacationResponder,
+    BringAllToFront, CopyThreadLink, CustomizeShortcuts, EditConnection, GoToContacts, GoToOutbox,
+    GoToSnoozed, GoToWaiting, HideApp, HideOthers, MailToKeep, MakeDefaultMailApp,
+    ManageBlockedSenders, ManageFilters, Minimize, RetryAllFailed, ShowAbout, ShowAll,
+    ToggleBackfillPaused, ToggleSidebar, VacationResponder, Zoom,
 };
 use crate::state::AppState;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::help::local::with_shell;
 use crate::ui::shell::{OverlayKind, Pane, Shell};
+use crate::ui::text_input as ti;
 use crate::ui::thread_list::views::{AuxKind, MailViews};
+use gpui::ClipboardItem;
 use gpui::{App, AppContext, Context, Window};
+use romail_core::deeplink::DeepLink;
 use romail_core::labels::ReservedLabel;
 use romail_core::query::{MailboxView, ThreadQuery};
 use romail_core::syncpolicy::BackfillPhase;
@@ -55,6 +60,17 @@ fn show_aux(kind: AuxKind, shell: &mut Shell, window: &mut Window, cx: &mut Cont
     }
     MailViews::show(kind, cx);
     shell.focus_pane(Pane::ThreadList, window, cx);
+}
+
+/// Open Settings at `start` (closing an open Settings first).
+pub fn open_settings_at(start: StartAt, cx: &mut App) {
+    in_shell(cx, move |shell, window, cx| {
+        super::request_start(start, cx);
+        if shell.overlay() == Some(OverlayKind::Settings) {
+            shell.close_overlay(window, cx);
+        }
+        shell.open_settings(window, cx);
+    });
 }
 
 fn open_settings(cx: &mut App, page: Page, row: Option<RowId>) {
@@ -139,7 +155,117 @@ pub fn toggle_backfill_paused(cx: &mut App) {
     .detach();
 }
 
+/// Run `f` on the active window once the current dispatch is over.
+fn in_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        window.update(cx, |_, window, cx| f(window, cx)).ok();
+    });
+}
+
+/// Ask macOS to make Romail the default mail app (A3), off the UI thread,
+/// and say what happened. Only ever on the user's request.
+pub fn make_default_mail_app(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_spawn(async move {
+                romail_platform::mail_handler::make_default()?;
+                // macOS answers asynchronously (and may ask the user); give
+                // it a moment before reading the answer back.
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                Ok::<_, romail_core::Error>(romail_platform::mail_handler::current_default())
+            })
+            .await;
+        cx.update(|cx| {
+            let message = match result {
+                Ok(Some(app)) if app.is_romail => {
+                    Toast::success("Romail is now the default mail app")
+                }
+                Ok(Some(app)) => Toast::new(format!(
+                    "Asked macOS; {} is still the default mail app",
+                    app.name
+                )),
+                Ok(None) => Toast::new("Asked macOS to make Romail the default mail app"),
+                Err(error) => Toast::error(format!("Could not change the mail app: {error}")),
+            };
+            toast::show(message, cx);
+            super::refresh_default_mail_app(cx);
+        });
+    })
+    .detach();
+}
+
+/// `romail://thread/<account>/<thread>` for the conversations the action
+/// would apply to (A6 "Copy link"); one per line.
+pub fn thread_links(cx: &App) -> Vec<String> {
+    let mailbox = AppState::mailbox(cx).read(cx);
+    let mut targets = mailbox.action_targets();
+    if targets.is_empty()
+        && let Some(open) = mailbox.open_thread()
+    {
+        targets.push(open.clone());
+    }
+    targets
+        .iter()
+        .filter_map(|key| {
+            let account = mailbox.account(key.account_id)?;
+            Some(DeepLink::thread(&account.email, key.thread_id.as_str()).to_string())
+        })
+        .collect()
+}
+
+/// Copy [`thread_links`] to the clipboard.
+pub fn copy_thread_links(cx: &mut App) {
+    let links = thread_links(cx);
+    if links.is_empty() {
+        toast::show(Toast::new("No conversation to link to"), cx);
+        return;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(links.join("\n")));
+    let message = match links.len() {
+        1 => "Copied the link".to_owned(),
+        n => format!("Copied {n} links"),
+    };
+    toast::show(Toast::success(message), cx);
+}
+
 pub fn install_global_actions(cx: &mut App) {
+    // ---- A4: the Romail and Window menus ----
+    cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
+    cx.on_action(|_: &Minimize, cx| in_window(cx, |window, _| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| in_window(cx, |window, _| window.zoom_window()));
+    cx.on_action(|_: &ShowAbout, cx| {
+        // The standard About panel needs an AppKit call the integrator
+        // owns; until then the version is shown here.
+        toast::show(
+            Toast::new(format!(
+                "Romail {} · a native mail client",
+                env!("CARGO_PKG_VERSION")
+            )),
+            cx,
+        );
+    });
+    // Edit > Undo when no text field took it: the mail Undo.
+    cx.on_action(|_: &ti::Undo, cx| {
+        if cx.try_global::<AppState>().is_some() {
+            AppState::mailbox(cx).update(cx, |mailbox, cx| mailbox.undo(cx));
+        }
+    });
+    // ---- A3, A6, A8, A16 ----
+    cx.on_action(|_: &MakeDefaultMailApp, cx| make_default_mail_app(cx));
+    cx.on_action(|_: &CopyThreadLink, cx| copy_thread_links(cx));
+    cx.on_action(|_: &ToggleSidebar, cx| crate::ui::sidebar::toggle_sidebar(cx));
+    cx.on_action(|_: &GoToWaiting, cx| {
+        let Some(mailbox) = cx.try_global::<AppState>().map(|_| AppState::mailbox(cx)) else {
+            return;
+        };
+        crate::ui::thread_list::go_to_view(&mailbox, MailboxView::waiting(), cx);
+    });
     cx.on_action(|_: &GoToOutbox, cx| in_shell(cx, open_outbox));
     cx.on_action(|_: &GoToContacts, cx| in_shell(cx, open_contacts));
     cx.on_action(|_: &GoToSnoozed, cx| {

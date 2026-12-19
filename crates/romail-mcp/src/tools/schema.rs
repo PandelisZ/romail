@@ -447,6 +447,25 @@ fn defs() -> Vec<Def> {
             ),
         },
         Def {
+            name: catalog::LIST_WAITING,
+            title: "List conversations waiting for a reply",
+            description: "Conversations where the user wrote the last message and nobody has answered for at least older_than_days days (Trash and Spam excluded), newest first. Rows are as in list_threads.",
+            schema: object(
+                json!({
+                    "account": scope_account(),
+                    "older_than_days": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 366,
+                        "description": "How long the user has been waiting, in days (default 3; 0 = every conversation the user wrote last)."
+                    },
+                    "limit": limit(20, 50),
+                    "cursor": cursor(),
+                }),
+                &[],
+            ),
+        },
+        Def {
             name: catalog::LIST_FILTERS,
             title: "List Gmail filters",
             description: "The account's Gmail filters: what each matches and what it does to matching mail. Only for accounts connected with the Gmail API (see list_accounts).",
@@ -647,6 +666,31 @@ pub fn definitions() -> Vec<Value> {
             tool.insert("title".into(), json!(def.title));
             tool.insert("description".into(), json!(description));
             tool.insert("inputSchema".into(), def.schema.clone());
+            tool.insert("annotations".into(), annotations(name, access));
+            Some(Value::Object(tool))
+        })
+        .collect()
+}
+
+/// **(Round 4)** The mail tools for the canvas agent: those `allowed`
+/// admits, in the usual order, without the confirmation notes and without
+/// the `confirmation_id` argument (nothing asks the user for the canvas
+/// agent).
+pub fn canvas_definitions(allowed: impl Fn(&str) -> bool) -> Vec<Value> {
+    let defs = defs();
+    catalog::all()
+        .filter(|(name, _)| allowed(name))
+        .filter_map(|(name, access)| {
+            let def = defs.iter().find(|d| d.name == name)?;
+            let mut schema = def.schema.clone();
+            if let Some(props) = schema["properties"].as_object_mut() {
+                props.remove("confirmation_id");
+            }
+            let mut tool = Map::new();
+            tool.insert("name".into(), json!(def.name));
+            tool.insert("title".into(), json!(def.title));
+            tool.insert("description".into(), json!(def.description));
+            tool.insert("inputSchema".into(), schema);
             tool.insert("annotations".into(), annotations(name, access));
             Some(Value::Object(tool))
         })

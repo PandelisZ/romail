@@ -216,7 +216,15 @@ fn the_window_is_a_sidebar_a_list_and_a_reader(cx: &mut TestAppContext) {
     let (row, row_node) = tree.expect(Role::ListBoxOption, &first.subject);
     assert!(tree.is_under(row, list));
     let spoken = Tree::name(row_node);
-    assert!(spoken.contains(&first.snippet[..20]), "{spoken}");
+    // A20: the name is state, sender and subject; the snippet is the
+    // description (without a repeated subject), never the name.
+    assert!(spoken.ends_with(&first.subject), "{spoken}");
+    let description = row_node.description().unwrap_or_default().to_string();
+    let snippet =
+        romail_app::ui::thread_list::row::strip_leading_subject(&first.snippet, &first.subject);
+    let head: String = snippet.chars().take(20).collect();
+    assert!(description.contains(&head), "{description}");
+    assert!(!spoken.contains(&head), "{spoken}");
     assert_eq!(spoken.starts_with("Unread, "), first.unread, "{spoken}");
     assert_eq!(spoken.contains("Starred, "), first.starred, "{spoken}");
     assert_eq!(row_node.position_in_set(), Some(0));
@@ -246,6 +254,84 @@ fn the_window_is_a_sidebar_a_list_and_a_reader(cx: &mut TestAppContext) {
     // The reader previews the cursor conversation without taking focus.
     let (reader, _) = tree.expect(Role::Document, &first.subject);
     assert_ne!(tree.focus, reader);
+}
+
+/// A20: macOS reads `AXSelected` off a node only when it is item-like and
+/// selectable. In accesskit_macos 0.27.3 (the version in Cargo.lock),
+/// `isAccessibilitySelected` answers for item-like roles (`ListBoxOption`
+/// is one) whose `selected` property is present at all and which are not
+/// disabled; a `ListBox` maps to `AXList` and answers
+/// `accessibilityRows` / `accessibilitySelectedRows`. So every row of the
+/// sidebar, the thread list and the palette must carry `selected` (false
+/// as well as true), sit in a list box, and exactly the cursor row says
+/// true.
+#[gpui::test]
+fn every_row_of_the_sidebar_list_and_palette_is_selectable_for_macos(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    let window_tree = tree(cx);
+    for list_name in ["Mailboxes", "Inbox"] {
+        let (list, _) = window_tree.expect(Role::ListBox, list_name);
+        let rows: Vec<_> = window_tree
+            .all(Role::ListBoxOption)
+            .into_iter()
+            .filter(|(id, _)| window_tree.is_under(*id, list))
+            .collect();
+        assert!(rows.len() > 3, "{list_name}: {} rows", rows.len());
+        for (_, node) in &rows {
+            assert!(
+                node.is_selected().is_some(),
+                "{list_name}: {:?} has no selected state",
+                Tree::name(node)
+            );
+            assert!(!Tree::name(node).is_empty(), "{list_name}: a nameless row");
+        }
+        let selected: Vec<String> = rows
+            .iter()
+            .filter(|(_, node)| node.is_selected() == Some(true))
+            .map(|(_, node)| Tree::name(node))
+            .collect();
+        if list_name == "Mailboxes" {
+            // The current scope and the current view are both selected
+            // (they are two independent choices), nothing else.
+            assert_eq!(selected.len(), 2, "{selected:?}");
+            assert!(
+                selected.iter().any(|n| n.starts_with("All accounts")),
+                "{selected:?}"
+            );
+            assert!(
+                selected.iter().any(|n| n.starts_with("Inbox")),
+                "{selected:?}"
+            );
+        } else {
+            assert_eq!(selected.len(), 1, "{list_name}: {selected:?}");
+        }
+    }
+
+    keys(cx, "cmd-k");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::CommandPalette));
+    let palette = tree(cx);
+    let (dialog, _) = palette.expect(Role::Dialog, "Command palette");
+    let options: Vec<_> = palette
+        .all(Role::ListBoxOption)
+        .into_iter()
+        .filter(|(id, _)| palette.is_under(*id, dialog))
+        .collect();
+    assert!(options.len() > 5);
+    assert!(options.iter().all(|(_, node)| node.is_selected().is_some()));
+    assert_eq!(
+        options
+            .iter()
+            .filter(|(_, node)| node.is_selected() == Some(true))
+            .count(),
+        1
+    );
+    let (listbox, _) = palette
+        .all(Role::ListBox)
+        .into_iter()
+        .find(|(id, _)| palette.is_under(*id, dialog))
+        .expect("the results are a list box");
+    assert!(options.iter().all(|(id, _)| palette.is_under(*id, listbox)));
+    keys(cx, "escape");
 }
 
 #[gpui::test]
@@ -328,10 +414,16 @@ fn the_reader_exposes_the_conversation_as_text(cx: &mut TestAppContext) {
     assert!(message.supports_action(Action::Click), "collapses on press");
     let (body, _) = tree.expect(Role::Label, "Done, hiring is now second.");
     assert!(tree.is_under(body, reader));
-    let (link, link_node) = tree.expect(Role::Link, "https://docs.northwind.example/q3-planning");
+    // R3: a raw URL reads as its short label (host and path); the
+    // description says where it really leads.
+    let (link, link_node) = tree.expect(Role::Link, "docs.northwind.example/q3-planning");
     assert!(tree.is_under(link, reader));
     assert!(link_node.supports_action(Action::Click));
-    assert!(link_node.description().is_some(), "where the link leads");
+    let leads_to = link_node.description().unwrap_or_default().to_string();
+    assert!(
+        leads_to.contains("docs.northwind.example"),
+        "where the link leads: {leads_to:?}"
+    );
     // Earlier messages are collapsed buttons that say who and what.
     let (_, collapsed) = tree.expect(Role::Button, "Jonas Weber, ");
     assert!(Tree::name(collapsed).ends_with("collapsed message"));

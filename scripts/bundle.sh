@@ -6,6 +6,7 @@
 #                     [--arch <arm64|x86_64>] [--no-widget] [--skip-build]
 #                     [--no-layered-icon]
 #                     [--no-timestamp] [--register]
+#                     [--no-sparkle] [--feed-url <url>] [--ed-public-key <base64>]
 #
 # Produces <dir>/Romail.app (default dir: dist/) containing
 #   Contents/MacOS/romail            the app
@@ -14,6 +15,13 @@
 #                                    if the app dies (see PLATFORM.md)
 #   Contents/PlugIns/RomailWidget.appex        the WidgetKit extension
 #   Contents/Frameworks/libRomailWidgetBridge.dylib   widget reload bridge
+#   Contents/Frameworks/Sparkle.framework      the updater (vendor/sparkle,
+#                                    Sparkle 2; see docs/RELEASE.md). Info.plist
+#                                    gets SUFeedURL (default: the appcast on the
+#                                    repository's main branch, or --feed-url) and
+#                                    SUPublicEDKey (scripts/appcast/ed25519-public-key
+#                                    or --ed-public-key; public key only). Skip
+#                                    with --no-sparkle
 #   Contents/Resources/Romail.icns   assets/app-icon/AppIcon.icns, or built from
 #                                    assets/app-icon/AppIcon-1024.png, or (if
 #                                    neither exists) a placeholder drawn here
@@ -53,6 +61,11 @@ LAYERED_ICON=1
 CARGO_BUILD=1
 REGISTER=0
 TIMESTAMP="--timestamp"
+SPARKLE=1
+FEED_URL=""
+ED_PUBLIC_KEY=""
+# shellcheck source=appcast/sparkle.sh
+source "$ROOT/scripts/appcast/sparkle.sh"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -67,6 +80,9 @@ while [[ $# -gt 0 ]]; do
         --skip-build) CARGO_BUILD=0; shift ;;
         --no-timestamp) TIMESTAMP="--timestamp=none"; shift ;;
         --register) REGISTER=1; shift ;;
+        --no-sparkle) SPARKLE=0; shift ;;
+        --feed-url) FEED_URL="$2"; shift 2 ;;
+        --ed-public-key) ED_PUBLIC_KEY="$2"; shift 2 ;;
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) echo "bundle.sh: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -174,6 +190,13 @@ cat > "$PLIST" <<PLIST_END
             <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
             <key>CFBundleURLSchemes</key><array><string>romail</string></array>
         </dict>
+        <dict>
+            <!-- A3: lets the user pick Romail as the default mail app
+                 (romail_platform::mail_handler); macOS never makes it the
+                 default by itself. -->
+            <key>CFBundleURLName</key><string>Email Address URL</string>
+            <key>CFBundleURLSchemes</key><array><string>mailto</string></array>
+        </dict>
     </array>
 </dict>
 </plist>
@@ -183,6 +206,14 @@ if [[ -n "$TEAM_ID" ]]; then
 fi
 if [[ -n "$ICON_NAME" ]]; then
     /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $ICON_NAME" "$PLIST"
+fi
+if [[ "$SPARKLE" == 1 ]]; then
+    [[ -n "$FEED_URL" ]] || FEED_URL="$SPARKLE_DEFAULT_FEED"
+    [[ -n "$ED_PUBLIC_KEY" ]] || ED_PUBLIC_KEY="$(sparkle_public_key)"
+    if [[ -z "$ED_PUBLIC_KEY" ]]; then
+        echo "bundle.sh: no EdDSA public key (scripts/appcast/ed25519-public-key); the updater will report itself unavailable" >&2
+    fi
+    sparkle_plist "$PLIST" "$FEED_URL" "$ED_PUBLIC_KEY"
 fi
 plutil -lint "$PLIST" >/dev/null
 
@@ -201,10 +232,20 @@ if [[ "$WIDGET" == 1 ]]; then
     "$ROOT/apple/RomailWidget/build.sh" bridge --out "$APP/Contents/Frameworks" \
         ${BRIDGE_SIGN[@]+"${BRIDGE_SIGN[@]}"} ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"}
 else
-    rmdir "$APP/Contents/PlugIns" "$APP/Contents/Frameworks"
+    rmdir "$APP/Contents/PlugIns"
 fi
+if [[ "$SPARKLE" == 1 ]]; then
+    sparkle_embed "$APP"
+fi
+rmdir "$APP/Contents/Frameworks" 2>/dev/null || true
 
 # ---- 5. sign: nested code first, the app last, never --deep ------------------------
+# Sparkle's nested code (XPC services if any, Autoupdate, Updater.app, the
+# framework) is signed inside out with the same identity, hardened runtime
+# and timestamp, before the app (scripts/appcast/sparkle.sh).
+if [[ "$SPARKLE" == 1 ]]; then
+    sparkle_sign "$APP" "$SIGN" "$TIMESTAMP"
+fi
 if [[ "$SIGN" == "-" ]]; then
     codesign --force --sign - --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/romail-mcp"
     codesign --force --sign - --identifier "$BUNDLE_ID.clipboard-watchdog" \
@@ -242,6 +283,9 @@ codesign --verify --strict "$APP"
 for helper in romail-mcp romail-clipboard-watchdog; do
     codesign --verify --strict "$APP/Contents/MacOS/$helper"
 done
+if [[ "$SPARKLE" == 1 ]]; then
+    sparkle_verify "$APP"
+fi
 if [[ "$WIDGET" == 1 ]]; then
     if ! codesign -d --entitlements - "$APP/Contents/PlugIns/RomailWidget.appex" 2>/dev/null \
         | grep -q "com.apple.security.app-sandbox"; then
@@ -257,5 +301,7 @@ if [[ "$REGISTER" == 1 ]]; then
     [[ "$WIDGET" == 1 ]] && pluginkit -m -A -D -v -i "$BUNDLE_ID.widget" || true
 fi
 
-echo "built $APP ($VERSION build $BUILD, signed with ${SIGN/#-/ad-hoc}, icon: $ICON_SOURCE)"
+SPARKLE_NOTE="no updater"
+[[ "$SPARKLE" == 1 ]] && SPARKLE_NOTE="Sparkle $(cat "$SPARKLE_VENDOR/VERSION"), feed $FEED_URL"
+echo "built $APP ($VERSION build $BUILD, signed with ${SIGN/#-/ad-hoc}, icon: $ICON_SOURCE, $SPARKLE_NOTE)"
 du -sh "$APP" | awk '{print "size: " $1}'

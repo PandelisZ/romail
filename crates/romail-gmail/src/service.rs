@@ -941,6 +941,48 @@ impl MailService for GmailService {
         Ok(())
     }
 
+    fn flush_before_quit(&self, budget: Duration) -> Result<usize> {
+        let deadline = std::time::Instant::now() + budget;
+        // One pass per account on its own thread: an engine busy with a long
+        // sync holds its cycle lock, and quitting must not wait on it past
+        // the budget. A pass that is still running when the budget is spent
+        // is stopped by `shutdown`; its entries stay queued.
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let mut running = 0usize;
+        for account in self.inner.store.list_accounts()? {
+            let Ok(engine) = self.inner.engine(account.id) else {
+                continue;
+            };
+            let done = done_tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("romail-quit-flush".into())
+                .spawn(move || {
+                    if let Err(e) = engine.outbox_once() {
+                        tracing::debug!(error = %e, "outbox flush before quit stopped");
+                    }
+                    let _ = done.send(());
+                });
+            if spawned.is_ok() {
+                running += 1;
+            }
+        }
+        drop(done_tx);
+        while running > 0 {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() || done_rx.recv_timeout(left).is_err() {
+                break;
+            }
+            running -= 1;
+        }
+        Ok(self
+            .inner
+            .store
+            .list_mutations(AccountScope::All)?
+            .iter()
+            .filter(|m| m.state == MutationState::Pending)
+            .count())
+    }
+
     fn shutdown(&self) {
         self.inner.started.store(false, Ordering::SeqCst);
         for cancel in self.inner.flows.lock().values() {

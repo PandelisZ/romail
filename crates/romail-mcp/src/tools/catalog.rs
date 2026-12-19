@@ -1,6 +1,6 @@
 //! The complete tool table: the tools of [`romail_core::mcp::tools::ALL`]
 //! followed by the ones added for snooze, mute, send later, the outbox,
-//! filters, contacts and unsubscribe.
+//! filters, contacts, unsubscribe and (round 4) the Waiting list.
 //!
 //! The second group lives here, and not in core's table, only because of
 //! who owned which file when it was written; the two are one list to
@@ -32,9 +32,11 @@ pub const SCHEDULE_SEND: &str = "schedule_send";
 pub const UNSUBSCRIBE: &str = "unsubscribe";
 pub const CREATE_FILTER: &str = "create_filter";
 pub const DELETE_FILTER: &str = "delete_filter";
+/// **(A16)** The Waiting-for-reply list.
+pub const LIST_WAITING: &str = romail_core::canvas::LIST_WAITING_TOOL;
 
 /// The tools that are not in core's table, with the access each needs.
-pub const EXTRA: [(&str, ToolAccess); 12] = [
+pub const EXTRA: [(&str, ToolAccess); 13] = [
     (LIST_CONTACTS, ToolAccess::Read),
     (LIST_OUTBOX, ToolAccess::Read),
     (LIST_FILTERS, ToolAccess::Read),
@@ -50,6 +52,7 @@ pub const EXTRA: [(&str, ToolAccess); 12] = [
         DELETE_FILTER,
         ToolAccess::Guarded(GuardedAction::DeleteLabel),
     ),
+    (LIST_WAITING, ToolAccess::Read),
 ];
 
 /// Every tool the server offers, in `tools/list` order.

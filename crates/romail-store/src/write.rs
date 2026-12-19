@@ -15,6 +15,13 @@ use crate::codec::{flags, from_json, label_flags, to_json};
 use crate::db::R;
 use crate::text;
 
+/// **(A16)** The internal `thread_labels` membership behind
+/// `MailboxView::Waiting`: threads whose newest visible message (drafts
+/// aside) is the user's own (`SENT`, or from the account's address). Never a
+/// real label id (the leading unit separator cannot be typed or synced), and
+/// never reported in `ChangeSet::labels_changed`.
+pub(crate) const WAITING: &str = "\u{1f}romail:waiting";
+
 /// Collects what one write transaction touched and turns it into derived
 /// data plus a [`ChangeSet`] at the end ([`Tracker::finish`]).
 pub(crate) struct Tracker {
@@ -89,7 +96,7 @@ impl Tracker {
                 .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
                 .query_row([self.account.0], |r| r.get(0))
                 .optional()?;
-            self.own_email = Some(email.unwrap_or_default());
+            self.own_email = Some(email.unwrap_or_default().trim().to_lowercase());
         }
         Ok(self.own_email.as_deref().unwrap_or_default())
     }
@@ -127,7 +134,11 @@ impl Tracker {
                 }
             }
         }
-        changes.labels_changed = self.labels_changed.into_iter().collect();
+        changes.labels_changed = self
+            .labels_changed
+            .into_iter()
+            .filter(|l| l.as_str() != WAITING)
+            .collect();
         changes.messages_added = self.added;
         Ok(changes)
     }
@@ -360,7 +371,7 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             || cols.to_json != old.cols.to_json
             || cols.cc_json != old.cols.cc_json
             || cols.bcc_json != old.cols.bcc_json
-            || (new_flags ^ old.flags) & (flags::SENT | flags::DRAFT) != 0;
+            || (new_flags ^ old.flags) & CONTACT_FLAGS != 0;
         if recount {
             count_stored_message(conn, t, old.rowid, None, -1)?;
         }
@@ -859,7 +870,7 @@ fn advance_history_id(conn: &Connection, account: AccountId, history_id: History
 // Thread aggregates, membership, counts
 // ---------------------------------------------------------------------------
 
-enum Recomputed {
+pub(crate) enum Recomputed {
     /// The thread exists after the recompute.
     Present,
     /// It existed and has no messages left.
@@ -936,7 +947,11 @@ pub(crate) fn store_thread_local(
     Ok(())
 }
 
-fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<Recomputed> {
+pub(crate) fn recompute_thread(
+    conn: &Connection,
+    t: &mut Tracker,
+    thread: &ThreadId,
+) -> R<Recomputed> {
     let account = t.account;
     let old: Option<OldThread> = conn
         .prepare_cached(
@@ -1003,6 +1018,20 @@ fn recompute_thread(conn: &Connection, t: &mut Tracker, thread: &ThreadId) -> R<
         } else {
             membership.extend(row.labels.iter().cloned());
             membership.insert(LabelId::new(system_labels::ALL_MAIL));
+        }
+    }
+    // A16: waiting for a reply when the newest visible message that is not
+    // a draft is the user's own.
+    let newest_real = rows
+        .iter()
+        .filter(|r| r.flags & (hidden | flags::DRAFT) == 0)
+        .max_by_key(|r| r.date);
+    if let Some(newest) = newest_real {
+        let own = t.own_email(conn)?;
+        let mine = newest.flags & flags::SENT != 0
+            || (!own.is_empty() && newest.from_email.trim().eq_ignore_ascii_case(own));
+        if mine {
+            membership.insert(LabelId::new(WAITING));
         }
     }
     let membership: Vec<LabelId> = membership.into_iter().collect();
@@ -1226,6 +1255,9 @@ struct ContactSource<'a> {
     date: i64,
 }
 
+/// The flag bits that decide whom a message counts for.
+const CONTACT_FLAGS: i64 = flags::SENT | flags::DRAFT | flags::TRASH | flags::SPAM;
+
 /// Count a message towards its correspondents (`sign = 1`, on first insert)
 /// or take it out again (`sign = -1`, when the message leaves the cache),
 /// so the table always describes the cached mail: a prune followed by a
@@ -1240,7 +1272,9 @@ fn record_contacts(
     source: &ContactSource<'_>,
     sign: i64,
 ) -> R<()> {
-    if source.flags & flags::DRAFT != 0 {
+    // Drafts count for nobody, and neither does mail in Spam or Trash (A25:
+    // an address seen only there is never suggested).
+    if source.flags & (flags::DRAFT | flags::TRASH | flags::SPAM) != 0 {
         return Ok(());
     }
     let account = t.account;
@@ -1307,8 +1341,9 @@ fn forget_contacts(conn: &Connection, t: &mut Tracker, rowid: i64) -> R<()> {
     count_stored_message(conn, t, rowid, None, -1)
 }
 
-/// A message's `SENT`/`DRAFT` state decides whom it counts for. When a
-/// label change moves either bit, move the message's contribution with it.
+/// A message's `SENT`/`DRAFT`/`TRASH`/`SPAM` state decides whom it counts
+/// for. When a label change moves one of those bits, move the message's
+/// contribution with it.
 fn recount_contacts(
     conn: &Connection,
     t: &mut Tracker,
@@ -1316,7 +1351,7 @@ fn recount_contacts(
     old_flags: i64,
     new_flags: i64,
 ) -> R<()> {
-    if (old_flags ^ new_flags) & (flags::SENT | flags::DRAFT) == 0 {
+    if (old_flags ^ new_flags) & CONTACT_FLAGS == 0 {
         return Ok(());
     }
     count_stored_message(conn, t, rowid, Some(old_flags), -1)?;
@@ -1326,7 +1361,7 @@ fn recount_contacts(
 /// Add (`sign = 1`) or remove (`sign = -1`) the stored message `rowid`
 /// to/from the contact counts, as if its flags were `flags_as` (default:
 /// the stored flags).
-fn count_stored_message(
+pub(crate) fn count_stored_message(
     conn: &Connection,
     t: &mut Tracker,
     rowid: i64,

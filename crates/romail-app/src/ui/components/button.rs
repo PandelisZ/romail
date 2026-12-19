@@ -180,6 +180,8 @@ impl RenderOnce for Button {
             .key
             .clone()
             .or_else(|| self.tooltip.as_ref().and_then(|(_, key)| key.clone()));
+        // Debug selectors for the alignment tests (no-ops in release).
+        let (icon_id, label_id) = (self.id.clone(), self.id.clone());
 
         div()
             .id(self.id)
@@ -228,10 +230,29 @@ impl RenderOnce for Button {
             .when_some(self.tooltip, |el, (label, key)| {
                 el.tooltip(tooltip::text(label, key.as_deref()))
             })
+            // Icon, label and key hint share the button's centre line
+            // (alignment rule): each is its own flex item, centred.
             .when_some(self.icon, |el, icon| {
-                el.child(Icon::new(icon).size(icon_size).color(fg))
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(icon_size)
+                        .debug_selector(move || format!("{icon_id}-icon"))
+                        .child(Icon::new(icon).size(icon_size).color(fg)),
+                )
             })
-            .when(!self.label.is_empty(), |el| el.child(self.label))
+            .when(!self.label.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .debug_selector(move || format!("{label_id}-label"))
+                        .child(self.label),
+                )
+            })
             .when_some(self.key, |el, key| {
                 // On a fill the hint takes the label's colour, dimmed.
                 let hint = match self.style {
@@ -339,6 +360,7 @@ impl RenderOnce for IconButton {
             .or_else(|| self.tooltip.as_ref().map(|(label, _)| label.clone()))
             .unwrap_or_else(|| self.icon.spoken().into());
         let shortcut = self.tooltip.as_ref().and_then(|(_, key)| key.clone());
+        let icon_id = self.id.clone();
         div()
             .id(self.id)
             .role(Role::Button)
@@ -371,6 +393,119 @@ impl RenderOnce for IconButton {
             .when_some(self.tooltip, |el, (label, key)| {
                 el.tooltip(tooltip::text(label, key.as_deref()))
             })
-            .child(Icon::new(self.icon).size(icon_size).color(color))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(icon_size)
+                    .debug_selector(move || format!("{icon_id}-icon"))
+                    .child(Icon::new(self.icon).size(icon_size).color(color)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The standing alignment rule, measured: icons, labels and key hints
+    //! in a control row share one centre line (within 0.5 px), and icon
+    //! buttons are as tall as text buttons next to them.
+    use super::*;
+    use crate::theme::Theme;
+    use crate::ui::components::{IconName, ListRow};
+    use gpui::{Bounds, Context, Pixels, Render, TestAppContext, VisualTestContext};
+
+    struct Row;
+    impl Render for Row {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            Button::new("archive", "Archive")
+                                .icon(IconName::Archive)
+                                .key("e"),
+                        )
+                        .child(
+                            Button::new("send", "Send")
+                                .primary()
+                                .small()
+                                .icon(IconName::Send)
+                                .key("⌘↵"),
+                        )
+                        .child(IconButton::new("star", IconName::Star))
+                        .child(IconButton::new("more", IconName::More).small()),
+                )
+                .child(
+                    ListRow::new("inbox-row")
+                        .leading(Icon::new(IconName::Inbox).size(px(14.)))
+                        .child("Inbox")
+                        .trailing(KeyHint::new("g i")),
+                )
+                .child(
+                    ListRow::new("tall-row")
+                        .height(px(40.))
+                        .leading(Icon::new(IconName::Tag).size(px(16.)))
+                        .child("Travel"),
+                )
+        }
+    }
+
+    fn centre(bounds: Bounds<Pixels>) -> f32 {
+        f32::from(bounds.top()) + f32::from(bounds.size.height) / 2.
+    }
+
+    fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} was drawn"))
+    }
+
+    #[gpui::test]
+    fn icons_labels_and_hints_share_one_centre_line(cx: &mut TestAppContext) {
+        for theme in [Theme::dark(), Theme::light()] {
+            cx.update(|cx| Theme::install(theme, cx));
+            let (_view, cx) = cx.add_window_view(|_, _| Row);
+            cx.run_until_parked();
+            for (icon, label) in [
+                ("archive-icon", "archive-label"),
+                ("send-icon", "send-label"),
+            ] {
+                let (icon, label) = (bounds(cx, icon), bounds(cx, label));
+                assert!(
+                    (centre(icon) - centre(label)).abs() <= 0.5,
+                    "button icon {icon:?} and label {label:?} are centred together"
+                );
+                assert_eq!(icon.size.width, icon.size.height, "square icon box");
+            }
+            // Text buttons and icon buttons in one row: one centre line,
+            // and a medium icon button is exactly as tall as a medium button.
+            let archive = bounds(cx, "archive-icon");
+            for other in ["star-icon", "more-icon", "send-icon"] {
+                assert!(
+                    (centre(bounds(cx, other)) - centre(archive)).abs() <= 0.5,
+                    "{other} sits on the row's centre line"
+                );
+            }
+            for (leading, content) in [
+                ("inbox-row-leading", "inbox-row-content"),
+                ("tall-row-leading", "tall-row-content"),
+            ] {
+                let (leading, content) = (bounds(cx, leading), bounds(cx, content));
+                assert!(
+                    (centre(leading) - centre(content)).abs() <= 0.5,
+                    "list row icon {leading:?} and label {content:?} share a centre"
+                );
+            }
+            let hint = bounds(cx, "inbox-row-trailing");
+            assert!((centre(hint) - centre(bounds(cx, "inbox-row-content"))).abs() <= 0.5);
+        }
     }
 }

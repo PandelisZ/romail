@@ -39,6 +39,7 @@ pub struct ListRow {
     role: Role,
     set: Option<(usize, usize)>,
     active: Option<bool>,
+    fill_selection: bool,
 }
 
 impl ListRow {
@@ -59,6 +60,7 @@ impl ListRow {
             role: Role::ListBoxOption,
             set: None,
             active: None,
+            fill_selection: true,
         }
     }
 
@@ -126,6 +128,13 @@ impl ListRow {
         self.role = role;
         self
     }
+    /// Do not paint the selection fill: the list draws one highlight that
+    /// glides between rows instead (`motion::palette`, the palette). The
+    /// row still reads as selected (text colour, accessibility).
+    pub fn selection_fill(mut self, fill: bool) -> Self {
+        self.fill_selection = fill;
+        self
+    }
     /// One-based position and the size of the list (virtualised lists).
     pub fn position(mut self, position: usize, of: usize) -> Self {
         self.set = Some((position, of));
@@ -153,6 +162,11 @@ impl RenderOnce for ListRow {
         let role = self.role;
         let set = self.set;
         let active = self.active.unwrap_or(selected);
+        let fill_selection = self.fill_selection;
+        // Debug selectors for the layout tests (no-ops in release builds;
+        // the clones are reference-count bumps).
+        let (leading_id, content_id, trailing_id) =
+            (self.id.clone(), self.id.clone(), self.id.clone());
         div()
             .id(self.id)
             .when_some(self.label, |el, label| {
@@ -181,7 +195,7 @@ impl RenderOnce for ListRow {
             } else {
                 theme.text_muted
             })
-            .when(selected, |el| el.bg(selection))
+            .when(selected && fill_selection, |el| el.bg(selection))
             .when(disabled, |el| el.opacity(0.45))
             .when(!selected && !disabled, |el| {
                 el.hover(move |style| style.bg(hover))
@@ -190,8 +204,18 @@ impl RenderOnce for ListRow {
                 el.cursor_pointer()
                     .on_click(move |event, window, cx| handler(event, window, cx))
             })
+            // Leading, content and trailing are each centred on the row's
+            // one centre line (alignment rule); nothing nudges a glyph.
             .when_some(self.leading, |el, leading| {
-                el.child(div().flex().flex_none().items_center().child(leading))
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .debug_selector(move || format!("{leading_id}-leading"))
+                        .child(leading),
+                )
             })
             .child(
                 div()
@@ -201,10 +225,18 @@ impl RenderOnce for ListRow {
                     .items_center()
                     .gap(space::S2)
                     .overflow_hidden()
+                    .debug_selector(move || format!("{content_id}-content"))
                     .children(self.children),
             )
             .when_some(self.trailing, |el, trailing| {
-                el.child(div().flex().flex_none().items_center().child(trailing))
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .debug_selector(move || format!("{trailing_id}-trailing"))
+                        .child(trailing),
+                )
             })
     }
 }

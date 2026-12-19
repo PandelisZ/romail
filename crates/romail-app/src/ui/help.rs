@@ -18,12 +18,18 @@
 //! Entry points: [`HelpOverlay::new`], [`build_sections`], [`filter_sections`].
 
 pub mod local;
+pub mod menu;
+pub mod shortcut_keys;
+/// The overflow toolbar (A8 leftover) lives with the components; it is
+/// compiled from here until `components/mod.rs` (motion's) declares it.
+#[path = "components/toolbar_overflow.rs"]
+pub mod toolbar_overflow;
 
 use crate::keymap::{self, Section, SelectNext, SelectPrev, display_keys};
 use crate::theme::{Theme, space, text};
 use crate::ui::a11y::Accessible as _;
 use crate::ui::components::scroll::scroll_by;
-use crate::ui::components::{IconName, KeyHint, ModalFrame, ScrollArea};
+use crate::ui::components::{IconName, ModalFrame, ScrollArea};
 use crate::ui::text_input::{self, TextField, TextInput, TextInputEvent};
 use gpui::{
     Action as _, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -372,14 +378,10 @@ impl Render for HelpOverlay {
                                         .text_color(muted)
                                         .child(row.title),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(space::S1)
-                                        .children(row.keys.into_iter().map(KeyHint::new)),
-                                )
+                                // A23: one cap per chord, "then" between
+                                // the steps of a sequence, "or" between
+                                // alternatives.
+                                .child(shortcut_keys::ShortcutKeys::display(&row.keys))
                         }))
                 }))
         };

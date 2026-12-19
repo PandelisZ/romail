@@ -246,6 +246,20 @@ impl Box_ {
         labels
     }
 
+    /// **(A16)** The newest visible message that is not a draft is the
+    /// user's own (`SENT`, or from `own_email`), as the SQLite store's
+    /// `WAITING` membership.
+    fn waiting(&self, thread: &ThreadId, own_email: &str) -> bool {
+        self.thread_messages(thread)
+            .into_iter()
+            .filter(|s| !hidden(&s.message) && !s.message.has_label(system_labels::DRAFT))
+            .max_by_key(|s| s.message.date)
+            .is_some_and(|s| {
+                s.message.has_label(system_labels::SENT)
+                    || (!own_email.is_empty() && s.message.from.same_mailbox(own_email))
+            })
+    }
+
     fn listed_under(&self, thread: &ThreadId, label: &str) -> bool {
         self.thread_messages(thread).iter().any(|s| {
             if label == ALL_MAIL {
@@ -584,8 +598,23 @@ impl Inner {
                         .map(|l| (l.label_id.clone(), row.name.clone()))
                 })
                 .collect();
+            let own_email = self
+                .accounts
+                .iter()
+                .find(|a| a.id == *account)
+                .map(|a| a.email.clone())
+                .unwrap_or_default();
             for thread in mailbox.threads.keys() {
                 let included = match (&query.view, &search) {
+                    (MailboxView::Waiting { older_than_days }, _) => {
+                        let cutoff = now
+                            .0
+                            .saturating_sub(i64::from(*older_than_days).saturating_mul(86_400_000));
+                        mailbox.waiting(thread, &own_email)
+                            && mailbox
+                                .summary(*account, thread)
+                                .is_some_and(|s| s.sort_date().0 <= cutoff)
+                    }
                     (MailboxView::Label(label), _) => mailbox.listed_under(thread, label.as_str()),
                     (MailboxView::Reserved(which), _) => mailbox
                         .reserved_id(*which)
@@ -1829,6 +1858,21 @@ impl MailStore for MemoryStore {
         Ok(())
     }
 
+    fn fail_mutation_as(
+        &self,
+        id: MutationId,
+        error: &str,
+        kind: romail_core::mutation::FailureKind,
+    ) -> Result<()> {
+        if let Some(entry) = self.inner.lock().outbox.iter_mut().find(|m| m.id == id) {
+            entry.attempts += 1;
+            entry.state = MutationState::Failed;
+            entry.last_error = Some(error.to_owned());
+            entry.failure = Some(kind);
+        }
+        Ok(())
+    }
+
     fn cancel_mutation(&self, id: MutationId) -> Result<bool> {
         let mut inner = self.inner.lock();
         let before = inner.outbox.len();
@@ -2471,5 +2515,79 @@ mod tests {
         assert_eq!(store.prune_mcp_audit(2).unwrap(), 3);
         assert_eq!(store.list_mcp_audit(None, 0).unwrap().len(), 1);
         assert_eq!(store.prune_mcp_audit(0).unwrap(), 2);
+    }
+
+    #[test]
+    fn the_waiting_view_matches_the_sqlite_rule() {
+        let (store, account) = store();
+        let now = Timestamp::now().as_secs();
+        let day = 86_400;
+        let mine = |id: &str, thread: &str, secs: i64| {
+            let mut m = message(id, thread, &["SENT"], secs);
+            m.message.from = Address::bare("me@example.org");
+            m
+        };
+        let batch = RemoteBatch {
+            messages: vec![
+                message("q1", "t-wait", &["INBOX"], now - 6 * day),
+                mine("a1", "t-wait", now - 5 * day),
+                mine("a2", "t-answered", now - 9 * day),
+                message("r2", "t-answered", &["INBOX"], now - 8 * day),
+                mine("a3", "t-fresh", now - day),
+                message("q4", "t-draft", &["INBOX"], now - 7 * day),
+                {
+                    let mut d = mine("d4", "t-draft", now - 6 * day);
+                    d.message.label_ids = vec![LabelId::new("DRAFT")];
+                    d
+                },
+                {
+                    let mut t = mine("a5", "t-trash", now - 9 * day);
+                    t.message.label_ids.push(LabelId::new("TRASH"));
+                    t
+                },
+            ],
+            ..Default::default()
+        };
+        store.apply_remote_batch(account, &batch).unwrap();
+        let list = |days: u32| {
+            let page = store
+                .list_threads(
+                    &ThreadQuery::new(
+                        AccountScope::All,
+                        MailboxView::Waiting {
+                            older_than_days: days,
+                        },
+                    ),
+                    &PageRequest::top(50),
+                )
+                .unwrap();
+            ids(&page)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list(3), ["t-wait"]);
+        assert_eq!(list(0), ["t-fresh", "t-wait"]);
+    }
+
+    #[test]
+    fn failures_keep_their_class() {
+        use romail_core::mutation::FailureKind;
+        let (store, account) = store();
+        let id = store
+            .apply_local_mutation(
+                account,
+                &Mutation::SaveDraft {
+                    draft_id: DraftId::new("local:d"),
+                },
+                Timestamp::now(),
+            )
+            .unwrap()
+            .mutation_id;
+        store
+            .fail_mutation_as(id, "lost", FailureKind::MaybeSent)
+            .unwrap();
+        let entry = store.get_mutation(id).unwrap().unwrap();
+        assert_eq!(entry.failure_kind(), Some(FailureKind::MaybeSent));
     }
 }

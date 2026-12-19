@@ -183,6 +183,109 @@ fn span_runs(spans: &[TextSpan], secondary: bool, out: &mut Vec<Run>) {
     }
 }
 
+/// Widest column of a printed table, in characters.
+const MAX_PRINTED_CELL: usize = 28;
+
+fn cell_text(cell: &romail_core::model::TableCell) -> String {
+    let text = clean_line(
+        &cell
+            .spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>(),
+    );
+    if text.chars().count() > MAX_PRINTED_CELL {
+        let mut cut: String = text.chars().take(MAX_PRINTED_CELL - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        text
+    }
+}
+
+/// (R4) A data table as an aligned monospace grid: the header in bold,
+/// numeric (end-aligned) columns padded on the left.
+fn table_paragraphs(table: &romail_core::model::TableBlock, space: f64, out: &mut Vec<Paragraph>) {
+    use romail_core::model::CellAlign;
+    let header: Vec<String> = table.header.iter().map(cell_text).collect();
+    let rows: Vec<Vec<String>> = table
+        .rows
+        .iter()
+        .map(|row| row.iter().map(cell_text).collect())
+        .collect();
+    let columns = rows
+        .iter()
+        .map(Vec::len)
+        .chain(std::iter::once(header.len()))
+        .max()
+        .unwrap_or(0);
+    if columns == 0 {
+        return;
+    }
+    let mut widths = vec![0usize; columns];
+    for row in rows.iter().chain(std::iter::once(&header)) {
+        for (column, cell) in row.iter().enumerate() {
+            widths[column] = widths[column].max(cell.chars().count());
+        }
+    }
+    let line = |cells: &[String]| -> String {
+        let mut text = String::new();
+        for (column, width) in widths.iter().enumerate() {
+            let cell = cells.get(column).map(String::as_str).unwrap_or("");
+            let pad = width.saturating_sub(cell.chars().count());
+            if column > 0 {
+                text.push_str("  ");
+            }
+            match table.align.get(column) {
+                Some(CellAlign::End) => {
+                    text.extend(std::iter::repeat_n(' ', pad));
+                    text.push_str(cell);
+                }
+                Some(CellAlign::Center) => {
+                    text.extend(std::iter::repeat_n(' ', pad / 2));
+                    text.push_str(cell);
+                    text.extend(std::iter::repeat_n(' ', pad - pad / 2));
+                }
+                _ => {
+                    text.push_str(cell);
+                    text.extend(std::iter::repeat_n(' ', pad));
+                }
+            }
+        }
+        text.trim_end().to_owned()
+    };
+    let mono = |text: String, bold: bool| Run {
+        text,
+        monospace: true,
+        bold,
+        ..Run::default()
+    };
+    let mut first = true;
+    if !header.is_empty() {
+        out.push(Paragraph {
+            size: BODY_SIZE - 1.0,
+            space_before: space,
+            ..Paragraph::text(vec![mono(line(&header), true)])
+        });
+        first = false;
+    }
+    for row in &rows {
+        out.push(Paragraph {
+            size: BODY_SIZE - 1.0,
+            space_before: if first { space } else { 1.0 },
+            ..Paragraph::text(vec![mono(line(row), false)])
+        });
+        first = false;
+    }
+    if table.truncated {
+        out.push(Paragraph {
+            size: BODY_SIZE - 1.0,
+            space_before: 2.0,
+            ..Paragraph::text(vec![Run::secondary("(table shortened)")])
+        });
+    }
+}
+
 /// Lay a document out as paragraphs. Pure: no AppKit, no I/O.
 pub fn layout(document: &PrintDocument) -> Vec<Paragraph> {
     let mut out = Vec::new();
@@ -233,9 +336,9 @@ pub fn layout(document: &PrintDocument) -> Vec<Paragraph> {
         for block in &message.body.blocks {
             let space = if first { 10.0 } else { 6.0 };
             first = false;
-            // Round-4 presentation attributes do not change print layout
-            // (yet); print the block they wrap. Owner this round: reader.
-            match block.parts().1 {
+            let start = out.len();
+            let (attrs, inner) = block.parts();
+            match inner {
                 BodyBlock::Paragraph { spans } => {
                     let mut runs = Vec::new();
                     span_runs(spans, false, &mut runs);
@@ -312,8 +415,55 @@ pub fn layout(document: &PrintDocument) -> Vec<Paragraph> {
                         ..Paragraph::text(vec![Run::secondary(text)])
                     });
                 }
-                // Round-4 blocks (tables, buttons, images, forwarded cards):
-                // their plain text until the reader gives them a layout.
+                BodyBlock::Table(table) => table_paragraphs(table, space, &mut out),
+                BodyBlock::Button { label, link } => {
+                    let mut runs = vec![Run::bold(format!("[ {} ]", clean_line(label)))];
+                    if let Some(target) = printed_link(link) {
+                        runs.push(Run::secondary(format!("  <{target}>")));
+                    }
+                    out.push(Paragraph {
+                        space_before: space,
+                        ..Paragraph::text(runs)
+                    });
+                }
+                BodyBlock::Image(image) => {
+                    let alt = clean_line(&image.alt);
+                    let mut runs = vec![Run::secondary(if alt.is_empty() {
+                        "[image]".to_owned()
+                    } else {
+                        format!("[image: {alt}]")
+                    })];
+                    if let Some(target) = image.link.as_deref().and_then(printed_link) {
+                        runs.push(Run::secondary(format!(" <{target}>")));
+                    }
+                    out.push(Paragraph {
+                        space_before: space,
+                        ..Paragraph::text(runs)
+                    });
+                }
+                BodyBlock::Forwarded(header) => {
+                    out.push(Paragraph {
+                        space_before: space + 4.0,
+                        ..Paragraph::text(vec![Run::secondary("Forwarded message")])
+                    });
+                    for (label, value) in [
+                        ("From", Some(&header.from)),
+                        ("Date", header.date.as_ref()),
+                        ("Subject", header.subject.as_ref()),
+                        ("To", header.to.as_ref()),
+                    ] {
+                        let value = value.map(|v| clean_line(v)).unwrap_or_default();
+                        if !value.is_empty() {
+                            out.push(Paragraph {
+                                size: BODY_SIZE - 1.0,
+                                ..Paragraph::text(vec![
+                                    Run::secondary(format!("{label}: ")),
+                                    Run::plain(value),
+                                ])
+                            });
+                        }
+                    }
+                }
                 other => {
                     let text = clean(&other.plain_text());
                     if !text.trim().is_empty() {
@@ -322,6 +472,21 @@ pub fn layout(document: &PrintDocument) -> Vec<Paragraph> {
                             ..Paragraph::text(vec![Run::plain(text)])
                         });
                     }
+                }
+            }
+            // (R10, R13, R18) Presentation flags: fine print and signatures
+            // are smaller and grey, quoted blocks are indented.
+            for paragraph in &mut out[start..] {
+                if attrs.small || attrs.signature {
+                    paragraph.size = paragraph.size.min(BODY_SIZE - 1.5);
+                }
+                if attrs.muted || attrs.signature || attrs.history {
+                    for run in &mut paragraph.runs {
+                        run.secondary = true;
+                    }
+                }
+                if attrs.quote_depth > 0 {
+                    paragraph.indent += INDENT_STEP * f64::from(attrs.quote_depth.min(6));
                 }
             }
         }
@@ -824,6 +989,109 @@ mod tests {
             layout(&body("a", "https://b.example"))[1].plain_text(),
             "1 message"
         );
+    }
+
+    #[test]
+    fn round4_blocks_get_a_print_layout() {
+        use romail_core::model::{
+            BlockAttrs, CellAlign, ForwardedHeader, ImageBlock, ImageSource, RenderedBody,
+            TableBlock, TableCell,
+        };
+        let cell = |t: &str| TableCell {
+            spans: vec![TextSpan::plain(t)],
+        };
+        let quoted = BodyBlock::styled(
+            BodyBlock::Paragraph {
+                spans: vec![TextSpan::plain("earlier reply")],
+            },
+            BlockAttrs {
+                history: true,
+                quote_depth: 1,
+                ..Default::default()
+            },
+        );
+        let fine = BodyBlock::styled(
+            BodyBlock::Paragraph {
+                spans: vec![TextSpan::plain("Unsubscribe anytime.")],
+            },
+            BlockAttrs {
+                small: true,
+                muted: true,
+                ..Default::default()
+            },
+        );
+        let document = PrintDocument {
+            title: "Receipt".into(),
+            account: String::new(),
+            messages: vec![romail_core::platform::PrintMessage {
+                from: "Shop".into(),
+                date: String::new(),
+                recipients: Vec::new(),
+                body: RenderedBody {
+                    blocks: vec![
+                        BodyBlock::Table(Box::new(TableBlock {
+                            header: vec![cell("Item"), cell("Qty"), cell("Price")],
+                            rows: vec![
+                                vec![cell("Coffee beans"), cell("2"), cell("$18.00")],
+                                vec![cell("Mug"), cell("1"), cell("$9.50")],
+                            ],
+                            align: vec![CellAlign::Start, CellAlign::End, CellAlign::End],
+                            truncated: false,
+                        })),
+                        BodyBlock::Button {
+                            label: "Track order".into(),
+                            link: "https://shop.example/track/1".into(),
+                        },
+                        BodyBlock::Image(Box::new(ImageBlock {
+                            alt: "Logo".into(),
+                            source: ImageSource::Remote {
+                                url: "https://img.example/l.png".into(),
+                            },
+                            ..Default::default()
+                        })),
+                        BodyBlock::Forwarded(Box::new(ForwardedHeader {
+                            from: "Ada <ada@example.com>".into(),
+                            subject: Some("Plans".into()),
+                            ..Default::default()
+                        })),
+                        quoted,
+                        fine,
+                    ],
+                    blocked_remote_images: 1,
+                },
+                attachments: Vec::new(),
+            }],
+        };
+        let paragraphs = layout(&document);
+        let texts: Vec<String> = paragraphs.iter().map(Paragraph::plain_text).collect();
+        let find = |needle: &str| {
+            paragraphs
+                .iter()
+                .find(|p| p.plain_text().contains(needle))
+                .unwrap_or_else(|| panic!("{needle:?} not in {texts:#?}"))
+        };
+        // The table is an aligned grid; numbers line up on the right.
+        let header = find("Item");
+        assert!(header.runs[0].monospace && header.runs[0].bold);
+        assert_eq!(header.plain_text(), "Item          Qty   Price");
+        assert_eq!(find("Coffee").plain_text(), "Coffee beans    2  $18.00");
+        assert_eq!(find("Mug").plain_text(), "Mug             1   $9.50");
+        assert_eq!(
+            find("Track order").plain_text(),
+            "[ Track order ]  <https://shop.example/track/1>"
+        );
+        assert_eq!(find("[image").plain_text(), "[image: Logo]");
+        assert!(find("Forwarded message").runs[0].secondary);
+        assert_eq!(
+            find("From: Ada").plain_text(),
+            "From: Ada <ada@example.com>"
+        );
+        assert_eq!(find("Subject: ").plain_text(), "Subject: Plans");
+        // Reply history is indented and grey; fine print small and grey.
+        let history = find("earlier reply");
+        assert!(history.indent > 0.0 && history.runs.iter().all(|r| r.secondary));
+        let small = find("Unsubscribe anytime");
+        assert!(small.size < BODY_SIZE && small.runs.iter().all(|r| r.secondary));
     }
 
     #[test]

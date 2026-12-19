@@ -5,16 +5,19 @@
 //! idles until the server announces a change, the timeout passes or the
 //! caller cancels. `IDLE` is ended and issued again before the server's
 //! 30-minute limit, which also proves the connection is still alive.
+//!
+//! The wait sleeps in the kernel (`poll(2)` in [`crate::net::LineIo`]): an
+//! idle account costs no wake-ups until the server speaks, the refresh or
+//! the caller's timeout comes, the caller cancels (through the token's
+//! hook) or the backend is closed (through the connection's waker).
 
 use crate::backend::ImapBackend;
 use crate::conn::{Conn, ImapError};
 use crate::proto::{Cmd, Untagged};
+use romail_core::account::ConnectionErrorKind;
 use romail_core::backend::PushSignal;
 use romail_core::{CancelToken, Error, Result};
 use std::time::{Duration, Instant};
-
-/// How often the wait looks at the cancel token and the pool epoch.
-const SLICE: Duration = Duration::from_millis(100);
 
 fn is_change(u: &Untagged) -> bool {
     matches!(
@@ -39,8 +42,14 @@ impl ImapBackend {
             Some(conn) => conn,
             None => self.open_conn(Some(cancel))?,
         };
+        // This call's token wakes the wait (a kept connection may still
+        // carry the previous call's), and `close` can wake it too.
+        conn.set_cancel(Some(cancel.clone()));
+        *self.idle_waker.lock() = Some(conn.waker());
         let provider = self.settings.provider;
         let result = self.idle_once(&mut conn, timeout, cancel, epoch);
+        *self.idle_waker.lock() = None;
+        conn.set_cancel(None);
         match result {
             Ok(signal) => {
                 if self.pool.epoch() == epoch {
@@ -98,16 +107,6 @@ impl ImapBackend {
             }
             let refresh_at = Instant::now() + self.tuning.idle_refresh;
             loop {
-                if let Some(u) = conn.idle_poll(SLICE).map_err(ImapError::Fail)?
-                    && is_change(&u)
-                {
-                    conn.idle_done(&tag).map_err(ImapError::Fail)?;
-                    return Ok(PushSignal::Changed);
-                }
-                if cancel.is_cancelled() {
-                    let clean = conn.idle_done(&tag).is_ok();
-                    return Err(IdleEnd::Cancelled(clean));
-                }
                 let now = Instant::now();
                 if now >= deadline || self.pool.epoch() != epoch {
                     let late = conn.idle_done(&tag).map_err(ImapError::Fail)?;
@@ -123,6 +122,23 @@ impl ImapBackend {
                         return Ok(PushSignal::Changed);
                     }
                     break;
+                }
+                // One sleep until the server speaks, the next deadline, a
+                // cancellation or `close`; never a polling slice.
+                let wait = deadline.min(refresh_at).saturating_duration_since(now);
+                match conn.idle_poll(wait) {
+                    Ok(Some(u)) if is_change(&u) => {
+                        conn.idle_done(&tag).map_err(ImapError::Fail)?;
+                        return Ok(PushSignal::Changed);
+                    }
+                    Ok(_) => {}
+                    Err(fail) if fail.kind == ConnectionErrorKind::Cancelled => {
+                        return Err(IdleEnd::Cancelled(false));
+                    }
+                    Err(fail) => return Err(IdleEnd::Failed(ImapError::Fail(fail))),
+                }
+                if cancel.is_cancelled() {
+                    return Err(IdleEnd::Cancelled(false));
                 }
             }
         }

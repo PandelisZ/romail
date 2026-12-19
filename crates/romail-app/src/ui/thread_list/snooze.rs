@@ -352,11 +352,13 @@ pub struct SnoozeChoice {
 /// The rows for what is typed: the presets, then the typed time when the
 /// text reads as one and is in range.
 pub fn choices(text: &str, clock: LocalClock, config: &SnoozeConfig) -> Vec<SnoozeChoice> {
-    let mut out: Vec<SnoozeChoice> = SnoozePreset::available(clock, config)
+    // A11: sorted by wake time, same-minute duplicates dropped, "Next
+    // weekend" on a Sunday.
+    let mut out: Vec<SnoozeChoice> = SnoozePreset::offered(clock, config)
         .into_iter()
-        .map(|preset| SnoozeChoice {
-            title: preset.title().to_owned(),
-            wake_at: preset.resolve(clock, config),
+        .map(|(preset, wake_at)| SnoozeChoice {
+            title: preset.label(clock, config).to_owned(),
+            wake_at,
         })
         .collect();
     if let Some(at) = parse_when(text, clock, config)
@@ -370,12 +372,35 @@ pub fn choices(text: &str, clock: LocalClock, config: &SnoozeConfig) -> Vec<Snoo
     out
 }
 
+/// The time column of the snooze picker (A11): relative weekday text that
+/// never repeats the row's own name. `14:05` today, `Sun 08:00` within the
+/// next six days, `Mon 28 Dec, 08:00` after that, the full date past 300
+/// days.
+pub fn format_wake(at: Timestamp, now: Timestamp) -> String {
+    let (Some(date), Some(today)) = (
+        Local.timestamp_millis_opt(at.as_millis()).single(),
+        Local.timestamp_millis_opt(now.as_millis()).single(),
+    ) else {
+        return String::new();
+    };
+    let days = date
+        .date_naive()
+        .signed_duration_since(today.date_naive())
+        .num_days();
+    match days {
+        0 => date.format("%H:%M").to_string(),
+        1..=6 => date.format("%a %H:%M").to_string(),
+        7..=299 => date.format("%a %-d %b, %H:%M").to_string(),
+        _ => format::full_date(at),
+    }
+}
+
 fn items(choices: &[SnoozeChoice], presets: usize, now: Timestamp) -> Vec<PickerItem> {
     choices
         .iter()
         .enumerate()
         .map(|(ix, choice)| {
-            let item = PickerItem::new(choice.title.clone(), format_when(choice.wake_at, now))
+            let item = PickerItem::new(choice.title.clone(), format_wake(choice.wake_at, now))
                 .icon(IconName::Clock);
             // The typed time is listed whatever the text is.
             if ix >= presets {
@@ -438,6 +463,14 @@ impl SnoozePicker {
         }
     }
 
+    /// Show what is being snoozed (A22): the subject of the one
+    /// conversation, or how many there are.
+    pub fn set_subjects(&mut self, subjects: &[String], cx: &mut Context<Self>) {
+        let chip = super::picker::context_chip(subjects, self.targets.len());
+        self.picker
+            .update(cx, |picker, cx| picker.set_context(chip, cx));
+    }
+
     fn on_picker_event(
         &mut self,
         picker: Entity<Picker>,
@@ -447,7 +480,7 @@ impl SnoozePicker {
         match event {
             PickerEvent::QueryChanged(query) => {
                 let clock = local_clock();
-                let presets = SnoozePreset::available(clock, &self.config).len();
+                let presets = SnoozePreset::offered(clock, &self.config).len();
                 self.choices = choices(query, clock, &self.config);
                 let rows = items(&self.choices, presets, clock.now);
                 picker.update(cx, |picker, cx| picker.set_items(rows, cx));
@@ -607,5 +640,80 @@ mod tests {
         // Too soon and too far are not offered.
         assert_eq!(choices("in 0m", clock(), &config).len(), presets.len());
         assert_eq!(choices("2031-01-01", clock(), &config).len(), presets.len());
+    }
+
+    /// The clock at a local date and minute (UTC+1).
+    fn clock_at(year: i64, month: u32, day: u32, minute: u32) -> LocalClock {
+        let mut c = clock();
+        c.now = c.at(days_from_civil(year, month, day), minute);
+        c
+    }
+
+    #[test]
+    fn weekend_presets_on_saturday_and_sunday_are_sorted_and_named_honestly() {
+        let config = SnoozeConfig::default();
+        let titles = |c: LocalClock| {
+            choices("", c, &config)
+                .into_iter()
+                .map(|choice| choice.title)
+                .collect::<Vec<_>>()
+        };
+        // Saturday 07:00: this weekend is this morning, listed first.
+        assert_eq!(
+            titles(clock_at(2026, 12, 19, 7 * 60)),
+            [
+                "This weekend",
+                "Later today",
+                "This evening",
+                "Tomorrow",
+                "Next week"
+            ]
+        );
+        // Saturday 10:00: Sunday morning is offered once.
+        assert_eq!(
+            titles(clock_at(2026, 12, 19, 10 * 60)),
+            ["Later today", "This evening", "Tomorrow", "Next week"]
+        );
+        // Sunday afternoon: "Next weekend", after Monday. (At 14:00 "Later
+        // today" is 17:00; at 15:00 it would be 18:00 and "This evening",
+        // the same minute, would be left out.)
+        let sunday = clock_at(2026, 12, 20, 14 * 60);
+        let offered = choices("", sunday, &config);
+        assert_eq!(
+            offered.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+            ["Later today", "This evening", "Tomorrow", "Next weekend"]
+        );
+        assert!(offered.windows(2).all(|w| w[0].wake_at < w[1].wake_at));
+        assert_eq!(
+            offered.last().unwrap().wake_at,
+            at(2026, 12, 26, 8, 0),
+            "next Saturday morning"
+        );
+    }
+
+    #[test]
+    fn the_time_column_uses_relative_weekdays_without_repeating_the_row_name() {
+        // Local zone of the test machine: build instants from local dates.
+        let local = |y, m, d, h, min| {
+            Local
+                .with_ymd_and_hms(y, m, d, h, min, 0)
+                .single()
+                .map(|t| Timestamp(t.timestamp_millis()))
+                .expect("a local time")
+        };
+        let now = local(2026, 12, 16, 14, 30); // a Wednesday
+        assert_eq!(format_wake(local(2026, 12, 16, 18, 0), now), "18:00");
+        // Tomorrow is a weekday name, not "tomorrow 08:00" next to a row
+        // called "Tomorrow".
+        assert_eq!(format_wake(local(2026, 12, 17, 8, 0), now), "Thu 08:00");
+        assert_eq!(format_wake(local(2026, 12, 19, 8, 0), now), "Sat 08:00");
+        assert_eq!(
+            format_wake(local(2026, 12, 28, 8, 0), now),
+            "Mon 28 Dec, 08:00"
+        );
+        for row in ["Later today", "Tomorrow", "This weekend", "Next week"] {
+            let shown = format_wake(local(2026, 12, 17, 8, 0), now).to_lowercase();
+            assert!(!shown.contains(&row.to_lowercase()));
+        }
     }
 }

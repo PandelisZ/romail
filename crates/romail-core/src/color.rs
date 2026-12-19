@@ -9,9 +9,12 @@ use crate::model::LabelColor;
 /// Colours offered by the account-tag picker, in order. A new account whose
 /// `Account::color` is `None` is painted with
 /// `ACCOUNT_COLORS[color_index % ACCOUNT_COLORS.len()]`.
+///
+/// A17: no two entries are near-duplicates (CIELAB ΔE ≥ 15; slot 10 was
+/// `#3c78d8`, ΔE 5 from slot 0, and is now navy).
 pub const ACCOUNT_COLORS: [&str; 12] = [
     "#4a86e8", "#16a766", "#fb4c2f", "#a479e2", "#ffad47", "#2da2bb", "#f691b3", "#653e9b",
-    "#0b804b", "#cc3a21", "#3c78d8", "#aa8831",
+    "#0b804b", "#cc3a21", "#1c4587", "#aa8831",
 ];
 
 /// Parse `#rgb`, `#rrggbb`, `rgb` or `rrggbb` (any case, surrounding

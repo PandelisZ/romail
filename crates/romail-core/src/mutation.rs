@@ -674,13 +674,105 @@ impl MailAction {
     }
 
     /// **(A14, round 4)** The specific toast text: `Archived "Hiring
-    /// loop…"`, "Archived 3 conversations", "Moved to Projects/Atlas",
-    /// "Labelled Travel", "Snoozed until Mon 08:00", "Marked 12 as read".
-    /// The caller fills [`ToastContext`] from what it already shows (no
-    /// store reads). STUB (engine-items): returns [`Self::describe`].
+    /// loop…"`, "Archived 3 conversations", `Moved "Q3 plan" to
+    /// Projects/Atlas`, "Added Travel to 2 conversations", `Snoozed "Hi"
+    /// until Mon 08:00`, "Marked 12 as read". The caller fills
+    /// [`ToastContext`] from what it already shows (no store reads).
+    ///
+    /// One conversation is named by its subject (one line, at most 40
+    /// characters, quoted); without a subject the text is the short form
+    /// ("Archived", "Moved to Trash"). Several are counted. Destinations
+    /// come from `context.label_names` (falling back to the friendly name
+    /// of a system label, then to no destination), the snooze time from
+    /// `context.until`.
     pub fn toast_text(&self, context: &ToastContext) -> String {
-        let _ = context;
-        self.describe().to_owned()
+        let count = self.threads().len();
+        // What the sentence is about: `"Subject"`, `N conversations`, or
+        // nothing (one conversation whose subject the caller did not give).
+        let target: Option<String> = if count == 1 {
+            context.subject.as_deref().map(toast_subject)
+        } else {
+            Some(format!("{count} conversations"))
+        };
+        // "Marked 12 as read": the mark family counts without the noun.
+        let marked: Option<String> = if count == 1 {
+            target.clone()
+        } else {
+            Some(count.to_string())
+        };
+        let names = |fallback: &[LabelId]| -> Option<String> {
+            let mut names: Vec<&str> = context
+                .label_names
+                .iter()
+                .map(String::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .collect();
+            if names.is_empty() {
+                names = fallback
+                    .iter()
+                    .filter_map(|id| crate::model::system_label_display_name(id.as_str()))
+                    .collect();
+            }
+            match names.as_slice() {
+                [] => None,
+                [one] => Some((*one).to_owned()),
+                [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
+            }
+        };
+        // `verb [target] [tail]`, single spaces.
+        let say = |verb: &str, target: Option<&str>, tail: &str| -> String {
+            let mut out = verb.to_owned();
+            if let Some(target) = target {
+                out.push(' ');
+                out.push_str(target);
+            }
+            if !tail.is_empty() {
+                out.push(' ');
+                out.push_str(tail);
+            }
+            out
+        };
+        let t = target.as_deref();
+        let m = marked.as_deref();
+        match self {
+            MailAction::Archive { .. } => say("Archived", t, ""),
+            MailAction::Unarchive { .. } => say("Moved", t, "to Inbox"),
+            MailAction::Trash { .. } => say("Moved", t, "to Trash"),
+            MailAction::Untrash { .. } => say("Restored", t, "from Trash"),
+            MailAction::MarkSpam { .. } => say("Marked", m, "as spam"),
+            MailAction::UnmarkSpam { .. } => say("Marked", m, "as not spam"),
+            MailAction::SetRead { read: true, .. } => say("Marked", m, "as read"),
+            MailAction::SetRead { read: false, .. } => say("Marked", m, "as unread"),
+            MailAction::SetStarred { starred: true, .. } => say("Starred", t, ""),
+            MailAction::SetStarred { starred: false, .. } => say("Unstarred", t, ""),
+            MailAction::SetImportant {
+                important: true, ..
+            } => say("Marked", m, "as important"),
+            MailAction::SetImportant {
+                important: false, ..
+            } => say("Marked", m, "as not important"),
+            MailAction::ModifyLabels { delta, .. } => label_toast(
+                &say,
+                t,
+                delta.add.len(),
+                delta.remove.len(),
+                names(&delta.add),
+            ),
+            MailAction::ModifySharedLabels { add, remove, .. } => {
+                label_toast(&say, t, add.len(), remove.len(), names(&[]))
+            }
+            MailAction::Move { to, .. } => match names(std::slice::from_ref(to)) {
+                Some(to) => say("Moved", t, &format!("to {to}")),
+                None => say("Moved", t, ""),
+            },
+            MailAction::Snooze { .. } => match context.until.as_deref().map(str::trim) {
+                Some(until) if !until.is_empty() => say("Snoozed", t, &format!("until {until}")),
+                _ => say("Snoozed", t, ""),
+            },
+            MailAction::Unsnooze { .. } => say("Moved", t, "back to Inbox"),
+            MailAction::SetMuted { muted: true, .. } => say("Muted", t, ""),
+            MailAction::SetMuted { muted: false, .. } => say("Unmuted", t, ""),
+        }
     }
 
     /// The thread-level label delta this action applies, for the actions that
@@ -721,6 +813,50 @@ impl MailAction {
             | MailAction::Unsnooze { .. }
             | MailAction::SetMuted { .. } => return None,
         })
+    }
+}
+
+/// A subject as the toast quotes it: one line, control characters dropped,
+/// at most 40 characters (an ellipsis marks the cut), `(no subject)` when
+/// blank.
+fn toast_subject(subject: &str) -> String {
+    const MAX: usize = 40;
+    let line: String = subject
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    if line.is_empty() {
+        return "(no subject)".to_owned();
+    }
+    if line.chars().count() <= MAX {
+        return format!("\"{line}\"");
+    }
+    let cut: String = line.chars().take(MAX - 1).collect();
+    format!("\"{}…\"", cut.trim_end())
+}
+
+/// The label-change toast: "Added Travel to …", "Removed a label from …",
+/// "Changed labels on …".
+fn label_toast(
+    say: &dyn Fn(&str, Option<&str>, &str) -> String,
+    target: Option<&str>,
+    added: usize,
+    removed: usize,
+    added_names: Option<String>,
+) -> String {
+    let on = |preposition: &str| target.map(|t| format!("{preposition} {t}"));
+    match (added, removed, added_names) {
+        (1.., 0, Some(names)) => say("Added", Some(&names), &on("to").unwrap_or_default()),
+        (0, 1, _) => say("Removed a label", on("from").as_deref(), ""),
+        (0, 2.., _) => say(
+            &format!("Removed {removed} labels"),
+            on("from").as_deref(),
+            "",
+        ),
+        _ => say("Changed labels", on("on").as_deref(), ""),
     }
 }
 
@@ -1093,5 +1229,330 @@ mod tests {
             .thread_delta(),
             None
         );
+    }
+
+    // ----- A14 toast text ---------------------------------------------------
+
+    fn keys(n: usize) -> Vec<ThreadKey> {
+        (0..n)
+            .map(|i| ThreadKey::new(AccountId(1), format!("t{i}").as_str()))
+            .collect()
+    }
+
+    /// Every action, built for `n` threads.
+    fn every_action(n: usize) -> Vec<(MailAction, ToastContext)> {
+        let threads = keys(n);
+        let named = |names: &[&str]| ToastContext {
+            subject: Some("Hiring loop".into()),
+            label_names: names.iter().map(|s| (*s).to_owned()).collect(),
+            until: None,
+        };
+        let plain = named(&[]);
+        vec![
+            (
+                MailAction::Archive {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::Unarchive {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::Trash {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::Untrash {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::MarkSpam {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::UnmarkSpam {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetRead {
+                    threads: threads.clone(),
+                    read: true,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetRead {
+                    threads: threads.clone(),
+                    read: false,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetStarred {
+                    threads: threads.clone(),
+                    starred: true,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetStarred {
+                    threads: threads.clone(),
+                    starred: false,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetImportant {
+                    threads: threads.clone(),
+                    important: true,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetImportant {
+                    threads: threads.clone(),
+                    important: false,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::ModifyLabels {
+                    threads: threads.clone(),
+                    delta: LabelDelta::new(&["Label_7"], &[]),
+                },
+                named(&["Travel"]),
+            ),
+            (
+                MailAction::ModifySharedLabels {
+                    threads: threads.clone(),
+                    add: vec![SharedLabelId(1), SharedLabelId(2)],
+                    remove: vec![],
+                },
+                named(&["Travel", "Work"]),
+            ),
+            (
+                MailAction::Move {
+                    threads: threads.clone(),
+                    from: Some(LabelId::new("INBOX")),
+                    to: LabelId::new("Label_9"),
+                },
+                named(&["Projects/Atlas"]),
+            ),
+            (
+                MailAction::Snooze {
+                    threads: threads.clone(),
+                    wake_at: Timestamp(0),
+                },
+                ToastContext {
+                    until: Some("Mon 08:00".into()),
+                    ..plain.clone()
+                },
+            ),
+            (
+                MailAction::Unsnooze {
+                    threads: threads.clone(),
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetMuted {
+                    threads: threads.clone(),
+                    muted: true,
+                },
+                plain.clone(),
+            ),
+            (
+                MailAction::SetMuted {
+                    threads,
+                    muted: false,
+                },
+                plain,
+            ),
+        ]
+    }
+
+    #[test]
+    fn toast_text_names_a_single_conversation() {
+        let texts: Vec<String> = every_action(1)
+            .iter()
+            .map(|(a, c)| a.toast_text(c))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Archived \"Hiring loop\"",
+                "Moved \"Hiring loop\" to Inbox",
+                "Moved \"Hiring loop\" to Trash",
+                "Restored \"Hiring loop\" from Trash",
+                "Marked \"Hiring loop\" as spam",
+                "Marked \"Hiring loop\" as not spam",
+                "Marked \"Hiring loop\" as read",
+                "Marked \"Hiring loop\" as unread",
+                "Starred \"Hiring loop\"",
+                "Unstarred \"Hiring loop\"",
+                "Marked \"Hiring loop\" as important",
+                "Marked \"Hiring loop\" as not important",
+                "Added Travel to \"Hiring loop\"",
+                "Added Travel and Work to \"Hiring loop\"",
+                "Moved \"Hiring loop\" to Projects/Atlas",
+                "Snoozed \"Hiring loop\" until Mon 08:00",
+                "Moved \"Hiring loop\" back to Inbox",
+                "Muted \"Hiring loop\"",
+                "Unmuted \"Hiring loop\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn toast_text_counts_several_conversations() {
+        let texts: Vec<String> = every_action(12)
+            .iter()
+            .map(|(a, c)| a.toast_text(c))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Archived 12 conversations",
+                "Moved 12 conversations to Inbox",
+                "Moved 12 conversations to Trash",
+                "Restored 12 conversations from Trash",
+                "Marked 12 as spam",
+                "Marked 12 as not spam",
+                "Marked 12 as read",
+                "Marked 12 as unread",
+                "Starred 12 conversations",
+                "Unstarred 12 conversations",
+                "Marked 12 as important",
+                "Marked 12 as not important",
+                "Added Travel to 12 conversations",
+                "Added Travel and Work to 12 conversations",
+                "Moved 12 conversations to Projects/Atlas",
+                "Snoozed 12 conversations until Mon 08:00",
+                "Moved 12 conversations back to Inbox",
+                "Muted 12 conversations",
+                "Unmuted 12 conversations",
+            ]
+        );
+    }
+
+    #[test]
+    fn toast_text_without_context_is_the_short_form() {
+        let empty = ToastContext::default();
+        for (action, _) in every_action(1) {
+            let text = action.toast_text(&empty);
+            assert!(!text.contains('"'), "{text}");
+            assert!(!text.contains("  ") && !text.ends_with(' '), "{text:?}");
+        }
+        let one = keys(1);
+        let text = |a: MailAction| a.toast_text(&empty);
+        assert_eq!(
+            text(MailAction::Archive {
+                threads: one.clone()
+            }),
+            "Archived"
+        );
+        assert_eq!(
+            text(MailAction::SetRead {
+                threads: one.clone(),
+                read: true
+            }),
+            "Marked as read"
+        );
+        // A system destination still gets its friendly name; an unknown
+        // user label gets none rather than its raw id.
+        assert_eq!(
+            text(MailAction::Move {
+                threads: one.clone(),
+                from: None,
+                to: LabelId::new("INBOX"),
+            }),
+            "Moved to Inbox"
+        );
+        assert_eq!(
+            text(MailAction::Move {
+                threads: one.clone(),
+                from: None,
+                to: LabelId::new("Label_9"),
+            }),
+            "Moved"
+        );
+        assert_eq!(
+            text(MailAction::Snooze {
+                threads: one.clone(),
+                wake_at: Timestamp(0)
+            }),
+            "Snoozed"
+        );
+        // Label changes the names cannot describe.
+        let labels = |add: &[&str], remove: &[&str]| {
+            text(MailAction::ModifyLabels {
+                threads: keys(3),
+                delta: LabelDelta::new(add, remove),
+            })
+        };
+        assert_eq!(
+            labels(&["STARRED"], &[]),
+            "Added Starred to 3 conversations"
+        );
+        assert_eq!(
+            labels(&[], &["Label_1"]),
+            "Removed a label from 3 conversations"
+        );
+        assert_eq!(
+            labels(&[], &["Label_1", "Label_2"]),
+            "Removed 2 labels from 3 conversations"
+        );
+        assert_eq!(
+            labels(&["Label_1"], &["Label_2"]),
+            "Changed labels on 3 conversations"
+        );
+        assert_eq!(
+            labels(&["Label_1"], &[]),
+            "Changed labels on 3 conversations"
+        );
+        // An empty selection has no target at all.
+        assert_eq!(
+            text(MailAction::Archive { threads: vec![] }),
+            "Archived 0 conversations"
+        );
+    }
+
+    #[test]
+    fn toast_subjects_are_one_short_line() {
+        let archive = MailAction::Archive { threads: keys(1) };
+        let with = |subject: &str| {
+            archive.toast_text(&ToastContext {
+                subject: Some(subject.into()),
+                ..ToastContext::default()
+            })
+        };
+        assert_eq!(with("  Re:\r\n  lunch\t? "), "Archived \"Re: lunch ?\"");
+        assert_eq!(with("   "), "Archived (no subject)");
+        assert_eq!(with("a\u{7}b"), "Archived \"ab\"");
+        let long = "Quarterly planning for the Atlas project and everything around it";
+        let text = with(long);
+        assert_eq!(
+            text,
+            "Archived \"Quarterly planning for the Atlas projec…\""
+        );
+        assert!(text.chars().count() <= "Archived \"\"".len() + 40);
+        // Exactly 40 characters are kept whole.
+        let forty = "x".repeat(40);
+        assert_eq!(with(&forty), format!("Archived \"{forty}\""));
+        // Unicode is cut on characters, not bytes.
+        let wide = "é".repeat(60);
+        assert_eq!(with(&wide), format!("Archived \"{}…\"", "é".repeat(39)));
     }
 }

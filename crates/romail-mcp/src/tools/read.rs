@@ -123,6 +123,12 @@ pub(super) fn list_labels(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             let mut rows = Vec::new();
             for account in &accounts {
                 for l in ctx.store.list_labels(account.id)? {
+                    // (A12) Romail's reserved labels are not labels to list
+                    // or apply; their views are `list_threads` "Snoozed" /
+                    // "Muted".
+                    if !l.is_system() && ReservedLabel::is_reserved_name(&l.name) {
+                        continue;
+                    }
                     let mut m = Map::new();
                     m.insert("account".into(), json!(account.email));
                     m.insert("id".into(), json!(l.id));
@@ -368,6 +374,73 @@ pub(super) fn list_threads(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 "threads".into(),
                 thread_rows(ctx, &accounts, &index, &page.threads),
             );
+            if let Some(next) = page.next {
+                out.insert("next_cursor".into(), json!(Cursor::After(next).encode()));
+            }
+            if first_page && let Ok(total) = ctx.store.count_threads(&query) {
+                out.insert("total".into(), json!(total));
+            }
+            Ok(Output::untrusted(Value::Object(out)))
+        }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// list_waiting (A16)
+// ---------------------------------------------------------------------------
+
+/// Longest "older than" accepted: a year.
+const MAX_WAITING_DAYS: u32 = 366;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListWaitingArgs {
+    account: Option<String>,
+    older_than_days: Option<u32>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// Conversations where the user wrote last and has had no answer for
+/// `older_than_days` days: `MailboxView::Waiting`.
+pub(super) fn list_waiting(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: ListWaitingArgs = parse(args)?;
+    let days = a
+        .older_than_days
+        .unwrap_or(romail_core::query::WAITING_DEFAULT_DAYS);
+    if days > MAX_WAITING_DAYS {
+        return Err(ToolError::invalid(format!(
+            "older_than_days must be between 0 and {MAX_WAITING_DAYS}"
+        )));
+    }
+    let (scope, accounts) = resolve_scope(ctx, a.account.as_deref())?;
+    let index = LabelIndex::load(ctx, &accounts)?;
+    let limit = clamp_limit(a.limit, DEFAULT_THREADS, MAX_THREADS);
+    let start = page_start(a.cursor.as_deref())?;
+    let first_page = start == PageStart::Top;
+    Ok(Plan {
+        account: match scope {
+            AccountScope::One(id) => Some(id),
+            AccountScope::All => None,
+        },
+        audit: format!("older_than_days={days} limit={limit}"),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let query = ThreadQuery::new(
+                scope,
+                MailboxView::Waiting {
+                    older_than_days: days,
+                },
+            );
+            let page = ctx
+                .store
+                .list_threads(&query, &PageRequest { start, limit })?;
+            let mut out = Map::new();
+            out.insert(
+                "threads".into(),
+                thread_rows(ctx, &accounts, &index, &page.threads),
+            );
+            out.insert("older_than_days".into(), json!(days));
             if let Some(next) = page.next {
                 out.insert("next_cursor".into(), json!(Cursor::After(next).encode()));
             }

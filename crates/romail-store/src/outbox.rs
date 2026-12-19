@@ -3,7 +3,7 @@
 use romail_core::Error;
 use romail_core::ids::{AccountId, DraftId, MutationId};
 use romail_core::model::{Address, Draft};
-use romail_core::mutation::{Mutation, MutationKind, MutationState, PendingMutation};
+use romail_core::mutation::{FailureKind, Mutation, MutationKind, MutationState, PendingMutation};
 use romail_core::query::AccountScope;
 use romail_core::store::LocalMutationResult;
 use romail_core::time::Timestamp;
@@ -18,7 +18,7 @@ use crate::write::{Tracker, apply_mutation_effect};
 // ---------------------------------------------------------------------------
 
 const OUTBOX_COLS: &str =
-    "id, account_id, mutation, state, created_at, attempts, next_attempt_at, last_error";
+    "id, account_id, mutation, state, created_at, attempts, next_attempt_at, last_error, failure";
 
 fn row_to_pending(r: &Row<'_>) -> rusqlite::Result<Option<PendingMutation>> {
     let json: String = r.get(2)?;
@@ -40,7 +40,9 @@ fn row_to_pending(r: &Row<'_>) -> rusqlite::Result<Option<PendingMutation>> {
         attempts: r.get::<_, i64>(5)?.max(0) as u32,
         next_attempt_at: Timestamp(r.get(6)?),
         last_error: r.get(7)?,
-        failure: None, // STUB (engine-items): read the v7 `outbox.failure` column
+        failure: r
+            .get::<_, Option<String>>(8)?
+            .and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()),
     }))
 }
 
@@ -166,10 +168,25 @@ pub(crate) fn retry_mutation(
 }
 
 pub(crate) fn fail_mutation(conn: &Connection, id: MutationId, error: &str) -> R<()> {
+    fail_mutation_as(conn, id, error, None)
+}
+
+/// Mark failed, recording the failure class (`None` = unknown).
+pub(crate) fn fail_mutation_as(
+    conn: &Connection,
+    id: MutationId,
+    error: &str,
+    kind: Option<FailureKind>,
+) -> R<()> {
+    let kind = kind.and_then(|k| match serde_json::to_value(k) {
+        Ok(serde_json::Value::String(text)) => Some(text),
+        _ => None,
+    });
     conn.prepare_cached(
-        "UPDATE outbox SET state = 1, attempts = attempts + 1, last_error = ?2 WHERE id = ?1",
+        "UPDATE outbox SET state = 1, attempts = attempts + 1, last_error = ?2, failure = ?3
+         WHERE id = ?1",
     )?
-    .execute(params![id.0, error])?;
+    .execute(params![id.0, error, kind])?;
     Ok(())
 }
 
@@ -326,6 +343,32 @@ pub(crate) fn has_word_with_prefix(haystack: &str, prefix: &str) -> bool {
     false
 }
 
+/// **(A25)** Addresses that send mail nobody answers: no-reply,
+/// notification and bounce senders, by their local part.
+pub(crate) fn is_automated_address(email: &str) -> bool {
+    let local = email
+        .rsplit_once('@')
+        .map_or(email, |(local, _)| local)
+        .to_ascii_lowercase();
+    // `no-reply`, `noreply`, `no_reply`, `do-not-reply`, `donotreply`, and
+    // the same with a suffix (`noreply-12`, `no-reply+abc`).
+    let squashed: String = local
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    [
+        "noreply",
+        "donotreply",
+        "mailerdaemon",
+        "notifications",
+        "notification",
+    ]
+    .iter()
+    .any(|word| squashed.starts_with(word))
+        || local == "postmaster"
+        || local.starts_with("bounce")
+}
+
 pub(crate) fn suggest_contacts(
     conn: &Connection,
     scope: AccountScope,
@@ -371,6 +414,11 @@ pub(crate) fn suggest_contacts(
         let Some(row) = rows.next()? else { break };
         let email: String = row.get(0)?;
         let name: Option<String> = row.get(1)?;
+        let sent: i64 = row.get(2)?;
+        // A25: robots are suggested only once the user has written to them.
+        if sent == 0 && is_automated_address(&email) {
+            continue;
+        }
         let matches = prefix.is_empty()
             || has_word_with_prefix(&email.to_lowercase(), &prefix)
             || name
@@ -397,5 +445,31 @@ mod tests {
         assert!(has_word_with_prefix("aada ada", "ada"));
         assert!(has_word_with_prefix("émile zola", "zo"));
         assert_eq!(escape_like("50%_off\\"), "50\\%\\_off\\\\");
+    }
+
+    #[test]
+    fn automated_addresses_are_recognised() {
+        for robot in [
+            "no-reply@github.com",
+            "noreply@x.io",
+            "No_Reply@bank.example",
+            "do-not-reply@shop.example",
+            "donotreply+abc@x.example",
+            "notifications@github.com",
+            "notification@slack.example",
+            "MAILER-DAEMON@mx.example",
+            "postmaster@example.com",
+            "bounces+123@mail.example",
+        ] {
+            assert!(is_automated_address(robot), "{robot}");
+        }
+        for person in [
+            "nora@example.com",
+            "ada@example.com",
+            "notes@example.com",
+            "reply@example.com",
+        ] {
+            assert!(!is_automated_address(person), "{person}");
+        }
     }
 }

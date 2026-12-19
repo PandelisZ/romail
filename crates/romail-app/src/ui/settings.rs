@@ -31,6 +31,7 @@
 //! [`set_theme_mode`], [`prefs`], and [`mcp_confirm`] (the dialog that asks
 //! before an agent's guarded action).
 
+pub mod assistant;
 pub mod chrome;
 pub mod mcp_confirm;
 pub mod more;
@@ -48,8 +49,8 @@ use crate::ui::components::{Button, Icon, IconName, KeyHint, ListRow, ModalFrame
 use crate::ui::text_input::{self as ti, TextField, TextInput, TextInputEvent};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyDownEvent, Role, ScrollHandle, Subscription, Toggled, Window,
-    div, prelude::*, px,
+    Focusable, FontWeight, Global, KeyDownEvent, Pixels, Role, ScrollHandle, Subscription, Toggled,
+    Window, div, prelude::*, px,
 };
 use pages::{
     CLEAR_DELAYS, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, UNDO_WINDOWS, account_swatches,
@@ -69,6 +70,53 @@ use romail_core::{Account, AccountId, Label, LabelColor, LabelId, ServiceEvent, 
 use rows::{Control, Row, RowId, TextKind, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+/// A stepper's arrow slot and the gap beside it: read-only values leave the
+/// same room at their end so values share one trailing edge (A21).
+const STEPPER_ARROW: Pixels = px(10.);
+const STEPPER_GAP: Pixels = px(4.);
+const STEPPER_TRAIL: Pixels = px(14.);
+
+/// Which app opens `mailto:` links, as last read (A3). `None` until read.
+#[derive(Clone, Debug, Default)]
+pub struct DefaultMailAppState {
+    pub loaded: bool,
+    pub current: Option<romail_platform::mail_handler::DefaultMailApp>,
+}
+impl Global for DefaultMailAppState {}
+
+/// Read which app opens `mailto:` links, off the UI thread, and redraw.
+pub fn refresh_default_mail_app(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let current = cx
+            .background_spawn(async move { romail_platform::mail_handler::current_default() })
+            .await;
+        cx.update(|cx| {
+            cx.set_global(DefaultMailAppState {
+                loaded: true,
+                current,
+            });
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// The "Default mail app" value: "Romail", "Mail", "Checking…".
+pub fn default_mail_app_text(cx: &App) -> String {
+    match cx.try_global::<DefaultMailAppState>() {
+        Some(DefaultMailAppState {
+            loaded: true,
+            current: Some(app),
+        }) if app.is_romail => "Romail".to_owned(),
+        Some(DefaultMailAppState {
+            loaded: true,
+            current: Some(app),
+        }) => app.name.clone(),
+        Some(DefaultMailAppState { loaded: true, .. }) => "None".to_owned(),
+        _ => "Checking…".to_owned(),
+    }
+}
 
 /// Change the theme mode everywhere and remember it.
 pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
@@ -160,6 +208,32 @@ pub struct StartAt {
 struct RequestedStart(StartAt);
 impl Global for RequestedStart {}
 
+/// The account whose labels the next [`Settings::new`] shows (a label's
+/// context menu in the sidebar, A6).
+struct RequestedLabelsAccount(AccountId);
+impl Global for RequestedLabelsAccount {}
+
+/// Open Settings > Labels on `label` of `account`, at its `row` (name or
+/// colour), editing it when `activate`.
+pub fn open_label_settings(
+    account: AccountId,
+    row: RowId,
+    label: LabelId,
+    activate: bool,
+    cx: &mut App,
+) {
+    cx.set_global(RequestedLabelsAccount(account));
+    chrome::open_settings_at(
+        StartAt {
+            page: Page::Labels,
+            expand: Some(RowId::Label(label)),
+            row,
+            activate,
+        },
+        cx,
+    );
+}
+
 /// Make the next [`Settings::new`] open at `start`.
 pub fn request_start(start: StartAt, cx: &mut App) {
     cx.set_global(RequestedStart(start));
@@ -184,6 +258,9 @@ pub struct Settings {
     attachment_bytes: Option<u64>,
     ai_status: Option<AiStatus>,
     ai_checking: bool,
+    /// What Roder reports (provider, models), read when the Assistant page
+    /// is shown (A21).
+    roder_info: Option<assistant::RoderInfo>,
     suggestions: Vec<SharedLabelSuggestion>,
     audit: Vec<McpAuditEntry>,
     mcp_token: Option<Result<String, String>>,
@@ -223,6 +300,9 @@ impl Settings {
         if cx.has_global::<RequestedStart>() {
             let start = cx.remove_global::<RequestedStart>().0;
             let mut this = Self::on_page(start.page, window, cx);
+            if cx.has_global::<RequestedLabelsAccount>() {
+                this.labels_account = Some(cx.remove_global::<RequestedLabelsAccount>().0);
+            }
             if let Some(parent) = start.expand.clone() {
                 this.expanded.insert(parent);
             }
@@ -264,9 +344,17 @@ impl Settings {
             subscriptions.push(cx.subscribe_in(
                 input,
                 window,
-                |this, _, event: &TextInputEvent, window, cx| match event {
+                |this, input, event: &TextInputEvent, window, cx| match event {
                     TextInputEvent::Submitted | TextInputEvent::Blurred => {
                         this.commit_edit(window, cx);
+                    }
+                    // A23: the Shortcuts filter narrows the list as it is
+                    // typed.
+                    TextInputEvent::Changed
+                        if matches!(this.editing, Some((RowId::ShortcutsFilter, _))) =>
+                    {
+                        let text = input.read(cx).text().to_owned();
+                        this.set_shortcut_filter(&text, cx);
                     }
                     _ => {}
                 },
@@ -289,6 +377,7 @@ impl Settings {
             attachment_bytes: None,
             ai_status: None,
             ai_checking: false,
+            roder_info: None,
             suggestions: Vec::new(),
             audit: Vec::new(),
             mcp_token: None,
@@ -362,8 +451,36 @@ impl Settings {
             Page::Rules => self.load_rules(true, cx),
             Page::Agents => self.load_agents(cx),
             Page::Data => self.load_stats(cx),
+            Page::Assistant => self.load_roder_info(cx),
+            Page::General => refresh_default_mail_app(cx),
             _ => {}
         }
+    }
+
+    /// Read what Roder reports, off the UI thread (A21). Nothing is run
+    /// under `--demo`.
+    fn load_roder_info(&mut self, cx: &mut Context<Self>) {
+        let config = AppState::get(cx).config.clone();
+        if config.demo || !config.ai.enabled {
+            self.roder_info = config.demo.then(assistant::RoderInfo::demo);
+            return;
+        }
+        let ai = config.ai.clone();
+        cx.spawn(async move |this, cx| {
+            let info = cx
+                .background_spawn(async move { assistant::probe(&ai) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.roder_info = Some(info);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn roder_info(&self) -> Option<&assistant::RoderInfo> {
+        self.roder_info.as_ref()
     }
 
     /// Put the cursor on a row (and make sure it is on screen).
@@ -916,7 +1033,30 @@ impl Settings {
             (R::AiModel, V::Text(model)) => self.config(cx, |c| {
                 c.ai.model = Some(model.trim().to_owned()).filter(|m| !m.is_empty());
             }),
-            (R::AiRecheck, V::Press) => self.recheck_ai(cx),
+            (R::AiRecheck, V::Press) => {
+                self.recheck_ai(cx);
+                self.load_roder_info(cx);
+            }
+            (R::AiModelChoice, V::Index(index)) => {
+                let info = self.roder_info.clone().unwrap_or_default();
+                let configured = AppState::get(cx).config.ai.model.clone();
+                let (options, _) = assistant::model_options(&info, configured.as_deref());
+                if let Some(choice) = options.get(index).cloned() {
+                    self.config(cx, |c| c.ai.model = choice);
+                }
+            }
+            (R::CanvasEnabled, V::Bool(on)) => self.config(cx, |c| c.canvas.enabled = on),
+            (R::CanvasBriefing, V::Bool(on)) => {
+                self.config(cx, |c| c.canvas.briefing_enabled = on);
+            }
+            (R::CanvasUnattended, V::Bool(on)) => {
+                self.config(cx, |c| c.canvas.unattended_actions = on);
+            }
+            (R::CanvasWebSearch, V::Bool(on)) => self.config(cx, |c| c.canvas.web_search = on),
+            (R::PreferPlainText, V::Bool(on)) => {
+                self.config(cx, |c| c.reading.prefer_plain_text = on);
+            }
+            (R::MakeDefaultMailApp, V::Press) => chrome::make_default_mail_app(cx),
 
             // ---- agents ----
             (R::McpEnabled, V::Bool(on)) => {
@@ -1220,6 +1360,14 @@ impl Settings {
             cx.stop_propagation();
             return;
         }
+        // A23: `/` on the Shortcuts page types into the filter.
+        if self.page == Page::Shortcuts && event.keystroke.key_char.as_deref() == Some("/") {
+            let value = self.shortcut_filter().to_owned();
+            self.cursor = Some(RowId::ShortcutsFilter);
+            self.begin_edit(RowId::ShortcutsFilter, value, TextKind::Plain, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         match key {
             "left" => self.adjust(-1, window, cx),
             "right" => self.adjust(1, window, cx),
@@ -1248,8 +1396,12 @@ impl Settings {
         let id = row.id.clone();
         Some(match &row.control {
             Control::Header | Control::Note | Control::Art(_) => return None,
+            // A21: read-only values end where a stepper's value ends (before
+            // its `›` slot), so every value on a page shares one trailing
+            // edge.
             Control::Info(value) => div()
                 .max_w(px(360.))
+                .mr(STEPPER_TRAIL)
                 .text_color(theme.text_muted)
                 .child(value.clone())
                 .into_any_element(),
@@ -1329,7 +1481,8 @@ impl Settings {
                 } else {
                     let arrow = |shown: bool, glyph: &'static str| {
                         div()
-                            .w(px(10.))
+                            .flex_none()
+                            .w(STEPPER_ARROW)
                             .text_color(theme.text_faint)
                             .when(shown && selected, |el| el.child(glyph))
                     };
@@ -1337,7 +1490,7 @@ impl Settings {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(space::S1)
+                        .gap(STEPPER_GAP)
                         .child(arrow(*at > 0, "‹"))
                         .child(options.get(*at).cloned().unwrap_or_default())
                         .child(arrow(at + 1 < options.len(), "›"))
@@ -1480,7 +1633,11 @@ impl Settings {
                         .child(if *recording { "" } else { "None" })
                         .into_any_element()
                 } else {
-                    KeyHint::new(keys.clone()).into_any_element()
+                    // A23: the shared rendering (chords in one cap, "then"
+                    // between steps, "or" between alternatives).
+                    let alternatives: Vec<&str> = keys.split("  or  ").collect();
+                    crate::ui::help::shortcut_keys::ShortcutKeys::display(&alternatives)
+                        .into_any_element()
                 })
                 .into_any_element(),
             Control::Disclosure { detail, .. } => div()
@@ -1646,6 +1803,7 @@ impl Settings {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .debug_selector(move || format!("settings-row-{index}-label"))
                     .child(
                         div()
                             .when(danger, |el| el.text_color(theme.danger))
@@ -1661,7 +1819,16 @@ impl Settings {
                         )
                     }),
             )
-            .children(control)
+            .children(control.map(|control| {
+                // Centred on the row like the label (standing alignment
+                // rule); the box only measures, the control keeps its size.
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .debug_selector(move || format!("settings-row-{index}-control"))
+                    .child(control)
+            }))
             .into_any_element()
     }
 }
@@ -1705,13 +1872,14 @@ impl Render for Settings {
                 cx,
             ));
         }
+        // A23: "↑↓ move  ←→ change": a pair of keys reads as one hint.
         let hint = |keys: &str, label: &'static str| {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(space::S1)
-                .child(KeyHint::new(display_keys(keys)).subtle())
+                .child(KeyHint::new(keys.to_owned()).subtle())
                 .child(label)
         };
         div()
@@ -1788,10 +1956,10 @@ impl Render for Settings {
                             .gap(space::S3)
                             .text_size(text::XS)
                             .text_color(theme.text_faint)
-                            .child(hint("up", "move"))
-                            .child(hint("left", "change"))
-                            .child(hint("enter", "edit"))
-                            .child(hint("tab", "next page"))
+                            .child(hint("↑↓", "move"))
+                            .child(hint("←→", "change"))
+                            .child(hint(&display_keys("enter"), "edit"))
+                            .child(hint(&display_keys("tab"), "next page"))
                             .child(div().flex_1())
                             .child(
                                 Button::new("settings-close", "Done")

@@ -113,6 +113,8 @@ pub enum ComposeIntent {
         account: AccountId,
         to: Vec<Address>,
         cc: Vec<Address>,
+        /// `mailto:?bcc=` (A3).
+        bcc: Vec<Address>,
         subject: String,
         body: String,
     },
@@ -255,12 +257,14 @@ fn prepare_content(
             account,
             to,
             cc,
+            bcc,
             subject,
             body,
         } => {
             let mut draft = service.new_draft(*account)?;
             draft.to = to.clone();
             draft.cc = cc.clone();
+            draft.bcc = bcc.clone();
             draft.subject = subject.clone();
             // `new_draft` put the signature in the body; keep it below.
             draft.body = format!("{body}{}", draft.body);
@@ -2323,6 +2327,46 @@ impl Render for Composer {
                         .child(footer),
                 ),
         }
+    }
+}
+
+/// **(A3)** A `mailto:` link clicked in a message: a composer filled in
+/// from the link (to, cc, bcc, subject, body; nothing else of it is used),
+/// written from `from` (the address the message arrived at) when that is
+/// one of the user's accounts. It never sends: the user reviews and sends.
+/// Returns `false` (and does nothing) when the link is refused as unsafe
+/// or malformed; the caller then treats it like any other link.
+pub fn open_mailto(url: &str, from: Option<&str>, window: &mut Window, cx: &mut App) -> bool {
+    let Some(link) = mailto_link(url, from) else {
+        return false;
+    };
+    crate::ui::help::local::with_shell(window, cx, move |shell, window, cx| {
+        shell.open_deep_link(link, window, cx);
+    });
+    true
+}
+
+/// The deep link a clicked `mailto:` URL opens, with `from` as the
+/// account; `None` when the link is refused.
+pub fn mailto_link(url: &str, from: Option<&str>) -> Option<romail_core::deeplink::DeepLink> {
+    use romail_core::deeplink::DeepLink;
+    match DeepLink::parse_mailto(url)? {
+        DeepLink::Compose {
+            account,
+            to,
+            cc,
+            bcc,
+            subject,
+            body,
+        } => Some(DeepLink::Compose {
+            account: account.or_else(|| from.map(str::to_owned)),
+            to,
+            cc,
+            bcc,
+            subject,
+            body,
+        }),
+        _ => None,
     }
 }
 

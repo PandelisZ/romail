@@ -1498,6 +1498,7 @@ async fn no_tool_surfaces_a_one_time_code_by_default() {
             json!({"account": "Work", "draft_id": drafts[0], "send_at": rfc3339(in_hours(8))}),
         ),
         ("list_outbox", json!({"account": "Work"})),
+        ("list_waiting", json!({"older_than_days": 0})),
         (
             "cancel_scheduled",
             json!({"account": "Work", "draft_id": drafts[0]}),

@@ -38,6 +38,8 @@
 pub mod attachments;
 pub mod body;
 pub mod extras;
+pub mod inline_images;
+pub mod nested;
 pub mod sample;
 
 pub use extras::{print_thread, set_printer};
@@ -63,14 +65,14 @@ use attachments::{AttachmentDisplay, AttachmentOpener, SystemOpener};
 use body::{BodyRow, PreparedBody, ToggleQuotes, body_text_style, render_body_row};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable,
-    FontWeight, Global, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, Role, SharedString,
-    Subscription, Window, actions, div, list, prelude::*, px,
+    FontWeight, Global, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, Pixels, Role,
+    SharedString, Subscription, Window, actions, div, list, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
 use romail_core::service::MailService;
 use romail_core::{
-    Address, CancelToken, MessageId, MessageWithBody, RenderedBody, ThreadDetail, ThreadKey,
-    Timestamp,
+    Address, CancelToken, MessageId, MessageWithBody, RenderOptions, RenderedBody, ThreadDetail,
+    ThreadKey, Timestamp,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -163,6 +165,9 @@ pub struct LoadedThread {
     pub detail: ThreadDetail,
     /// One per message: the display data.
     pub messages: Vec<MessageDisplay>,
+    /// (R7) The `cid:` images the bodies show, to fetch after the thread is
+    /// on screen.
+    pub inline_requests: Vec<inline_images::InlineRequest>,
 }
 
 /// One item of the reader's virtualised list. A conversation is flattened
@@ -243,6 +248,29 @@ const LIST_OVERDRAW: f32 = 400.;
 /// Below this pane width the toolbar drops its duplicated buttons and the
 /// message header shows the short date.
 const NARROW_PANE: f32 = 460.;
+
+/// The checked conversations, for the selection summary (A15).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectionSummary {
+    pub count: usize,
+    /// Subject and sender of the first few, for the stacked cards.
+    pub cards: Vec<(SharedString, SharedString)>,
+}
+
+/// Cards drawn in the selection summary's stack.
+const SUMMARY_CARDS: usize = 3;
+
+/// A hidden toolbar action in the "…" menu: label, icon, keys, action.
+type OverflowItem = (SharedString, IconName, String, Box<dyn gpui::Action>);
+
+/// One action of the reader's toolbar (A8).
+struct ToolbarItem {
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    keys: &'static str,
+    action: Box<dyn gpui::Action>,
+}
 
 /// `Name <address>` for reading (no header quoting), or the bare address.
 fn address_text(address: &Address) -> String {
@@ -348,8 +376,11 @@ fn load_thread(
     service: &dyn MailService,
     key: &ThreadKey,
     me: Option<&str>,
+    options: &RenderOptions,
 ) -> romail_core::Result<LoadedThread> {
     let detail = service.load_thread(key)?;
+    // (R1) The display form prefers the HTML part; quoting and AI context
+    // keep using `render_body` (the plain part).
     #[allow(unused_mut)]
     let mut bodies: Vec<RenderedBody> = detail
         .messages
@@ -358,7 +389,7 @@ fn load_thread(
             message
                 .body
                 .as_ref()
-                .map(|body| service.render_body(body))
+                .map(|body| service.render_body_with(body, options))
                 .unwrap_or_default()
         })
         .collect();
@@ -367,15 +398,36 @@ fn load_thread(
     if std::env::var_os("ROMAIL_READER_SAMPLE").is_some()
         && let Some(last) = bodies.last_mut()
     {
-        *last = sample::rich_body();
+        *last = match std::env::var("ROMAIL_READER_SAMPLE") {
+            // A path: render that message (a corpus .eml) as the reader
+            // would, for screenshots of real mail.
+            Ok(path) if path.ends_with(".eml") => sample::eml_body(&path, options),
+            _ => sample::rich_body(),
+        };
     }
     let now = Timestamp::now();
-    let messages = detail
+    let messages: Vec<MessageDisplay> = detail
         .messages
         .iter()
         .zip(&bodies)
         .map(|(entry, rendered)| MessageDisplay::build(entry, rendered, me, now))
         .collect();
+    let prepared: Vec<&PreparedBody> = messages.iter().map(|m| &m.body).collect();
+    #[allow(unused_mut)]
+    let mut inline_requests = inline_images::requests(&detail, &prepared);
+    // A corpus `.eml` sample brings its own inline parts.
+    #[cfg(feature = "screenshot")]
+    if let Ok(path) = std::env::var("ROMAIL_READER_SAMPLE")
+        && path.ends_with(".eml")
+        && let (Some(entry), Some(display)) = (detail.messages.last(), messages.last())
+    {
+        inline_requests.extend(sample::eml_inline_requests(
+            &path,
+            entry.message.account_id,
+            &entry.message.id,
+            &display.body,
+        ));
+    }
     // Only the prepared form is drawn; do not keep the raw text and the
     // intermediate block model alive next to it.
     drop(bodies);
@@ -383,7 +435,11 @@ fn load_thread(
     for entry in &mut detail.messages {
         entry.body = None;
     }
-    Ok(LoadedThread { detail, messages })
+    Ok(LoadedThread {
+        detail,
+        messages,
+        inline_requests,
+    })
 }
 
 /// What to do with an attachment.
@@ -420,6 +476,15 @@ pub struct Reader {
     /// Width of the pane at the last draw. Read in `render`, never while
     /// the list lays its rows out (its state is borrowed then).
     pane_width: f32,
+    /// Whether the window has no room for the list beside the reader (A8):
+    /// the toolbar then leads with a back button.
+    list_hidden: bool,
+    /// The toolbar's "…" menu of actions that did not fit (A8).
+    toolbar_menu: Option<Entity<crate::ui::components::ContextMenu>>,
+    /// While several conversations are checked: what the reader shows
+    /// instead of one (A15).
+    selection_summary: Option<SelectionSummary>,
+    selection_generation: u64,
     thread: Option<Arc<LoadedThread>>,
     loading: bool,
     error: Option<SharedString>,
@@ -453,6 +518,17 @@ pub struct Reader {
     extras: extras::Extras,
     /// The reply being written under the conversation (`shift-r`).
     inline_reply: Option<InlineReply>,
+    /// (R7) Decoded `cid:` images of the open conversation.
+    pictures: inline_images::ThreadPictures,
+    /// Bumped when the conversation changes: late pictures of the one left
+    /// are dropped.
+    pictures_generation: u64,
+    /// The thread's `cid:` images; fetched when their message is expanded.
+    inline_requests: Vec<inline_images::InlineRequest>,
+    /// `expanded` when the pictures to fetch were last worked out.
+    pictures_for: Vec<bool>,
+    /// (R11) Attached messages opened in place: `(message, part id)`.
+    nested: std::collections::HashMap<(MessageId, String), nested::NestedState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -486,6 +562,10 @@ impl Reader {
             rows_key: RowsKey::default(),
             rows_drawn: 0,
             pane_width: 0.,
+            list_hidden: false,
+            toolbar_menu: None,
+            selection_summary: None,
+            selection_generation: 0,
             thread: None,
             loading: false,
             error: None,
@@ -506,6 +586,11 @@ impl Reader {
             link_picker: None,
             extras,
             inline_reply: None,
+            pictures: inline_images::ThreadPictures::default(),
+            pictures_generation: 0,
+            inline_requests: Vec::new(),
+            pictures_for: Vec::new(),
+            nested: Default::default(),
             _subscriptions: vec![
                 subscription,
                 extras_subscription,
@@ -565,6 +650,16 @@ impl Reader {
 
     /// How many rows were built for the frame drawn last: the rows in the
     /// pane plus the overdraw, not the length of the conversation.
+    /// Width of the pane at the last draw (tests).
+    pub fn pane_width(&self) -> f32 {
+        self.pane_width
+    }
+
+    /// Whether the list was off screen at the last draw (A8, tests).
+    pub fn list_hidden(&self) -> bool {
+        self.list_hidden
+    }
+
     pub fn rows_drawn(&self) -> usize {
         self.rows_drawn
     }
@@ -692,8 +787,211 @@ impl Reader {
                 self.rebuild_header_chips(cx);
                 cx.notify();
             }
+            MailboxEvent::SelectionChanged => self.load_selection_summary(cx),
             _ => {}
         }
+    }
+
+    /// The selection summary in effect (tests).
+    pub fn selection_summary(&self) -> Option<&SelectionSummary> {
+        self.selection_summary.as_ref()
+    }
+
+    /// (A15) Several conversations checked: summarise them instead of
+    /// showing one. The subjects come from the store, off the UI thread.
+    fn load_selection_summary(&mut self, cx: &mut Context<Self>) {
+        let selection = self.mailbox.read(cx).selection().to_vec();
+        self.selection_generation += 1;
+        if selection.len() < 2 {
+            if self.selection_summary.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let count = selection.len();
+        let generation = self.selection_generation;
+        // The count shows at once; the cards follow.
+        let cards = self
+            .selection_summary
+            .as_ref()
+            .map(|s| s.cards.clone())
+            .unwrap_or_default();
+        self.selection_summary = Some(SelectionSummary { count, cards });
+        cx.notify();
+        let service = self.service.clone();
+        let keys: Vec<ThreadKey> = selection.into_iter().take(SUMMARY_CARDS).collect();
+        cx.spawn(async move |this, cx| {
+            let summaries = cx
+                .background_spawn(async move { service.store().get_thread_summaries(&keys) })
+                .await
+                .unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.selection_generation != generation {
+                    return;
+                }
+                if let Some(summary) = &mut this.selection_summary {
+                    summary.cards = summaries
+                        .iter()
+                        .map(|t| {
+                            let subject = if t.subject.trim().is_empty() {
+                                "(no subject)".into()
+                            } else {
+                                one_line(&t.subject)
+                            };
+                            let from = t
+                                .participants
+                                .first()
+                                .map(|a| a.display().to_owned())
+                                .unwrap_or_default();
+                            (subject, from.into())
+                        })
+                        .collect();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// (A15) What the reader shows while several conversations are
+    /// checked: a stack of their cards, the count, and what can be done to
+    /// all of them, with keys.
+    fn render_selection_summary(&self, summary: &SelectionSummary, cx: &App) -> AnyElement {
+        let theme = Theme::get(cx);
+        let stack_height = 64. + 8. * (summary.cards.len().max(1) - 1) as f32;
+        let mut stack = div().relative().w(px(300.)).h(px(stack_height));
+        // Back cards first, each a little narrower and higher.
+        for (n, (subject, from)) in summary.cards.iter().enumerate().rev() {
+            let inset = 12. * n as f32;
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .top(px(8. * (summary.cards.len() - 1 - n) as f32))
+                    .left(px(inset))
+                    .right(px(inset))
+                    .h(px(56.))
+                    .px(space::S3)
+                    .py(space::S2)
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .rounded(radius::LG)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface_raised)
+                    .when(n > 0, |el| el.opacity(0.6))
+                    .child(
+                        div()
+                            .text_size(text::BASE)
+                            .text_color(theme.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(subject.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::SM)
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(from.clone()),
+                    ),
+            );
+        }
+        let button = |id: &'static str,
+                      label: &'static str,
+                      icon: IconName,
+                      keys: &str,
+                      action: Box<dyn gpui::Action>| {
+            Button::new(id, label)
+                .icon(icon)
+                .key(display_keys(keys))
+                .action(action)
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(space::S4)
+            .px(space::S6)
+            .child(stack)
+            .child(
+                div()
+                    .text_size(text::XL)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(a11y::text(
+                        "reader-selection-count",
+                        format!(
+                            "{} selected",
+                            format::count_noun(
+                                summary.count as u64,
+                                "conversation",
+                                "conversations"
+                            )
+                        ),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(space::S2)
+                    .max_w(px(460.))
+                    .child(button(
+                        "reader-selection-archive",
+                        "Archive",
+                        IconName::Archive,
+                        "e",
+                        Box::new(Archive),
+                    ))
+                    .child(button(
+                        "reader-selection-trash",
+                        "Trash",
+                        IconName::Trash,
+                        "#",
+                        Box::new(Trash),
+                    ))
+                    .child(button(
+                        "reader-selection-read",
+                        "Mark read",
+                        IconName::MailOpen,
+                        "shift-i",
+                        Box::new(crate::keymap::MarkRead),
+                    ))
+                    .child(button(
+                        "reader-selection-label",
+                        "Label…",
+                        IconName::Tag,
+                        "l",
+                        Box::new(ApplyLabel),
+                    ))
+                    .child(button(
+                        "reader-selection-move",
+                        "Move…",
+                        IconName::Layers,
+                        "v",
+                        Box::new(MoveTo),
+                    ))
+                    .child(button(
+                        "reader-selection-snooze",
+                        "Snooze…",
+                        IconName::Clock,
+                        "h",
+                        Box::new(crate::keymap::Snooze),
+                    )),
+            )
+            .child(
+                Button::new("reader-selection-clear", "Clear selection")
+                    .ghost()
+                    .small()
+                    .key(display_keys("escape"))
+                    .action(Box::new(crate::keymap::ClearSelection)),
+            )
+            .into_any_element()
     }
 
     /// `shift-r`: write the reply under the conversation instead of in an
@@ -783,6 +1081,8 @@ impl Reader {
         let Some(key) = self.mailbox.read(cx).open_thread().cloned() else {
             self.cancel.cancel();
             self.thread = None;
+            self.drop_pictures(cx);
+            self.nested.clear();
             self.loading = false;
             self.error = None;
             self.header_chips.clear();
@@ -803,9 +1103,14 @@ impl Reader {
             .read(cx)
             .account(key.account_id)
             .map(|account| account.email.clone());
+        let options = crate::integration::ui::backend(cx)
+            .map(|backend| backend.config().reading.render_options())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { load_thread(service.as_ref(), &key, me.as_deref()) })
+                .background_spawn(async move {
+                    load_thread(service.as_ref(), &key, me.as_deref(), &options)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -822,6 +1127,7 @@ impl Reader {
                         });
                         if !same {
                             this.thread = None;
+                            this.drop_pictures(cx);
                             this.header_chips.clear();
                         }
                         this.error = Some(error.to_string().into());
@@ -907,8 +1213,232 @@ impl Reader {
             self.link_picker = None;
             self.extras.close();
         }
+        if !same {
+            self.drop_pictures(cx);
+            self.nested.clear();
+        }
+        self.inline_requests = thread.inline_requests.clone();
         self.thread = Some(Arc::new(thread));
         self.rebuild_header_chips(cx);
+        self.load_visible_pictures(cx);
+    }
+
+    /// Fetch the inline images of the expanded messages (a collapsed
+    /// message's are fetched when it is opened).
+    fn load_visible_pictures(&mut self, cx: &mut Context<Self>) {
+        self.pictures_for = self.expanded.clone();
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let open: HashSet<&MessageId> = thread
+            .detail
+            .messages
+            .iter()
+            .zip(&self.expanded)
+            .filter(|(_, open)| **open)
+            .map(|(entry, _)| &entry.message.id)
+            .collect();
+        let wanted: Vec<inline_images::InlineRequest> = self
+            .inline_requests
+            .iter()
+            .filter(|request| open.contains(&request.message))
+            .cloned()
+            .collect();
+        self.load_pictures(wanted, cx);
+    }
+
+    /// An attached message read in place (R11), if open.
+    pub fn nested_message(
+        &self,
+        message: &MessageId,
+        part_id: &str,
+    ) -> Option<&nested::NestedState> {
+        self.nested.get(&(message.clone(), part_id.to_owned()))
+    }
+
+    /// (R11) Open or close the attached message behind chip `chip` of
+    /// message `message_index` in place.
+    fn toggle_nested(&mut self, message_index: usize, chip: usize, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let Some(entry) = thread.detail.messages.get(message_index) else {
+            return;
+        };
+        let Some(attachment) = thread
+            .messages
+            .get(message_index)
+            .and_then(|display| display.attachments.get(chip))
+            .and_then(|display| entry.message.attachments.get(display.index))
+        else {
+            return;
+        };
+        let key = (entry.message.id.clone(), attachment.part_id.clone());
+        self.remeasure_bottom_of(message_index);
+        if self.nested.remove(&key).is_some() {
+            cx.notify();
+            return;
+        }
+        self.nested
+            .insert(key.clone(), nested::NestedState::Loading);
+        cx.notify();
+        let service = self.service.clone();
+        let cancel = self.cancel.clone();
+        let account = entry.message.account_id;
+        let options = crate::integration::ui::backend(cx)
+            .map(|backend| backend.config().reading.render_options())
+            .unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn({
+                    let key = key.clone();
+                    async move {
+                        nested::load(service.as_ref(), account, &key.0, &key.1, &options, &cancel)
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                // Closed (or the thread left) meanwhile: drop the result.
+                let Some(state) = this.nested.get_mut(&key) else {
+                    return;
+                };
+                *state = match loaded {
+                    Ok(message) => nested::NestedState::Ready(Arc::new(message)),
+                    Err(error) => {
+                        tracing::debug!(%error, "attached message not shown");
+                        nested::NestedState::Failed(
+                            format!("This message could not be shown here: {error}").into(),
+                        )
+                    }
+                };
+                if let Some(index) = this.thread.as_ref().and_then(|thread| {
+                    thread
+                        .detail
+                        .messages
+                        .iter()
+                        .position(|entry| entry.message.id == key.0)
+                }) {
+                    this.remeasure_bottom_of(index);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The attachments row of a message changed height.
+    fn remeasure_bottom_of(&self, message_index: usize) {
+        if let Some(ix) = self
+            .rows
+            .iter()
+            .position(|row| *row == ReaderRow::MessageBottom(message_index))
+        {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    /// The decoded inline images of a message (R7).
+    pub fn inline_pictures(&self, message: &MessageId) -> Option<&inline_images::InlinePictures> {
+        self.pictures.get(message)
+    }
+
+    /// Release the textures of the conversation that was left.
+    fn drop_pictures(&mut self, cx: &mut Context<Self>) {
+        self.pictures_generation += 1;
+        for image in self.pictures.take_images() {
+            cx.drop_image(image, None);
+        }
+    }
+
+    /// (R7) Fetch and decode the `cid:` images of the open conversation,
+    /// one at a time on the background executor; each one is drawn as soon
+    /// as it is ready.
+    fn load_pictures(
+        &mut self,
+        requests: Vec<inline_images::InlineRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        let todo = self.pictures.begin(requests);
+        if todo.is_empty() {
+            return;
+        }
+        let generation = self.pictures_generation;
+        let service = self.service.clone();
+        let cancel = self.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            for request in todo {
+                let loaded = {
+                    let service = service.clone();
+                    let cancel = cancel.clone();
+                    let request = request.clone();
+                    cx.background_spawn(async move {
+                        inline_images::load(service.as_ref(), &request, &cancel)
+                            .map_err(|error| {
+                                tracing::debug!(%error, "inline image not shown");
+                            })
+                            .ok()
+                            .and_then(inline_images::picture)
+                    })
+                    .await
+                };
+                let alive = this.update(cx, |this, cx| {
+                    if this.pictures_generation != generation {
+                        // Left meanwhile: the texture was never shown.
+                        if let Some(picture) = loaded {
+                            cx.drop_image(picture.image, None);
+                        }
+                        return false;
+                    }
+                    let refused = loaded.as_ref().map(|p| p.image.clone());
+                    if !this.pictures.finish(&request, loaded)
+                        && let Some(image) = refused
+                    {
+                        cx.drop_image(image, None);
+                    }
+                    this.remeasure_images_of(&request.message);
+                    cx.notify();
+                    true
+                });
+                if !matches!(alive, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Rows holding images of `message` change height when a picture
+    /// replaces its placeholder.
+    fn remeasure_images_of(&self, message: &MessageId) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let Some(index) = thread
+            .detail
+            .messages
+            .iter()
+            .position(|entry| &entry.message.id == message)
+        else {
+            return;
+        };
+        let Some(display) = thread.messages.get(index) else {
+            return;
+        };
+        for (ix, row) in self.rows.iter().enumerate() {
+            if let ReaderRow::Body {
+                message: m,
+                row: BodyRow::Block(block),
+            } = row
+                && *m == index
+                && matches!(
+                    display.body.blocks.get(*block),
+                    Some(body::PreparedBlock::Images(_))
+                )
+            {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
     }
 
     // ---- scrolling ----
@@ -1179,6 +1709,11 @@ impl Reader {
             cx.notify();
             return;
         }
+        // (R11) An attached message opens in place instead of Quick Look.
+        if intent == AttachmentIntent::Preview && nested::is_message(&attachment.mime_type) {
+            self.toggle_nested(message_index, chip, cx);
+            return;
+        }
         let busy_key = (entry.message.id.clone(), attachment.part_id.clone());
         if self.busy_attachments.contains(&busy_key) {
             return;
@@ -1311,7 +1846,9 @@ impl Reader {
             .links
             .iter()
             .map(|(visible, link)| {
-                let host = body::link_host(&link.url).unwrap_or_else(|| link.url.to_string());
+                // (R3) The host the link really leads to, through tracking
+                // redirects decoded locally.
+                let host = link.host.to_string();
                 let item = PickerItem::new(
                     one_line(visible),
                     if link.mismatch {
@@ -1397,105 +1934,275 @@ impl Reader {
         self.pane_width > 0. && self.pane_width < NARROW_PANE
     }
 
-    fn render_toolbar(&self, starred: bool, cx: &App) -> impl IntoElement + use<> {
-        let theme = Theme::get(cx);
-        let key = |keys: &str| display_keys(keys);
-        let divider = || div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border);
-        // A narrow pane keeps the buttons without a duplicate: reply all and
-        // forward are at the end of the conversation, label and move are
-        // `l` and `v`.
-        let narrow = self.is_narrow();
-        div()
-            .a11y("reader-toolbar", Role::Toolbar, "Conversation actions")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S0_5)
-            .child(
-                IconButton::new("reader-archive", IconName::Archive)
-                    .tooltip("Archive", Some(&key("e")))
-                    .action(Box::new(Archive)),
-            )
-            .child(
-                IconButton::new("reader-trash", IconName::Trash)
-                    .tooltip("Move to Trash", Some(&key("#")))
-                    .action(Box::new(Trash)),
-            )
-            .child(
-                IconButton::new("reader-unread", IconName::Mail)
-                    .tooltip("Mark unread", Some(&key("shift-u")))
-                    .action(Box::new(MarkUnread)),
-            )
-            .child(
-                IconButton::new(
+    /// The conversation's actions in toolbar order. `true` marks the first
+    /// of a group (a divider goes before it).
+    fn toolbar_actions(starred: bool) -> Vec<(ToolbarItem, bool)> {
+        let item =
+            |id, icon, label: &'static str, keys: &'static str, action: Box<dyn gpui::Action>| {
+                ToolbarItem {
+                    id,
+                    icon,
+                    label,
+                    keys,
+                    action,
+                }
+            };
+        vec![
+            (
+                item(
+                    "reader-archive",
+                    IconName::Archive,
+                    "Archive",
+                    "e",
+                    Box::new(Archive),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-trash",
+                    IconName::Trash,
+                    "Move to Trash",
+                    "#",
+                    Box::new(Trash),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-unread",
+                    IconName::Mail,
+                    "Mark unread",
+                    "shift-u",
+                    Box::new(MarkUnread),
+                ),
+                false,
+            ),
+            (
+                item(
                     "reader-star",
                     if starred {
                         IconName::StarFilled
                     } else {
                         IconName::Star
                     },
-                )
-                .color(if starred {
-                    theme.star
-                } else {
-                    theme.text_muted
+                    if starred { "Unstar" } else { "Star" },
+                    "s",
+                    Box::new(ToggleStar),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-label",
+                    IconName::Tag,
+                    "Label as…",
+                    "l",
+                    Box::new(ApplyLabel),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-move",
+                    IconName::Layers,
+                    "Move to…",
+                    "v",
+                    Box::new(MoveTo),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-snooze",
+                    IconName::Clock,
+                    "Snooze…",
+                    "h",
+                    Box::new(crate::keymap::Snooze),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-reply",
+                    IconName::Reply,
+                    "Reply",
+                    "r",
+                    Box::new(Reply),
+                ),
+                true,
+            ),
+            (
+                item(
+                    "reader-reply-all",
+                    IconName::ReplyAll,
+                    "Reply all",
+                    "a",
+                    Box::new(ReplyAll),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-forward",
+                    IconName::Forward,
+                    "Forward",
+                    "f",
+                    Box::new(Forward),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-summarize",
+                    IconName::Sparkles,
+                    "Summarize with AI",
+                    "cmd-shift-s",
+                    Box::new(AiSummarize),
+                ),
+                true,
+            ),
+            (
+                item(
+                    "reader-sender",
+                    IconName::User,
+                    "About the sender",
+                    "b",
+                    Box::new(PeekSender),
+                ),
+                false,
+            ),
+            (
+                item(
+                    "reader-print",
+                    IconName::File,
+                    "Print or save as PDF",
+                    "cmd-p",
+                    Box::new(crate::keymap::Print),
+                ),
+                false,
+            ),
+        ]
+    }
+
+    /// Room for toolbar buttons: the pane less its padding, the status
+    /// text and the back button.
+    fn toolbar_room(&self) -> Pixels {
+        if self.pane_width <= 0. {
+            return px(10_000.);
+        }
+        let back = if self.list_hidden { 140. } else { 0. };
+        // Padding (2 × 12), the status text (~90) and two dividers.
+        px((self.pane_width - 24. - 90. - 18. - back).max(0.))
+    }
+
+    /// Labels of the actions behind the "…" button (tests).
+    pub fn hidden_toolbar_actions(&self) -> Vec<&'static str> {
+        let actions = Self::toolbar_actions(false);
+        let shown =
+            crate::ui::help::toolbar_overflow::visible_count(actions.len(), self.toolbar_room());
+        actions[shown..]
+            .iter()
+            .map(|(item, _)| item.label)
+            .collect()
+    }
+
+    /// The toolbar (A8): every action is reachable. What does not fit goes
+    /// behind a trailing "…" button that lists the rest with their keys;
+    /// when the list is not on screen, a leading "‹ Inbox" button goes
+    /// back to it.
+    fn render_toolbar(&self, starred: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = Theme::get(cx).clone();
+        let divider = || div().w(px(1.)).h(px(16.)).mx(space::S1).bg(theme.border);
+        let mut actions = Self::toolbar_actions(starred);
+        let shown =
+            crate::ui::help::toolbar_overflow::visible_count(actions.len(), self.toolbar_room());
+        let hidden: Vec<(ToolbarItem, bool)> = actions.split_off(shown);
+        let back = self.list_hidden.then(|| {
+            let title = self.mailbox.read(cx).title();
+            Button::new("reader-back", format!("‹ {}", one_line(&title)))
+                .ghost()
+                .small()
+                .tooltip("Back to the list", Some(&display_keys("u")))
+                .action(Box::new(crate::keymap::BackToList))
+        });
+        let more = (!hidden.is_empty()).then(|| {
+            let count = hidden.len();
+            let items: Rc<Vec<OverflowItem>> = Rc::new(
+                hidden
+                    .into_iter()
+                    .map(|(item, _)| {
+                        (
+                            item.label.into(),
+                            item.icon,
+                            display_keys(item.keys),
+                            item.action,
+                        )
+                    })
+                    .collect(),
+            );
+            let reader = cx.weak_entity();
+            IconButton::new("reader-more", IconName::More)
+                .tooltip(format!("{count} more actions"), None)
+                .label(format!("{count} more actions"))
+                .on_click(move |event, window, cx| {
+                    let items = items.clone();
+                    let menu = crate::ui::components::ContextMenu::build(
+                        event.position(),
+                        window,
+                        cx,
+                        |mut menu| {
+                            for (label, icon, keys, action) in items.iter() {
+                                menu = menu.item(
+                                    crate::ui::components::MenuItem::new(label.clone())
+                                        .icon(*icon)
+                                        .keys(keys.clone())
+                                        .action(action.boxed_clone()),
+                                );
+                            }
+                            menu
+                        },
+                    );
+                    reader
+                        .update(cx, |reader, cx| {
+                            cx.subscribe(&menu, |reader, _, _: &gpui::DismissEvent, cx| {
+                                reader.toolbar_menu = None;
+                                cx.notify();
+                            })
+                            .detach();
+                            reader.toolbar_menu = Some(menu);
+                            cx.notify();
+                        })
+                        .ok();
                 })
-                .tooltip(if starred { "Unstar" } else { "Star" }, Some(&key("s")))
-                .action(Box::new(ToggleStar)),
-            )
-            .when(!narrow, |el| {
-                el.child(
-                    IconButton::new("reader-label", IconName::Tag)
-                        .tooltip("Label as…", Some(&key("l")))
-                        .action(Box::new(ApplyLabel)),
-                )
-                .child(
-                    IconButton::new("reader-move", IconName::Layers)
-                        .tooltip("Move to…", Some(&key("v")))
-                        .action(Box::new(MoveTo)),
-                )
-            })
-            .child(
-                IconButton::new("reader-snooze", IconName::Clock)
-                    .tooltip("Snooze…", Some(&key("h")))
-                    .action(Box::new(crate::keymap::Snooze)),
-            )
-            .child(divider())
-            .child(
-                IconButton::new("reader-reply", IconName::Reply)
-                    .tooltip("Reply", Some(&key("r")))
-                    .action(Box::new(Reply)),
-            )
-            .when(!narrow, |el| {
-                el.child(
-                    IconButton::new("reader-reply-all", IconName::ReplyAll)
-                        .tooltip("Reply all", Some(&key("a")))
-                        .action(Box::new(ReplyAll)),
-                )
-                .child(
-                    IconButton::new("reader-forward", IconName::Forward)
-                        .tooltip("Forward", Some(&key("f")))
-                        .action(Box::new(Forward)),
-                )
-            })
-            .child(divider())
-            .child(
-                IconButton::new("reader-summarize", IconName::Sparkles)
-                    .tooltip("Summarize with AI", Some(&key("cmd-shift-s")))
-                    .action(Box::new(AiSummarize)),
-            )
-            .when(!narrow, |el| {
-                el.child(
-                    IconButton::new("reader-sender", IconName::User)
-                        .tooltip("About the sender", Some(&key("b")))
-                        .action(Box::new(PeekSender)),
-                )
-                .child(
-                    IconButton::new("reader-print", IconName::File)
-                        .tooltip("Print or save as PDF", Some(&key("cmd-p")))
-                        .action(Box::new(crate::keymap::Print)),
-                )
-            })
+        });
+        let mut bar = div()
+            .a11y("reader-toolbar", Role::Toolbar, "Conversation actions")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S0_5)
+            .children(back)
+            .when(self.list_hidden, |el| el.child(divider()));
+        for (n, (item, group)) in actions.into_iter().enumerate() {
+            if group && n > 0 {
+                bar = bar.child(divider());
+            }
+            let star = item.id == "reader-star";
+            bar = bar.child(
+                IconButton::new(item.id, item.icon)
+                    .when(star, |b| {
+                        b.color(if starred {
+                            theme.star
+                        } else {
+                            theme.text_muted
+                        })
+                    })
+                    .tooltip(item.label, Some(&display_keys(item.keys)))
+                    .action(item.action),
+            );
+        }
+        bar.children(more).children(self.toolbar_menu.clone())
     }
 
     fn render_header(&self, thread: &LoadedThread, cx: &mut Context<Self>) -> AnyElement {
@@ -1592,8 +2299,20 @@ impl Reader {
         let theme = Theme::get(cx).clone();
         let display = &thread.messages[index];
         let message = &thread.detail.messages[index].message;
+        let part_of = |item: &AttachmentDisplay| {
+            message
+                .attachments
+                .get(item.index)
+                .map(|attachment| (attachment.part_id.clone(), attachment.mime_type.clone()))
+        };
         let chips = display.attachments.iter().enumerate().map(|(chip, item)| {
             let selected = self.attachment_cursor == Some((index, chip));
+            // (R11) An attached message is read in place.
+            let readable = part_of(item).filter(|(_, mime)| nested::is_message(mime));
+            let open_here = readable.as_ref().is_some_and(|(part, _)| {
+                self.nested
+                    .contains_key(&(message.id.clone(), part.clone()))
+            });
             let busy = message
                 .attachments
                 .get(item.index)
@@ -1618,6 +2337,7 @@ impl Reader {
                     ),
                 )
                 .aria_selected(selected)
+                .when(readable.is_some(), |el| el.aria_expanded(open_here))
                 .flex()
                 .items_center()
                 .gap(space::S2)
@@ -1645,6 +2365,10 @@ impl Reader {
                 .tooltip(tooltip::text(
                     if item.risky {
                         "Can run code when opened: save only"
+                    } else if open_here {
+                        "Close the message"
+                    } else if readable.is_some() {
+                        "Read the message here"
                     } else {
                         "Quick Look"
                     },
@@ -1653,6 +2377,8 @@ impl Reader {
                 .child(
                     Icon::new(if item.risky {
                         IconName::Warning
+                    } else if readable.is_some() {
+                        IconName::Mail
                     } else {
                         IconName::Paperclip
                     })
@@ -1722,7 +2448,158 @@ impl Reader {
                     )),
             )
             .child(div().flex().flex_wrap().gap(space::S2).children(chips))
+            .children(
+                display
+                    .attachments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(chip, item)| {
+                        let (part, _) = part_of(item)?;
+                        let state = self.nested.get(&(message.id.clone(), part))?;
+                        Some(self.render_nested(state, index, chip, cx))
+                    }),
+            )
             .into_any_element()
+    }
+
+    /// (R11) An attached message, read in place under its chip.
+    fn render_nested(
+        &self,
+        state: &nested::NestedState,
+        index: usize,
+        chip: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let id = index * 1_000 + chip;
+        let card = div()
+            .id(("nested-message", id))
+            .debug_selector(|| "nested-message".to_owned())
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .max_w(body::WIDE_MEASURE + space::S4 * 2.)
+            .p(space::S4)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_hover);
+        let close = IconButton::new(("nested-close", id), IconName::Close)
+            .small()
+            .label("Close the attached message")
+            .tooltip("Close", Some("↵"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.toggle_nested(index, chip, cx);
+                cx.stop_propagation();
+            }));
+        let message = match state {
+            nested::NestedState::Loading => {
+                return card
+                    .child(
+                        div()
+                            .text_size(text::SM)
+                            .text_color(theme.text_faint)
+                            .child("Opening the attached message…"),
+                    )
+                    .into_any_element();
+            }
+            nested::NestedState::Failed(why) => {
+                return card
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(text::SM)
+                                    .text_color(theme.text_muted)
+                                    .child(why.clone()),
+                            )
+                            .child(close),
+                    )
+                    .into_any_element();
+            }
+            nested::NestedState::Ready(message) => message.clone(),
+        };
+        let line = |label: &'static str, value: SharedString| {
+            div()
+                .flex()
+                .gap(space::S2)
+                .text_size(text::SM)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(56.))
+                        .text_color(theme.text_faint)
+                        .child(label),
+                )
+                .child(div().min_w_0().text_color(theme.text_muted).child(value))
+        };
+        card.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(space::S2)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S1)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(text::BASE)
+                                .text_color(theme.text)
+                                .child(message.subject.clone()),
+                        )
+                        .child(line("From", message.from.clone()))
+                        .when(!message.to.is_empty(), |el| {
+                            el.child(line("To", message.to.clone()))
+                        })
+                        .when(!message.date.is_empty(), |el| {
+                            el.child(line("Date", message.date.clone()))
+                        }),
+                )
+                .child(close),
+        )
+        .child(div().h(px(1.)).bg(theme.border))
+        .child(body::render_prepared(
+            &message.body,
+            10_000 + id,
+            true,
+            |_, _, _| {},
+            cx,
+        ))
+        .when(message.truncated, |el| {
+            el.child(
+                div()
+                    .text_size(text::XS)
+                    .text_color(theme.text_faint)
+                    .child("The rest of this message is in the attachment: press d to save it."),
+            )
+        })
+        .when(!message.attachments.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(text::XS)
+                    .text_color(theme.text_faint)
+                    .child(format!(
+                        "Attached to it: {}",
+                        message
+                            .attachments
+                            .iter()
+                            .map(|n| n.as_ref())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+            )
+        })
+        .into_any_element()
     }
 
     /// The border colour of a message card: the focus ring on the message
@@ -1774,6 +2651,11 @@ impl Reader {
                     return div().into_any_element();
                 };
                 let theme = Theme::get(cx).clone();
+                let pictures = thread
+                    .detail
+                    .messages
+                    .get(message)
+                    .and_then(|entry| self.pictures.get(&entry.message.id));
                 let reader = cx.weak_entity();
                 let on_toggle: Rc<ToggleQuotes> = Rc::new(move |_, window, cx| {
                     reader
@@ -1784,10 +2666,10 @@ impl Reader {
                         })
                         .ok();
                 });
+                // (R2) Spacing and the reading measure come with the row.
                 body_text_style(div(), &theme)
                     .mx(space::S4)
-                    .px(space::S4)
-                    .pb(space::S2)
+                    .px(space::S5)
                     .border_l_1()
                     .border_r_1()
                     .border_color(self.card_ring(message, focused, &theme))
@@ -1798,6 +2680,7 @@ impl Reader {
                         message,
                         self.quotes_shown.contains(&message),
                         &on_toggle,
+                        pictures,
                         cx,
                     ))
                     .into_any_element()
@@ -2103,7 +2986,7 @@ impl Reader {
                         .size(px(12.))
                         .color(theme.text_faint),
                 )
-                .child(a11y::text(
+                .child(div().flex_1().min_w_0().child(a11y::text(
                     ("message-blocked", index),
                     format!(
                         "{} not loaded. Romail never loads remote content.",
@@ -2113,7 +2996,38 @@ impl Reader {
                             "remote images"
                         )
                     ),
+                )))
+        });
+        // (R6) A body that is mostly images (never loaded) says so and
+        // offers its first link, so it is not a dead end.
+        let mostly_images = display.body.mostly_images.clone().map(|link| {
+            let url = link.url.clone();
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::S2)
+                .px(space::S3)
+                .py(space::S2)
+                .rounded(radius::MD)
+                .bg(theme.surface_hover)
+                .text_size(text::SM)
+                .text_color(theme.text_muted)
+                .child(a11y::text(
+                    ("message-mostly-images", index),
+                    "This message is mostly images, which Romail does not load.",
                 ))
+                .child(
+                    Button::new(("message-open-link", index), format!("Open {}", link.host))
+                        .small()
+                        .icon(IconName::Link)
+                        .tooltip(link.tooltip.clone(), None)
+                        .on_click(move |_, _, cx| {
+                            if is_safe_link(&url) {
+                                cx.open_url(&url);
+                            }
+                        }),
+                )
         });
         // The body follows as list rows of its own; only the note that
         // there is none belongs to this segment.
@@ -2141,6 +3055,7 @@ impl Reader {
             .child(header)
             .children(details)
             .children(blocked)
+            .children(mostly_images)
             .children(no_body)
             .into_any_element()
     }
@@ -2204,29 +3119,149 @@ impl Reader {
             .into_any_element()
     }
 
-    /// An Outbox or Scheduled entry: what it is, where it stands, and the
-    /// server's whole answer when it failed (the list row cuts it off).
+    /// An Outbox or Scheduled entry: what it is, where it stands (a badge),
+    /// the server's whole answer when it failed (the list row cuts it off),
+    /// and labelled buttons for what can be done (A10). The primary action
+    /// follows why it failed: "Try again" only when trying again can work,
+    /// "Edit message" when the server refused the message itself.
     fn render_entry(
+        &self,
         entry: &crate::ui::thread_list::views::OutboxRow,
         in_scheduled: bool,
         frame: gpui::Div,
         theme: &Theme,
     ) -> AnyElement {
-        let hint = |keys: &str, label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(KeyHint::keys(keys))
-                .child(label)
-        };
+        use crate::ui::components::{Badge, BadgeTone};
+        use crate::ui::thread_list::views::{MailViews, ViewsEvent};
         let failed = entry.is_failed();
+        let failure = entry.entry.failure_kind();
         let title = if entry.subject.is_empty() {
             entry.title.clone()
         } else {
             entry.subject.clone()
         };
         let error = entry.entry.last_error.clone().filter(|_| failed);
+        let draft = entry.entry.mutation.draft_id().cloned();
+        let account = entry.entry.account_id;
+        // What the list's keys do here (`ThreadList`, `MailViews::activate`)
+        // is what the buttons do.
+        let activate = |cx: &mut App| {
+            if let Some(views) = MailViews::try_global(cx) {
+                views.update(cx, |views, cx| views.activate(cx));
+            }
+        };
+        let discard = |cx: &mut App| {
+            if let Some(views) = MailViews::try_global(cx) {
+                views.update(cx, |views, cx| views.discard_selected(cx));
+            }
+        };
+        let edit = {
+            let draft = draft.clone();
+            move |cx: &mut App| {
+                if let (Some(views), Some(draft)) = (MailViews::try_global(cx), draft.clone()) {
+                    views.update(cx, |_, cx| {
+                        cx.emit(ViewsEvent::EditScheduled { account, draft })
+                    });
+                }
+            }
+        };
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        if in_scheduled {
+            buttons.push(
+                Button::new("reader-entry-edit", "Edit")
+                    .primary()
+                    .key(display_keys("enter"))
+                    .on_click(move |_, _, cx| activate(cx))
+                    .into_any_element(),
+            );
+            if let Some(draft) = draft.clone() {
+                let service = self.service.clone();
+                buttons.push(
+                    Button::new("reader-entry-send-now", "Send now")
+                        .icon(IconName::Send)
+                        .on_click(move |_, _, cx| {
+                            let (service, draft) = (service.clone(), draft.clone());
+                            cx.spawn(async move |cx| {
+                                let result = cx
+                                    .background_spawn(async move {
+                                        service.reschedule_send(account, &draft, Timestamp::now())
+                                    })
+                                    .await;
+                                cx.update(|cx| {
+                                    let toast = match result {
+                                        Ok(_) => Toast::new("Sending now"),
+                                        Err(error) => {
+                                            Toast::error(format!("Could not send it now: {error}"))
+                                        }
+                                    };
+                                    // The Outbox and Scheduled lists follow the
+                                    // service's `OutboxChanged` event.
+                                    toast::show(toast, cx);
+                                });
+                            })
+                            .detach();
+                        })
+                        .into_any_element(),
+                );
+            }
+            buttons.push(
+                Button::new("reader-entry-discard", "Cancel sending")
+                    .danger()
+                    .key(display_keys("#"))
+                    .on_click(move |_, _, cx| discard(cx))
+                    .into_any_element(),
+            );
+        } else {
+            let retry_first = failure.is_some_and(|kind| kind.retry_is_default());
+            let can_edit = failed && !retry_first && draft.is_some();
+            if failed && retry_first {
+                buttons.push(
+                    Button::new("reader-entry-retry", "Try again")
+                        .primary()
+                        .key(display_keys("enter"))
+                        .on_click(move |_, _, cx| activate(cx))
+                        .into_any_element(),
+                );
+            }
+            if can_edit {
+                buttons.push(
+                    Button::new("reader-entry-edit", "Edit message")
+                        .primary()
+                        .icon(IconName::Compose)
+                        .on_click(move |_, _, cx| edit(cx))
+                        .into_any_element(),
+                );
+            }
+            if failed && !retry_first {
+                // Still possible, but not the default: the same message
+                // would most likely be refused again (or may have gone).
+                let label = if failure == Some(romail_core::mutation::FailureKind::MaybeSent) {
+                    "Send again"
+                } else {
+                    "Try again"
+                };
+                buttons.push(
+                    Button::new("reader-entry-retry", label)
+                        .key(display_keys("enter"))
+                        .on_click(move |_, _, cx| activate(cx))
+                        .into_any_element(),
+                );
+            }
+            buttons.push(
+                Button::new("reader-entry-discard", "Discard")
+                    .danger()
+                    .key(display_keys("#"))
+                    .on_click(move |_, _, cx| discard(cx))
+                    .into_any_element(),
+            );
+        }
+        let tone = if failed {
+            BadgeTone::Danger
+        } else if in_scheduled {
+            BadgeTone::Accent
+        } else {
+            BadgeTone::Neutral
+        };
         frame
             .child(
                 Icon::new(if failed {
@@ -2247,15 +3282,13 @@ impl Reader {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(a11y::text("reader-entry-title", title)),
             )
+            .child(Badge::new(entry.state.clone()).tone(tone))
             .child(
                 div()
                     .max_w(px(420.))
                     .text_size(text::SM)
                     .text_color(theme.text_muted)
-                    .child(a11y::text(
-                        "reader-entry-detail",
-                        format!("{} · {}", entry.detail, entry.state),
-                    )),
+                    .child(a11y::text("reader-entry-detail", entry.detail.clone())),
             )
             .when_some(error, |el, error| {
                 el.child(
@@ -2274,19 +3307,10 @@ impl Reader {
                     .flex()
                     .flex_wrap()
                     .justify_center()
-                    .gap_x(space::S5)
-                    .gap_y(space::S2)
+                    .items_center()
+                    .gap(space::S2)
                     .pt(space::S2)
-                    .text_size(text::SM)
-                    // What the list's keys do here (`ThreadList`, `MailViews::activate`).
-                    .when(in_scheduled, |el| {
-                        el.child(hint("enter", "edit"))
-                            .child(hint("#", "cancel sending"))
-                    })
-                    .when(!in_scheduled, |el| {
-                        el.when(failed, |el| el.child(hint("enter", "try again")))
-                            .child(hint("#", "discard"))
-                    }),
+                    .children(buttons),
             )
             .into_any_element()
     }
@@ -2343,7 +3367,7 @@ impl Reader {
             })
         {
             let scheduled = kind == crate::ui::thread_list::views::AuxKind::Scheduled;
-            return Self::render_entry(&entry, scheduled, frame, &theme);
+            return self.render_entry(&entry, scheduled, frame, &theme);
         }
         frame
             // The mark, quietly: decorative, the text below says it.
@@ -2417,13 +3441,28 @@ impl Render for Reader {
 
         // A message to bring to the top of the pane.
         self.sync_rows();
+        // (R7) A message just expanded fetches its inline images.
+        if self.thread.is_some() && self.pictures_for != self.expanded {
+            self.load_visible_pictures(cx);
+        }
         self.rows_drawn = 0;
         self.pane_width = f32::from(self.list.viewport_bounds().size.width);
+        // The list sits beside the reader only when the window has room for
+        // both (shell `visible_panes`).
+        self.list_hidden = self.pane_width > 0.
+            && f32::from(window.viewport_size().width)
+                < self.pane_width + f32::from(theme.list_width);
         if let Some(message) = self.pending_scroll.take() {
             self.scroll_to_message(message);
         }
 
         let content = match self.thread.clone() {
+            // (A15) Several conversations checked: their summary, no
+            // per-conversation toolbar.
+            _ if self.selection_summary.is_some() => {
+                let summary = self.selection_summary.clone().unwrap_or_default();
+                self.render_selection_summary(&summary, cx)
+            }
             Some(thread) => {
                 // Only the rows in (and just around) the pane are built and
                 // laid out each frame, whatever the size of the bodies.

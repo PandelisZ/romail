@@ -14,7 +14,11 @@
 //!   `List-Unsubscribe-Post: List-Unsubscribe=One-Click` *and* an `https`
 //!   URI. The service sends `POST <uri>` with body [`ONE_CLICK_BODY`] and
 //!   content type [`ONE_CLICK_CONTENT_TYPE`], **without cookies, credentials
-//!   or any Romail/Gmail header, and without following redirects**. RFC 8058
+//!   or any Romail/Gmail header, and without following redirects**, and only
+//!   to a host that resolves to public addresses ([`is_public_address`],
+//!   [`is_local_host_name`]; round 4): the addresses are checked once and
+//!   the connection goes to exactly those, so DNS cannot be re-asked
+//!   between the check and the connect. RFC 8058
 //!   also asks for a valid DKIM signature covering both headers; Gmail's API
 //!   does not expose the verification result, so the confirmation dialog
 //!   shows the target host instead.
@@ -172,6 +176,76 @@ pub fn url_host(url: &str) -> Option<&str> {
         host.split(':').next()?
     };
     (!host.is_empty()).then_some(host)
+}
+
+/// **(Round 4)** Whether a one-click request may be sent to `ip`: not
+/// loopback, private (RFC 1918), shared/CGNAT (100.64/10), link-local,
+/// unique-local (fc00::/7), multicast, broadcast, documentation,
+/// benchmarking, unspecified or otherwise reserved, including IPv4 hidden
+/// in IPv6 (mapped, compatible, NAT64, 6to4).
+pub fn is_public_address(ip: std::net::IpAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    fn v4(ip: Ipv4Addr) -> bool {
+        let [a, b, c, _] = ip.octets();
+        !(a == 0                                    // "this network"
+            || a == 10                              // private
+            || a == 127                             // loopback
+            || (a == 100 && (64..128).contains(&b)) // shared / CGNAT
+            || (a == 169 && b == 254)               // link-local
+            || (a == 172 && (16..32).contains(&b))  // private
+            || (a == 192 && b == 168)               // private
+            || (a == 192 && b == 0 && c == 0)       // IETF assignments
+            || (a == 192 && b == 0 && c == 2)       // TEST-NET-1
+            || (a == 198 && (18..20).contains(&b))  // benchmarking
+            || (a == 198 && b == 51 && c == 100)    // TEST-NET-2
+            || (a == 203 && b == 0 && c == 113)     // TEST-NET-3
+            || a >= 224) // multicast, reserved, broadcast
+    }
+    fn v6(ip: Ipv6Addr) -> bool {
+        let s = ip.segments();
+        if let Some(mapped) = ip.to_ipv4_mapped() {
+            return v4(mapped);
+        }
+        // IPv4-compatible (deprecated) ::a.b.c.d, NAT64 64:ff9b::/96.
+        if s[..6] == [0, 0, 0, 0, 0, 0] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+            let embedded =
+                Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+            return !ip.is_unspecified() && !ip.is_loopback() && v4(embedded);
+        }
+        // 6to4 2002:a.b.c.d::/48.
+        if s[0] == 0x2002 {
+            let embedded =
+                Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
+            return v4(embedded);
+        }
+        !(ip.is_unspecified()
+            || ip.is_loopback()
+            || ip.is_multicast()
+            || (s[0] & 0xfe00) == 0xfc00 // unique local
+            || (s[0] & 0xffc0) == 0xfe80 // link-local
+            || (s[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
+            || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+            || (s[0] == 0x0100 && s[1..4] == [0, 0, 0])) // discard-only
+    }
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => v6(ip),
+    }
+}
+
+/// **(Round 4)** Host names that only mean something on the local network
+/// and are refused before any lookup: `localhost`, single-label names, and
+/// the `.local` (mDNS), `.localhost`, `.internal`, `.lan`, `.home.arpa`
+/// suffixes.
+pub fn is_local_host_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false; // an address is judged by `is_public_address`
+    }
+    !host.contains('.')
+        || [".local", ".localhost", ".internal", ".lan", ".home.arpa"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
 }
 
 fn parse_mailto(uri: &str) -> Option<MailtoTarget> {
@@ -338,5 +412,75 @@ mod tests {
             serde_json::to_string(&UnsubscribeOutcome::MailQueued).unwrap(),
             r#"{"outcome":"mail_queued"}"#
         );
+    }
+
+    #[test]
+    fn only_public_addresses_and_names_may_be_contacted() {
+        use std::net::IpAddr;
+        let public = [
+            "93.184.216.34",
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            "2a00:1450:4001:80b::200e",
+            "::ffff:93.184.216.34",
+        ];
+        for ip in public {
+            assert!(is_public_address(ip.parse::<IpAddr>().unwrap()), "{ip}");
+        }
+        let private = [
+            "127.0.0.1",
+            "127.255.0.9",
+            "0.0.0.0",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "192.0.2.10",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "2001:db8::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+            "64:ff9b::a00:1",
+            "2002:c0a8:0101::1",
+        ];
+        for ip in private {
+            assert!(!is_public_address(ip.parse::<IpAddr>().unwrap()), "{ip}");
+        }
+        for name in [
+            "localhost",
+            "LOCALHOST.",
+            "printer.local",
+            "router.lan",
+            "nas.home.arpa",
+            "metadata.google.internal",
+            "intranet",
+            "app.localhost",
+        ] {
+            assert!(is_local_host_name(name), "{name}");
+        }
+        for name in [
+            "lists.example.com",
+            "email.mg.shop.example",
+            "127.0.0.1",
+            "::1",
+        ] {
+            assert!(!is_local_host_name(name), "{name}");
+        }
     }
 }

@@ -9,15 +9,23 @@
 //! guardrails are `romail_core::canvas::GUARDRAILS` (verbatim from
 //! CANVAS.md, checked by a test here).
 //!
-//! Status: block model, op application, memory store, schedule, workspace
-//! paths, markdown fallback, tool argument mapping, prompt fencing and
-//! [`fake::FakeCanvas`] are real and tested. STUB (canvas-engine): the SQLite
-//! store, the Roder app-server runtime, the tool host and the engine's run
-//! loop (they answer `Error::unimplemented`, never panic).
+//! Modules: the block model ([`blocks`]), documents and ops ([`doc`]), the
+//! SQLite store ([`store`]), the agent runtime over Roder's app-server
+//! ([`agent::roder`]) with the prompt framing ([`agent::prompt`]) and the
+//! bounded briefing context ([`agent::context`]), the engine with its tool
+//! host, actions log, undo and schedule ([`engine`]), the briefing helpers
+//! that need no model ([`briefing`]), workspaces ([`workspace`]), the
+//! Markdown fallback ([`markdown`]) and [`fake::FakeCanvas`] for UI tests.
+//!
+//! Tests: unit tests in each module; `tests/engine.rs` and
+//! `tests/injection.rs` run the engine against a scripted fake Roder
+//! app-server and a test MCP server; `tests/live_roder.rs` is the gated
+//! smoke test against the real Roder (`ROMAIL_LIVE_RODER=1`).
 
 pub mod actions;
 pub mod agent;
 pub mod blocks;
+pub mod briefing;
 pub mod doc;
 pub mod engine;
 pub mod fake;

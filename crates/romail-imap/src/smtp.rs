@@ -23,7 +23,15 @@ pub enum SmtpError {
         code: u16,
         text: String,
     },
+    /// The whole message was transmitted, then the connection failed before
+    /// the server's final reply: it may have been accepted. Never retried
+    /// automatically (a retry could send it twice).
+    LostReply(Fail),
 }
+
+/// What the user reads for [`SmtpError::LostReply`].
+pub const MAYBE_SENT_TEXT: &str = "The connection dropped after the message was handed to the \
+     server and before it confirmed. It may have been sent: check Sent before sending it again.";
 
 impl From<Fail> for SmtpError {
     fn from(f: Fail) -> Self {
@@ -35,6 +43,10 @@ impl SmtpError {
     pub fn into_error(self, provider: MailProvider, account_id: AccountId) -> Error {
         match self {
             SmtpError::Fail(fail) => fail.into_error(provider, account_id),
+            SmtpError::LostReply(fail) => {
+                tracing::debug!(detail = %fail.detail, "SMTP final reply lost");
+                Error::MaybeSent(MAYBE_SENT_TEXT.to_owned())
+            }
             SmtpError::Reply { code, text } => match code {
                 530 | 534 | 535 | 538 => Error::AuthRequired {
                     account_id: Some(account_id),
@@ -84,7 +96,7 @@ impl Smtp {
             fail,
         };
         let as_connect_fail = |e: SmtpError| match e {
-            SmtpError::Fail(fail) => fail,
+            SmtpError::Fail(fail) | SmtpError::LostReply(fail) => fail,
             SmtpError::Reply { code, text } => {
                 let kind = if (400..500).contains(&code) {
                     K::ServerBusy
@@ -136,7 +148,7 @@ impl Smtp {
         smtp.sign_in(user, secret).map_err(|e| StageFail {
             stage: ConnectionStage::SmtpLogin,
             fail: match e {
-                SmtpError::Fail(fail) => fail,
+                SmtpError::Fail(fail) | SmtpError::LostReply(fail) => fail,
                 SmtpError::Reply { code, text } => {
                     let text = format!("{code} {text}");
                     let kind = match classify_login_failure(&text) {
@@ -318,8 +330,12 @@ impl Smtp {
                 text: reply.text,
             });
         }
+        // A failed write never transmitted the final `.`: not sent.
         self.io.write_all(&dot_stuff(data))?;
-        self.expect(200..300)?;
+        // From here the server may have the message: a transport failure
+        // is "may have been sent", a reply is the server's verdict.
+        let reply = self.read_reply().map_err(SmtpError::LostReply)?;
+        require_2xx(reply)?;
         Ok(())
     }
 

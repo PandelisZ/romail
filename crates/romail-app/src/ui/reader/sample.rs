@@ -111,3 +111,49 @@ pub fn rich_body() -> RenderedBody {
         blocked_remote_images: 3,
     }
 }
+
+/// The display form of the message in the `.eml` file at `path`, as the
+/// reader renders it (screenshots of corpus mail with `--features
+/// screenshot`). A file that cannot be read shows why.
+pub fn eml_body(path: &str, options: &romail_core::RenderOptions) -> RenderedBody {
+    let parsed = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| romail_gmail::mime::parse_rfc822(&raw).map_err(|e| e.to_string()));
+    match parsed {
+        Ok(parsed) => romail_gmail::mime::render_body_with(&parsed.body, options),
+        Err(error) => RenderedBody {
+            blocks: vec![BodyBlock::Paragraph {
+                spans: vec![plain(&format!("Could not read {path}: {error}"))],
+            }],
+            blocked_remote_images: 0,
+        },
+    }
+}
+
+/// (R7) The `cid:` parts of the `.eml` at `path` that `body` shows, with
+/// their bytes, so a screenshot of corpus mail draws its inline images the
+/// way the reader does for downloaded ones.
+pub fn eml_inline_requests(
+    path: &str,
+    account: romail_core::AccountId,
+    message: &romail_core::MessageId,
+    body: &super::body::PreparedBody,
+) -> Vec<super::inline_images::InlineRequest> {
+    let Ok(parsed) = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| romail_gmail::mime::parse_rfc822(&raw).map_err(|e| e.to_string()))
+    else {
+        return Vec::new();
+    };
+    let attachments: Vec<romail_core::Attachment> =
+        parsed.attachments.iter().map(|a| a.meta.clone()).collect();
+    let mut requests = super::inline_images::requests_for(account, message, &attachments, body);
+    for request in &mut requests {
+        request.bytes = parsed
+            .attachments
+            .iter()
+            .find(|a| a.meta.part_id == request.part_id)
+            .map(|a| a.data.clone().into());
+    }
+    requests
+}

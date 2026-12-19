@@ -35,6 +35,15 @@ struct Line {
     /// The next `messages.send` reaches Gmail but its answer is lost.
     lose_send_answer: AtomicBool,
     sends_attempted: AtomicUsize,
+    /// Plain SMTP, the final reply lost: the next send is reported as
+    /// `MaybeSent`. With `.1`, the server delivered and filed it (it can be
+    /// found by Message-ID); without, nothing can be found.
+    maybe_sent: parking_lot::Mutex<Option<bool>>,
+    /// IMAP UIDVALIDITY change: the next `modify_messages` is a stale
+    /// target; `find_renumbered` answers when `renumbered_found` is set.
+    stale_once: AtomicBool,
+    renumbered_found: AtomicBool,
+    renumber_lookups: AtomicUsize,
 }
 
 impl Line {
@@ -44,6 +53,10 @@ impl Line {
             down: AtomicBool::new(false),
             lose_send_answer: AtomicBool::new(false),
             sends_attempted: AtomicUsize::new(0),
+            maybe_sent: parking_lot::Mutex::new(None),
+            stale_once: AtomicBool::new(false),
+            renumbered_found: AtomicBool::new(false),
+            renumber_lookups: AtomicUsize::new(0),
         })
     }
 
@@ -106,7 +119,24 @@ impl MailBackend for Line {
     }
     fn modify_messages(&self, ids: &[MessageId], delta: &LabelDelta) -> Result<()> {
         self.up()?;
+        if self.stale_once.swap(false, Ordering::SeqCst) {
+            return Err(Error::StaleTarget("INBOX".into()));
+        }
         self.inner.modify_messages(ids, delta)
+    }
+    fn find_renumbered(
+        &self,
+        stale: &MessageId,
+        rfc822_message_id: &str,
+    ) -> Result<Option<MessageId>> {
+        self.up()?;
+        self.renumber_lookups.fetch_add(1, Ordering::SeqCst);
+        assert!(rfc822_message_id.contains('@'), "{rfc822_message_id}");
+        // The mock's ids never change; a found message keeps its id.
+        Ok(self
+            .renumbered_found
+            .load(Ordering::SeqCst)
+            .then(|| stale.clone()))
     }
     fn trash_threads(&self, ids: &[ThreadId]) -> Result<()> {
         self.up()?;
@@ -119,6 +149,12 @@ impl MailBackend for Line {
     fn send_message(&self, rfc822: &[u8], thread_id: Option<&ThreadId>) -> Result<SentMessage> {
         self.up()?;
         self.sends_attempted.fetch_add(1, Ordering::SeqCst);
+        if let Some(filed) = self.maybe_sent.lock().take() {
+            if filed {
+                self.inner.send_message(rfc822, thread_id)?;
+            }
+            return Err(Error::MaybeSent("It may have been sent.".into()));
+        }
         let sent = self.inner.send_message(rfc822, thread_id)?;
         if self.lose_send_answer.swap(false, Ordering::SeqCst) {
             return Err(Error::Network("connection reset while reading".into()));
@@ -773,6 +809,13 @@ struct App {
 
 impl App {
     fn ready(threads: usize) -> App {
+        Self::ready_with(threads, |_| {})
+    }
+
+    fn ready_with(
+        threads: usize,
+        configure: impl FnOnce(&mut romail_core::config::AppConfig),
+    ) -> App {
         let mock = romail_gmail::mock::MockGmail::start().unwrap();
         mock.seed_account(
             EMAIL,
@@ -784,7 +827,8 @@ impl App {
             },
         );
         let dir = tempfile::tempdir().unwrap();
-        let config = app_config(&mock, dir.path());
+        let mut config = app_config(&mock, dir.path());
+        configure(&mut config);
         let store = Arc::new(romail_gmail::mock::MemoryStore::new());
         let service = GmailService::new(store.clone(), config, Arc::new(MemoryTokenStore::new()));
         service.set_tuning(fast_tuning());
@@ -1125,4 +1169,227 @@ fn every_upload_of_a_draft_carries_the_same_message_id() {
         "{}",
         sent.message_id
     );
+}
+
+// ---------------------------------------------------------------------------
+// Round 4: plain-SMTP lost answers and renumbered IMAP mailboxes
+// ---------------------------------------------------------------------------
+
+/// The plain-SMTP lost answer where the server files sent mail itself
+/// (Gmail over SMTP, Exchange): the copy settles it and the send completes
+/// as sent, without a second attempt.
+#[test]
+fn a_lost_smtp_answer_with_a_filed_copy_completes_as_sent() {
+    let rig = Rig::new(0);
+    let line = Line::new(rig.client());
+    let engine = engine_on(&rig, &line, fast_tuning());
+    engine.sync_once().unwrap();
+    drain(&rig.rx);
+    let draft = outgoing(&rig, "local:lost-filed", "Filed anyway");
+    send(&rig, &draft);
+    *line.maybe_sent.lock() = Some(true);
+    let report = engine.outbox_once().unwrap();
+    assert_eq!((report.completed, report.failed), (1, 0));
+    assert!(outbox(&rig).is_empty());
+    assert_eq!(sent_copies(&rig, "Filed anyway").len(), 1);
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 1);
+    assert!(rig.store.get_draft(rig.id(), &draft.id).unwrap().is_none());
+}
+
+/// Plain SMTP, final reply lost and nothing to look up: the entry fails as
+/// "may have been sent", is never retried by the outbox, and the user's
+/// explicit "send again" sends it exactly once.
+#[test]
+fn a_lost_smtp_answer_is_may_have_been_sent_and_waits_for_the_user() {
+    use romail_core::mutation::FailureKind;
+    let rig = Rig::new(0);
+    let line = Line::new(rig.client());
+    let engine = engine_on(&rig, &line, fast_tuning());
+    engine.sync_once().unwrap();
+    drain(&rig.rx);
+    let draft = outgoing(&rig, "local:lost-unfiled", "Maybe gone");
+    send(&rig, &draft);
+    *line.maybe_sent.lock() = Some(false);
+    let report = engine.outbox_once().unwrap();
+    assert_eq!((report.completed, report.failed), (0, 1));
+    let entries = outbox(&rig);
+    assert_eq!(entries.len(), 1);
+    let failed = &entries[0];
+    assert_eq!(failed.state, MutationState::Failed);
+    assert_eq!(failed.failure_kind(), Some(FailureKind::MaybeSent));
+    assert!(!failed.failure_kind().unwrap().retry_is_default());
+    assert!(
+        failed
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("may have been sent")),
+        "{failed:?}"
+    );
+    assert_eq!(failures(&rig), 1, "MutationFailed is published");
+    // The draft stays, so nothing the user wrote is lost.
+    assert!(rig.store.get_draft(rig.id(), &draft.id).unwrap().is_some());
+
+    // Later passes and a reconnect do not touch it.
+    for _ in 0..3 {
+        engine.outbox_once().unwrap();
+    }
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 1);
+    assert_eq!(outbox(&rig)[0].state, MutationState::Failed);
+    assert!(sent_copies(&rig, "Maybe gone").is_empty());
+
+    // The user chooses "send again" (what `MailService::retry_mutation`
+    // does): queued afresh, the failure dismissed.
+    send(&rig, &draft);
+    rig.store.cancel_mutation(failed.id).unwrap();
+    let report = engine.outbox_once().unwrap();
+    assert_eq!(report.completed, 1);
+    assert_eq!(sent_copies(&rig, "Maybe gone").len(), 1);
+    assert_eq!(line.sends_attempted.load(Ordering::SeqCst), 2);
+    assert!(outbox(&rig).is_empty());
+}
+
+fn first_inbox_message(rig: &Rig) -> MessageId {
+    let thread = thread_ids(rig.store(), rig.id(), "INBOX")[0].clone();
+    rig.store
+        .get_thread(&ThreadKey::new(rig.id(), thread.as_str()))
+        .unwrap()
+        .unwrap()
+        .messages[0]
+        .message
+        .id
+        .clone()
+}
+
+fn star(message: &MessageId) -> Mutation {
+    Mutation::ModifyMessages {
+        message_ids: vec![message.clone()],
+        delta: LabelDelta {
+            add: vec![LabelId::new("STARRED")],
+            remove: vec![],
+        },
+    }
+}
+
+/// A change addressed to messages of a renumbered mailbox is remapped by
+/// Message-ID and lands, instead of silently doing nothing.
+#[test]
+fn a_change_to_a_renumbered_mailbox_is_remapped_by_message_id() {
+    let rig = Rig::new(3);
+    let line = Line::new(rig.client());
+    let engine = engine_on(&rig, &line, fast_tuning());
+    engine.sync_once().unwrap();
+    let message = first_inbox_message(&rig);
+    queue(&rig, &star(&message));
+    line.stale_once.store(true, Ordering::SeqCst);
+    line.renumbered_found.store(true, Ordering::SeqCst);
+    let report = engine.outbox_once().unwrap();
+    assert_eq!((report.completed, report.failed), (1, 0));
+    assert_eq!(line.renumber_lookups.load(Ordering::SeqCst), 1);
+    assert!(outbox(&rig).is_empty());
+    let on_server = rig
+        .mock
+        .messages(EMAIL)
+        .into_iter()
+        .find(|m| m.id == message.as_str())
+        .unwrap();
+    assert!(on_server.has_label("STARRED"));
+}
+
+/// When the message cannot be found again the entry fails visibly, with a
+/// reason naming the mailbox, and is never dropped.
+#[test]
+fn a_change_to_a_renumbered_mailbox_that_cannot_be_remapped_fails_visibly() {
+    use romail_core::mutation::FailureKind;
+    let rig = Rig::new(3);
+    let line = Line::new(rig.client());
+    let engine = engine_on(&rig, &line, fast_tuning());
+    engine.sync_once().unwrap();
+    drain(&rig.rx);
+    let message = first_inbox_message(&rig);
+    queue(&rig, &star(&message));
+    line.stale_once.store(true, Ordering::SeqCst);
+    let report = engine.outbox_once().unwrap();
+    assert_eq!((report.completed, report.failed), (0, 1));
+    let entries = outbox(&rig);
+    assert_eq!(entries.len(), 1, "nothing is dropped");
+    assert_eq!(entries[0].failure_kind(), Some(FailureKind::StaleTarget));
+    let reason = entries[0].last_error.clone().unwrap();
+    assert!(reason.contains("renumbered INBOX"), "{reason}");
+    assert_eq!(failures(&rig), 1);
+}
+
+// ---------------------------------------------------------------------------
+// A2: running without a window, and quitting
+// ---------------------------------------------------------------------------
+
+/// With the window closed nothing reports activity and polls are minutes
+/// apart; a send still leaves the moment its undo window ends, because the
+/// worker sleeps only until the next due entry. Quitting pushes what is due
+/// and never sends early.
+#[test]
+fn without_a_window_sends_leave_on_time_and_quitting_flushes_only_what_is_due() {
+    use romail_core::syncpolicy::{ActivityEvent, PollingPolicy};
+    let app = App::ready_with(4, |config| {
+        config.sync.polling = PollingPolicy {
+            active_secs: 300,
+            recent_secs: 300,
+            idle_secs: 300,
+            max_idle_secs: 600,
+            push_reconcile_secs: 600,
+            ..PollingPolicy::default()
+        };
+        config.sync.undo_send_secs = 2;
+    });
+    let id = app.account;
+    app.service.note_activity(ActivityEvent::Unfocused);
+    let sent = |subject: &str| {
+        app.mock
+            .messages(EMAIL)
+            .into_iter()
+            .any(|m| m.has_label("SENT") && m.subject == subject)
+    };
+    let mut draft = app.service.new_draft(id).unwrap();
+    draft.to = vec![Address::bare("priya.raman@northwind.example")];
+    draft.subject = "Leaves while hidden".into();
+    draft.body = "See you on Thursday.".into();
+    let queued = Instant::now();
+    app.service.send_draft(&draft).unwrap();
+    assert!(!sent("Leaves while hidden"), "held for the undo window");
+    assert!(wait_until(Duration::from_secs(15), || sent(
+        "Leaves while hidden"
+    )));
+    let took = queued.elapsed();
+    assert!(
+        took >= Duration::from_secs(2) && took < Duration::from_secs(15),
+        "{took:?}"
+    );
+
+    // Quitting: a due change is pushed before flush returns...
+    let thread = thread_ids(app.store.as_ref(), id, "INBOX")[0].clone();
+    app.service
+        .apply(&MailAction::Archive {
+            threads: vec![ThreadKey::new(id, thread.as_str())],
+        })
+        .unwrap();
+    // ...a send inside its undo window is not.
+    let mut later = app.service.new_draft(id).unwrap();
+    later.to = vec![Address::bare("priya.raman@northwind.example")];
+    later.subject = "Not before its time".into();
+    later.body = "x".into();
+    app.service.send_draft(&later).unwrap();
+    let left = app
+        .service
+        .flush_before_quit(Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(left, 1, "{:?}", app.outbox());
+    assert!(app.outbox()[0].mutation.is_send());
+    assert!(!in_server_inbox_of(&app, &thread));
+    assert!(!sent("Not before its time"), "quitting never sends early");
+}
+
+fn in_server_inbox_of(app: &App, thread: &str) -> bool {
+    app.mock
+        .thread(EMAIL, thread)
+        .iter()
+        .any(|m| m.has_label("INBOX"))
 }

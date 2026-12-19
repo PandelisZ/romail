@@ -619,14 +619,18 @@ fn the_assistant_page_sets_roder_path_and_model(cx: &mut TestAppContext) {
     keys(cx, "enter");
     assert_eq!(config(cx).ai.enabled, !enabled);
 
-    keys(cx, "down enter");
+    // A21: the model picker comes first; then the free-text fallback and
+    // the path.
+    select(&settings, RowId::RoderPath, cx);
+    keys(cx, "enter");
     type_text(cx, "/opt/roder/bin/roder");
     keys(cx, "enter");
     assert_eq!(
         config(cx).ai.roder_path.as_deref(),
         Some(std::path::Path::new("/opt/roder/bin/roder"))
     );
-    keys(cx, "down enter");
+    select(&settings, RowId::AiModel, cx);
+    keys(cx, "enter");
     type_text(cx, "roder/acme/large");
     keys(cx, "enter");
     assert_eq!(config(cx).ai.model.as_deref(), Some("roder/acme/large"));
@@ -1308,4 +1312,179 @@ fn label_and_tag_commands_open_their_own_field(cx: &mut TestAppContext) {
         .unwrap()
         .alias;
     assert_eq!(alias.as_deref(), Some("Main"));
+}
+
+// ---------------------------------------------------------------------------
+// Round 4 (app-items): A21 Assistant page, A23 Shortcuts filter, A3 default
+// mail app, R1 plain text, the non-Gmail password words
+// ---------------------------------------------------------------------------
+
+fn labels(settings: &Entity<Settings>, cx: &mut VisualTestContext) -> Vec<String> {
+    settings.read_with(cx, |settings, cx| {
+        settings.rows(cx).into_iter().map(|row| row.label).collect()
+    })
+}
+
+#[gpui::test]
+fn the_assistant_page_names_the_provider_lists_models_and_the_canvas_guardrails(
+    cx: &mut TestAppContext,
+) {
+    let (settings, _provider, cx) = open_settings(Page::Assistant, cx);
+    let all = labels(&settings, cx);
+    // Two honest sections.
+    assert!(all.iter().any(|l| l == "Assistant (no tools)"), "{all:#?}");
+    assert!(all.iter().any(|l| l == "Canvas agent"), "{all:#?}");
+    for guardrail in romail_core::canvas::GUARDRAILS {
+        let head: String = guardrail.chars().skip(1).take(24).collect();
+        assert!(
+            all.iter().any(|l| l.contains(&head)),
+            "the guardrail {guardrail:?} is listed"
+        );
+    }
+    // The provider it is signed in with (demo: nothing is run).
+    let status = row(&settings, &RowId::AiEnabled, cx).map(|_| ());
+    assert!(status.is_some());
+    let info = settings
+        .read_with(cx, |settings, cx| {
+            settings
+                .rows(cx)
+                .into_iter()
+                .find(|row| row.label == "Status")
+        })
+        .expect("a status row");
+    let Control::Info(text) = &info.control else {
+        panic!("{info:?}");
+    };
+    assert!(text.contains("Codex") || text.contains("Roder"), "{text}");
+
+    // The model picker: Roder's default first, then the listed models.
+    let model = row(&settings, &RowId::AiModelChoice, cx).expect("a model picker");
+    let Control::Choice { options, selected } = &model.control else {
+        panic!("{model:?}");
+    };
+    assert_eq!(*selected, 0);
+    assert!(options[0].starts_with("Roder's default"), "{options:?}");
+    assert!(
+        options.iter().any(|o| o == "claude/claude-opus-5-5"),
+        "{options:?}"
+    );
+    select(&settings, RowId::AiModelChoice, cx);
+    keys(cx, "right right");
+    assert_eq!(
+        config(cx).ai.model.as_deref(),
+        Some("roder/claude/claude-opus-5-5")
+    );
+    keys(cx, "left left");
+    assert_eq!(config(cx).ai.model, None, "back to Roder's default");
+
+    // Canvas switches live on the page that explains them.
+    let before = config(cx).canvas.unattended_actions;
+    select(&settings, RowId::CanvasUnattended, cx);
+    keys(cx, "enter");
+    assert_eq!(config(cx).canvas.unattended_actions, !before);
+}
+
+#[gpui::test]
+fn the_shortcuts_page_filters_as_you_type(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Shortcuts, cx);
+    let all = labels(&settings, cx);
+    assert!(all.len() > 30, "{}", all.len());
+    // `/` puts the cursor in the filter.
+    keys(cx, "/");
+    assert!(settings.read_with(cx, |s, _| s.is_editing()));
+    type_text(cx, "archive");
+    let filtered = labels(&settings, cx);
+    assert!(filtered.len() < all.len() / 2, "{filtered:#?}");
+    assert!(
+        filtered
+            .iter()
+            .any(|l| l.to_lowercase().contains("archive")),
+        "{filtered:#?}"
+    );
+    assert!(!filtered.iter().any(|l| l == "Compose"), "{filtered:#?}");
+    // Nothing matches: one honest line.
+    keys(cx, "cmd-a");
+    type_text(cx, "zzqqxx");
+    let none = labels(&settings, cx);
+    assert!(
+        none.iter().any(|l| l.contains("No shortcut matches")),
+        "{none:#?}"
+    );
+    // Escape keeps the filter's text out of the config.
+    keys(cx, "escape");
+}
+
+#[gpui::test]
+fn general_offers_the_default_mail_app_and_plain_text(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    let all = labels(&settings, cx);
+    assert!(all.iter().any(|l| l == "Default mail app"), "{all:#?}");
+    // R1: Prefer plain text is a toggle in Reading.
+    assert!(!config(cx).reading.prefer_plain_text);
+    select(&settings, RowId::PreferPlainText, cx);
+    keys(cx, "enter");
+    assert!(config(cx).reading.prefer_plain_text);
+    // The opt-in button is never pressed here: it would change this Mac's
+    // mail handler.
+}
+
+#[gpui::test]
+fn non_gmail_addresses_get_their_providers_password_words(cx: &mut TestAppContext) {
+    let (flow, _provider, cx) = open_flow(cx, |_| {}, |_, _| {});
+    let placeholder = |flow: &Entity<AddAccountFlow>, cx: &mut VisualTestContext| -> String {
+        flow.read_with(cx, |flow, cx| {
+            flow.password_input().read(cx).placeholder_text().to_owned()
+        })
+    };
+    // The form starts as Gmail's.
+    assert_eq!(placeholder(&flow, cx), "abcd efgh ijkl mnop");
+    type_text(cx, "ada@icloud.com");
+    assert_eq!(
+        flow.read_with(cx, |flow, _| flow.provider()),
+        romail_core::account::MailProvider::ICloud
+    );
+    assert_ne!(placeholder(&flow, cx), "abcd efgh ijkl mnop");
+    assert_eq!(
+        placeholder(&flow, cx),
+        accounts::password_placeholder(romail_core::account::MailProvider::ICloud)
+    );
+}
+
+/// Standing alignment rule on every settings page, light and dark: a row's
+/// label (with its help line) and its control (switch, popup value,
+/// stepper, button, key caps) share one centre line within 0.5 pt.
+#[gpui::test]
+fn every_settings_row_centres_its_label_and_control(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    let centre = |cx: &mut VisualTestContext, selector: String| -> Option<f32> {
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        cx.debug_bounds(selector)
+            .map(|bounds| f32::from(bounds.center().y))
+    };
+    let mut measured = 0;
+    for dark in [true, false] {
+        cx.update(|window, cx| {
+            use romail_app::theme::Theme;
+            Theme::install(if dark { Theme::dark() } else { Theme::light() }, cx);
+            window.refresh();
+        });
+        for page in Page::ALL {
+            settings.update(cx, |settings, cx| settings.show_page(page, cx));
+            cx.run_until_parked();
+            for index in 0..80 {
+                let (Some(label), Some(control)) = (
+                    centre(cx, format!("settings-row-{index}-label")),
+                    centre(cx, format!("settings-row-{index}-control")),
+                ) else {
+                    continue;
+                };
+                measured += 1;
+                assert!(
+                    (label - control).abs() <= 0.5,
+                    "{page:?} row {index} (dark: {dark}): label at {label}, control at {control}"
+                );
+            }
+        }
+    }
+    assert!(measured > 20, "only {measured} rows were measured");
 }

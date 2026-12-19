@@ -107,6 +107,8 @@ pub enum RowId {
     /// One action's shortcut (the action's name).
     Shortcut(String),
     ShortcutsResetAll,
+    /// The filter field at the top of Settings > Shortcuts (A23).
+    ShortcutsFilter,
     // ---- notifications, codes, notch ----
     NotificationsEnabled,
     NotificationPreview,
@@ -128,7 +130,18 @@ pub enum RowId {
     AiEnabled,
     RoderPath,
     AiModel,
+    /// The model picker filled from Roder (A21); `AiModel` is the free-text
+    /// fallback.
+    AiModelChoice,
     AiRecheck,
+    // ---- canvas agent (A21) ----
+    CanvasEnabled,
+    CanvasBriefing,
+    CanvasUnattended,
+    CanvasWebSearch,
+    // ---- general: mail app and reading (A3, R1) ----
+    MakeDefaultMailApp,
+    PreferPlainText,
     // ---- agents (MCP) ----
     McpEnabled,
     McpPort,

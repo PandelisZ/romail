@@ -1335,6 +1335,68 @@ fn one_click_unsubscribe_is_anonymous_https_only_and_follows_no_redirect() {
     assert!(app.outbox_empty(), "one-click sends no mail");
 }
 
+/// **(Round 4)** One-click requests go only to public addresses: a target
+/// that is, or resolves to, this machine or a private network is refused
+/// before any connection, also over https and also when the name looks
+/// public, and every DNS answer is checked once and pinned (see the unit
+/// tests in `romail_gmail::unsubscribe` for the rebinding case).
+#[test]
+fn one_click_unsubscribe_never_reaches_a_local_or_private_address() {
+    use romail_gmail::unsubscribe::one_click_post_via;
+    use std::net::SocketAddr;
+    let app = App::start(0, Grant::Full, |_| {});
+    let cancel = CancelToken::new();
+    let port = app
+        .mock
+        .base_url()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .trim_end_matches('/')
+        .parse::<u16>()
+        .unwrap();
+    for url in [
+        format!("https://127.0.0.1:{port}/unsubscribe/a"),
+        format!("https://localhost:{port}/unsubscribe/b"),
+        format!("https://[::1]:{port}/unsubscribe/c"),
+        format!("https://[::ffff:127.0.0.1]:{port}/unsubscribe/d"),
+        format!("https://printer.local:{port}/unsubscribe/e"),
+        "https://169.254.169.254/latest/meta-data".to_owned(),
+        "https://10.0.0.8/u".to_owned(),
+        "https://100.64.0.1/u".to_owned(),
+        "https://[fd00::8]/u".to_owned(),
+    ] {
+        let error = one_click_post(&url, false, &cancel).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{url}: {error}");
+    }
+    // A public-looking name whose DNS answer is the mock (loopback).
+    let to_the_mock = move |_: &str, _: u16| -> std::io::Result<Vec<SocketAddr>> {
+        Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+    };
+    let error = one_click_post_via(
+        "https://lists.example.com/unsubscribe/f",
+        false,
+        &cancel,
+        &to_the_mock,
+    )
+    .unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+    assert!(
+        app.mock.unsubscribe_requests().is_empty(),
+        "nothing reached the local server"
+    );
+    // The loopback test seam still reaches the mock, through the same
+    // checked-and-pinned path.
+    one_click_post_via(
+        "http://localhost/unsubscribe/seam",
+        true,
+        &cancel,
+        &to_the_mock,
+    )
+    .unwrap();
+    assert_eq!(app.mock.unsubscribe_requests()[0].path, "/unsubscribe/seam");
+}
+
 // ---------------------------------------------------------------------------
 // Blocked senders
 // ---------------------------------------------------------------------------

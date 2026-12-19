@@ -28,7 +28,7 @@ use crate::ui::components::toast::ToastStack;
 use crate::ui::shell::Shell;
 use crate::ui::text_input;
 use gpui::{
-    App, AppContext as _, Bounds, Keystroke, Menu, MenuItem, Pixels, QuitMode, SystemMenuType,
+    App, AppContext as _, Bounds, Keystroke, Pixels, QuitMode,
     Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use romail_core::config::{AppConfig, Paths};
@@ -403,53 +403,9 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
 /// Build the menu bar. Costs 20 to 30 ms in AppKit, so at launch it waits
 /// until the window is open ([`run`]); everywhere else `init` does it.
 pub fn install_menus(cx: &mut App) {
-    cx.set_menus(menus());
-}
-
-fn menus() -> Vec<Menu> {
-    use text_input as ti;
-    vec![
-        Menu::new("Romail").items([
-            MenuItem::action("Settings…", keymap::OpenSettings),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Quit Romail", Quit),
-        ]),
-        Menu::new("File").items([
-            MenuItem::action("New Message", keymap::Compose),
-            MenuItem::action("Add Account…", keymap::AddAccount),
-            MenuItem::separator(),
-            MenuItem::action("Check for New Mail", keymap::SyncNow),
-        ]),
-        Menu::new("Edit").items([
-            MenuItem::action("Undo", ti::Undo),
-            MenuItem::action("Redo", ti::Redo),
-            MenuItem::separator(),
-            MenuItem::action("Cut", ti::Cut),
-            MenuItem::action("Copy", ti::Copy),
-            MenuItem::action("Paste", ti::Paste),
-            MenuItem::action("Select All", ti::SelectAll),
-        ]),
-        Menu::new("View").items([
-            MenuItem::action("Command Palette…", keymap::ToggleCommandPalette),
-            MenuItem::action("Search…", keymap::Search),
-            MenuItem::action("Assistant", keymap::ToggleAiPanel),
-            MenuItem::separator(),
-            MenuItem::action("Switch Theme", keymap::ToggleTheme),
-            MenuItem::action("Performance Overlay", keymap::TogglePerfOverlay),
-        ]),
-        Menu::new("Go").items([
-            MenuItem::action("Inbox", keymap::GoToInbox),
-            MenuItem::action("Starred", keymap::GoToStarred),
-            MenuItem::action("Drafts", keymap::GoToDrafts),
-            MenuItem::action("Sent", keymap::GoToSent),
-            MenuItem::action("All Mail", keymap::GoToAllMail),
-            MenuItem::separator(),
-            MenuItem::action("All Accounts", keymap::SwitchToAllAccounts),
-        ]),
-        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", keymap::ShowHelp)]),
-    ]
+    // app-items (A4): the menu description lives in `ui::help::menu`
+    // (minimal change, reported to the integrator).
+    crate::ui::help::menu::install(cx);
 }
 
 /// Saved bounds are only reused if they still land on a connected display

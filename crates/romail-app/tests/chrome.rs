@@ -1667,3 +1667,128 @@ fn outbox_and_contacts_open_from_the_keyboard(cx: &mut TestAppContext) {
     cx.dispatch_action(keymap::MailToKeep);
     settle(cx, "mail to keep");
 }
+
+// ---------------------------------------------------------------------------
+// A4: the menu bar
+// ---------------------------------------------------------------------------
+
+/// Every menu item's key equivalent is the action's context-free binding in
+/// the keymap in effect (none when it only has pane keys), before and after
+/// the user rebinds a key.
+#[gpui::test]
+fn menu_key_equivalents_follow_the_keymap_and_rebinding(cx: &mut TestAppContext) {
+    use romail_app::ui::help::menu;
+    let provider = DemoProvider::with_size(5);
+    install_demo(&provider, cx);
+
+    let check = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let shortcuts = keymap::effective_shortcuts();
+            let mut seen = 0;
+            for spec in menu::menu_bar() {
+                for (title, action) in spec.actions() {
+                    let expected: Vec<String> = shortcuts
+                        .iter()
+                        .filter(|s| {
+                            s.action == action.name() && s.context.is_none() && !s.keys.is_empty()
+                        })
+                        .map(|s| keymap::display_keys(&s.keys))
+                        .collect();
+                    let shown = menu::key_equivalent(action.as_ref(), cx);
+                    match &shown {
+                        Some(keys) => {
+                            seen += 1;
+                            assert!(
+                                expected.contains(keys),
+                                "{} > {title}: the menu shows {keys}, the keymap has {expected:?}",
+                                spec.name
+                            );
+                        }
+                        None => assert!(
+                            expected.is_empty(),
+                            "{} > {title}: the keymap has {expected:?} but the menu shows none",
+                            spec.name
+                        ),
+                    }
+                }
+            }
+            seen
+        })
+    };
+    let seen = check(cx);
+    assert!(seen >= 6, "the usual menu keys are there ({seen})");
+    // The standard ones, by name.
+    let shown = |action: Box<dyn gpui::Action>, cx: &mut TestAppContext| {
+        cx.update(|cx| menu::key_equivalent(action.as_ref(), cx))
+    };
+    for (action, keys) in [
+        (Box::new(keymap::HideApp) as Box<dyn gpui::Action>, "cmd-h"),
+        (Box::new(keymap::Minimize), "cmd-m"),
+        (Box::new(keymap::Quit), "cmd-q"),
+    ] {
+        assert_eq!(
+            shown(action, cx),
+            Some(keymap::display_keys(keys)),
+            "{keys}"
+        );
+    }
+    // The menus have the A4 shape.
+    let names: Vec<&str> = menu::menu_bar().iter().map(|m| m.name).collect();
+    assert_eq!(
+        names,
+        [
+            "Romail", "File", "Edit", "View", "Message", "Mailbox", "Window", "Help"
+        ]
+    );
+    let titles = |name: &str| -> Vec<&'static str> {
+        menu::menu_bar()
+            .into_iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .actions()
+            .map(|(title, _)| title)
+            .collect()
+    };
+    for wanted in [
+        "Reply",
+        "Archive",
+        "Snooze…",
+        "Label…",
+        "Move to…",
+        "Mute",
+        "Print…",
+    ] {
+        assert!(titles("Message").contains(&wanted), "Message > {wanted}");
+    }
+    for wanted in ["Check for New Mail", "Canvas", "Inbox", "New Label…"] {
+        assert!(titles("Mailbox").contains(&wanted), "Mailbox > {wanted}");
+    }
+    assert_eq!(titles("Window"), ["Minimize", "Zoom", "Bring All to Front"]);
+    let romail = titles("Romail");
+    for wanted in [
+        "About Romail",
+        "Check for Updates…",
+        "Settings…",
+        "Hide Romail",
+        "Hide Others",
+        "Show All",
+        "Quit Romail",
+    ] {
+        assert!(romail.contains(&wanted), "Romail > {wanted}: {romail:?}");
+    }
+
+    // The user rebinds "Show / hide sidebar": the menu follows.
+    cx.update(|cx| {
+        let mut overrides = romail_core::keys::KeymapOverrides::default();
+        overrides
+            .bindings
+            .insert("romail::ToggleSidebar".into(), vec!["cmd-shift-9".into()]);
+        keymap::apply_overrides(&overrides, cx);
+        menu::refresh(cx);
+    });
+    assert_eq!(
+        shown(Box::new(keymap::ToggleSidebar), cx).as_deref(),
+        Some(romail_app::keymap::display_keys("cmd-shift-9").as_str())
+    );
+    check(cx);
+}

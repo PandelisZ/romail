@@ -17,7 +17,7 @@
 
 use crate::blocks::Block;
 use crate::doc::{BlockId, CanvasOp, Position};
-use romail_core::canvas::{CanvasMailAction, CanvasPrincipal, CanvasToolHost, CanvasToolSpec};
+use romail_core::canvas::CanvasToolSpec;
 use romail_core::{Error, Result};
 use serde::Deserialize;
 
@@ -62,11 +62,8 @@ pub struct EmitArgs {
     pub ops: Vec<AgentOp>,
 }
 
-/// Turn `canvas_emit` arguments into document ops. `append_after` is where
-/// `Append` goes (the run's last emitted block, the ask anchor, or `None` =
-/// end of document). Ownership and block validation happen in
-/// [`crate::doc::apply_ops`] with `Author::Agent(run)`.
-pub fn emit_ops(args: serde_json::Value, append_after: Option<&BlockId>) -> Result<Vec<CanvasOp>> {
+/// Parse and cap-check `canvas_emit` arguments (untrusted model output).
+pub fn parse_emit(args: serde_json::Value) -> Result<EmitArgs> {
     let args: EmitArgs =
         serde_json::from_value(args).map_err(|e| Error::invalid(format!("canvas_emit: {e}")))?;
     if args.ops.len() > MAX_OPS_PER_CALL {
@@ -83,39 +80,54 @@ pub fn emit_ops(args: serde_json::Value, append_after: Option<&BlockId>) -> Resu
     if total > MAX_BLOCKS_PER_CALL {
         return Err(Error::invalid("canvas_emit: too many blocks in one call"));
     }
+    Ok(args)
+}
+
+/// One agent op as a document op. `append_after` is where `Append` goes
+/// (the run's last appended block, its status block, or `None` = end of
+/// document). The engine converts ops one at a time and moves
+/// `append_after` after each append, so consecutive appends keep their
+/// order. Ownership and block validation happen in [`crate::doc::apply_ops`]
+/// with `Author::Agent(run)`.
+pub fn op_to_canvas(op: AgentOp, append_after: Option<&BlockId>) -> CanvasOp {
     let blocks = |blocks: Vec<AgentBlock>| -> Vec<(Option<BlockId>, Block)> {
         blocks
             .into_iter()
             .map(|b| (b.id.map(BlockId), b.block))
             .collect()
     };
-    let mut out = Vec::with_capacity(args.ops.len());
-    // Consecutive appends keep their order: each one goes after the
-    // previous call's region, which the engine tracks; within one call the
-    // ops are applied in order at the same anchor, so later appends follow.
-    for op in args.ops {
-        out.push(match op {
-            AgentOp::Append { blocks: b } => CanvasOp::Insert {
-                position: match append_after {
-                    Some(id) => Position::After { id: id.clone() },
-                    None => Position::End,
-                },
-                blocks: blocks(b),
+    match op {
+        AgentOp::Append { blocks: b } => CanvasOp::Insert {
+            position: match append_after {
+                Some(id) => Position::After { id: id.clone() },
+                None => Position::End,
             },
-            AgentOp::InsertAfter { anchor, blocks: b } => CanvasOp::Insert {
-                position: Position::After {
-                    id: BlockId(anchor),
-                },
-                blocks: blocks(b),
+            blocks: blocks(b),
+        },
+        AgentOp::InsertAfter { anchor, blocks: b } => CanvasOp::Insert {
+            position: Position::After {
+                id: BlockId(anchor),
             },
-            AgentOp::Replace { id, block } => CanvasOp::Replace {
-                id: BlockId(id),
-                block,
-            },
-            AgentOp::Remove { id } => CanvasOp::Remove { id: BlockId(id) },
-        });
+            blocks: blocks(b),
+        },
+        AgentOp::Replace { id, block } => CanvasOp::Replace {
+            id: BlockId(id),
+            block,
+        },
+        AgentOp::Remove { id } => CanvasOp::Remove { id: BlockId(id) },
     }
-    Ok(out)
+}
+
+/// Turn `canvas_emit` arguments into document ops, all appends at
+/// `append_after` (tests and simple hosts; the engine uses [`parse_emit`]
+/// and [`op_to_canvas`] to keep consecutive appends in order).
+pub fn emit_ops(args: serde_json::Value, append_after: Option<&BlockId>) -> Result<Vec<CanvasOp>> {
+    let args = parse_emit(args)?;
+    Ok(args
+        .ops
+        .into_iter()
+        .map(|op| op_to_canvas(op, append_after))
+        .collect())
 }
 
 /// The tool list given to canvas principals. Schemas are deliberately
@@ -179,26 +191,6 @@ pub fn specs() -> Vec<CanvasToolSpec> {
             }),
         },
     ]
-}
-
-/// What [`crate::CanvasEngine::tool_host`] returns until the engine is
-/// built. STUB (canvas-engine): lists the tools, refuses calls, drops
-/// records.
-pub struct StubToolHost;
-
-impl CanvasToolHost for StubToolHost {
-    fn tools(&self) -> Vec<CanvasToolSpec> {
-        specs()
-    }
-    fn call(
-        &self,
-        _principal: &CanvasPrincipal,
-        tool: &str,
-        _args: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        Err(Error::unimplemented(&format!("canvas tool {tool}")))
-    }
-    fn record_mail_action(&self, _principal: &CanvasPrincipal, _action: CanvasMailAction) {}
 }
 
 #[cfg(test)]

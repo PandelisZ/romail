@@ -166,11 +166,18 @@ fn check_invariants(store: &SqliteStore) {
                 visible: i64,
                 any_visible: bool,
             }
-            /// `(date, labels)` of each message of a thread.
+            /// `(date, labels)` of each message of a thread, in `(date,
+            /// rowid)` order, and whether it is from the account's address.
             type Messages = Vec<(i64, Vec<String>)>;
             let mut model: BTreeMap<(i64, String), Messages> = BTreeMap::new();
+            let mut from_me: BTreeMap<(i64, String), Vec<bool>> = BTreeMap::new();
             let mut stmt = conn
-                .prepare("SELECT account_id, thread_id, date, label_ids FROM messages")
+                .prepare(
+                    "SELECT m.account_id, m.thread_id, m.date, m.label_ids,
+                            lower(trim(m.from_email)) = lower(trim(a.email))
+                     FROM messages m JOIN accounts a ON a.id = m.account_id
+                     ORDER BY m.date, m.rowid",
+                )
                 .unwrap();
             let rows = stmt
                 .query_map([], |r| {
@@ -179,12 +186,14 @@ fn check_invariants(store: &SqliteStore) {
                         r.get::<_, String>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, String>(3)?,
+                        r.get::<_, bool>(4)?,
                     ))
                 })
                 .unwrap();
             for row in rows {
-                let (account, thread, date, labels) = row.unwrap();
+                let (account, thread, date, labels, mine) = row.unwrap();
                 let labels: Vec<String> = serde_json::from_str(&labels).unwrap();
+                from_me.entry((account, thread.clone())).or_default().push(mine);
                 model.entry((account, thread)).or_default().push((date, labels));
             }
             let models: BTreeMap<(i64, String), Model> = model
@@ -202,6 +211,15 @@ fn check_invariants(store: &SqliteStore) {
                             membership.extend(labels.iter().cloned());
                             membership.insert("ROMAIL_ALL".to_owned());
                         }
+                    }
+                    // A16: the newest visible non-draft message is the user's.
+                    let newest_real = messages
+                        .iter()
+                        .zip(&from_me[&key])
+                        .filter(|((_, l), _)| !hidden(l) && !l.iter().any(|x| x == "DRAFT"))
+                        .max_by_key(|((d, _), _)| *d);
+                    if newest_real.is_some_and(|((_, l), mine)| *mine || l.iter().any(|x| x == "SENT")) {
+                        membership.insert(crate::write::WAITING.to_owned());
                     }
                     let considered: Vec<&(i64, Vec<String>)> = messages
                         .iter()
@@ -372,7 +390,8 @@ fn check_invariants(store: &SqliteStore) {
             for row in rows {
                 let (account, from, to, cc, bcc, labels) = row.unwrap();
                 let labels: Vec<String> = serde_json::from_str(&labels).unwrap();
-                if labels.iter().any(|l| l == "DRAFT") {
+                // Drafts, Spam and Trash count for nobody (A25).
+                if labels.iter().any(|l| l == "DRAFT" || l == "SPAM" || l == "TRASH") {
                     continue;
                 }
                 let sent = labels.iter().any(|l| l == "SENT");
@@ -2830,6 +2849,7 @@ fn derived_data_stays_consistent_under_random_operations() {
 /// Account tags, label preferences and edits, shared labels, the MCP audit
 /// trail and the v3 migration.
 mod round3;
+mod round4;
 mod tags_and_shared;
 
 #[test]

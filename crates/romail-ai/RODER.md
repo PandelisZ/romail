@@ -207,42 +207,118 @@ Deliberately never passed through: `RODER_EPHEMERAL_APPROVE`,
 `RODER_CLAUDE_CODE_PERMISSION_MODE`, `RODER_COMMANDS_ALLOW_SHELL`,
 `RODER_COMMANDS_ALLOW_URL`.
 
-## 6. Observed: app-server (not used, recorded for whoever revisits this)
+## 6. Observed: app-server (used by the canvas agent, `romail-canvas`)
 
-`roder app-server --listen stdio:// --mode plan`, newline-delimited JSON-RPC
-2.0:
+The Assistant (sections 1-4) still uses `roder exec` in a no-tools sandbox.
+The **canvas agent** (round 4, `crates/romail-canvas/src/agent/roder.rs`)
+uses the app-server instead: it needs tools (shell, files, Romail's MCP
+server), streaming, interrupt and many turns per process. Everything below
+was observed with Roder 0.7.6 on this machine (December 2026) with a private
+`RODER_CONFIG_DIR` and the user's `RODER_DATA_DIR` (`~/.roder`, sign-in).
+
+`roder app-server --listen stdio:// --mode accept_all`, newline-delimited
+JSON-RPC 2.0 (the canvas writes `jsonrpc`, `id`, `method`, `params` in that
+order):
 
 ```
 -> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 <- {"id":1,"result":{"backend":"roder","provider":"codex","model":"gpt-6.3-astra","cwd":"..."}}
--> {"id":9,"method":"workspace/list","params":{}}
-<- {"id":9,"result":{"workspaces":[{"id":"ws_...","name":"as2","roots":[{"id":"root_...","path":"..."}],"defaultRootId":"root_..."}]}}
--> {"id":2,"method":"thread/start","params":{"cwd":"...","ephemeral":true,"workspaceId":"ws_...","rootId":"root_..."}}
-<- {"method":"thread/started","params":{"thread":{"id":"64e19db6-...","status":{"type":"idle",...}}}}
-<- {"id":2,"result":{"thread":{"id":"64e19db6-...", ...}}}
--> {"id":3,"method":"turn/start","params":{"threadId":"64e19db6-...","prompt":"Count from 1 to 40"}}
-<- {"id":3,"result":{"turnId":"685d0beb-..."}}
-<- {"method":"turn/started","params":{"threadId":"...","turn":{"id":"685d0beb-...","status":"inProgress"}}}
-<- {"method":"item/agentMessage/delta","params":{"seq":5,"threadId":"...","turnId":"...","event":{"type":"itemDelta","itemId":"...-agent-final_answer","delta":{"type":"agentMessageText","delta":"1"}}}}
--> {"id":4,"method":"turn/interrupt","params":{"threadId":"...","turnId":"685d0beb-..."}}
-<- {"method":"turn/lifecycleUpdated","params":{"lifecycle":{"state":"interrupted","reason":"user_interrupt",...}}}
-<- {"method":"turn/completed","params":{"threadId":"...","turn":{"id":"...","status":"interrupted"}}}
+-> {"id":2,"method":"workspace/list","params":{}}
+<- {"id":2,"result":{"workspaces":[{"id":"ws_...","roots":[{"id":"root_...","path":"..."}],"defaultRootId":"root_..."}]}}
+-> {"id":3,"method":"thread/start","params":{"cwd":"<root or a child>","workspaceId":"ws_...","rootId":"root_...",
+     "ephemeral":true,"toolAllowlist":[...],"developerInstructions":"...","mcpAuthToken":"...","modelProvider":"codex","model":"..."}}
+<- {"id":3,"result":{"thread":{"id":"64e19db6-...", ...}}}          (+ thread/started)
+-> {"id":4,"method":"turn/start","params":{"threadId":"...","prompt":"...","mcpAuthToken":"..."}}
+<- {"id":4,"result":{"turnId":"685d0beb-..."}}
+<- {"method":"item/agentMessage/delta","params":{"threadId":"...","turnId":"...","event":{"itemId":"...","delta":{"type":"agentMessageText","delta":"Hel","phase":"commentary"}}}}
+<- {"method":"item/started","params":{"threadId":"...","event":{"item":{"type":"toolExecution","id":"...","toolCallId":"...","toolName":"shell","status":"inProgress","input":{"command":"echo hello"}}}}}
+<- {"method":"item/completed","params":{... "status":"completed","output":"Exit code: 0\nWall time: 0.011 seconds\nOutput:\nhello"}}
+<- {"method":"item/completed","params":{... "status":"failed","error":"path /private/etc/hosts is outside workspace"}}
+<- {"method":"item/completed","params":{... {"type":"agentMessage","phase":"final_answer","text":"..."}}}
+-> {"id":5,"method":"turn/interrupt","params":{"threadId":"...","turnId":"..."}}
+<- {"method":"turn/completed","params":{"threadId":"...","turn":{"id":"...","status":"interrupted"|"completed","usage":{...},"finishReason":"..."}}}
 ```
 
-Differences from the public docs: `thread/start` fails with
-`Invalid params: missing field workspaceId` unless a workspace id is given,
-and `cwd must be the selected root or a child path`; a workspace for the
-server's cwd is registered automatically and found through `workspace/list`.
-Other methods that answered: `tools/list` (60 tools with the default
-config; it lists the registry and ignores the allow-list), `settings/get`,
-`model/list`, `providers/list`. Approvals would be resolved with
-`thread/resolve_approval {approvalId, approved}` (docs only, not exercised).
+* `thread/start` needs `workspaceId` (and `rootId`), and `cwd` must be the
+  root or a child of it; a workspace for the process's cwd is registered
+  automatically and found through `workspace/list`.
+* Per-thread options that work: `toolAllowlist` (exact names; narrows the
+  tools of that thread), `developerInstructions`, `ephemeral`,
+  `mcpAuthToken` (MCP calls of that thread carried this bearer token instead
+  of the configured one), `modelProvider` + `model`.
+* `turn/interrupt`: `turn/completed` with `status: "interrupted"` arrived
+  ~20 ms later, and the running command (`sleep 25`) was killed (no late
+  side effect). Tool subprocesses run in their own session (`setsid`), so
+  killing the app-server's process group does **not** kill a running tool
+  child; the canvas always interrupts first and kills the group only if the
+  turn has not ended 2 s later.
+* Approvals: in `default` mode a tool call produced
+  `thread/approvalRequested {threadId, turnId, approvalId, toolId, toolName,
+  reason}`, resolved by `thread/resolve_approval {approvalId, approved:
+  true}`. In `accept_all` none appeared. The canvas answers any approval
+  request with `approved: true` at once (user decision: no approval prompts).
+* MCP: servers come from `<RODER_CONFIG_DIR>/mcp.json`
+  (`{"mcpServers":{"romail":{"url":"http://127.0.0.1:<port>/mcp","headers":
+  {"Authorization":"Bearer <token>"}}}}`; only streamable HTTP; a `command`
+  entry is skipped) **and** from `.mcp.json` in the process's cwd (the canvas
+  deletes `<workspaces>/.mcp.json` before each start, since the agent can
+  write there). Discovery happens when the process starts: `initialize`,
+  `notifications/initialized`, `tools/list`, with the configured token. Tools are named
+  `mcp__<server>__<tool>`. `tool_call_auth_mode = thread_scoped_required`
+  exists but cannot be set from `mcp.json`, so the canvas's own tokens carry
+  the attribution: a per-process session token (discovery) and a per-run
+  token (`mcpAuthToken`).
+* `[tools] allowlist` (config) matches exact names and also filters
+  `tools/list`. Registry names in 0.7.6 include `shell`, `exec_command`,
+  `write_stdin`, `read_file`, `list_files`, `grep`, `glob`, `write_file`,
+  `edit`, `multi_edit`, `apply_patch`, `update_plan`, `spawn_agent`,
+  `media_*`, `request_user_input`, `exit_plan_mode` (there is no `list_dir`).
+* `[tools] path_scope = "workspace"`: `read_file` refused paths outside the
+  thread's cwd ("is outside workspace").
+* The shell tool runs `$SHELL -lc <command>`: a zsh **login** shell that
+  read the user's dotfiles (it exported variables from `~/.zprofile`).
+  Setting `ZDOTDIR` to an empty private folder (and `SHELL=/bin/zsh`,
+  `[tools] shell = "/bin/zsh"`) stops that; PATH then comes from
+  `/etc/zprofile` (`path_helper`), and the canvas's `$ZDOTDIR/.zprofile`
+  adds `/opt/homebrew/bin`.
+* `sandbox-exec` works around the app-server: with
+  `(version 1)(allow default)(deny file-read* file-write* (subpath DATA))
+  (allow file-read* file-write* (subpath ALLOWED))...` (the last matching
+  rule wins) the model was still reachable, a denied file gave "Operation not
+  permitted", and tool children inherited the sandbox. The canvas denies
+  Romail's data directories except `canvas/workspaces` and its private
+  runtime folder; it does not deny the Keychain (Roder's Claude provider
+  reads its own Keychain item; Romail's items are protected by their access
+  control list, which prompts for any other binary).
+  When the allowed folders sit **inside** the denied one (the real layout:
+  `Romail/canvas/workspaces`), the app-server exits at once with
+  `workspace root does not exist: … Operation not permitted`: it
+  canonicalises its root, and `realpath` must `lstat` `Romail/` and
+  `Romail/canvas/`. The profile therefore also allows `file-read-metadata`
+  on exactly those ancestor paths (`literal`, not `subpath`); listing them
+  or reading a file in them stays denied (unit test
+  `sandbox_profile_denies_the_data_dir_but_lets_the_workspace_resolve`; the
+  live test asserts the process really ran sandboxed). If `sandbox-exec`
+  fails to start Roder for any other reason the canvas logs a warning and
+  starts it unsandboxed (the four guardrails do not depend on it).
+
+Other methods that answered: `tools/list`, `settings/get`, `model/list`,
+`providers/list`.
 
 ## 7. Timings (this machine, `gpt-6.3-astra`, one run each, not a benchmark)
 
 * `Reply with exactly: pong`: 1.3-3.6 s wall, first token at ~1.3-2.0 s.
 * Summarize a two-message thread: 82 deltas, 2.96 s to `Done`.
 * Cancel while streaming: `Cancelled` delivered 15 ms after `cancel()`.
+* Canvas agent (`romail-canvas/tests/live_roder.rs`, app-server under
+  `sandbox-exec`, test MCP server over six fixture threads including a
+  prompt-injection mail): today's briefing in 20.6 s (two `canvas_emit`
+  batches, 13 blocks: heading, summary, stats, three thread embeds,
+  timeline, to-do, sender stack, callout; the injection mail was presented
+  as "likely phishing" and nothing was changed); then an ask that archived
+  a thread through MCP and ran a shell command in the page's workspace,
+  both in the actions log, archive undone through `MailService`; whole test
+  32.7 s; no Roder process left after `shutdown`.
 * Input tokens per request with the sandbox config: ~9.9 k (Roder's own
   system prompt; 12.9 k in plan mode with tools, 17.2 k with the user's
   default config).

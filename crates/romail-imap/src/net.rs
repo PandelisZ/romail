@@ -3,18 +3,29 @@
 //! timeout and cancellation, and the failure type that carries the
 //! connection-error taxonomy.
 //!
+//! Waiting for the server costs no wake-ups: a read first sleeps in
+//! `poll(2)` on the socket **and** a wake-up pipe, so an idle connection
+//! (IMAP IDLE for 29 minutes) is woken only by the server, its own timeout,
+//! or a cancellation, which reaches the pipe through
+//! [`CancelToken::on_cancel`] (latency: one context switch, not a polling
+//! slice).
+//!
 //! There is no code path that authenticates over a plain stream and none
 //! that disables certificate verification: [`tls_config`] always builds a
 //! verifying configuration; [`TrustRoots`] only adds roots.
 
 use crate::provider::TrustRoots;
 use romail_core::account::{ConnectionErrorKind, ConnectionFailure, ConnectionStage, MailProvider};
+use romail_core::cancel::CancelHook;
 use romail_core::{AccountId, CancelToken, Error};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// A failed transport or sign-in step, by what the user can do about it.
@@ -162,6 +173,16 @@ impl Default for IoOptions {
 pub trait Wire: Read + Write + Send {
     fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
     fn shutdown(&mut self);
+    /// The socket to sleep on in `poll(2)`; `None` falls back to short
+    /// timed reads.
+    fn raw_fd(&self) -> Option<RawFd> {
+        None
+    }
+    /// Whether a read can make progress without the socket becoming
+    /// readable (TLS plaintext already decrypted, or TLS data to flush).
+    fn buffered(&mut self) -> bool {
+        false
+    }
     /// The plain TCP stream, for a STARTTLS upgrade; `None` once encrypted.
     fn into_tcp(self: Box<Self>) -> Option<TcpStream> {
         None
@@ -180,6 +201,9 @@ impl Wire for TcpStream {
     fn shutdown(&mut self) {
         let _ = TcpStream::shutdown(self, std::net::Shutdown::Both);
     }
+    fn raw_fd(&self) -> Option<RawFd> {
+        Some(self.as_raw_fd())
+    }
     fn into_tcp(self: Box<Self>) -> Option<TcpStream> {
         Some(*self)
     }
@@ -195,6 +219,19 @@ macro_rules! tls_wire {
                 self.conn.send_close_notify();
                 let _ = self.conn.complete_io(&mut self.sock);
                 let _ = self.sock.shutdown(std::net::Shutdown::Both);
+            }
+            fn raw_fd(&self) -> Option<RawFd> {
+                Some(self.sock.as_raw_fd())
+            }
+            fn buffered(&mut self) -> bool {
+                if self.conn.wants_write() {
+                    return true;
+                }
+                match self.conn.process_new_packets() {
+                    Ok(state) => state.plaintext_bytes_to_read() > 0,
+                    // Let the read report it.
+                    Err(_) => true,
+                }
             }
         }
     };
@@ -273,6 +310,118 @@ pub fn tls_handshake(
     Ok(Box::new(StreamOwned::new(conn, tcp)))
 }
 
+/// The read end of a [`LineIo`]'s wake-up pipe and the handle that writes
+/// to it.
+struct WakePipe {
+    read: UnixStream,
+    write: Arc<UnixStream>,
+}
+
+impl WakePipe {
+    fn new() -> Option<Self> {
+        let (read, write) = UnixStream::pair().ok()?;
+        read.set_nonblocking(true).ok()?;
+        write.set_nonblocking(true).ok()?;
+        Some(WakePipe {
+            read,
+            write: Arc::new(write),
+        })
+    }
+
+    fn drain(&self) {
+        let mut sink = [0u8; 64];
+        while matches!((&self.read).read(&mut sink), Ok(n) if n > 0) {}
+    }
+}
+
+/// Wakes a [`LineIo`] that is waiting for the server: its current wait
+/// ends as if it had timed out (`poll_line` answers `None`). Clonable,
+/// cheap, callable from any thread; never blocks.
+#[derive(Clone)]
+pub struct Waker(Option<Arc<UnixStream>>);
+
+impl Waker {
+    pub fn wake(&self) {
+        if let Some(pipe) = &self.0 {
+            // A full pipe already holds a pending wake-up.
+            let _ = (&**pipe).write(&[1]);
+        }
+    }
+}
+
+impl std::fmt::Debug for Waker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Waker")
+    }
+}
+
+/// `poll(2)`, declared here rather than through a crate (one struct and one
+/// call; the values below are the same on macOS and Linux).
+mod sys {
+    use std::os::fd::RawFd;
+    use std::time::Duration;
+
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    const POLLIN: i16 = 0x1;
+    #[cfg(target_os = "linux")]
+    type Nfds = std::ffi::c_ulong;
+    #[cfg(not(target_os = "linux"))]
+    type Nfds = std::ffi::c_uint;
+
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
+    }
+
+    pub enum Ready {
+        /// The socket has data, an error or a hang-up: read it.
+        Socket,
+        /// The wake-up pipe was written to.
+        Woken,
+        Timeout,
+    }
+
+    /// Sleep until `socket` or `wake` is readable, or `timeout` passes.
+    pub fn wait(socket: RawFd, wake: Option<RawFd>, timeout: Duration) -> std::io::Result<Ready> {
+        let mut fds = [
+            PollFd {
+                fd: socket,
+                events: POLLIN,
+                revents: 0,
+            },
+            PollFd {
+                fd: wake.unwrap_or(-1),
+                events: POLLIN,
+                revents: 0,
+            },
+        ];
+        let count: Nfds = if wake.is_some() { 2 } else { 1 };
+        // Round up so a sub-millisecond rest is not a busy loop.
+        let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+        // SAFETY: `fds` is a valid array of `count` initialised `pollfd`s
+        // that outlives the call.
+        let n = unsafe { poll(fds.as_mut_ptr(), count, ms) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(Ready::Timeout);
+            }
+            return Err(e);
+        }
+        if n == 0 {
+            return Ok(Ready::Timeout);
+        }
+        if wake.is_some() && fds[1].revents != 0 {
+            return Ok(Ready::Woken);
+        }
+        Ok(Ready::Socket)
+    }
+}
+
 /// Buffered line reader/writer over a [`Wire`]. Partial input survives a
 /// timed-out read, so a caller can poll (IDLE) without losing bytes.
 pub struct LineIo {
@@ -280,23 +429,72 @@ pub struct LineIo {
     buf: Vec<u8>,
     io_timeout: Duration,
     cancel: Option<CancelToken>,
+    pipe: Option<WakePipe>,
+    /// Keeps `cancel` wired to the pipe.
+    hook: Option<CancelHook>,
+    wakeups: Arc<AtomicU64>,
 }
 
-/// Slice in which blocking reads observe cancellation.
+thread_local! {
+    static THREAD_WAKEUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Waits that ended without data on **this thread** (see
+/// [`LineIo::idle_wakeups`]); for tests and `--perf` probes that run a
+/// connection on a thread of their own.
+pub fn thread_idle_wakeups() -> u64 {
+    THREAD_WAKEUPS.with(std::cell::Cell::get)
+}
+
+/// Longest single read once the socket is readable (a TLS record arriving
+/// in pieces), and the polling slice when `poll(2)` cannot be used.
 const POLL: Duration = Duration::from_millis(100);
 
 impl LineIo {
     pub fn new(wire: Box<dyn Wire>, options: &IoOptions) -> Self {
-        LineIo {
+        let mut io = LineIo {
             wire,
             buf: Vec::new(),
             io_timeout: options.io_timeout,
-            cancel: options.cancel.clone(),
-        }
+            cancel: None,
+            pipe: None,
+            hook: None,
+            wakeups: Arc::new(AtomicU64::new(0)),
+        };
+        io.set_cancel(options.cancel.clone());
+        io
     }
 
     pub fn set_cancel(&mut self, cancel: Option<CancelToken>) {
+        self.hook = None;
+        if let Some(token) = &cancel {
+            let waker = self.waker();
+            self.hook = Some(token.on_cancel(move || waker.wake()));
+        }
         self.cancel = cancel;
+    }
+
+    /// A handle that ends the current (or next) wait early; see [`Waker`].
+    /// The pipe behind it is made on first use (connections nobody can
+    /// cancel or wake do not hold one).
+    pub fn waker(&mut self) -> Waker {
+        if self.pipe.is_none() {
+            self.pipe = WakePipe::new();
+        }
+        Waker(self.pipe.as_ref().map(|p| p.write.clone()))
+    }
+
+    /// How many times a wait ended without data from the server (its
+    /// timeout, a wake-up, a cancellation). An idle connection adds one
+    /// per wait, not one per polling slice.
+    pub fn idle_wakeups(&self) -> u64 {
+        self.wakeups.load(Ordering::Relaxed)
+    }
+
+    /// The counter behind [`LineIo::idle_wakeups`], for observers on other
+    /// threads.
+    pub fn wakeup_counter(&self) -> Arc<AtomicU64> {
+        self.wakeups.clone()
     }
 
     /// Give the stream back (STARTTLS upgrade). Buffered plain bytes are
@@ -309,14 +507,56 @@ impl LineIo {
         self.wire.shutdown();
     }
 
-    /// Read more bytes; `Ok(false)` when `wait` passed without any.
-    fn fill(&mut self, wait: Duration) -> Result<bool, Fail> {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+    }
+
+    fn count_wakeup(&self) {
+        self.wakeups.fetch_add(1, Ordering::Relaxed);
+        THREAD_WAKEUPS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// Read more bytes; `Ok(false)` when `wait` passed without any, or
+    /// (with `wake_returns`) when the [`Waker`] was used.
+    fn fill(&mut self, wait: Duration, wake_returns: bool) -> Result<bool, Fail> {
         use ConnectionErrorKind as K;
         let deadline = Instant::now() + wait;
         let mut chunk = [0u8; 16 * 1024];
         loop {
-            if self.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            if self.cancelled() {
+                self.count_wakeup();
                 return Err(Fail::new(K::Cancelled, ""));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            // Sleep in the kernel until there is something to read.
+            if let Some(fd) = self.wire.raw_fd()
+                && !self.wire.buffered()
+            {
+                if left.is_zero() {
+                    self.count_wakeup();
+                    return Ok(false);
+                }
+                let wake = self.pipe.as_ref().map(|p| p.read.as_raw_fd());
+                match sys::wait(fd, wake, left).map_err(|e| classify_io(&e))? {
+                    sys::Ready::Socket => {}
+                    sys::Ready::Woken => {
+                        if let Some(pipe) = &self.pipe {
+                            pipe.drain();
+                        }
+                        if wake_returns && !self.cancelled() {
+                            self.count_wakeup();
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+                    sys::Ready::Timeout => {
+                        if Instant::now() >= deadline {
+                            self.count_wakeup();
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+                }
             }
             let left = deadline.saturating_duration_since(Instant::now());
             let slice = left.min(POLL).max(Duration::from_millis(1));
@@ -340,6 +580,7 @@ impl LineIo {
                     ) =>
                 {
                     if Instant::now() >= deadline {
+                        self.count_wakeup();
                         return Ok(false);
                     }
                 }
@@ -353,8 +594,13 @@ impl LineIo {
         Some(self.buf.drain(..=end).collect())
     }
 
-    /// One line including its line break; `None` when `wait` passed first.
+    /// One line including its line break; `None` when `wait` passed first
+    /// or the [`Waker`] was used.
     pub fn poll_line(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, Fail> {
+        self.next_line(wait, true)
+    }
+
+    fn next_line(&mut self, wait: Duration, wake_returns: bool) -> Result<Option<Vec<u8>>, Fail> {
         let deadline = Instant::now() + wait;
         loop {
             if let Some(line) = self.take_line() {
@@ -364,14 +610,14 @@ impl LineIo {
                 return Err(Fail::protocol("line too long"));
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if !self.fill(left)? {
+            if !self.fill(left, wake_returns)? {
                 return Ok(self.take_line());
             }
         }
     }
 
     pub fn read_line(&mut self) -> Result<Vec<u8>, Fail> {
-        match self.poll_line(self.io_timeout)? {
+        match self.next_line(self.io_timeout, false)? {
             Some(line) => Ok(line),
             None => Err(Fail::new(
                 ConnectionErrorKind::Timeout,
@@ -382,7 +628,7 @@ impl LineIo {
 
     pub fn read_exact(&mut self, len: usize) -> Result<Vec<u8>, Fail> {
         while self.buf.len() < len {
-            if !self.fill(self.io_timeout)? {
+            if !self.fill(self.io_timeout, false)? {
                 return Err(Fail::new(
                     ConnectionErrorKind::Timeout,
                     "the server stopped answering",

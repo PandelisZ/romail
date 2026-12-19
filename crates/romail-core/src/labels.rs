@@ -96,6 +96,22 @@ impl ReservedLabel {
     }
 }
 
+/// **(A12)** Whether `label` may be offered to the user or an agent as a
+/// label to apply, move to or list: not a system label (`INBOX`, `STARRED`,
+/// …) and not one of Romail's reserved labels (`Romail/Snoozed`,
+/// `Romail/Muted`, their `Romail` parent), which only Romail's own snooze
+/// and mute set. The Snoozed and Muted views keep their own entries.
+pub fn is_user_label(label: &Label) -> bool {
+    !label.is_system() && !ReservedLabel::is_reserved_name(&label.name)
+}
+
+/// **(A12)** The labels of one account that pickers, the palette, MCP label
+/// listing and the canvas tools offer: [`is_user_label`], in the given
+/// order.
+pub fn user_labels(labels: &[Label]) -> impl Iterator<Item = &Label> {
+    labels.iter().filter(|label| is_user_label(label))
+}
+
 /// The segments of a label name: `"a/b/c"` -> `["a", "b", "c"]`.
 pub fn label_segments(name: &str) -> Vec<&str> {
     name.split(LABEL_SEPARATOR).collect()
@@ -474,5 +490,25 @@ mod tests {
         assert!(err("INBOX", "Mine"), "system label");
         assert!(err("Label_99", "X"), "unknown label");
         assert!(err("Label_4", "a//b"), "invalid name");
+    }
+
+    #[test]
+    fn reserved_and_system_labels_are_never_user_labels() {
+        let label = |id: &str, name: &str| self::tests::label(id, name, 0);
+        let system = |id: &str| Label {
+            kind: crate::model::LabelKind::System,
+            ..label(id, id)
+        };
+        let all = [
+            system("INBOX"),
+            system("STARRED"),
+            label("Label_1", "Projects/Atlas"),
+            label("Label_2", "Romail/Snoozed"),
+            label("Label_3", "romail/muted"),
+            label("Label_4", "Romail"),
+            label("Label_5", "Romaile"),
+        ];
+        let names: Vec<&str> = user_labels(&all).map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Projects/Atlas", "Romaile"]);
     }
 }

@@ -1,0 +1,34 @@
+Content-Type: multipart/mixed; boundary="===============6037546207714246613=="
+MIME-Version: 1.0
+From: Jonas Weber <jonas@northwind.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: Fwd: Revised offer (message/rfc822 inline)
+Date: Thu, 17 Dec 2026 09:14:00 +0000
+Message-ID: <3192402703469672150@corpus.example>
+MIME-Version: 1.0
+
+--===============6037546207714246613==
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+U2VlIHRoZSBvcmlnaW5hbCBiZWxvdy4KCkpvbmFzCg==
+
+--===============6037546207714246613==
+Content-Type: message/rfc822
+MIME-Version: 1.0
+
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+From: Vendor Sales <sales@vendor.example>
+To: Jonas Weber <jonas@northwind.example>
+Subject: Revised offer
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <7523974354994600788@corpus.example>
+MIME-Version: 1.0
+
+SGVsbG8gSm9uYXMsCgpQbGVhc2UgZmluZCBvdXIgcmV2aXNlZCBvZmZlciBiZWxvdy4gVGhlIHBy
+aWNlIGlzIHZhbGlkIHVudGlsIEphbiAzMS4KClJlZ2FyZHMsClZlbmRvciBTYWxlcwo=
+
+--===============6037546207714246613==--

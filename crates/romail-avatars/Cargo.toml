@@ -34,6 +34,13 @@ image.workspace = true
 resvg.workspace = true
 libc = "0.2"
 
+# macOS Contacts (CNContactStore) through the objc2 generation GPUI and
+# romail-platform already use (nothing new is compiled).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+block2.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 # Loopback mock servers for the remote sources (endpoints are overridable).

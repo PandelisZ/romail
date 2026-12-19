@@ -1170,3 +1170,69 @@ fn a_scheduled_message_is_reopened_edited_and_put_back(cx: &mut TestAppContext) 
     // The times read the way the user is told them.
     assert!(describe(due, local_clock()).contains(':'));
 }
+
+// ---------------------------------------------------------------------------
+// A3: mailto links
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn a_mailto_link_opens_a_prefilled_composer_and_sends_nothing(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let all = accounts(&shell, cx);
+    let from = all.last().unwrap().clone();
+    let sent_before = provider
+        .count_threads(&romail_core::query::ThreadQuery::new(
+            AccountScope::All,
+            romail_core::query::MailboxView::Label(romail_core::LabelId::new(
+                romail_core::system_labels::SENT,
+            )),
+        ))
+        .unwrap();
+    let opened = cx.update(|window, cx| {
+        romail_app::ui::composer::open_mailto(
+            "mailto:ada@example.com?cc=bob@example.com&bcc=eve@example.com\
+             &subject=Hello%20there&body=Line%201%0D%0ALine%202&x-mailer=ignored",
+            Some(&from.email),
+            window,
+            cx,
+        )
+    });
+    assert!(opened);
+    cx.run_until_parked();
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    let draft = draft_of(&composer(cx), cx);
+    assert_eq!(
+        draft.account_id, from.id,
+        "written from the receiving account"
+    );
+    let emails = |list: &[romail_core::Address]| -> Vec<String> {
+        list.iter().map(|a| a.email.clone()).collect()
+    };
+    assert_eq!(emails(&draft.to), ["ada@example.com"]);
+    assert_eq!(emails(&draft.cc), ["bob@example.com"]);
+    assert_eq!(emails(&draft.bcc), ["eve@example.com"]);
+    assert_eq!(draft.subject, "Hello there");
+    assert!(draft.body.contains("Line 1\nLine 2"), "{:?}", draft.body);
+    // Nothing went out.
+    let sent_after = provider
+        .count_threads(&romail_core::query::ThreadQuery::new(
+            AccountScope::All,
+            romail_core::query::MailboxView::Label(romail_core::LabelId::new(
+                romail_core::system_labels::SENT,
+            )),
+        ))
+        .unwrap();
+    assert_eq!(sent_after, sent_before);
+    keys(cx, "escape");
+
+    // Header injection and other hostile links are refused outright.
+    for hostile in [
+        "mailto:a@example.com?subject=Hi%0D%0ABcc:%20evil@example.com",
+        "mailto:a@example.com%0ABcc:evil@example.com",
+        "https://example.com/",
+    ] {
+        let opened = cx
+            .update(|window, cx| romail_app::ui::composer::open_mailto(hostile, None, window, cx));
+        assert!(!opened, "{hostile} is refused");
+    }
+}

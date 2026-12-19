@@ -4,38 +4,47 @@
 //! `crates/romail-app/src/ui/components/avatar*`). Contract:
 //! ARCHITECTURE.md section 21.4.
 //!
-//! * No GPUI here: the resolver hands out ready-to-draw, premultiplied BGRA
-//!   bitmaps sized for a [`AvatarSlot`] (at 2x); the app turns them into
-//!   `gpui::RenderImage`s and keeps an in-memory LRU of textures. Until a
-//!   picture is known the UI shows the initials bubble (`Avatar::new`), so
-//!   nothing ever waits on the network.
-//! * Sources, in order ([`Source`]): an image the user picked for one of
-//!   their own accounts → the mail's own `BIMI-Indicator` header (already
-//!   validated by the receiving server) → `Face` header → macOS Contacts →
-//!   (remote, `AvatarConfig::remote_lookups`, **on by default**) BIMI DNS
-//!   record + HTTPS SVG → Gravatar (`d=404`) → the Google profile photo of
-//!   the user's own accounts → the sender domain's icon. First hit wins;
-//!   misses are cached too ([`cache`]).
-//! * Untrusted bytes: every image is decoded with [`decode::decode_bounded`]
-//!   (dimension, allocation and byte caps; SVG without external references,
-//!   scripts or text shaping) off the UI thread.
-//! * Privacy: lookups never carry cookies, send only the hashed address to
-//!   Gravatar, the domain (never the address) for BIMI and icons, and are
-//!   rate limited by a single fetcher thread. Nothing is looked up for
-//!   addresses on the user's own domains unless they are contacts.
-//!
-//! Status: types, slots, [`decode`] and the in-memory part of [`cache`] are
-//! real and tested; [`DefaultResolver`] is a STUB (avatars) that answers
-//! `Unknown` for everything (initials), never panics.
+//! * No GPUI here: the resolver hands out ready-to-draw, **straight-alpha**
+//!   BGRA bitmaps (what GPUI's `BgraImage` takes) sized for an
+//!   [`AvatarSlot`] (at 2x); the app turns them into `gpui::RenderImage`s and
+//!   keeps an LRU of textures. Until a picture is known the UI shows the
+//!   initials bubble, so nothing ever waits on the network.
+//! * Sources ([`Source`], [`sources::plan`]): an image the user picked for
+//!   one of their own accounts → the mail's own `BIMI-Indicator` / `Face`
+//!   headers ([`headers`], trusted only with DMARC pass) → macOS Contacts
+//!   ([`contacts`]) → (remote, `AvatarConfig::remote_lookups`, **on by
+//!   default**) the user's own Google profile photo, Gravatar (hashed
+//!   address), BIMI over DNS + HTTPS SVG, the sender domain's icon for
+//!   organisational mail. First hit wins; misses are cached too
+//!   ([`cache`]).
+//! * Performance: [`AvatarResolver::lookup`] reads memory only (no disk, no
+//!   network, no decoding) and is safe in `render`; everything else runs on
+//!   the resolver thread (disk cache, Contacts, decoding) and one
+//!   rate-limited fetcher thread (network), see [`resolver`].
+//! * Untrusted bytes: every image is decoded with [`decode`] (dimension,
+//!   allocation and byte caps; SVG without external references, embedded
+//!   images, entities, text or scripts) off the UI thread.
+//! * Privacy: lookups never carry cookies or a referer, send only the hashed
+//!   address to Gravatar and only the domain for BIMI and icons, never
+//!   connect to private-network addresses, and are rate limited by a
+//!   single fetcher thread.
 
 pub mod cache;
+pub mod contacts;
 pub mod decode;
+pub mod dns;
+pub mod fake;
+pub mod headers;
+pub mod net;
+pub mod resolver;
 pub mod sources;
 
 use romail_core::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub use headers::HeaderPicture;
+pub use resolver::{DefaultResolver, ResolverOptions, ResolverStats};
 pub use sources::Source;
 
 /// Where an avatar is drawn; decides the bitmap size (points; bitmaps are
@@ -88,6 +97,17 @@ impl AvatarSlot {
     pub fn pixels(self) -> u32 {
         self.points() * 2
     }
+
+    /// The smallest slot whose bitmap is at least `points` big (for views
+    /// that draw an avatar at an arbitrary size).
+    pub fn for_points(points: f32) -> AvatarSlot {
+        let mut slots = AvatarSlot::ALL;
+        slots.sort_by_key(|s| s.points());
+        slots
+            .into_iter()
+            .find(|s| s.points() as f32 >= points - 0.5)
+            .unwrap_or(AvatarSlot::Contact)
+    }
 }
 
 /// What to find a picture for. Addresses are lower-cased and trimmed by
@@ -104,7 +124,7 @@ pub struct AvatarKey {
 impl AvatarKey {
     pub fn for_email(email: &str) -> AvatarKey {
         AvatarKey {
-            email: email.trim().to_lowercase(),
+            email: normalize_email(email),
             bimi_hint: None,
         }
     }
@@ -117,8 +137,35 @@ impl AvatarKey {
     }
 }
 
-/// A decoded, ready-to-draw bitmap: premultiplied BGRA, row-major,
-/// `width * height * 4` bytes. Shared, immutable.
+/// Trim, strip angle brackets, lower-case.
+pub fn normalize_email(email: &str) -> String {
+    email
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_lowercase()
+}
+
+/// `true` for strings that look like a single address (`local@domain.tld`),
+/// the only thing worth looking a picture up for.
+pub fn plausible_email(email: &str) -> bool {
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && local.len() <= 64
+        && domain.len() <= 253
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !domain.contains(['@', '/', '\\', '?', '#', ':'])
+}
+
+/// A decoded, ready-to-draw bitmap: **straight-alpha** BGRA, row-major,
+/// `width * height * 4` bytes (GPUI's `BgraImage::from_bgra` input). Shared,
+/// immutable.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AvatarBitmap {
     pub width: u32,
@@ -172,57 +219,36 @@ pub enum AvatarEvent {
 
 /// The resolver the app installs as a GPUI global. `lookup` is cheap and
 /// non-blocking (in-memory only): safe in `render`. Everything else happens
-/// on the resolver's own thread.
+/// on the resolver's own threads.
 pub trait AvatarResolver: Send + Sync + 'static {
     fn lookup(&self, key: &AvatarKey, slot: AvatarSlot) -> Lookup;
     /// Warm the cache for keys about to be shown (visible rows + one
-    /// screen), lowest priority.
+    /// screen), lowest priority, for the list-row slot.
     fn prefetch(&self, keys: &[AvatarKey]);
+    /// [`AvatarResolver::prefetch`] for a specific slot.
+    fn prefetch_slot(&self, keys: &[AvatarKey], slot: AvatarSlot) {
+        let _ = slot;
+        self.prefetch(keys);
+    }
     fn subscribe(&self) -> async_channel::Receiver<AvatarEvent>;
     fn set_config(&self, config: romail_core::config::AvatarConfig);
     /// Settings > Privacy "Clear picture cache".
     fn clear(&self) -> Result<()>;
-}
-
-/// The production resolver. STUB (avatars): everything is `Lookup::None`
-/// (initials), prefetch does nothing.
-pub struct DefaultResolver {
-    events: (
-        async_channel::Sender<AvatarEvent>,
-        async_channel::Receiver<AvatarEvent>,
-    ),
-    config: parking_lot::Mutex<romail_core::config::AvatarConfig>,
-}
-
-impl DefaultResolver {
-    /// `cache_dir` = `Paths::avatar_cache_dir()`.
-    pub fn open(
-        cache_dir: &std::path::Path,
-        config: romail_core::config::AvatarConfig,
-    ) -> Result<DefaultResolver> {
-        let _ = cache_dir;
-        Ok(DefaultResolver {
-            events: async_channel::unbounded(),
-            config: parking_lot::Mutex::new(config),
-        })
+    /// The user's own addresses (their pictures come from the Google
+    /// profile / the Contacts "me" card / a chosen image).
+    fn set_own_accounts(&self, emails: Vec<String>) {
+        let _ = emails;
     }
-}
-
-impl AvatarResolver for DefaultResolver {
-    fn lookup(&self, _key: &AvatarKey, _slot: AvatarSlot) -> Lookup {
-        Lookup::None
-    }
-    fn prefetch(&self, _keys: &[AvatarKey]) {}
-    fn subscribe(&self) -> async_channel::Receiver<AvatarEvent> {
-        self.events.1.clone()
-    }
-    fn set_config(&self, config: romail_core::config::AvatarConfig) {
-        *self.config.lock() = config;
-        let _ = self.events.0.try_send(AvatarEvent::Invalidated);
-    }
-    fn clear(&self) -> Result<()> {
-        let _ = self.events.0.try_send(AvatarEvent::Invalidated);
+    /// Settings > Accounts "Choose picture…" (`None` removes it). Decodes
+    /// the bytes on the calling thread: call it off the UI thread.
+    fn set_user_picture(&self, email: &str, image: Option<&[u8]>) -> Result<()> {
+        let _ = (email, image);
         Ok(())
+    }
+    /// A picture a message's headers carry for its sender
+    /// ([`headers::picture_from_headers`]); cheap, queued.
+    fn offer_header_picture(&self, email: &str, picture: HeaderPicture) {
+        let _ = (email, picture);
     }
 }
 
@@ -232,17 +258,27 @@ mod tests {
 
     #[test]
     fn keys_and_slots() {
-        let key = AvatarKey::for_email("  Ada@Example.COM ");
+        let key = AvatarKey::for_email("  <Ada@Example.COM> ");
         assert_eq!(key.email, "ada@example.com");
         assert_eq!(key.domain(), Some("example.com"));
         assert_eq!(AvatarKey::for_email("nobody").domain(), None);
         for slot in AvatarSlot::ALL {
             assert_eq!(slot.pixels(), slot.points() * 2);
-            assert!(slot.pixels() <= 256, "bitmaps stay small");
+            assert!(
+                slot.pixels() <= cache::MASTER_PX,
+                "masters cover every slot"
+            );
         }
-        let resolver =
-            DefaultResolver::open(std::path::Path::new("/nonexistent"), Default::default())
-                .unwrap();
-        assert_eq!(resolver.lookup(&key, AvatarSlot::ListRow), Lookup::None);
+        assert_eq!(AvatarSlot::for_points(18.), AvatarSlot::ListRow);
+        assert_eq!(AvatarSlot::for_points(16.), AvatarSlot::Chip);
+        assert_eq!(AvatarSlot::for_points(30.), AvatarSlot::Widget);
+        assert_eq!(AvatarSlot::for_points(36.), AvatarSlot::ReaderHeader);
+        assert_eq!(AvatarSlot::for_points(500.), AvatarSlot::Contact);
+        assert!(plausible_email("ada@example.com"));
+        assert!(!plausible_email("Ada Lovelace"));
+        assert!(!plausible_email("ada@localhost"));
+        assert!(!plausible_email("a b@example.com"));
+        assert!(!plausible_email("@example.com"));
+        assert!(!plausible_email("ada@exa/mple.com"));
     }
 }

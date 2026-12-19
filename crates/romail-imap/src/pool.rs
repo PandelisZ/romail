@@ -22,6 +22,9 @@ pub struct Pool {
 }
 
 /// What [`Pool::acquire`] hands out.
+// A short-lived return value, moved once into the caller's `Conn`; boxing
+// it would add an allocation to every checkout to save a few stack bytes.
+#[allow(clippy::large_enum_variant)]
 pub enum Slot {
     /// An idle connection.
     Reuse(Conn),

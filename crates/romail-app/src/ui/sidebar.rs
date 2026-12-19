@@ -8,12 +8,17 @@
 //! colours and deleting live in Settings → Labels.
 //!
 //! Below the mailboxes: Snoozed, Scheduled, Outbox (with a count, red when
-//! something failed) and Contacts ([`SideView`]). At the foot, one quiet
-//! line: how far the download of older mail is and whether new mail is
-//! pushed or polled ([`sync_footer`]).
+//! something failed) and Contacts ([`SideView`]). At the foot, the download
+//! of older mail ([`sync_footer`]) and the one status line (A9,
+//! [`status`]): failed sends first, then sign-in, offline, syncing, "up to
+//! date"; a click opens the per-account popover with Sync now. In "All
+//! accounts" the labels are grouped under collapsible account sub-headers
+//! (A19). `cmd-ctrl-s` hides the sidebar ([`toggle_sidebar`], A8).
 //!
 //! Entry points: [`Sidebar::new`] (mounted by the shell), [`Sidebar::rows`]
 //! (the model the view renders, also what the tests assert on).
+
+pub mod status;
 
 use crate::keymap::{
     CollapseItem, ExpandItem, OpenSelected, SelectFirst, SelectLast, SelectNext, SelectPrev,
@@ -22,18 +27,22 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::a11y::Accessible as _;
-use crate::ui::components::{Avatar, Badge, BadgeTone, Icon, IconName, ListRow, ScrollArea};
+use crate::ui::components::{
+    Avatar, Badge, BadgeTone, ContextMenu, Icon, IconName, ListRow, MenuItem, ScrollArea,
+};
 use crate::ui::thread_list::views::{self, AuxKind, MailViews};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, Role, ScrollHandle,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    App, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, Global, Hsla, Role,
+    ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
+use romail_core::Timestamp;
 use romail_core::labels::{LabelTreeNode, ReservedLabel, build_label_tree};
 use romail_core::query::{AccountScope, MailboxView};
 use romail_core::syncpolicy::BackfillPhase;
 use romail_core::{
     AccountId, LabelId, SharedLabelId, SyncStatus, system_label_display_name, system_labels,
 };
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// The mailboxes shown for every scope, in order.
@@ -87,6 +96,17 @@ pub enum SidebarRow {
         color: Option<SharedString>,
         unread: u32,
     },
+    /// In "All accounts": the sub-header the labels of one account are
+    /// grouped under (A19). Activating it collapses or expands the group.
+    AccountGroup {
+        account: AccountId,
+        title: SharedString,
+        color: Hsla,
+        expanded: bool,
+        /// Unread conversations under the group's labels, shown while it is
+        /// collapsed.
+        unread: u32,
+    },
     /// A user label.
     Label {
         account: AccountId,
@@ -103,6 +123,9 @@ pub enum SidebarRow {
         depth: usize,
         /// `Some(expanded)` when the label has nested labels.
         expanded: Option<bool>,
+        /// The owning account's name in "All accounts", so the accessible
+        /// name says whose label it is (A19); empty otherwise.
+        account_name: SharedString,
     },
     /// A parent that exists only as a prefix of other labels' names
     /// (`Projects` when only `Projects/Atlas` is a label). Activating it
@@ -117,6 +140,8 @@ pub enum SidebarRow {
         /// Like [`SidebarRow::Label::account_tag`]: set in the unified view
         /// when another account has a top-level row of the same name.
         account_tag: Option<SharedString>,
+        /// Like [`SidebarRow::Label::account_name`].
+        account_name: SharedString,
     },
 }
 
@@ -155,15 +180,30 @@ impl SidebarRow {
             SidebarRow::Shared { title, unread, .. } => {
                 counted(format!("{title}, shared label"), *unread, "unread")
             }
+            SidebarRow::AccountGroup {
+                title,
+                expanded,
+                unread,
+                ..
+            } => {
+                let text = format!(
+                    "{title} labels, {}",
+                    if *expanded { "expanded" } else { "collapsed" }
+                );
+                counted(text, if *expanded { 0 } else { *unread }, "unread")
+            }
             SidebarRow::Label {
                 path,
                 unread,
                 account_tag,
                 expanded,
+                account_name,
                 ..
             } => {
                 let mut text = format!("{path}, label");
-                if let Some(tag) = account_tag {
+                if !account_name.is_empty() {
+                    text.push_str(&format!(", {account_name}"));
+                } else if let Some(tag) = account_tag {
                     text.push_str(&format!(", {tag}"));
                 }
                 match expanded {
@@ -178,10 +218,13 @@ impl SidebarRow {
                 expanded,
                 unread,
                 account_tag,
+                account_name,
                 ..
             } => {
                 let mut text = format!("{path}, label group");
-                if let Some(tag) = account_tag {
+                if !account_name.is_empty() {
+                    text.push_str(&format!(", {account_name}"));
+                } else if let Some(tag) = account_tag {
                     text.push_str(&format!(", {tag}"));
                 }
                 text.push_str(if *expanded {
@@ -231,8 +274,8 @@ impl SideView {
     }
 }
 
-/// The quiet status line at the foot of the sidebar: how far the download
-/// of older mail is (S1) and whether new mail is pushed or polled.
+/// How far the download of older mail is (S1), drawn as a thin bar above
+/// the status line ([`status`] says everything else).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyncFooter {
     /// "Older mail: 1240 of about 8000", empty when no download is running
@@ -241,32 +284,16 @@ pub struct SyncFooter {
     /// 0..=1 when the total is known.
     pub fraction: Option<f32>,
     pub paused: bool,
-    /// Every account in view has a live push connection.
-    pub push: bool,
-    /// "Live" / "Checks every few minutes".
-    pub push_text: SharedString,
 }
 
-impl SyncFooter {
-    /// The footer as one sentence for a screen reader.
-    pub fn spoken(&self) -> SharedString {
-        if self.backfill.is_empty() {
-            self.push_text.clone()
-        } else {
-            format!("{}. {}", self.backfill, self.push_text).into()
-        }
-    }
-}
-
-/// What the footer says for the accounts in view; `None` when there is
+/// The backfill progress for the accounts in view; `None` when there is
 /// nothing to say (no account has reported a status yet).
 pub fn sync_footer<'a>(statuses: impl Iterator<Item = &'a SyncStatus>) -> Option<SyncFooter> {
-    let (mut accounts, mut pushed) = (0usize, 0usize);
+    let mut accounts = 0usize;
     let (mut running, mut paused) = (false, false);
     let (mut done, mut total, mut total_known) = (0u64, 0u64, true);
     for status in statuses {
         accounts += 1;
-        pushed += usize::from(status.push_connected);
         let backfill = &status.backfill;
         match backfill.phase {
             BackfillPhase::Running => running = true,
@@ -292,21 +319,39 @@ pub fn sync_footer<'a>(statuses: impl Iterator<Item = &'a SyncStatus>) -> Option
     } else {
         String::new()
     };
-    let push = pushed == accounts;
     Some(SyncFooter {
         backfill: backfill.into(),
         fraction: ((running || paused) && known)
             .then(|| (done as f32 / total as f32).clamp(0., 1.)),
         paused: paused && !running,
-        push,
-        push_text: if push {
-            "Live".into()
-        } else if pushed > 0 {
-            format!("Live for {pushed} of {accounts} accounts").into()
-        } else {
-            "Checks every few minutes".into()
-        },
     })
+}
+
+/// Whether the user hid the sidebar (`cmd-ctrl-s`, A8). The shell leaves the
+/// sidebar pane out while this is set (integrator: `visible_panes`) and
+/// persists it with the other pane state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SidebarPreference {
+    pub hidden: bool,
+}
+impl Global for SidebarPreference {}
+
+/// Whether the sidebar is hidden by the user's choice.
+pub fn sidebar_hidden(cx: &App) -> bool {
+    cx.try_global::<SidebarPreference>()
+        .is_some_and(|pref| pref.hidden)
+}
+
+/// Set the preference (restoring it at start-up).
+pub fn set_sidebar_hidden(hidden: bool, cx: &mut App) {
+    cx.set_global(SidebarPreference { hidden });
+    cx.refresh_windows();
+}
+
+/// `cmd-ctrl-s`: show or hide the sidebar.
+pub fn toggle_sidebar(cx: &mut App) {
+    let hidden = !sidebar_hidden(cx);
+    set_sidebar_hidden(hidden, cx);
 }
 
 impl SidebarRow {
@@ -322,6 +367,7 @@ impl SidebarRow {
             SidebarRow::Mailbox { id, .. } => RowId::Mailbox(id),
             SidebarRow::View { view, .. } => RowId::View(*view),
             SidebarRow::Shared { id, .. } => RowId::Shared(*id),
+            SidebarRow::AccountGroup { account, .. } => RowId::Group(*account),
             SidebarRow::Label { account, id, .. } => RowId::Label(*account, id.clone()),
             SidebarRow::Folder { account, path, .. } => {
                 RowId::Folder(*account, path.to_lowercase())
@@ -338,6 +384,7 @@ enum RowId {
     Mailbox(&'static str),
     View(SideView),
     Shared(romail_core::SharedLabelId),
+    Group(AccountId),
     Label(AccountId, romail_core::LabelId),
     Folder(AccountId, String),
 }
@@ -361,6 +408,15 @@ pub struct Sidebar {
     views: Entity<MailViews>,
     /// The auxiliary view the cursor last followed.
     followed_aux: Option<AuxKind>,
+    /// In "All accounts": the accounts whose label groups the user
+    /// collapsed (A19). The group of the label on screen stays open.
+    collapsed_groups: HashSet<AccountId>,
+    /// When each account was last seen up to date (A9).
+    last_synced: HashMap<AccountId, Timestamp>,
+    /// The per-account status popover is open (A9).
+    status_open: bool,
+    /// A label's right-click menu, while it is open (A6).
+    label_menu: Option<(Entity<ContextMenu>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -392,6 +448,10 @@ impl Sidebar {
             collapsed: HashSet::new(),
             views,
             followed_aux: None,
+            collapsed_groups: HashSet::new(),
+            last_synced: HashMap::new(),
+            status_open: false,
+            label_menu: None,
             _subscriptions: vec![subscription, views_subscription],
         }
     }
@@ -480,11 +540,27 @@ impl Sidebar {
             rows.append(&mut shared);
         }
         let mut labels: Vec<SidebarRow> = Vec::new();
+        // A19: in "All accounts" the labels are grouped under one
+        // collapsible sub-header per account.
+        let grouped = unified && mailbox.accounts_in_scope().count() > 1;
+        let current_label_account = match &mailbox.query().view {
+            MailboxView::Label(id) => mailbox
+                .accounts_in_scope()
+                .find(|a| {
+                    mailbox
+                        .label(a.id, id.as_str())
+                        .is_some_and(romail_core::labels::is_user_label)
+                })
+                .map(|a| a.id),
+            _ => None,
+        };
         for account in mailbox.accounts_in_scope() {
             let visible: Vec<romail_core::Label> = mailbox
                 .labels(account.id)
                 .iter()
-                .filter(|label| !label.is_system() && label.show_in_sidebar)
+                // A12: Snoozed and Muted have their own entries; their
+                // reserved labels are never listed as labels.
+                .filter(|label| romail_core::labels::is_user_label(label) && label.show_in_sidebar)
                 // In the unified view a linked label is represented by its
                 // shared label above, not once per account.
                 .filter(|label| {
@@ -495,6 +571,28 @@ impl Sidebar {
                 })
                 .cloned()
                 .collect();
+            let account_name: SharedString = if grouped {
+                account.label().to_owned().into()
+            } else {
+                SharedString::default()
+            };
+            if grouped {
+                if visible.is_empty() {
+                    continue;
+                }
+                let expanded = !self.collapsed_groups.contains(&account.id)
+                    || current_label_account == Some(account.id);
+                labels.push(SidebarRow::AccountGroup {
+                    account: account.id,
+                    title: account.label().to_owned().into(),
+                    color: Theme::get(cx).account_tag(account),
+                    expanded,
+                    unread: visible.iter().map(|l| l.threads_unread).sum(),
+                });
+                if !expanded {
+                    continue;
+                }
+            }
             let tree = build_label_tree(&visible);
             let mut nodes: Vec<&LabelTreeNode> = Vec::new();
             let is_expanded = |node: &LabelTreeNode| {
@@ -521,6 +619,7 @@ impl Sidebar {
                         path: node.name.clone().into(),
                         depth: node.depth,
                         expanded: has_children.then_some(expanded),
+                        account_name: account_name.clone(),
                     },
                     None => SidebarRow::Folder {
                         account: account.id,
@@ -530,11 +629,12 @@ impl Sidebar {
                         expanded,
                         unread: if expanded { 0 } else { node.subtree_unread },
                         account_tag: None,
+                        account_name: account_name.clone(),
                     },
                 });
             }
         }
-        if unified {
+        if unified && !grouped {
             // Same-named labels of different accounts are told apart by the
             // account's tag.
             let paths: Vec<String> = labels
@@ -609,7 +709,7 @@ impl Sidebar {
             _ if aux.is_some() => false,
             SidebarRow::Mailbox { id, .. } => mailbox.current_label_id() == Some(id),
             SidebarRow::Label { id, .. } => mailbox.current_label_id() == Some(id.as_str()),
-            SidebarRow::Folder { .. } => false,
+            SidebarRow::Folder { .. } | SidebarRow::AccountGroup { .. } => false,
             SidebarRow::Shared { id, .. } => mailbox.query().view == MailboxView::SharedLabel(*id),
         }
     }
@@ -620,6 +720,19 @@ impl Sidebar {
     /// otherwise it stays on the row the user put it on, also when rows
     /// were added or removed around it.
     fn mailbox_changed(&mut self, cx: &mut Context<Self>) {
+        // A9: remember when each account was last seen up to date.
+        let now = Timestamp::now();
+        {
+            let mailbox = self.mailbox.read(cx);
+            for account in mailbox.accounts() {
+                if mailbox
+                    .sync_status(account.id)
+                    .is_some_and(|s| s.phase == romail_core::SyncPhase::Idle && s.error.is_none())
+                {
+                    self.last_synced.insert(account.id, now);
+                }
+            }
+        }
         let query = self.mailbox.read(cx).query().clone();
         let rows = self.selectable(cx);
         let aux = self.views.read(cx).kind();
@@ -691,7 +804,8 @@ impl Sidebar {
 
     /// Show what the row stands for.
     pub fn activate(&mut self, row: &SidebarRow, cx: &mut Context<Self>) {
-        if let SidebarRow::Folder { expanded, .. } = row {
+        if let SidebarRow::Folder { expanded, .. } | SidebarRow::AccountGroup { expanded, .. } = row
+        {
             self.set_expanded(row, !expanded, cx);
             return;
         }
@@ -713,7 +827,10 @@ impl Sidebar {
             _ => MailViews::leave(cx),
         }
         self.mailbox.update(cx, |mailbox, cx| match row {
-            SidebarRow::Header(_) | SidebarRow::Folder { .. } | SidebarRow::View { .. } => {}
+            SidebarRow::Header(_)
+            | SidebarRow::Folder { .. }
+            | SidebarRow::AccountGroup { .. }
+            | SidebarRow::View { .. } => {}
             SidebarRow::Scope { scope, .. } => mailbox.set_scope(*scope, cx),
             SidebarRow::Mailbox { id, .. } => mailbox.go_to_label(id, cx),
             SidebarRow::Shared { id, .. } => mailbox.go_to_shared_label(*id, cx),
@@ -734,6 +851,21 @@ impl Sidebar {
 
     /// Expand or collapse a parent row; returns whether anything changed.
     pub fn set_expanded(&mut self, row: &SidebarRow, expand: bool, cx: &mut Context<Self>) -> bool {
+        if let SidebarRow::AccountGroup {
+            account, expanded, ..
+        } = row
+        {
+            if *expanded == expand {
+                return false;
+            }
+            if expand {
+                self.collapsed_groups.remove(account);
+            } else {
+                self.collapsed_groups.insert(*account);
+            }
+            cx.notify();
+            return true;
+        }
         let (account, path, expanded) = match row {
             SidebarRow::Label {
                 account,
@@ -782,10 +914,18 @@ impl Sidebar {
             | SidebarRow::Folder { account, depth, .. } => (*account, *depth),
             _ => return,
         };
+        let rows = self.selectable(cx);
         if depth == 0 {
+            // In a group (A19): `left` on a top-level label goes to the
+            // account's sub-header.
+            let group = rows[..self.cursor.min(rows.len())].iter().rposition(
+                |r| matches!(r, SidebarRow::AccountGroup { account: a, .. } if *a == account),
+            );
+            if let Some(group) = group {
+                self.move_cursor(group, cx);
+            }
             return;
         }
-        let rows = self.selectable(cx);
         let parent = rows[..self.cursor.min(rows.len())].iter().rposition(|r| {
             matches!(r,
                 SidebarRow::Label { account: a, depth: d, .. }
@@ -960,6 +1100,41 @@ impl Sidebar {
                 )
                 .when(unread > 0, |row| row.trailing(Badge::count(unread)))
                 .into_any_element(),
+            SidebarRow::AccountGroup {
+                title,
+                color,
+                expanded,
+                unread,
+                ..
+            } => base
+                .leading(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(self.chevron(&row_for_toggle, Some(expanded), selectable_ix, cx))
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(8.)).rounded(px(2.)).bg(color)),
+                        ),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::SM)
+                        .font_weight(FontWeight::MEDIUM)
+                        // A17: the account's colour as readable text.
+                        .text_color(crate::ui::a11y::account_text_color(color, &theme))
+                        .child(title),
+                )
+                .when(!expanded && unread > 0, |row| {
+                    row.trailing(Badge::count(unread))
+                })
+                .into_any_element(),
             SidebarRow::Label {
                 title,
                 color,
@@ -973,40 +1148,55 @@ impl Sidebar {
                     .as_deref()
                     .and_then(parse_hex_color)
                     .unwrap_or(theme.text_faint);
-                base.leading(
-                    div()
-                        .flex()
-                        .items_center()
-                        .pl(px(12. * depth as f32))
-                        .child(self.chevron(&row_for_toggle, expanded, selectable_ix, cx))
-                        .child(
-                            div()
-                                .size(px(16.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().size(px(8.)).rounded_full().bg(dot)),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(weight)
-                        .text_color(label_color)
-                        .child(title),
-                )
-                .when_some(account_tag, |row, tag| {
-                    row.child(
+                let row = base
+                    .leading(
                         div()
-                            .flex_none()
-                            .text_size(text::XS)
-                            .text_color(theme.text_faint)
-                            .child(tag),
+                            .flex()
+                            .items_center()
+                            .pl(px(12. * depth as f32))
+                            .child(self.chevron(&row_for_toggle, expanded, selectable_ix, cx))
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().size(px(8.)).rounded_full().bg(dot)),
+                            ),
                     )
-                })
-                .when(unread > 0, |row| row.trailing(Badge::count(unread)))
-                .into_any_element()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(weight)
+                            .text_color(label_color)
+                            .child(title),
+                    )
+                    .when_some(account_tag, |row, tag| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(text::XS)
+                                .text_color(theme.text_faint)
+                                .child(tag),
+                        )
+                    })
+                    .when(unread > 0, |row| row.trailing(Badge::count(unread)))
+                    .into_any_element();
+                // A6: a right click opens the label's menu.
+                let menu_row = row_for_toggle.clone();
+                div()
+                    .id(("sidebar-label-menu", selectable_ix))
+                    .debug_selector(move || format!("sidebar-label-{selectable_ix}"))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_label_menu(&menu_row, event.position, window, cx);
+                        }),
+                    )
+                    .child(row)
+                    .into_any_element()
             }
             SidebarRow::Folder {
                 title,
@@ -1151,26 +1341,22 @@ impl Render for Sidebar {
                         .child(div().flex_none().h(space::S2)),
                 ),
             )
-            .children(self.footer(cx).map(|footer| {
-                let dot = if footer.push {
-                    theme.success
-                } else {
-                    theme.text_faint
-                };
-                div()
-                    .a11y("sidebar-status", Role::Status, footer.spoken())
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .px(space::S5)
-                    .py(space::S2)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(text::XS)
-                    .text_color(theme.text_faint)
-                    .when(!footer.backfill.is_empty(), |el| {
-                        el.child(div().truncate().child(footer.backfill.clone()))
+            .children(
+                self.footer(cx)
+                    .filter(|f| !f.backfill.is_empty())
+                    .map(|footer| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S1)
+                            .px(space::S5)
+                            .pt(space::S2)
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child(div().truncate().child(footer.backfill.clone()))
                             .when_some(footer.fraction, |el, fraction| {
                                 el.child(
                                     div()
@@ -1191,16 +1377,333 @@ impl Render for Sidebar {
                                         ),
                                 )
                             })
+                    }),
+            )
+            .child(self.render_status(&theme, cx))
+            .children(self.label_menu.as_ref().map(|(menu, _)| menu.clone()))
+    }
+}
+
+/// Mark every unread conversation under a label read (the label's menu).
+/// The conversations are read off the UI thread.
+pub fn mark_label_read(
+    mailbox: &Entity<Mailbox>,
+    account: AccountId,
+    label: romail_core::LabelId,
+    cx: &mut App,
+) {
+    let store = AppState::store(cx);
+    let mailbox = mailbox.downgrade();
+    cx.spawn(async move |cx| {
+        let threads = cx
+            .background_spawn(async move {
+                let query = romail_core::query::ThreadQuery::new(
+                    AccountScope::One(account),
+                    MailboxView::Label(label),
+                );
+                store
+                    .list_threads(&query, &romail_core::query::PageRequest::top(5_000))
+                    .map(|page| {
+                        page.threads
+                            .into_iter()
+                            .filter(|t| t.unread)
+                            .map(|t| t.key)
+                            .collect::<Vec<_>>()
                     })
-                    .child(
+                    .unwrap_or_default()
+            })
+            .await;
+        if threads.is_empty() {
+            return;
+        }
+        mailbox
+            .update(cx, |mailbox, cx| {
+                mailbox.dispatch(
+                    romail_core::mutation::MailAction::SetRead {
+                        threads,
+                        read: true,
+                    },
+                    cx,
+                );
+            })
+            .ok();
+    })
+    .detach();
+}
+
+impl Sidebar {
+    /// A6: Rename…, Colour…, Mark All as Read and Delete… for a label.
+    pub fn open_label_menu(
+        &mut self,
+        row: &SidebarRow,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SidebarRow::Label {
+            account,
+            id,
+            unread,
+            ..
+        } = row
+        else {
+            return;
+        };
+        let (account, id, unread) = (*account, id.clone(), *unread);
+        let settings = |row: fn(romail_core::LabelId) -> crate::ui::settings::rows::RowId,
+                        activate: bool| {
+            let id = id.clone();
+            move |_: &mut Window, cx: &mut App| {
+                crate::ui::settings::open_label_settings(
+                    account,
+                    row(id.clone()),
+                    id.clone(),
+                    activate,
+                    cx,
+                );
+            }
+        };
+        let mailbox = self.mailbox.clone();
+        let read_id = id.clone();
+        let menu = ContextMenu::build(position, window, cx, move |menu| {
+            menu.item(
+                MenuItem::new("Rename…")
+                    .icon(IconName::Tag)
+                    .on_select(settings(crate::ui::settings::rows::RowId::LabelName, true)),
+            )
+            .item(
+                MenuItem::new("Colour…")
+                    .icon(IconName::Dot)
+                    .on_select(settings(
+                        crate::ui::settings::rows::RowId::LabelColor,
+                        false,
+                    )),
+            )
+            .separator()
+            .item(
+                MenuItem::new("Mark All as Read")
+                    .icon(IconName::MailOpen)
+                    .disabled(unread == 0)
+                    .on_select(move |_, cx| {
+                        mark_label_read(&mailbox, account, read_id.clone(), cx)
+                    }),
+            )
+            .separator()
+            .item(
+                MenuItem::new("Delete Label…")
+                    .icon(IconName::Trash)
+                    .danger()
+                    .on_select(settings(
+                        crate::ui::settings::rows::RowId::LabelDelete,
+                        true,
+                    )),
+            )
+        });
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.label_menu = None;
+            cx.notify();
+        });
+        self.label_menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// The open label menu (tests).
+    pub fn label_menu(&self) -> Option<&Entity<ContextMenu>> {
+        self.label_menu.as_ref().map(|(menu, _)| menu)
+    }
+
+    /// A9: the one status line and, when it is open, the per-account
+    /// popover.
+    fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let line = self.status_line(cx);
+        let dot = match line.tone {
+            status::Tone::Failure => theme.danger,
+            status::Tone::Attention => theme.warning,
+            status::Tone::Busy => theme.accent,
+            status::Tone::Calm => theme.success,
+            status::Tone::Quiet => theme.text_faint,
+        };
+        let text_color = match line.tone {
+            status::Tone::Failure => theme.danger,
+            _ => theme.text_muted,
+        };
+        let open = self.status_open;
+        let details = if open {
+            self.status_details(cx)
+        } else {
+            Vec::new()
+        };
+        let popover = open.then(|| {
+            let mailbox = self.mailbox.clone();
+            crate::ui::components::modal::popover(
+                gpui::Anchor::BottomLeft,
+                crate::ui::components::modal::popover_panel(cx)
+                    .id("sidebar-status-popover")
+                    .w(px(280.))
+                    .p(space::S2)
+                    .gap(space::S2)
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.status_open = false;
+                        cx.notify();
+                    }))
+                    .children(details.into_iter().map(move |(id, detail)| {
+                        let mailbox = mailbox.clone();
                         div()
                             .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
-                            .child(div().min_w_0().truncate().child(footer.push_text.clone())),
-                    )
+                            .flex_col()
+                            .gap(space::S0_5)
+                            .px(space::S2)
+                            .py(space::S1)
+                            .text_size(text::XS)
+                            .text_color(theme.text_muted)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(space::S2)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(text::SM)
+                                            .text_color(theme.text)
+                                            .child(detail.name.clone()),
+                                    )
+                                    .child(
+                                        crate::ui::components::Button::new(
+                                            ("sidebar-sync-now", id.0 as usize),
+                                            "Sync now",
+                                        )
+                                        .small()
+                                        .ghost()
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                let _ = &mailbox;
+                                                AppState::service(cx).sync_now(Some(id));
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(detail.delivery.clone())
+                            .child(detail.last_sync.clone())
+                            .when_some(detail.state.clone(), |el, state| {
+                                el.child(div().text_color(theme.text).child(state))
+                            })
+                    })),
+            )
+        });
+        div()
+            .id("sidebar-status")
+            .role(Role::Button)
+            .aria_label(format!("Status: {}", line.text))
+            .aria_expanded(open)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::S1_5)
+            .h(px(28.))
+            .mx(space::S2)
+            .mb(space::S1)
+            .px(space::S3)
+            .rounded(crate::theme::radius::MD)
+            .text_size(text::XS)
+            .text_color(text_color)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.status_open = !this.status_open;
+                cx.notify();
             }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(dot)
+                    .debug_selector(|| "sidebar-status-dot".to_owned()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .debug_selector(|| "sidebar-status-text".to_owned())
+                    .child(line.text.clone()),
+            )
+            // The key that leads to the fix, as the user has it bound (it
+            // is the Outbox's), drawn like every other shortcut (A23).
+            .when_some(
+                line.key.map(|default| {
+                    crate::keymap::display_keys_for(gpui::Action::name(&crate::keymap::GoToOutbox))
+                        .unwrap_or_else(|| crate::keymap::display_keys(default))
+                }),
+                |el, key| {
+                    el.child(crate::ui::help::shortcut_keys::ShortcutKeys::display(&[key]).subtle())
+                },
+            )
+            .children(popover)
+            .into_any_element()
+    }
+
+    /// The A9 status line for the accounts in view.
+    pub fn status_line(&self, cx: &App) -> status::StatusLine {
+        let mailbox = self.mailbox.read(cx);
+        let accounts: Vec<status::AccountState<'_>> = mailbox
+            .accounts_in_scope()
+            .map(|account| status::AccountState {
+                name: account.label(),
+                authenticated: account.authenticated,
+                connection: account.connection.kind(),
+                status: mailbox.sync_status(account.id),
+                last_synced: self.last_synced.get(&account.id).copied(),
+            })
+            .collect();
+        let views = self.views.read(cx);
+        let mut failed = status::Failures::default();
+        for row in views.outbox().into_iter().filter(|row| row.is_failed()) {
+            if row.entry.mutation.is_send() {
+                failed.sends += 1;
+            } else {
+                failed.changes += 1;
+            }
+        }
+        status::status_line(
+            &accounts,
+            failed,
+            mailbox.loading().accounts,
+            Timestamp::now(),
+        )
+    }
+
+    /// The popover's blocks, one per account in view.
+    pub fn status_details(&self, cx: &App) -> Vec<(AccountId, status::AccountDetail)> {
+        let mailbox = self.mailbox.read(cx);
+        let poll = AppState::get(cx).config.sync.polling.active_secs;
+        let now = Timestamp::now();
+        mailbox
+            .accounts_in_scope()
+            .map(|account| {
+                let state = status::AccountState {
+                    name: account.label(),
+                    authenticated: account.authenticated,
+                    connection: account.connection.kind(),
+                    status: mailbox.sync_status(account.id),
+                    last_synced: self.last_synced.get(&account.id).copied(),
+                };
+                (account.id, status::account_detail(&state, poll, now))
+            })
+            .collect()
+    }
+
+    pub fn is_status_open(&self) -> bool {
+        self.status_open
+    }
+
+    /// Open or close the status popover (tests, and a click on the line).
+    pub fn set_status_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.status_open = open;
+        cx.notify();
     }
 }
 
@@ -1234,7 +1737,7 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_reports_older_mail_and_push_without_shouting() {
+    fn the_footer_reports_older_mail_only() {
         assert_eq!(sync_footer([].iter()), None);
 
         // Nothing downloading, mail is pushed: one quiet word.
@@ -1242,8 +1745,6 @@ mod tests {
         let footer = sync_footer(idle.iter()).unwrap();
         assert_eq!(footer.backfill, "");
         assert_eq!(footer.fraction, None);
-        assert!(footer.push);
-        assert_eq!(footer.push_text, "Live");
 
         // Two accounts, one still downloading, one polled.
         let mixed = [
@@ -1253,8 +1754,9 @@ mod tests {
         let footer = sync_footer(mixed.iter()).unwrap();
         assert_eq!(footer.backfill, "Older mail: 1240 of about 8000");
         assert_eq!(footer.fraction, Some(1240. / 8000.));
-        assert!(!footer.push && !footer.paused);
-        assert_eq!(footer.push_text, "Live for 1 of 2 accounts");
+        // A9: push or poll is the status popover's business, and the
+        // "Live for N of M" wording is gone.
+        assert!(!footer.paused);
 
         // The total is not known for every account: no bar, no "of".
         let unknown = [
@@ -1264,7 +1766,6 @@ mod tests {
         let footer = sync_footer(unknown.iter()).unwrap();
         assert_eq!(footer.backfill, "Older mail: 50 conversations so far");
         assert_eq!(footer.fraction, None);
-        assert_eq!(footer.push_text, "Checks every few minutes");
 
         let paused = [status(BackfillPhase::Paused, 70, 700, true)];
         let footer = sync_footer(paused.iter()).unwrap();

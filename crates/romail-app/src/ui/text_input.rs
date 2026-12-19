@@ -327,7 +327,7 @@ const MASK_CHAR: char = '•';
 
 /// What the last paint laid out; used for hit-testing and vertical motion.
 struct LayoutSnapshot {
-    lines: Vec<WrappedLine>,
+    lines: Vec<std::rc::Rc<WrappedLine>>,
     /// Display-text byte offset at which each hard line starts.
     starts: Vec<usize>,
     /// Top of each hard line relative to the text origin.
@@ -395,6 +395,9 @@ impl LayoutSnapshot {
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: String,
+    /// Shaped hard lines kept between frames: a keystroke shapes only the
+    /// lines it changed (the composer's 2,000-line drafts).
+    line_cache: std::rc::Rc<std::cell::RefCell<LineCache>>,
     placeholder: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -468,6 +471,7 @@ impl TextInput {
             focus_handle,
             content: String::new(),
             placeholder: SharedString::default(),
+            line_cache: Default::default(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -644,6 +648,16 @@ impl TextInput {
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.set_selection_internal(0..self.content.len(), false);
         self.after_move(cx);
+    }
+
+    /// How many hard lines were shaped anew (not taken from the line
+    /// cache) since the last call. Tests hold typing to the edited lines.
+    pub fn take_lines_shaped(&self) -> usize {
+        std::mem::take(&mut self.line_cache.borrow_mut().shaped_last)
+    }
+
+    pub fn placeholder_text(&self) -> &str {
+        &self.placeholder
     }
 
     pub fn set_placeholder(
@@ -2047,12 +2061,27 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .map(|el| match (self.multiline, self.max_height) {
-                (true, Some(max_height)) => el
-                    .max_h(max_height)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .child(element),
-                _ => el.overflow_hidden().child(element),
+                // A field that scrolls gets the shared overlay scrollbar,
+                // hidden when idle (standing rule): it sits in a
+                // `relative` box beside the scrolling element so it does
+                // not scroll away with the text.
+                (true, Some(max_height)) => div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        el.max_h(max_height)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(element),
+                    )
+                    .child(super::components::scroll::scrollbar(
+                        &self.scroll_handle,
+                        cx,
+                    ))
+                    .into_any_element(),
+                _ => el.overflow_hidden().child(element).into_any_element(),
             })
     }
 }
@@ -2063,7 +2092,7 @@ struct TextElement {
 }
 
 struct TextPrepaint {
-    lines: Vec<WrappedLine>,
+    lines: Vec<std::rc::Rc<WrappedLine>>,
     starts: Vec<usize>,
     tops: Vec<Pixels>,
     origin: Point<Pixels>,
@@ -2079,24 +2108,95 @@ struct TextPrepaint {
 /// Narrowest a line is ever wrapped at, however deep it is nested.
 const MIN_WRAP_WIDTH: Pixels = px(48.);
 
+/// One shaped hard line and what it was shaped from.
+struct CachedLine {
+    text: String,
+    runs: Vec<TextRun>,
+    width: Option<Pixels>,
+    font_size: Pixels,
+    line: std::rc::Rc<WrappedLine>,
+    /// The layout that last used it.
+    used: u64,
+}
+
+/// Shaped hard lines by their text. The measuring passes and the paint
+/// pass of a frame share them, and the next frame reuses every line it did
+/// not change; lines unused for a few layouts are dropped.
+#[derive(Default)]
+pub struct LineCache {
+    lines: std::collections::HashMap<u64, Vec<CachedLine>>,
+    entries: usize,
+    /// Bumped by every [`shape`].
+    layout: u64,
+    /// Lines shaped anew since [`TextInput::take_lines_shaped`] last asked.
+    shaped_last: usize,
+}
+
+/// Layouts a line may go unused before it is dropped (a frame lays out up
+/// to three times: measured at two widths, then painted).
+const KEEP_LAYOUTS: u64 = 8;
+
+impl LineCache {
+    fn key(text: &str, width: Option<Pixels>, font_size: Pixels) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        width.map(|w| f32::from(w).to_bits()).hash(&mut hasher);
+        f32::from(font_size).to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn take(
+        &mut self,
+        key: u64,
+        text: &str,
+        runs: &[TextRun],
+        width: Option<Pixels>,
+        font_size: Pixels,
+    ) -> Option<std::rc::Rc<WrappedLine>> {
+        let layout = self.layout;
+        let found = self.lines.get_mut(&key)?.iter_mut().find(|c| {
+            c.text == text && c.width == width && c.font_size == font_size && c.runs == runs
+        })?;
+        found.used = layout;
+        Some(found.line.clone())
+    }
+
+    fn put(&mut self, key: u64, mut cached: CachedLine) {
+        cached.used = self.layout;
+        self.lines.entry(key).or_default().push(cached);
+        self.entries += 1;
+    }
+
+    /// Start a layout of `hard_lines` lines; drop what has gone unused
+    /// once the cache holds well over a document's worth.
+    fn begin(&mut self, hard_lines: usize) {
+        self.layout += 1;
+        if self.entries > hard_lines * 3 + 64 {
+            let oldest = self.layout.saturating_sub(KEEP_LAYOUTS);
+            for list in self.lines.values_mut() {
+                list.retain(|c| c.used >= oldest);
+            }
+            self.lines.retain(|_, list| !list.is_empty());
+            self.entries = self.lines.values().map(Vec::len).sum();
+        }
+    }
+}
+
 /// Shape `display` into hard lines (soft-wrapped at `wrap_width`). With
 /// `indents` (one per hard line, rich inputs) every line is wrapped at the
-/// width its indentation leaves.
+/// width its indentation leaves. Lines already shaped with the same text,
+/// runs and width come from `cache`: typing shapes only the edited lines.
 fn shape(
     display: &SharedString,
     runs: &[TextRun],
     font_size: Pixels,
     wrap_width: Option<Pixels>,
     indents: Option<&[Pixels]>,
+    cache: &mut LineCache,
     window: &Window,
-) -> Vec<WrappedLine> {
-    let Some(indents) = indents else {
-        return window
-            .text_system()
-            .shape_text(display.clone(), font_size, runs, wrap_width, None)
-            .map(|lines| lines.into_vec())
-            .unwrap_or_default();
-    };
+) -> Vec<std::rc::Rc<WrappedLine>> {
+    cache.begin(display.split('\n').count());
     let mut queue: VecDeque<TextRun> = runs.iter().filter(|run| run.len > 0).cloned().collect();
     let mut out = Vec::new();
     for (ix, line) in display.split('\n').enumerate() {
@@ -2124,8 +2224,15 @@ fn shape(
                 queue.pop_front();
             }
         }
-        let indent = indents.get(ix).copied().unwrap_or(px(0.));
+        let indent = indents
+            .and_then(|indents| indents.get(ix).copied())
+            .unwrap_or(px(0.));
         let width = wrap_width.map(|width| (width - indent).max(MIN_WRAP_WIDTH));
+        let key = LineCache::key(line, width, font_size);
+        if let Some(cached) = cache.take(key, line, &line_runs, width, font_size) {
+            out.push(cached);
+            continue;
+        }
         let system = window.text_system();
         let shaped = system
             .shape_text(
@@ -2144,7 +2251,22 @@ fn shape(
                     .and_then(|lines| lines.into_iter().next())
             });
         match shaped {
-            Some(shaped) => out.push(shaped),
+            Some(shaped) => {
+                let shaped = std::rc::Rc::new(shaped);
+                cache.shaped_last += 1;
+                cache.put(
+                    key,
+                    CachedLine {
+                        text: line.to_owned(),
+                        runs: line_runs,
+                        width,
+                        font_size,
+                        line: shaped.clone(),
+                        used: 0,
+                    },
+                );
+                out.push(shaped);
+            }
             // Without a line for every hard line offsets would be off.
             None => return Vec::new(),
         }
@@ -2152,7 +2274,11 @@ fn shape(
     out
 }
 
-fn layout_height(lines: &[WrappedLine], line_height: Pixels, min_rows: usize) -> Pixels {
+fn layout_height(
+    lines: &[std::rc::Rc<WrappedLine>],
+    line_height: Pixels,
+    min_rows: usize,
+) -> Pixels {
     let rows: Pixels = lines.iter().map(|line| line.size(line_height).height).sum();
     rows.max(line_height * min_rows.max(1) as f32)
 }
@@ -2312,6 +2438,7 @@ impl Element for TextElement {
         let (display, runs, is_placeholder) = self.display(window, cx);
         let indents = self.indents(is_placeholder, cx);
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let cache = input.line_cache.clone();
         let layout_id =
             window.request_measured_layout(style, move |known, available, window, _cx| {
                 let width = known.width.or(match available.width {
@@ -2324,6 +2451,7 @@ impl Element for TextElement {
                     font_size,
                     width,
                     indents.as_deref(),
+                    &mut cache.borrow_mut(),
                     window,
                 );
                 size(
@@ -2350,12 +2478,14 @@ impl Element for TextElement {
         let multiline = input.multiline;
         let wrap_width = multiline.then_some(bounds.size.width);
         let indents = self.indents(is_placeholder, cx);
+        let cache = input.line_cache.clone();
         let lines = shape(
             &display,
             &runs,
             font_size,
             wrap_width,
             indents.as_deref(),
+            &mut cache.borrow_mut(),
             window,
         );
         let indents = indents.unwrap_or_default();
@@ -2599,8 +2729,15 @@ impl Element for TextElement {
                     )
                     .ok();
             }
+            // Only the lines in view are painted (a long draft scrolls).
+            let visible = window.content_mask().bounds;
             for (ix, (line, top)) in lines.iter().zip(&tops).enumerate() {
                 let at = point(origin.x + indent(ix), origin.y + *top);
+                let height = line.size(line_height).height;
+                if at.y + height < visible.origin.y || at.y > visible.origin.y + visible.size.height
+                {
+                    continue;
+                }
                 // Inline code has a background.
                 line.paint_background(at, line_height, TextAlign::Left, None, window, cx)
                     .ok();

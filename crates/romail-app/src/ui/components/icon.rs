@@ -11,8 +11,8 @@
 //! in [`IconName::ALL`].
 
 use gpui::{
-    App, AssetSource, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Window, prelude::*, px,
-    svg,
+    App, AssetSource, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Transformation, Window,
+    prelude::*, px, svg,
 };
 use std::borrow::Cow;
 
@@ -53,6 +53,18 @@ pub enum IconName {
     Warning,
     User,
     More,
+    Download,
+    Printer,
+    Folder,
+    MoveTo,
+    PopOut,
+    Filter,
+    Bell,
+    Canvas,
+    Link,
+    AllMail,
+    SharedLabel,
+    Copy,
 }
 
 impl IconName {
@@ -93,10 +105,22 @@ impl IconName {
             IconName::Warning => "Warning",
             IconName::User => "Contact",
             IconName::More => "More",
+            IconName::Download => "Download",
+            IconName::Printer => "Print",
+            IconName::Folder => "Folder",
+            IconName::MoveTo => "Move to",
+            IconName::PopOut => "Open in new window",
+            IconName::Filter => "Rules",
+            IconName::Bell => "Notifications",
+            IconName::Canvas => "Canvas",
+            IconName::Link => "Link",
+            IconName::AllMail => "All mail",
+            IconName::SharedLabel => "Shared label",
+            IconName::Copy => "Copy",
         }
     }
 
-    pub const ALL: [IconName; 35] = [
+    pub const ALL: [IconName; 47] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -132,6 +156,18 @@ impl IconName {
         IconName::Warning,
         IconName::User,
         IconName::More,
+        IconName::Download,
+        IconName::Printer,
+        IconName::Folder,
+        IconName::MoveTo,
+        IconName::PopOut,
+        IconName::Filter,
+        IconName::Bell,
+        IconName::Canvas,
+        IconName::Link,
+        IconName::AllMail,
+        IconName::SharedLabel,
+        IconName::Copy,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -173,6 +209,18 @@ impl IconName {
             IconName::Warning => "icons/warning.svg",
             IconName::User => "icons/user.svg",
             IconName::More => "icons/more.svg",
+            IconName::Download => "icons/download.svg",
+            IconName::Printer => "icons/printer.svg",
+            IconName::Folder => "icons/folder.svg",
+            IconName::MoveTo => "icons/move-to.svg",
+            IconName::PopOut => "icons/pop-out.svg",
+            IconName::Filter => "icons/filter.svg",
+            IconName::Bell => "icons/bell.svg",
+            IconName::Canvas => "icons/canvas.svg",
+            IconName::Link => "icons/link.svg",
+            IconName::AllMail => "icons/all-mail.svg",
+            IconName::SharedLabel => "icons/shared-label.svg",
+            IconName::Copy => "icons/copy.svg",
         }
     }
 
@@ -264,6 +312,40 @@ impl IconName {
             IconName::More => {
                 r#"<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>"#
             }
+            IconName::Download => {
+                r#"<path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>"#
+            }
+            IconName::Printer => {
+                r#"<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/>"#
+            }
+            IconName::Folder => {
+                r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>"#
+            }
+            IconName::MoveTo => {
+                r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/><path d="M8 13h7"/><path d="m12 10 3 3-3 3"/>"#
+            }
+            IconName::PopOut => {
+                r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#
+            }
+            IconName::Filter => r#"<path d="M22 3H2l8 9.46V19l4 2v-8.54z"/>"#,
+            IconName::Bell => {
+                r#"<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>"#
+            }
+            IconName::Canvas => {
+                r#"<path d="M12 2v4"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="M16 18a4 4 0 0 0-8 0"/>"#
+            }
+            IconName::Link => {
+                r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#
+            }
+            IconName::AllMail => {
+                r#"<rect x="6" y="3" width="16" height="13" rx="2"/><path d="m22 6-8 5-8-5"/><path d="M2 8v11a2 2 0 0 0 2 2h14"/>"#
+            }
+            IconName::SharedLabel => {
+                r#"<path d="M9 5H2v7l6.29 6.29c.94.94 2.48.94 3.42 0l3.58-3.58c.94-.94.94-2.48 0-3.42z"/><path d="M6 9h.01"/><path d="m15 5 6.3 6.3a2.4 2.4 0 0 1 0 3.4L17 19"/>"#
+            }
+            IconName::Copy => {
+                r#"<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+            }
         }
     }
 
@@ -305,6 +387,7 @@ pub struct Icon {
     name: IconName,
     size: Pixels,
     color: Option<Hsla>,
+    transformation: Option<Transformation>,
 }
 
 impl Icon {
@@ -313,6 +396,7 @@ impl Icon {
             name,
             size: px(16.),
             color: None,
+            transformation: None,
         }
     }
 
@@ -325,6 +409,14 @@ impl Icon {
         self.color = Some(color);
         self
     }
+
+    /// Scale, rotate, nudge or fade the glyph inside its box without
+    /// changing layout: the motion flourishes (`motion::Flourish`) animate
+    /// icons with this. The box stays square and centred (alignment rule).
+    pub fn transformation(mut self, transformation: Transformation) -> Self {
+        self.transformation = Some(transformation);
+        self
+    }
 }
 
 impl RenderOnce for Icon {
@@ -332,11 +424,15 @@ impl RenderOnce for Icon {
         // GPUI's `svg` paints with its own text colour only; it does not
         // inherit, so resolve the surrounding text colour here.
         let color = self.color.unwrap_or_else(|| window.text_style().color);
-        svg()
+        let icon = svg()
             .path(self.name.path())
             .size(self.size)
             .flex_none()
-            .text_color(color)
+            .text_color(color);
+        match self.transformation {
+            Some(transformation) => icon.with_transformation(transformation),
+            None => icon,
+        }
     }
 }
 
@@ -362,6 +458,88 @@ mod tests {
             assert!(seen.insert(name.body()), "{name:?} duplicates another icon");
         }
         assert_eq!(seen.len(), IconName::ALL.len());
+    }
+
+    /// Every variant is in `ALL`, in declaration order, and has a spoken
+    /// name: the `match` below has no wildcard, so a new variant that is not
+    /// listed here does not compile.
+    #[test]
+    fn all_lists_every_variant_once_with_a_spoken_name() {
+        fn ordinal(name: IconName) -> usize {
+            use IconName::*;
+            match name {
+                Inbox => 0,
+                Star => 1,
+                StarFilled => 2,
+                Send => 3,
+                File => 4,
+                Mail => 5,
+                MailOpen => 6,
+                Trash => 7,
+                Archive => 8,
+                Spam => 9,
+                Tag => 10,
+                Search => 11,
+                Compose => 12,
+                Reply => 13,
+                ReplyAll => 14,
+                Forward => 15,
+                Paperclip => 16,
+                Close => 17,
+                Check => 18,
+                ChevronDown => 19,
+                ChevronRight => 20,
+                Settings => 21,
+                Sparkles => 22,
+                Command => 23,
+                Refresh => 24,
+                Plus => 25,
+                Clock => 26,
+                Dot => 27,
+                Keyboard => 28,
+                Layers => 29,
+                Undo => 30,
+                Info => 31,
+                Warning => 32,
+                User => 33,
+                More => 34,
+                Download => 35,
+                Printer => 36,
+                Folder => 37,
+                MoveTo => 38,
+                PopOut => 39,
+                Filter => 40,
+                Bell => 41,
+                Canvas => 42,
+                Link => 43,
+                AllMail => 44,
+                SharedLabel => 45,
+                Copy => 46,
+            }
+        }
+        for (ix, name) in IconName::ALL.into_iter().enumerate() {
+            assert_eq!(ordinal(name), ix, "{name:?} is out of place in ALL");
+            assert!(!name.spoken().is_empty());
+        }
+        // One meaning per icon (A24): the new glyphs each read differently.
+        let spoken: HashSet<&str> = [
+            IconName::Download,
+            IconName::Printer,
+            IconName::MoveTo,
+            IconName::PopOut,
+            IconName::Filter,
+            IconName::Bell,
+            IconName::Canvas,
+            IconName::Link,
+            IconName::AllMail,
+            IconName::SharedLabel,
+            IconName::Layers,
+            IconName::Archive,
+        ]
+        .into_iter()
+        .map(IconName::spoken)
+        .collect();
+        assert_eq!(spoken.len(), 12);
     }
 
     #[test]

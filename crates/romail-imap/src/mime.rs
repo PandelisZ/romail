@@ -225,6 +225,26 @@ pub fn decode_text(data: &[u8], encoding: &str, charset: Option<&str>, partial: 
     text
 }
 
+/// **(R10)** [`decode_text`] for a body part: its transfer encoding and
+/// charset, and RFC 3676 `format=flowed` soft breaks joined for
+/// `text/plain`. The backend's body fetch should call this instead of
+/// [`decode_text`] (owner: engine).
+pub fn decode_part_text(data: &[u8], part: &BodyPart, partial: bool) -> String {
+    let text = decode_text(data, &part.encoding, part.param("charset"), partial);
+    let flowed = part.mime == "text/plain"
+        && part
+            .param("format")
+            .is_some_and(|f| f.eq_ignore_ascii_case("flowed"));
+    if flowed {
+        let delsp = part
+            .param("delsp")
+            .is_some_and(|d| d.eq_ignore_ascii_case("yes"));
+        romail_core::decode_format_flowed(&text, delsp)
+    } else {
+        text
+    }
+}
+
 /// A list snippet from plain text: white space collapsed, quoted lines and
 /// the rest cut off.
 pub fn snippet_from_plain(text: &str) -> String {
@@ -321,7 +341,19 @@ pub fn attachments(root: &BodyPart) -> Vec<Attachment> {
                 .map(decode_rfc2047)
                 .map(|n| clean_header_text(&n))
                 .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "noname".to_owned()),
+                .unwrap_or_else(|| {
+                    // **(R11)** An attached message is never "noname".
+                    // BODYSTRUCTURE carries its envelope, but the parsed
+                    // part does not keep the subject yet.
+                    if part.mime.starts_with("message/") {
+                        "Attached message.eml".to_owned()
+                    } else if part.mime == "text/calendar" || part.mime == "application/ics" {
+                        // (R20) The same name the Gmail paths give it.
+                        "invite.ics".to_owned()
+                    } else {
+                        "noname".to_owned()
+                    }
+                }),
             mime_type: part.mime.clone(),
             size: decoded_size(part),
             content_id: part.content_id.clone().filter(|c| !c.is_empty()),
@@ -483,6 +515,83 @@ List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\n";
             "caf"
         );
         assert_eq!(decode_transfer(b"\x00\x01", "binary", false), b"\x00\x01");
+    }
+
+    /// **(R9, R10)** Legacy CJK charsets decode (mail-parser is built with
+    /// `full_encoding`), and flowed text parts are joined.
+    #[test]
+    fn legacy_charsets_and_flowed_parts_decode() {
+        let jis = [
+            27, 36, 66, 36, 51, 36, 115, 36, 75, 36, 65, 36, 79, 64, 36, 51, 38, 27, 40, 66,
+        ];
+        assert_eq!(
+            decode_text(&jis, "7bit", Some("iso-2022-jp"), false),
+            "こんにちは世界"
+        );
+        let sjis = [
+            147, 250, 150, 123, 140, 234, 130, 204, 131, 129, 129, 91, 131, 139,
+        ];
+        assert_eq!(
+            decode_text(&sjis, "8bit", Some("shift_jis"), false),
+            "日本語のメール"
+        );
+        let euc_kr = [199, 209, 177, 185, 190, 238, 32, 184, 222, 192, 207];
+        assert_eq!(
+            decode_text(&euc_kr, "8bit", Some("euc-kr"), false),
+            "한국어 메일"
+        );
+        assert_eq!(
+            parse_headers(b"Subject: =?ISO-2022-JP?B?GyRCN29MPiVGJTklSBsoQg==?=\r\n\r\n").subject,
+            "件名テスト"
+        );
+        let part = |params: Vec<(&str, &str)>| BodyPart {
+            section: "1".into(),
+            mime: "text/plain".into(),
+            params: params
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            encoding: "7bit".into(),
+            ..Default::default()
+        };
+        let flowed = b"a few \r\nthoughts.\r\n-- \r\nAda";
+        assert_eq!(
+            decode_part_text(
+                flowed,
+                &part(vec![("charset", "utf-8"), ("format", "flowed")]),
+                false
+            ),
+            "a few thoughts.\n-- \nAda"
+        );
+        assert_eq!(
+            decode_part_text(flowed, &part(vec![("charset", "utf-8")]), false),
+            "a few \nthoughts.\n-- \nAda"
+        );
+    }
+
+    #[test]
+    fn attached_messages_are_not_noname() {
+        let root = BodyPart {
+            mime: "multipart/mixed".into(),
+            children: vec![
+                BodyPart {
+                    section: "1".into(),
+                    mime: "text/plain".into(),
+                    ..Default::default()
+                },
+                BodyPart {
+                    section: "2".into(),
+                    mime: "message/rfc822".into(),
+                    size: 300,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let atts = attachments(&root);
+        assert_eq!(atts.len(), 1);
+        assert_eq!(atts[0].filename, "Attached message.eml");
+        assert_eq!(atts[0].mime_type, "message/rfc822");
     }
 
     #[test]

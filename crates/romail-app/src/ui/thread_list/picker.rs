@@ -13,7 +13,7 @@
 
 use crate::keymap::{Cancel, SelectNext, SelectPrev};
 use crate::theme::{Theme, space, text};
-use crate::ui::components::{Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
+use crate::ui::components::{Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea, motion};
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
@@ -150,6 +150,30 @@ pub enum PickerEvent {
 }
 
 const ROW_HEIGHT: f32 = 30.;
+/// The most rows shown before the list scrolls.
+const MAX_VISIBLE_ROWS: usize = 10;
+
+/// The list's height for `rows` matches.
+pub fn list_height(rows: usize) -> f32 {
+    ROW_HEIGHT * rows.clamp(1, MAX_VISIBLE_ROWS) as f32 + 8.
+}
+
+/// The chip that says what a thread-scoped picker or command applies to:
+/// the subject for one conversation, "N conversations" for several.
+pub fn context_chip(subjects: &[String], count: usize) -> Option<SharedString> {
+    match count {
+        0 => None,
+        1 => subjects.first().map(|subject| {
+            let subject = subject.trim();
+            if subject.is_empty() {
+                "(no subject)".into()
+            } else {
+                crate::ui::thread_list::row::one_line(subject)
+            }
+        }),
+        n => Some(format!("{n} conversations").into()),
+    }
+}
 
 pub struct Picker {
     input: Entity<TextInput>,
@@ -167,6 +191,13 @@ pub struct Picker {
     /// A confirmation: the header is this question instead of a filter
     /// field, and typing filters nothing (see [`Picker::question`]).
     question: Option<SharedString>,
+    /// What the choice applies to, shown as a chip in the header (A22):
+    /// a conversation's subject or "3 conversations".
+    context: Option<SharedString>,
+    /// The list's height, sized to the rows and moved with the A7 spring
+    /// when the filter changes how many there are (A22). `None` until the
+    /// first frame: a picker opens at its size, without a morph.
+    height: Option<motion::Animated>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,8 +233,40 @@ impl Picker {
             stay_hint: None,
             footer_note: None,
             question: None,
+            context: None,
+            height: None,
             _subscriptions: vec![subscription],
         }
+    }
+
+    /// Show what the choice applies to (a subject, "3 conversations").
+    pub fn context(mut self, context: impl Into<SharedString>) -> Self {
+        self.context = Some(context.into()).filter(|c| !c.is_empty());
+        self
+    }
+
+    /// Change the context chip of an open picker.
+    pub fn set_context(&mut self, context: Option<SharedString>, cx: &mut Context<Self>) {
+        let context = context.filter(|c| !c.is_empty());
+        if self.context != context {
+            self.context = context;
+            cx.notify();
+        }
+    }
+
+    pub fn context_text(&self) -> Option<&SharedString> {
+        self.context.as_ref()
+    }
+
+    /// The list height the rows ask for: one to ten rows (A22: sized to the
+    /// content up to a maximum).
+    pub fn content_height(&self) -> f32 {
+        list_height(self.matches.len())
+    }
+
+    /// The height drawn this frame (the spring's value; tests).
+    pub fn drawn_height(&self) -> Option<f32> {
+        self.height.map(|h| h.value())
     }
 
     pub fn empty_text(mut self, text: impl Into<SharedString>) -> Self {
@@ -402,8 +465,22 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        // A22: sized to the rows, the change carried by the spring.
+        let target = self.content_height();
+        let now = motion::now(cx);
+        let reduce_motion = motion::prefs(cx).reduce_motion;
+        let spring = self
+            .height
+            .get_or_insert_with(|| motion::Animated::new(target, motion::SpringConfig::SNAPPY));
+        if spring.target() != target {
+            spring.set_target(target, now);
+        }
+        if spring.advance(now, reduce_motion) {
+            window.request_animation_frame();
+        }
+        let height = spring.value().max(ROW_HEIGHT);
         let rows: Vec<ListRow> = self
             .matches
             .iter()
@@ -421,7 +498,6 @@ impl Render for Picker {
                 .child(KeyHint::keys(keys).subtle())
                 .child(label)
         };
-        let height = (ROW_HEIGHT * self.matches.len().clamp(1, 10) as f32) + 8.;
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_selection(1, cx)))
@@ -439,11 +515,21 @@ impl Render for Picker {
                     .max_height(px(420.))
                     .flush()
                     .header(match &self.question {
-                        None => div().p(space::S2).child(
-                            TextField::new(&self.input)
-                                .icon(IconName::Search)
-                                .borderless(),
-                        ),
+                        None => div()
+                            .p(space::S2)
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    TextField::new(&self.input)
+                                        .icon(IconName::Search)
+                                        .borderless(),
+                                ),
+                            )
+                            .when_some(self.context.clone(), |el, context| {
+                                el.child(context_chip_element(context, &theme))
+                            }),
                         Some(question) => div()
                             .px(space::S4)
                             .py(space::S3)
@@ -476,6 +562,10 @@ impl Render for Picker {
                             .child(
                                 ScrollArea::new("picker-rows", &self.scroll).child(
                                     div()
+                                        // A20: the choices are a list box.
+                                        .id("picker-choices")
+                                        .role(gpui::Role::ListBox)
+                                        .aria_label("Choices")
                                         .flex()
                                         .flex_col()
                                         .flex_none()
@@ -507,6 +597,25 @@ impl Render for Picker {
                     ),
             )
     }
+}
+
+/// The context chip (A22): a quiet pill at the end of the header.
+pub fn context_chip_element(context: SharedString, theme: &Theme) -> impl IntoElement {
+    div()
+        .id("picker-context")
+        .role(gpui::Role::Label)
+        .aria_label(format!("For {context}"))
+        .flex_none()
+        .max_w(px(200.))
+        .h(px(22.))
+        .px(space::S2)
+        .flex()
+        .items_center()
+        .rounded(crate::theme::radius::FULL)
+        .bg(theme.surface_hover)
+        .text_size(text::XS)
+        .text_color(theme.text_muted)
+        .child(div().min_w_0().truncate().child(context))
 }
 
 /// Draw `content` near the top of the window over a scrim, above the panes

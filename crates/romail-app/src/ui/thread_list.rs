@@ -72,11 +72,14 @@ use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::toast::{self, Toast};
-use crate::ui::components::{Button, Icon, IconButton, IconName, scroll, tooltip};
+use crate::ui::components::{
+    Button, ContextMenu, Icon, IconButton, IconName, MenuItem, scroll, tooltip,
+};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyBinding, Role, ScrollStrategy, SharedString, Subscription,
-    Task, UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+    Action, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Global, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Role,
+    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, actions,
+    div, prelude::*, px, uniform_list,
 };
 use label_picker::{LabelPicker, PickerKind};
 use romail_core::labels::ReservedLabel;
@@ -262,6 +265,11 @@ pub struct ThreadList {
     was_focused: bool,
     label_picker: Option<HostedPicker>,
     snooze_picker: Option<HostedSnooze>,
+    /// The right-click menu of a row (A6), while it is open.
+    row_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// The row under the pointer: its time gives way to archive, snooze
+    /// and star buttons (A6).
+    hovered_row: Option<usize>,
     /// Outbox state per conversation and the Outbox / Scheduled / Contacts
     /// views of this pane.
     views: Entity<MailViews>,
@@ -336,6 +344,8 @@ impl ThreadList {
             idle_loads: HashMap::new(),
             last_scroll_top: px(0.),
             select_all: Task::ready(()),
+            row_menu: None,
+            hovered_row: None,
             _subscriptions: subscriptions,
         };
         this.decor_signature = this.compute_decor_signature(cx);
@@ -1222,6 +1232,206 @@ impl ThreadList {
         });
     }
 
+    // ---- context menu and hover actions (A6) ----
+
+    /// Make `ix` what row actions act on: the selection when the row is
+    /// part of it, otherwise that row alone (the selection is cleared and
+    /// the cursor moves there).
+    fn target_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let in_selection = self
+            .row(ix)
+            .is_some_and(|thread| self.checked.contains(&thread.key));
+        if !in_selection {
+            if !self.checked.is_empty() {
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.set_selection(Vec::new(), cx));
+            }
+            self.select(ix, cx);
+        }
+    }
+
+    /// The items of a row's context menu, for the conversations it acts on.
+    pub fn row_menu_items(&self, ix: usize, cx: &App) -> Vec<MenuItem> {
+        let thread = self.row(ix);
+        let several =
+            thread.is_some_and(|t| self.checked.contains(&t.key)) && self.checked.len() > 1;
+        let unread = thread.is_some_and(|t| t.unread);
+        let starred = thread.is_some_and(|t| t.starred);
+        let muted = thread.is_some_and(|t| t.local.muted);
+        let keys = |action: &dyn Action| crate::keymap::display_keys_for(action.name());
+        let item = |label: &str, icon: IconName, action: Box<dyn Action>| {
+            let mut item = MenuItem::new(label.to_owned()).icon(icon);
+            if let Some(keys) = keys(action.as_ref()) {
+                item = item.keys(keys);
+            }
+            item.action(action)
+        };
+        let _ = cx;
+        vec![
+            item("Archive", IconName::Archive, Box::new(Archive)),
+            item("Move to Trash", IconName::Trash, Box::new(Trash)),
+            item("Snooze…", IconName::Clock, Box::new(Snooze)),
+            item("Label…", IconName::Tag, Box::new(ApplyLabel)),
+            item("Move to…", IconName::MoveTo, Box::new(MoveTo)),
+            if unread && !several {
+                item("Mark as Read", IconName::MailOpen, Box::new(MarkRead))
+            } else {
+                item("Mark as Unread", IconName::Mail, Box::new(MarkUnread))
+            },
+            item(
+                if starred && !several {
+                    "Unstar"
+                } else {
+                    "Star"
+                },
+                IconName::Star,
+                Box::new(ToggleStar),
+            ),
+            item(
+                if muted && !several { "Unmute" } else { "Mute" },
+                IconName::Bell,
+                Box::new(ToggleMute),
+            ),
+            item(
+                "Block Sender…",
+                IconName::Spam,
+                Box::new(crate::keymap::BlockSender),
+            ),
+            item(
+                "Unsubscribe…",
+                IconName::Mail,
+                Box::new(crate::keymap::Unsubscribe),
+            ),
+            item(
+                if several { "Copy Links" } else { "Copy Link" },
+                IconName::Link,
+                Box::new(crate::keymap::CopyThreadLink),
+            ),
+        ]
+    }
+
+    /// Open the context menu of row `ix` at `position` (a right click).
+    pub fn open_row_menu(
+        &mut self,
+        ix: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.aux.is_some() || self.row(ix).is_none() {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.target_row(ix, cx);
+        let items = self.row_menu_items(ix, cx);
+        let menu = ContextMenu::build(position, window, cx, move |mut menu| {
+            for (n, item) in items.into_iter().enumerate() {
+                // Archive / Trash / Snooze… | labels | state | sender | link
+                if matches!(n, 3 | 5 | 8 | 10) {
+                    menu = menu.separator();
+                }
+                menu = menu.item(item);
+            }
+            menu
+        });
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.row_menu = None;
+            cx.notify();
+        });
+        self.row_menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// The open row menu (tests).
+    pub fn row_menu(&self) -> Option<&Entity<ContextMenu>> {
+        self.row_menu.as_ref().map(|(menu, _)| menu)
+    }
+
+    pub fn hovered_row(&self) -> Option<usize> {
+        self.hovered_row
+    }
+
+    /// A hover button: act on the row (or the selection it is part of).
+    fn hover_action(
+        &mut self,
+        ix: usize,
+        action: Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.target_row(ix, cx);
+        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+    }
+
+    /// The archive, snooze and star buttons shown in place of the time
+    /// while the pointer is over a row (A6). The box is as tall as the
+    /// time's line, so nothing moves; the 22 pt buttons centre on it.
+    fn render_hover_actions(&self, ix: usize, starred: bool, cx: &mut Context<Self>) -> AnyElement {
+        let star_color = Theme::get(cx).star;
+        let button = |id: &'static str,
+                      icon: IconName,
+                      label: &'static str,
+                      action: fn() -> Box<dyn Action>,
+                      cx: &mut Context<Self>| {
+            let keys = crate::keymap::display_keys_for(action().name());
+            HoverButton {
+                id,
+                button: IconButton::new((id, ix), icon)
+                    .small()
+                    .tooltip(label, keys.as_deref())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.hover_action(ix, action(), window, cx);
+                    })),
+            }
+        };
+        div()
+            .id(("row-hover-actions", ix))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .h(px(16.))
+            .gap(px(2.))
+            .child(button(
+                "row-hover-archive",
+                IconName::Archive,
+                "Archive",
+                || Box::new(Archive),
+                cx,
+            ))
+            .child(button(
+                "row-hover-snooze",
+                IconName::Clock,
+                "Snooze…",
+                || Box::new(Snooze),
+                cx,
+            ))
+            .child(
+                button(
+                    "row-hover-star",
+                    if starred {
+                        IconName::StarFilled
+                    } else {
+                        IconName::Star
+                    },
+                    if starred { "Unstar" } else { "Star" },
+                    || Box::new(ToggleStar),
+                    cx,
+                )
+                .map(|b| HoverButton {
+                    button: if starred {
+                        b.button.color(star_color)
+                    } else {
+                        b.button
+                    },
+                    ..b
+                }),
+            )
+            .into_any_element()
+    }
+
     // ---- label / move pickers ----
 
     fn open_label_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1287,7 +1497,19 @@ impl ThreadList {
             toast::show(Toast::new("Select a conversation first"), cx);
             return;
         }
-        let view = cx.new(|cx| SnoozePicker::new(targets, window, cx));
+        let wanted: HashSet<&ThreadKey> = targets.iter().collect();
+        let subjects: Vec<String> = self
+            .pages
+            .values()
+            .flat_map(|page| page.rows.iter())
+            .filter(|row| wanted.contains(&row.key))
+            .map(|row| row.subject.clone())
+            .collect();
+        let view = cx.new(|cx| {
+            let mut picker = SnoozePicker::new(targets, window, cx);
+            picker.set_subjects(&subjects, cx);
+            picker
+        });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
                 this.close_snooze_picker(window, cx);
@@ -1382,6 +1604,9 @@ impl ThreadList {
             // Not loaded yet: a quiet skeleton of the same height.
             return self.skeleton_row(ix, cx);
         };
+        let hovered = self.hovered_row == Some(ix) && self.aux.is_none();
+        let starred = thread.starred;
+        let mut hover_actions = hovered.then(|| self.render_hover_actions(ix, starred, cx));
         let theme = Theme::get(cx);
         let is_cursor = ix == self.selected;
         let checked = self.checked.contains(&thread.key);
@@ -1457,6 +1682,9 @@ impl ThreadList {
             .id(ix)
             .role(Role::ListBoxOption)
             .aria_label(spoken)
+            // A20: snippet, date and flags are the description; the name
+            // stays short (state, who, subject).
+            .aria_description(row.description.clone())
             .aria_selected(is_cursor || checked)
             .aria_position_in_set(ix + 1)
             .aria_size_of_set(self.total)
@@ -1471,6 +1699,28 @@ impl ThreadList {
                 el.hover(move |style| style.bg(hover))
             })
             .cursor_pointer()
+            .debug_selector(move || format!("thread-row-{ix}"))
+            // A6: a right click opens the row's menu at the pointer.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_row_menu(ix, event.position, window, cx);
+                }),
+            )
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let now = if *hovered {
+                    Some(ix)
+                } else if this.hovered_row == Some(ix) {
+                    None
+                } else {
+                    this.hovered_row
+                };
+                if now != this.hovered_row {
+                    this.hovered_row = now;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 let modifiers = event.modifiers();
@@ -1540,6 +1790,7 @@ impl ThreadList {
                                     .text_size(text::BASE)
                                     .font_weight(weight)
                                     .text_color(primary)
+                                    .debug_selector(move || format!("thread-row-{ix}-who"))
                                     .child(row.who.clone()),
                             )
                             .when(!row.count.is_empty(), |el| {
@@ -1644,11 +1895,15 @@ impl ThreadList {
                                         .max_w(px(84.))
                                         .truncate()
                                         .text_size(text::XS)
-                                        .text_color(*color)
+                                        // A17: the tag's text reaches 4.5:1
+                                        // on the row and the selection.
+                                        .text_color(a11y::account_text_color(*color, theme))
                                         .child(tag.clone()),
                                 )
                             })
-                            .child(
+                            .child(if hovered {
+                                hover_actions.take().unwrap_or_else(|| div().into_any_element())
+                            } else {
                                 div()
                                     .flex_none()
                                     .text_size(text::XS)
@@ -1657,8 +1912,10 @@ impl ThreadList {
                                     } else {
                                         theme.text_faint
                                     })
-                                    .child(row.date.clone()),
-                            ),
+                                    .debug_selector(move || format!("thread-row-{ix}-date"))
+                                    .child(row.date.clone())
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
@@ -2341,6 +2598,25 @@ impl Render for ThreadList {
             )
             .children(picker)
             .children(snooze)
+            .children(self.row_menu.as_ref().map(|(menu, _)| menu.clone()))
+    }
+}
+
+/// A hover action button with a fixed debug name (only one row shows them
+/// at a time), for window tests.
+struct HoverButton {
+    id: &'static str,
+    button: IconButton,
+}
+
+impl IntoElement for HoverButton {
+    type Element = gpui::Div;
+    fn into_element(self) -> Self::Element {
+        let id = self.id;
+        div()
+            .flex_none()
+            .debug_selector(move || id.to_owned())
+            .child(self.button)
     }
 }
 

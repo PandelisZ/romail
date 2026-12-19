@@ -31,7 +31,7 @@ use romail_core::backend::{
 };
 use romail_core::config::SyncConfig;
 use romail_core::labels::label_names_match;
-use romail_core::mutation::{LabelDelta, Mutation, MutationState, PendingMutation};
+use romail_core::mutation::{FailureKind, LabelDelta, Mutation, MutationState, PendingMutation};
 use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
 use romail_core::store::{ChangeSet, MailStore, RemoteBatch};
 use romail_core::system_labels;
@@ -1150,7 +1150,19 @@ impl SyncEngine {
                 }
                 // Whatever happens next, its early attempt is used up.
                 early.ids.remove(&entry.id);
-                match self.replay(&entry.mutation) {
+                let mut result = self.replay(&entry.mutation);
+                // The server renumbered the mailbox the change names
+                // messages in: find them again by Message-ID and replay
+                // once; otherwise it fails visibly below.
+                if let Err(Error::StaleTarget(mailbox)) = &result {
+                    let mailbox = mailbox.clone();
+                    result = match self.remap_renumbered(&entry.mutation) {
+                        Ok(Some(remapped)) => self.replay(&remapped),
+                        Ok(None) => Err(Error::StaleTarget(mailbox)),
+                        Err(e) => Err(e),
+                    };
+                }
+                match result {
                     Ok(()) => {
                         self.store.complete_mutation(entry.id)?;
                         self.server_errors.lock().remove(&entry.id);
@@ -1186,8 +1198,9 @@ impl SyncEngine {
                     }
                     Err(e) => {
                         let message = user_message(&entry.mutation, &e);
-                        tracing::warn!(mutation = %entry.id, error = %e, "outbox entry failed permanently");
-                        self.store.fail_mutation(entry.id, &message)?;
+                        let kind = failure_kind(&e);
+                        tracing::warn!(mutation = %entry.id, error = %e, ?kind, "outbox entry failed");
+                        self.store.fail_mutation_as(entry.id, &message, kind)?;
                         self.server_errors.lock().remove(&entry.id);
                         report.failed += 1;
                         self.events.publish(ServiceEvent::MutationFailed {
@@ -1208,6 +1221,35 @@ impl SyncEngine {
         }
         self.refresh_pending_count();
         Ok(())
+    }
+
+    /// [`Mutation::ModifyMessages`] with every message id replaced by the
+    /// one the server uses after renumbering the mailbox (found by the
+    /// cached message's `Message-ID`). `None` when any message cannot be
+    /// found again: the entry then fails as `StaleTarget`, never silently.
+    fn remap_renumbered(&self, mutation: &Mutation) -> Result<Option<Mutation>> {
+        let Mutation::ModifyMessages { message_ids, delta } = mutation else {
+            return Ok(None);
+        };
+        let mut remapped = Vec::with_capacity(message_ids.len());
+        for id in message_ids {
+            let Some(rfc822_id) = self
+                .store
+                .get_message(self.account_id, id)?
+                .and_then(|m| m.rfc822_message_id)
+            else {
+                return Ok(None);
+            };
+            match self.backend.find_renumbered(id, &rfc822_id)? {
+                Some(new_id) => remapped.push(new_id),
+                None => return Ok(None),
+            }
+        }
+        tracing::info!(account = %self.account_id, count = remapped.len(), "outbox change remapped after a UIDVALIDITY change");
+        Ok(Some(Mutation::ModifyMessages {
+            message_ids: remapped,
+            delta: delta.clone(),
+        }))
     }
 
     /// Thread ids a label mutation touches (for reconciliation).
@@ -1625,6 +1667,20 @@ impl SyncEngine {
                 Err(Error::NotFound(_)) if draft.thread_id.is_some() => {
                     self.backend.send_message(&raw, None)?
                 }
+                // The answer was lost after the whole message left. Where
+                // the server files sent mail itself (Gmail, Exchange) the
+                // copy settles it; otherwise the user decides (never an
+                // automatic second send).
+                Err(Error::MaybeSent(text)) => {
+                    let found = match draft.send_message_id.as_deref() {
+                        Some(id) => self.find_sent(id).unwrap_or(None),
+                        None => None,
+                    };
+                    match found {
+                        Some(sent) => sent,
+                        None => return Err(Error::MaybeSent(text)),
+                    }
+                }
                 other => other?,
             },
         };
@@ -1706,7 +1762,21 @@ fn clone_error(error: &Error) -> Error {
 }
 
 /// A sentence for the "could not ..." toast.
+/// How the Outbox presents a failure (which button is primary).
+fn failure_kind(error: &Error) -> FailureKind {
+    match error {
+        Error::MaybeSent(_) => FailureKind::MaybeSent,
+        Error::StaleTarget(_) => FailureKind::StaleTarget,
+        e if e.is_transient() => FailureKind::Transient,
+        _ => FailureKind::Permanent,
+    }
+}
+
 fn user_message(mutation: &Mutation, error: &Error) -> String {
+    // Already a whole sentence for the user.
+    if let Error::MaybeSent(text) = error {
+        return text.clone();
+    }
     let what = match mutation {
         Mutation::ModifyThreads { .. } | Mutation::ModifyMessages { .. } => "update labels",
         Mutation::TrashThreads { .. } => "move to Trash",
@@ -1726,6 +1796,9 @@ fn user_message(mutation: &Mutation, error: &Error) -> String {
     };
     let why = match error {
         Error::Invalid(m) | Error::Config(m) => m.clone(),
+        Error::StaleTarget(mailbox) => format!(
+            "the server renumbered {mailbox} and the message could not be found there again"
+        ),
         Error::Http { status, message } => format!("server said {status}: {message}"),
         other => other.to_string(),
     };

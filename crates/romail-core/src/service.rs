@@ -282,6 +282,18 @@ pub trait MailService: Send + Sync + 'static {
         let _ = event;
     }
 
+    /// **(Round 4, A2)** Before quitting (⌘Q, after the composer saved its
+    /// drafts): push every outbox entry that is due now, waiting at most
+    /// `budget`, and return how many entries are still queued. Scheduled
+    /// sends, sends inside their undo window and failed entries stay for the
+    /// next start: quitting never sends anything early. Blocking: call off
+    /// the UI thread, then [`MailService::shutdown`]. The default has
+    /// nothing to flush.
+    fn flush_before_quit(&self, budget: std::time::Duration) -> Result<usize> {
+        let _ = budget;
+        Ok(0)
+    }
+
     /// The account's "how much mail to keep" policy: its own
     /// (`syncpolicy::backfill_policy_key` in the store's settings), else
     /// `SyncConfig::backfill`. The default reads the setting and falls back

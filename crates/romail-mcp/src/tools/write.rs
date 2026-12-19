@@ -182,6 +182,7 @@ pub(super) fn create_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             }
             ctx.service.save_draft(&draft)?;
             ctx.drafts.remember(&draft);
+            ctx.journal.created_draft(&draft);
             let codes = draft_codes(ctx, &draft);
             let value =
                 json!({ "status": "draft_saved", "draft": draft_json(&account, &draft, &codes) });
@@ -619,7 +620,7 @@ pub(super) enum Simple {
 }
 
 fn applied(ctx: &Ctx, action: &MailAction) -> ToolResult<Output> {
-    let receipt = ctx.service.apply(action)?;
+    let receipt = ctx.apply(action)?;
     Ok(Output::trusted(json!({
         "status": "ok",
         "result": receipt.description,
@@ -713,7 +714,7 @@ pub(super) fn trash(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         audit: format!("threads={n}"),
         confirm: Some(confirm),
         run: Box::new(move |ctx| {
-            let receipt = ctx.service.apply(&action)?;
+            let receipt = ctx.apply(&action)?;
             Ok(Output::trusted(json!({
                 "status": "ok",
                 "result": receipt.description,
@@ -771,7 +772,7 @@ pub(super) fn snooze(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         audit: format!("threads={n} until={}", iso(wake_at)),
         confirm: None,
         run: Box::new(move |ctx| {
-            let receipt = ctx.service.apply(&action)?;
+            let receipt = ctx.apply(&action)?;
             Ok(Output::trusted(json!({
                 "status": "ok",
                 "result": receipt.description,
@@ -913,6 +914,13 @@ pub(super) fn modify_labels(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                     if let Some(why) = forbidden_label(id.as_str()) {
                         return Err(ToolError::invalid(format!("{shown}: {why}")));
                     }
+                    // (A12) Romail's own labels are set by snooze and mute
+                    // only, which also keep their wake times and filters.
+                    if romail_core::labels::ReservedLabel::is_reserved_name(&shown) {
+                        return Err(ToolError::invalid(format!(
+                            "{shown}: this label belongs to Romail; use the snooze, unsnooze or mute tools"
+                        )));
+                    }
                     let list = if adding {
                         &mut delta.add
                     } else {
@@ -956,7 +964,6 @@ pub(super) fn modify_labels(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             let mut changed = 0;
             if !delta.is_empty() {
                 changed += ctx
-                    .service
                     .apply(&MailAction::ModifyLabels {
                         threads: threads.clone(),
                         delta,
@@ -965,7 +972,6 @@ pub(super) fn modify_labels(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             }
             if !(shared_add.is_empty() && shared_remove.is_empty()) {
                 changed += ctx
-                    .service
                     .apply(&MailAction::ModifySharedLabels {
                         threads,
                         add: shared_add,

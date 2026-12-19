@@ -5,11 +5,18 @@
 //! returns a [`ModalFrame`] from `render` and emits `gpui::DismissEvent` when
 //! it wants to close (see `UI_GUIDE.md`, "Adding an overlay").
 //!
+//! **Motion (A7).** A modal springs open (fades in, rises a few points and
+//! widens from 97%) with the glass light ([`GlassOverlay`]) on its panel;
+//! a view that animates its own panel (the command palette) passes its
+//! progress with [`ModalFrame::appear`] and its sweep with
+//! [`ModalFrame::sweep`]. Under Reduce Motion it simply appears.
+//!
 //! **Popover** (menus, pickers anchored to a button): render
 //! `popover(Anchor::TopLeft, popover_panel(cx).child(..))` as a *child of the
 //! trigger element*; it floats above everything via `deferred`. Close it from
 //! `.on_mouse_down_out(..)` on the panel and on `Cancel`.
 
+use super::motion::{self, GlassOverlay, Presence, SpringConfig, Sweep, effects::Effect};
 use crate::keymap::context;
 use crate::theme::{Theme, radius, space, text};
 use gpui::{
@@ -111,6 +118,18 @@ pub struct ModalFrame {
     footer: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
     label: Option<SharedString>,
+    /// Opening progress supplied by the view (`None`: the frame animates
+    /// itself).
+    appear: Option<f32>,
+    sweep: Option<f32>,
+}
+
+/// The frame's own opening motion, kept in keyed element state while the
+/// frame is on screen.
+struct FrameMotion {
+    open: Presence,
+    sweep: Sweep,
+    started: bool,
 }
 
 impl ModalFrame {
@@ -126,7 +145,21 @@ impl ModalFrame {
             footer: None,
             children: SmallVec::new(),
             label: None,
+            appear: None,
+            sweep: None,
         }
+    }
+    /// Drive the opening from the view: `progress` 0 (closed) .. 1 (open,
+    /// may overshoot a little). Without it the frame springs open by itself.
+    pub fn appear(mut self, progress: f32) -> Self {
+        self.appear = Some(progress);
+        self
+    }
+    /// A specular sweep across the panel at this progress (from a
+    /// `motion::Sweep`).
+    pub fn sweep(mut self, progress: Option<f32>) -> Self {
+        self.sweep = progress;
+        self
     }
     /// The accessible name of a dialog without a visible title.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -192,7 +225,7 @@ impl ParentElement for ModalFrame {
 
 impl RenderOnce for ModalFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = Theme::get(cx);
+        let theme = Theme::get(cx).clone();
         // Never larger than the window, whatever size was asked for: the
         // limits are in pixels so they hold wherever the panel is nested.
         let limit = modal_max_size(window.viewport_size(), self.reserve);
@@ -200,14 +233,51 @@ impl RenderOnce for ModalFrame {
             .label
             .or_else(|| self.title.clone())
             .unwrap_or_else(|| "Dialog".into());
+        let prefs = motion::prefs(cx);
+        let (appear, sweep) = match self.appear {
+            Some(appear) => (appear, self.sweep),
+            None => {
+                let now = motion::now(cx);
+                let state = window.use_keyed_state("modal-motion", cx, |_, _| FrameMotion {
+                    open: Presence::hidden(SpringConfig::LIQUID),
+                    sweep: Sweep::new(Effect::SWEEP),
+                    started: false,
+                });
+                let (appear, sweep, animating) = state.update(cx, |state, _| {
+                    if !state.started {
+                        state.started = true;
+                        state.open.show(now);
+                        state
+                            .sweep
+                            .play_after(now, std::time::Duration::from_millis(70), prefs);
+                    }
+                    let moving = state.open.advance(now, prefs.reduce_motion);
+                    (
+                        state.open.progress(),
+                        state.sweep.progress(now),
+                        moving || state.sweep.active(now),
+                    )
+                });
+                if animating {
+                    window.request_animation_frame();
+                }
+                (appear, sweep)
+            }
+        };
+        let width = self.width.min(limit.width) * (0.97 + 0.03 * appear.min(1.));
         div()
             .id("modal")
+            .relative()
+            // Drops into place from just above: never lower than its resting
+            // place, so it never pokes past the limits computed for it.
+            .top(px(-(1. - appear).max(0.) * 10.))
+            .opacity((appear * 1.6).clamp(0., 1.))
             .role(gpui::Role::Dialog)
             .aria_label(name)
             .key_context(context::MODAL)
             .flex()
             .flex_col()
-            .w(self.width.min(limit.width))
+            .w(width)
             .min_h_0()
             .max_h(
                 self.max_height
@@ -298,6 +368,7 @@ impl RenderOnce for ModalFrame {
                         .child(footer),
                 )
             })
+            .child(GlassOverlay::new(&theme, prefs, radius::SHEET).sweep(sweep))
     }
 }
 
@@ -306,6 +377,7 @@ impl RenderOnce for ModalFrame {
 pub fn popover_panel(cx: &App) -> Div {
     let theme = Theme::get(cx);
     super::glass::panel(cx)
+        .relative()
         .flex()
         .flex_col()
         // Rows (radius MD) sit concentric in the panel (radius PANEL).

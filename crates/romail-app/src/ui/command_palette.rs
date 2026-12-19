@@ -30,6 +30,10 @@ use crate::format;
 use crate::keymap::{self, AiAsk, AiTriage, Confirm, EffectiveShortcut, SelectNext, SelectPrev};
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
+use crate::ui::components::motion::{
+    self as motion,
+    palette::{PaletteInput, PaletteMotion},
+};
 use crate::ui::components::{
     Icon, IconName, KeyHint, ListRow, ModalFrame, ModalPlacement, ScrollArea,
 };
@@ -40,7 +44,7 @@ use crate::ui::shell::{OverlayKind, Pane, Shell};
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
 use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
@@ -107,6 +111,9 @@ pub struct PaletteItem {
     color: Option<Hsla>,
     /// Shown first while the query is empty.
     recent: bool,
+    /// A command that acts on the open conversation, while one is open:
+    /// ranked first (A22).
+    thread_scoped: bool,
 }
 
 /// A listed row: an item plus where the query matched its title.
@@ -123,6 +130,10 @@ const EXTRA_COMMANDS: [(&str, BuildAction); 2] = [
     ("Triage the inbox with AI", || Box::new(AiTriage)),
     ("Ask AI about this thread", || Box::new(AiAsk)),
 ];
+
+/// How much a thread-scoped command gains while a conversation is open
+/// (A22): it wins ties and near-ties, never over a clearly better match.
+const THREAD_SCOPED_BONUS: i32 = 8;
 
 /// Split a leading scope character off the query.
 pub fn split_scope(query: &str) -> (Option<PaletteScope>, &str) {
@@ -147,13 +158,21 @@ fn rank(items: &[PaletteItem], scope: PaletteScope, query: &str) -> Vec<Row> {
         PaletteScope::Accounts => item.kind == Kind::Account,
     };
     if needle.trim().is_empty() {
-        // Recently used first, then everything in its natural order.
-        let (recent, rest): (Vec<usize>, Vec<usize>) = (0..items.len())
-            .filter(|ix| allowed(&items[*ix]))
-            .partition(|ix| items[*ix].recent);
-        return recent
+        // Recently used first (so `cmd-k enter` opens the last
+        // conversation and never runs a command by surprise: with a
+        // conversation open, the first row archiving it on `enter` would
+        // be exactly that), then (A22) the commands for the open
+        // conversation, ahead of every other command, then everything in
+        // its natural order.
+        let group = |item: &PaletteItem| match (item.recent, item.thread_scoped) {
+            (true, _) => 0,
+            (false, true) => 1,
+            _ => 2,
+        };
+        let mut listed: Vec<usize> = (0..items.len()).filter(|ix| allowed(&items[*ix])).collect();
+        listed.sort_by_key(|ix| group(&items[*ix]));
+        return listed
             .into_iter()
-            .chain(rest)
             .take(MAX_ROWS)
             .map(|item| Row {
                 item,
@@ -168,7 +187,12 @@ fn rank(items: &[PaletteItem], scope: PaletteScope, query: &str) -> Vec<Row> {
         .filter_map(|(ix, item)| {
             let found = fuzzy::match_query(needle, &item.title, &item.detail)?;
             Some((
-                found.score,
+                found.score
+                    + if item.thread_scoped {
+                        THREAD_SCOPED_BONUS
+                    } else {
+                        0
+                    },
                 Row {
                     item: ix,
                     ranges: found.ranges,
@@ -250,6 +274,7 @@ fn thread_item(
         },
         color: account.map(|account| theme.account_tag(account)),
         recent: true,
+        thread_scoped: false,
     }
 }
 
@@ -266,6 +291,13 @@ pub struct CommandPalette {
     /// whatever happened to be first before the recent conversations loaded.
     moved: bool,
     scroll: ScrollHandle,
+    /// Visuals only (owner motion): the liquid-glass open, the gliding
+    /// selection highlight, the height morph.
+    motion: PaletteMotion,
+    /// What thread-scoped commands act on (A22): the open conversation's
+    /// subject or "3 conversations".
+    context: Option<SharedString>,
+    _load_context: Task<()>,
     _load_threads: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -337,6 +369,9 @@ impl CommandPalette {
             selected: 0,
             moved: false,
             scroll: ScrollHandle::new(),
+            motion: PaletteMotion::new(),
+            context: None,
+            _load_context: Task::ready(()),
             _load_threads: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -344,8 +379,40 @@ impl CommandPalette {
         this.rows = rank(&this.items, scope, "");
         if matches!(scope, PaletteScope::Everything) {
             this.load_recent_threads(recent_threads, cx);
+            this.load_context(cx);
         }
         this
+    }
+
+    /// Read the subject of what the thread commands act on, off the UI
+    /// thread (A22).
+    fn load_context(&mut self, cx: &mut Context<Self>) {
+        let targets = self.mailbox.read(cx).action_targets();
+        if targets.is_empty() {
+            return;
+        }
+        if targets.len() > 1 {
+            self.context = crate::ui::thread_list::picker::context_chip(&[], targets.len());
+            return;
+        }
+        let store = AppState::store(cx);
+        self._load_context = cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move { store.get_thread_summaries(&targets) })
+                .await
+                .unwrap_or_default();
+            let subjects: Vec<String> = found.into_iter().map(|t| t.subject).collect();
+            this.update(cx, |this, cx| {
+                this.context = crate::ui::thread_list::picker::context_chip(&subjects, 1);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The context chip's text (tests).
+    pub fn context_chip(&self) -> Option<&SharedString> {
+        self.context.as_ref()
     }
 
     /// Everything except threads, which arrive from the store afterwards.
@@ -353,6 +420,8 @@ impl CommandPalette {
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let mut items: Vec<PaletteItem> = Vec::new();
+        // A22: while a conversation is open, its commands come first.
+        let thread_open = mailbox.open_thread().is_some();
 
         for (ix, command) in self.commands.iter().enumerate() {
             let name = command.action().name();
@@ -366,6 +435,11 @@ impl CommandPalette {
                 color: None,
                 // Quit never leads the list as "recently used".
                 recent: recent_commands.contains(&name) && name != keymap::Quit.name(),
+                // Acts on the open conversation: a thread action bound in
+                // the list and the reader (not Undo, not Select all).
+                thread_scoped: thread_open
+                    && command.section == keymap::Section::Actions
+                    && command.context.is_some_and(|c| c.contains("Reader")),
             });
         }
         for (ix, (title, make)) in EXTRA_COMMANDS.iter().enumerate() {
@@ -378,6 +452,7 @@ impl CommandPalette {
                 icon: IconName::Sparkles,
                 color: None,
                 recent: recent_commands.contains(&make().name()),
+                thread_scoped: thread_open && *title == "Ask AI about this thread",
             });
         }
         // Recently used commands lead in the order they were used.
@@ -414,6 +489,7 @@ impl CommandPalette {
                     .as_ref()
                     .and_then(|color| crate::theme::hex_color(&color.background)),
                 recent: false,
+                thread_scoped: false,
             });
         }
         let several_accounts = mailbox.accounts().len() > 1;
@@ -439,8 +515,11 @@ impl CommandPalette {
                         icon: label_icon(id),
                         color: None,
                         recent: false,
+                        thread_scoped: false,
                     });
-                } else {
+                } else if romail_core::labels::is_user_label(label) {
+                    // A12: `Romail/Snoozed` and `Romail/Muted` are never
+                    // offered (the Snoozed view has its own command).
                     items.push(PaletteItem {
                         target: PaletteTarget::Label {
                             account: Some(account.id),
@@ -459,6 +538,7 @@ impl CommandPalette {
                             .label_color(label)
                             .or_else(|| several_accounts.then(|| theme.account_tag(account))),
                         recent: false,
+                        thread_scoped: false,
                     });
                 }
             }
@@ -479,6 +559,7 @@ impl CommandPalette {
                     icon: IconName::User,
                     color: Some(theme.account_tag(account)),
                     recent: false,
+                    thread_scoped: false,
                 });
             }
         }
@@ -786,13 +867,55 @@ pub(crate) fn open_search_overlay(
     shell.open_overlay(OverlayKind::Search, ModalPlacement::Top, view, window, cx);
 }
 
+/// Height of the result list for `rows` rows: sized to content up to the
+/// list's maximum (the frame's padding included), or the empty message.
+fn list_height(rows: usize) -> f32 {
+    if rows == 0 {
+        EMPTY_HEIGHT
+    } else {
+        (rows as f32 * ROW_HEIGHT + LIST_PADDING).min(MAX_LIST_HEIGHT)
+    }
+}
+
+const MAX_LIST_HEIGHT: f32 = 360.;
+const LIST_PADDING: f32 = 8.;
+const EMPTY_HEIGHT: f32 = 56.;
+
 impl Render for CommandPalette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let match_style = MatchStyle {
             color: theme.accent,
             background: None,
         };
+        // Motion (visual only; the selection above is already current).
+        let (prefix_scope, _) = split_scope(self.input.read(cx).text());
+        let mode = match prefix_scope.unwrap_or(self.scope) {
+            PaletteScope::Everything => 0,
+            PaletteScope::Commands => 1,
+            PaletteScope::Labels => 2,
+            PaletteScope::Accounts => 3,
+        };
+        let prefs = motion::prefs(cx);
+        let frame = self.motion.frame(
+            motion::now(cx),
+            prefs,
+            PaletteInput {
+                selected: (!self.rows.is_empty()).then_some(self.selected),
+                row_height: ROW_HEIGHT,
+                list_height: list_height(self.rows.len()),
+                mode,
+            },
+        );
+        if frame.animating {
+            window.request_animation_frame();
+        }
+        let field_icon = match prefix_scope.unwrap_or(self.scope) {
+            PaletteScope::Everything | PaletteScope::Commands => IconName::Command,
+            PaletteScope::Labels => IconName::Tag,
+            PaletteScope::Accounts => IconName::User,
+        };
+        let light = motion::effects::Light::of(&theme);
         let rows: Vec<_> = self
             .rows
             .iter()
@@ -807,6 +930,7 @@ impl Render for CommandPalette {
                 });
                 ListRow::new(("palette-row", row_ix))
                     .selected(selected)
+                    .selection_fill(false)
                     .label(self.spoken_row(row_ix))
                     .position(row_ix + 1, self.rows.len())
                     .height(px(ROW_HEIGHT))
@@ -829,8 +953,15 @@ impl Render for CommandPalette {
                                 item.detail.clone()
                             }),
                     )
+                    // A23: chords as one cap, "then" between steps, "or"
+                    // between alternatives.
                     .when(!item.keys.is_empty(), |row| {
-                        row.trailing(KeyHint::new(item.keys.clone()).subtle())
+                        row.trailing(
+                            crate::ui::help::shortcut_keys::ShortcutKeys::display(
+                                &item.keys.split("  or  ").collect::<Vec<_>>(),
+                            )
+                            .subtle(),
+                        )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.selected = row_ix;
@@ -862,36 +993,74 @@ impl Render for CommandPalette {
                     .width(px(620.))
                     .max_height(px(470.))
                     .flush()
+                    .appear(frame.appear)
+                    .sweep(frame.sweep)
                     .header(
-                        div().p(space::S2).child(
-                            TextField::new(&self.input)
-                                .icon(if self.scope == PaletteScope::Labels {
-                                    IconName::Tag
-                                } else {
-                                    IconName::Command
-                                })
-                                .borderless(),
-                        ),
+                        div()
+                            .p(space::S2)
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    TextField::new(&self.input).icon(field_icon).borderless(),
+                                ),
+                            )
+                            // A22: what the thread commands act on.
+                            .when_some(self.context.clone(), |el, context| {
+                                el.child(crate::ui::thread_list::picker::context_chip_element(
+                                    context, &theme,
+                                ))
+                            }),
                     )
                     .child(if empty {
                         div()
-                            .p(space::S5)
+                            .h(px(frame.list_height))
+                            .max_h_full()
+                            .overflow_hidden()
+                            .px(space::S5)
+                            .flex()
+                            .items_center()
                             .text_color(theme.text_faint)
                             .child(crate::ui::a11y::text("palette-empty", "Nothing matches"))
                             .into_any_element()
                     } else {
+                        // One highlight glides between the rows (they draw no
+                        // fill of their own) and shimmers where it lands.
+                        let highlight = div()
+                            .absolute()
+                            .top(px(frame.glide_top))
+                            .left(space::S1)
+                            .right(space::S3)
+                            .h(px(ROW_HEIGHT))
+                            .rounded(crate::theme::radius::MD)
+                            .bg(theme.selection)
+                            .child(motion::effects::sweep(
+                                frame.shimmer.filter(|_| !prefs.reduce_transparency),
+                                light.shimmer,
+                                crate::theme::radius::MD,
+                                0.35,
+                            ));
                         div()
-                            .h(px(360.))
+                            .h(px(frame.list_height))
                             .max_h_full()
+                            .overflow_hidden()
                             .py(space::S1)
                             .child(
                                 ScrollArea::new("palette-rows", &self.scroll).child(
                                     div()
+                                        // A20: the options sit in a list box
+                                        // (AXList with selected rows on macOS).
+                                        .id("palette-results")
+                                        .role(gpui::Role::ListBox)
+                                        .aria_label("Results")
+                                        .relative()
                                         .flex()
                                         .flex_col()
                                         .flex_none()
                                         .pl(space::S1)
                                         .pr(space::S3)
+                                        .child(highlight)
                                         .children(rows),
                                 ),
                             )
@@ -943,6 +1112,7 @@ mod tests {
             icon: IconName::Command,
             color: None,
             recent,
+            thread_scoped: false,
         }
     }
 

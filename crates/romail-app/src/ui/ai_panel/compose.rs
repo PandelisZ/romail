@@ -575,6 +575,9 @@ impl AiComposer {
         };
         let strip = div()
             .id("ai-assist-strip")
+            .debug_selector(|| "ai-assist-strip".into())
+            // Never squeezed: the composer below gives up height instead.
+            .flex_none()
             .track_focus(&self.menu_focus)
             .on_key_down(cx.listener(Self::on_menu_key))
             .flex()
@@ -706,7 +709,18 @@ impl Render for AiComposer {
             .flex_col()
             .gap(space::S2)
             .min_h_0()
+            .max_h_full()
             .child(self.render_strip(cx))
-            .child(self.composer.clone())
+            // Leftover (560x420): the strip sits above the composer and the
+            // composer shrinks under it; they never overlap.
+            .child(
+                div()
+                    .debug_selector(|| "ai-assist-composer".into())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.composer.clone()),
+            )
     }
 }

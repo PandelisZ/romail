@@ -187,14 +187,26 @@ impl Session {
                     data.extend_from_slice(&line);
                 }
                 let data = crate::smtp::dot_unstuff(&data);
-                // A fault after the message was transmitted.
-                match self.fault("BODY")? {
-                    Some(Next::Go) => {
-                        self.from = None;
-                        return Ok(Next::Go);
+                // A fault after the message was transmitted. `DropMidResponse`
+                // here: the server accepts (delivers) the message and the
+                // connection dies before its final reply is read.
+                let lose_reply = {
+                    let mut st = self.shared.state.lock();
+                    let lose = st.peek_smtp_fault("BODY") == Some(MockAction::DropMidResponse);
+                    if lose {
+                        st.take_smtp_fault("BODY");
                     }
-                    Some(next) => return Ok(next),
-                    None => {}
+                    lose
+                };
+                if !lose_reply {
+                    match self.fault("BODY")? {
+                        Some(Next::Go) => {
+                            self.from = None;
+                            return Ok(Next::Go);
+                        }
+                        Some(next) => return Ok(next),
+                        None => {}
+                    }
                 }
                 let from = self.from.take().unwrap_or_default();
                 let recipients = std::mem::take(&mut self.recipients);
@@ -209,6 +221,9 @@ impl Session {
                         recipients,
                         data,
                     });
+                }
+                if lose_reply {
+                    return Ok(Next::Close);
                 }
                 self.say("250 2.0.0 OK queued")?;
             }

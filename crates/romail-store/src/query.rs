@@ -94,6 +94,9 @@ enum Source {
         /// `after:` / `newer_than:` term: a thread is never older than its
         /// messages), which ends the walk there instead of at the bottom.
         since: Option<i64>,
+        /// Only threads whose sort date is at most this (the Waiting view's
+        /// age): the walk starts there instead of at the top.
+        until: Option<i64>,
     },
     /// Threads listed under any of these per-account labels, optionally
     /// restricted like [`Source::Labels`]. Never empty.
@@ -148,6 +151,7 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
             labels: vec![label.as_str().to_owned()],
             filter: None,
             since: None,
+            until: None,
         },
         MailboxView::Search(text) => plan_search(conn, query.scope, &SearchQuery::parse(text))?,
         MailboxView::SharedLabel(id) => {
@@ -177,11 +181,15 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
             }
         }
         MailboxView::Contact(email) => plan_contact(email),
-        // STUB (engine-items): the A16 Waiting view (one indexed,
-        // keyset-paged query; ARCHITECTURE.md section 21.2).
-        MailboxView::Waiting { .. } => {
-            return Err(romail_core::Error::unimplemented("the Waiting view").into());
-        }
+        // A16: one range scan of the maintained `WAITING` membership in
+        // display order, starting at the age bound (keyset-paged like any
+        // label; the unified scope uses `thread_labels_all`).
+        MailboxView::Waiting { older_than_days } => Source::Labels {
+            labels: vec![crate::write::WAITING.to_owned()],
+            filter: None,
+            since: None,
+            until: Some(waiting_cutoff(Timestamp::now().0, *older_than_days)),
+        },
     };
     Ok(Plan {
         scope: query.scope,
@@ -224,6 +232,11 @@ fn plan_contact(email: &str) -> Source {
             since: None,
         }),
     }
+}
+
+/// The newest sort date a thread may have to be listed as waiting.
+pub(crate) fn waiting_cutoff(now_ms: i64, older_than_days: u32) -> i64 {
+    now_ms.saturating_sub(i64::from(older_than_days).saturating_mul(DAY_MS))
 }
 
 fn scope_account(scope: AccountScope) -> Option<AccountId> {
@@ -634,6 +647,7 @@ fn plan_search(conn: &Connection, scope: AccountScope, query: &SearchQuery) -> R
         // Not for Trash/Spam walks: they are short, and the bound is about
         // the visible part of a thread.
         since: if include_hidden { None } else { since },
+        until: None,
     })
 }
 
@@ -755,6 +769,7 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
             labels,
             filter,
             since,
+            until,
         } => {
             // Pin the index that already has the display order for the scope.
             sql.push(match plan.scope {
@@ -775,6 +790,9 @@ fn candidates(plan: &Plan) -> Option<Candidates> {
                     sql.bind(label.clone());
                 }
                 sql.push(")");
+            }
+            if let Some(until) = until {
+                sql.push(" AND tl.last_date <= ").bind(*until);
             }
             push_exists(&mut sql, filter.as_ref(), *since);
             Some(Candidates {
@@ -945,6 +963,7 @@ pub(crate) fn page_sql_with(
                     labels: vec![label],
                     filter: Some(probing),
                     since: walk.since,
+                    until: None,
                 },
                 Driver::Pairs(pairs) => Source::Pairs {
                     pairs,

@@ -291,7 +291,7 @@ impl SearchBar {
                 .collect();
             for account in mailbox.accounts_in_scope() {
                 for label in mailbox.labels(account.id) {
-                    if !label.is_system() && !names.contains(&label.name) {
+                    if romail_core::labels::is_user_label(label) && !names.contains(&label.name) {
                         names.push(label.name.clone());
                     }
                 }
@@ -1294,6 +1294,10 @@ impl Render for SearchBar {
                     .child(
                         ScrollArea::new("search-rows", &self.scroll).child(
                             div()
+                                // A20: results are a list box of options.
+                                .id("search-results")
+                                .role(gpui::Role::ListBox)
+                                .aria_label("Results")
                                 .flex()
                                 .flex_col()
                                 .flex_none()

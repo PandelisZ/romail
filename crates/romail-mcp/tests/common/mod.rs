@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use romail_core::account::{Capabilities, MailProvider};
 use romail_core::backend::{LabelSpec, RemoteLabel};
 use romail_core::cancel::CancelToken;
+use romail_core::canvas::{CanvasMailAction, CanvasPrincipal, CanvasToolHost, CanvasToolSpec};
 use romail_core::contacts::{Contact, ContactQuery, sort_contacts};
 use romail_core::event::{EventBus, ServiceEvent, SyncStatus};
 use romail_core::filters::{Filter, FilterSpec};
@@ -300,8 +301,33 @@ impl State {
                             .any(|a| a.same_mailbox(email))
                     })
             }
-            // STUB (engine-items): the A16 Waiting view in this test store.
-            MailboxView::Waiting { .. } => false,
+            // (A16) The newest visible message that is not a draft is the
+            // user's own (SENT, or from the account's address), and older
+            // than the given age: the store's rule.
+            MailboxView::Waiting { older_than_days } => {
+                let own = self
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == s.key.account_id)
+                    .map(|a| a.email.clone())
+                    .unwrap_or_default();
+                let cutoff = Timestamp::now().0 - i64::from(*older_than_days) * 86_400_000;
+                !hidden
+                    && s.last_date.0 <= cutoff
+                    && self
+                        .thread_messages(&s.key)
+                        .into_iter()
+                        .filter(|m| {
+                            !m.message.has_label(system_labels::DRAFT)
+                                && !m.message.has_label(system_labels::TRASH)
+                                && !m.message.has_label(system_labels::SPAM)
+                        })
+                        .max_by_key(|m| m.message.date)
+                        .is_some_and(|m| {
+                            m.message.has_label(system_labels::SENT)
+                                || m.message.from.same_mailbox(&own)
+                        })
+            }
             MailboxView::SharedLabel(id) => {
                 !hidden
                     && self
@@ -1273,10 +1299,25 @@ impl MailService for FakeService {
             }
         }
         s.recount();
+        // The plain inverse, as the real service computes it for these.
+        let threads = action.threads().to_vec();
+        let undo = match action {
+            MailAction::Archive { .. } => vec![MailAction::Unarchive { threads }],
+            MailAction::Trash { .. } => vec![MailAction::Untrash { threads }],
+            MailAction::SetRead { read, .. } => vec![MailAction::SetRead {
+                threads,
+                read: !read,
+            }],
+            MailAction::SetMuted { muted, .. } => vec![MailAction::SetMuted {
+                threads,
+                muted: !muted,
+            }],
+            _ => Vec::new(),
+        };
         Ok(ActionReceipt {
             description: action.describe().to_owned(),
             affected,
-            undo: Vec::new(),
+            undo,
         })
     }
     fn undo(&self, _: &ActionReceipt) -> Result<()> {
@@ -1619,7 +1660,55 @@ impl OneTimeCodeScanner for FakeScanner {
     }
 }
 
+/// Stand-in for the canvas engine (`romail-canvas`): two `canvas_*` tools,
+/// one tool with a name it must not be able to claim, and a record of what
+/// it was told.
+#[derive(Default)]
+pub struct FakeCanvas {
+    pub calls: Mutex<Vec<(CanvasPrincipal, String, Value)>>,
+    pub actions: Mutex<Vec<CanvasMailAction>>,
+}
+
+impl CanvasToolHost for FakeCanvas {
+    fn tools(&self) -> Vec<CanvasToolSpec> {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "text": { "type": "string" } },
+            "additionalProperties": false
+        });
+        ["canvas_emit", "canvas_status", "send_everything"]
+            .into_iter()
+            .map(|name| CanvasToolSpec {
+                name: name.to_owned(),
+                description: format!("{name} (test)"),
+                input_schema: schema.clone(),
+            })
+            .collect()
+    }
+
+    fn call(&self, principal: &CanvasPrincipal, tool: &str, args: Value) -> Result<Value> {
+        self.calls
+            .lock()
+            .push((principal.clone(), tool.to_owned(), args.clone()));
+        if args["text"] == "fail" {
+            return Err(Error::Invalid("the block is malformed".into()));
+        }
+        Ok(serde_json::json!({ "status": "ok", "tool": tool }))
+    }
+
+    fn record_mail_action(&self, _principal: &CanvasPrincipal, action: CanvasMailAction) {
+        self.actions.lock().push(action);
+    }
+}
+
+/// A canvas session token the test host resolves.
+pub const CANVAS_TOKEN: &str = "romail_canvas_test_0123456789abcdef0123456789abcdef";
+
 pub struct TestHost {
+    /// Canvas session tokens the "app" resolves, with their principals.
+    pub canvas_sessions: Mutex<Vec<(String, CanvasPrincipal)>>,
+    /// The canvas engine; `None` = canvas off.
+    pub canvas: Mutex<Option<Arc<FakeCanvas>>>,
     pub fake: Arc<Fake>,
     pub service: Arc<FakeService>,
     pub config: Mutex<McpConfig>,
@@ -1643,6 +1732,8 @@ impl TestHost {
         config.delete_label = romail_core::mcp::ActionPolicy::Allow;
         config.rate_limit_per_minute = 0;
         Arc::new(TestHost {
+            canvas_sessions: Mutex::new(Vec::new()),
+            canvas: Mutex::new(None),
             service: FakeService::new(fake.clone()),
             fake,
             config: Mutex::new(config),
@@ -1650,6 +1741,23 @@ impl TestHost {
             scanner: Mutex::new(Some(Arc::new(FakeScanner))),
             token: Mutex::new(TOKEN.to_owned()),
         })
+    }
+
+    /// Turn the canvas on with one agent session (`CANVAS_TOKEN`), started
+    /// by the user or by the schedule.
+    pub fn enable_canvas(&self, unattended: bool, unattended_actions: bool) -> Arc<FakeCanvas> {
+        let engine = Arc::new(FakeCanvas::default());
+        *self.canvas.lock() = Some(engine.clone());
+        *self.canvas_sessions.lock() = vec![(
+            CANVAS_TOKEN.to_owned(),
+            CanvasPrincipal {
+                session: "agent-1".into(),
+                run: Some("run-1".into()),
+                unattended,
+                unattended_actions,
+            },
+        )];
+        engine
     }
 
     pub fn configure(&self, change: impl FnOnce(&mut McpConfig)) {
@@ -1680,6 +1788,19 @@ impl McpHost for TestHost {
     }
     fn code_scanner(&self) -> Option<Arc<dyn OneTimeCodeScanner>> {
         self.scanner.lock().clone()
+    }
+    fn canvas_principal(&self, presented_token: &str) -> Option<CanvasPrincipal> {
+        self.canvas_sessions
+            .lock()
+            .iter()
+            .find(|(token, _)| romail_mcp::token::tokens_match(presented_token, token))
+            .map(|(_, p)| p.clone())
+    }
+    fn canvas_tools(&self) -> Option<Arc<dyn CanvasToolHost>> {
+        self.canvas
+            .lock()
+            .clone()
+            .map(|c| c as Arc<dyn CanvasToolHost>)
     }
 }
 
@@ -1780,8 +1901,13 @@ pub fn auth() -> String {
 
 /// POST a JSON-RPC message with the usual headers and the test token.
 pub fn rpc(port: u16, session: Option<&str>, message: &Value) -> RawResponse {
+    rpc_as(port, TOKEN, session, message)
+}
+
+/// [`rpc`] with the given bearer token.
+pub fn rpc_as(port: u16, token: &str, session: Option<&str>, message: &Value) -> RawResponse {
     let host = format!("127.0.0.1:{port}");
-    let auth = auth();
+    let auth = format!("Bearer {token}");
     let mut headers = vec![
         ("Host", host.as_str()),
         ("Authorization", auth.as_str()),

@@ -9,7 +9,7 @@
 //! the network runs on the background executor.
 
 use super::prefs::{self, describe_seconds, presets_with};
-use super::rows::{Row, RowId, TextKind, Value};
+use super::rows::{Control, Row, RowId, TextKind, Value};
 use super::{Page, Settings};
 use crate::format;
 use crate::keymap::{self, AddAccount, BindingProblem, Section, display_keys};
@@ -306,6 +306,8 @@ pub(super) struct Extra {
     /// Swallows the late `enter` after a recording: see [`RECORD_SETTLE`].
     settling: Option<(Subscription, Task<()>)>,
     shortcut_note: Option<ShortcutNote>,
+    /// What the Shortcuts page is filtered by (A23).
+    shortcut_filter: String,
 }
 
 impl Settings {
@@ -969,7 +971,14 @@ impl Settings {
             Section::Integrations,
             Section::Application,
         ];
-        let mut rows = vec![Row::note(format!(
+        let mut rows = vec![Row::text(
+            RowId::ShortcutsFilter,
+            "Filter",
+            self.extra.shortcut_filter.clone(),
+            "Type / to filter by action, section or key",
+            TextKind::Plain,
+        )];
+        rows.push(Row::note(format!(
             "{} on a shortcut records a new one: press the keys (up to {MAX_SEQUENCE} in a row, \
              like G then I), then {} or wait a moment. {} puts the default back, {} removes the \
              shortcut.",
@@ -977,7 +986,7 @@ impl Settings {
             display_keys("enter"),
             display_keys("backspace"),
             display_keys("shift-backspace"),
-        ))];
+        )));
         if !keymap::overrides().is_empty() {
             rows.push(Row::button(
                 RowId::ShortcutsResetAll,
@@ -1075,7 +1084,19 @@ impl Settings {
         ] {
             rows.push(Row::info(title, display_keys(keys)));
         }
-        rows
+        filter_shortcut_rows(rows, &self.extra.shortcut_filter)
+    }
+
+    /// The Shortcuts filter (A23).
+    pub fn shortcut_filter(&self) -> &str {
+        &self.extra.shortcut_filter
+    }
+
+    pub(super) fn set_shortcut_filter(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.extra.shortcut_filter != text {
+            self.extra.shortcut_filter = text.to_owned();
+            cx.notify();
+        }
     }
 
     // ---- shortcuts ----
@@ -1299,6 +1320,8 @@ impl Settings {
         prefs::update_config(cx, |config| change(&mut config.keymap));
         let overrides = AppState::get(cx).config.keymap.clone();
         keymap::apply_overrides(&overrides, cx);
+        // A4: the menu bar's key equivalents follow the new keys.
+        crate::ui::help::menu::refresh(cx);
     }
 
     /// `backspace` / `shift-backspace` on a shortcut row. True if handled.
@@ -1676,6 +1699,7 @@ impl Settings {
 
             // ---- shortcuts ----
             (R::Shortcut(action), V::Press) => self.start_recording(&action, cx),
+            (R::ShortcutsFilter, V::Text(text)) => self.set_shortcut_filter(&text, cx),
             (R::ShortcutsResetAll, V::Press) => {
                 if self.confirmed(&R::ShortcutsResetAll, cx) {
                     self.save_keymap(cx, |overrides| *overrides = Default::default());
@@ -1716,6 +1740,50 @@ fn display_keys_or_palette<A: gpui::Action + Default>() -> String {
     } else {
         hint
     }
+}
+
+/// Keep the shortcut rows that match `filter` (case-insensitive, by title,
+/// keys or section title) and the section headers that still have a row;
+/// the filter field itself always stays. An empty filter keeps everything.
+pub fn filter_shortcut_rows(rows: Vec<Row>, filter: &str) -> Vec<Row> {
+    let needle = filter.trim().to_lowercase();
+    if needle.is_empty() {
+        return rows;
+    }
+    let needle_keys = display_keys(&needle).to_lowercase();
+    let matches = |row: &Row, section: &str| {
+        let text = row.spoken().to_lowercase();
+        text.contains(&needle)
+            || (!needle_keys.is_empty() && text.contains(&needle_keys))
+            || section.contains(&needle)
+    };
+    let mut out: Vec<Row> = Vec::new();
+    let mut header: Option<Row> = None;
+    let mut section = String::new();
+    for row in rows {
+        match (&row.id, &row.control) {
+            (RowId::ShortcutsFilter, _) => out.push(row),
+            (_, Control::Header) => {
+                section = row.label.to_lowercase();
+                header = Some(row);
+            }
+            (_, Control::Note) | (RowId::ShortcutsResetAll, _) => {}
+            _ if matches(&row, &section) => {
+                if let Some(header) = header.take() {
+                    out.push(header);
+                }
+                out.push(row);
+            }
+            _ => {}
+        }
+    }
+    if out.len() == 1 {
+        out.push(Row::note(format!(
+            "No shortcut matches \"{}\".",
+            filter.trim()
+        )));
+    }
+    out
 }
 
 #[cfg(test)]

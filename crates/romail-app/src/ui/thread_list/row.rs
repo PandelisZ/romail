@@ -48,15 +48,20 @@ pub struct RowDisplay {
     /// The thread came back from a snooze and is at the top because of it.
     pub resurfaced: bool,
     pub muted: bool,
-    /// The whole row as a screen reader says it: state first (unread,
-    /// starred), then who, what and when. Prepared here so that drawing a
-    /// row costs one reference count for it.
+    /// The row's accessible name (A20): state words (unread, starred),
+    /// then who and the subject. Prepared here so that drawing a row costs
+    /// one reference count for it.
     pub spoken: SharedString,
+    /// The row's accessible description (A20): count, snippet, date, flags.
+    pub description: SharedString,
 }
 
 impl RowDisplay {
+    /// A20: the accessible name: state words, then who and what
+    /// ("Unread, Starred, Maya, Ada, Quarterly numbers"). The selected state
+    /// is AccessKit's `selected` property, not a word.
     fn speak(&self) -> SharedString {
-        let mut parts: Vec<&str> = Vec::with_capacity(16);
+        let mut parts: Vec<&str> = Vec::with_capacity(6);
         if self.unread {
             parts.push("Unread");
         }
@@ -67,13 +72,22 @@ impl RowDisplay {
             parts.push("Important");
         }
         parts.push(&self.who);
+        parts.push(&self.subject);
+        parts.join(", ").into()
+    }
+
+    /// A20: the accessible description: the message count, the snippet
+    /// (without the subject when it repeats it), the date, then flags,
+    /// labels and the account.
+    fn describe(&self) -> SharedString {
+        let mut parts: Vec<&str> = Vec::with_capacity(12);
         let count = (!self.count.is_empty()).then(|| format!("{} messages", self.count));
         if let Some(count) = &count {
             parts.push(count);
         }
-        parts.push(&self.subject);
-        if !self.snippet.is_empty() {
-            parts.push(&self.snippet);
+        let snippet = strip_leading_subject(&self.snippet, &self.subject);
+        if !snippet.is_empty() {
+            parts.push(snippet);
         }
         parts.push(&self.date);
         if self.has_attachments {
@@ -115,7 +129,22 @@ impl RowDisplay {
         if let Some(account) = &account {
             parts.push(account);
         }
+        parts.retain(|p| !p.is_empty());
         parts.join(", ").into()
+    }
+}
+
+/// The snippet without a leading copy of the subject (many messages start
+/// their text with it), trimmed of the separator that followed.
+pub fn strip_leading_subject<'a>(snippet: &'a str, subject: &str) -> &'a str {
+    let subject = subject.trim();
+    if subject.is_empty() {
+        return snippet;
+    }
+    match snippet.get(..subject.len()) {
+        Some(head) if head.eq_ignore_ascii_case(subject) => snippet[subject.len()..]
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '—' | ':' | '.')),
+        _ => snippet,
     }
 }
 
@@ -310,9 +339,35 @@ impl RowDisplay {
                 .is_some_and(|at| at >= thread.last_date),
             muted: thread.local.muted,
             spoken: SharedString::default(),
+            description: SharedString::default(),
         };
         row.spoken = row.speak();
+        row.description = row.describe();
         row
+    }
+}
+
+#[cfg(test)]
+mod a20_tests {
+    use super::strip_leading_subject;
+
+    #[test]
+    fn the_description_does_not_repeat_the_subject() {
+        assert_eq!(
+            strip_leading_subject("Quarterly numbers - here they are", "Quarterly numbers"),
+            "here they are"
+        );
+        assert_eq!(
+            strip_leading_subject("quarterly numbers: attached", "Quarterly Numbers"),
+            "attached"
+        );
+        assert_eq!(
+            strip_leading_subject("Hello there", "Quarterly"),
+            "Hello there"
+        );
+        assert_eq!(strip_leading_subject("Hi", ""), "Hi");
+        // A subject longer than the snippet, or a cut inside a character.
+        assert_eq!(strip_leading_subject("é", "ab"), "é");
     }
 }
 
@@ -444,15 +499,23 @@ mod tests {
         assert!(row.unread && row.starred && row.has_attachments && !row.has_draft);
         assert!(row.chips.is_empty(), "system labels are not chips");
         assert!(row.account.is_none());
-        // What a screen reader says: state, people, subject, snippet, date.
-        assert!(
-            row.spoken.starts_with(
-                "Unread, Starred, Maya, Ada, 4 messages, Quarterly numbers, Line one line two end, "
-            ),
-            "{}",
-            row.spoken
+        // A20: the name is state, people and subject; the rest (count,
+        // snippet, date, flags) is the description.
+        assert_eq!(
+            row.spoken.as_ref(),
+            "Unread, Starred, Maya, Ada, Quarterly numbers"
         );
-        assert!(row.spoken.ends_with(", Has attachments"), "{}", row.spoken);
+        assert!(
+            row.description
+                .starts_with("4 messages, Line one line two end, "),
+            "{}",
+            row.description
+        );
+        assert!(
+            row.description.ends_with(", Has attachments"),
+            "{}",
+            row.description
+        );
         assert!(row.snoozed.is_empty() && !row.resurfaced && !row.muted);
 
         // Snoozed with a wake time, muted, and back from a snooze.

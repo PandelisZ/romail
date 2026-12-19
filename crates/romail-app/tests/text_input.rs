@@ -771,3 +771,53 @@ fn a_plain_input_ignores_the_formatting_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-down cmd-v");
     assert_eq!(text(&input, cx), "- one\n- two");
 }
+
+/// Leftover from round 3: a keystroke in a long draft lays out only the
+/// edited line, and the whole keystroke (dispatch, edit, layout, paint)
+/// stays inside one 120 Hz frame.
+#[gpui::test]
+fn typing_in_a_2000_line_draft_shapes_only_the_edited_line(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, |window, cx| {
+        TextInput::multi_line(window, cx)
+            .rich_text()
+            .min_rows(14)
+            .max_height(px(420.))
+    });
+    let draft: String = (0..2000)
+        .map(|i| format!("Line {i} of a long draft, with enough words in it to look like mail.\n"))
+        .collect();
+    input.update(cx, |input, cx| input.set_text(draft, cx));
+    cx.run_until_parked();
+    let first = input.read_with(cx, |input, _| input.take_lines_shaped());
+    assert!(
+        first >= 2000,
+        "the first layout shapes every line ({first})"
+    );
+    // Put the caret in the middle of the draft.
+    input.update(cx, |input, cx| {
+        let middle = input.text().len() / 2;
+        input.set_selection(middle..middle, cx);
+    });
+    cx.run_until_parked();
+    input.read_with(cx, |input, _| input.take_lines_shaped());
+
+    let mut times = Vec::new();
+    for _ in 0..12 {
+        let started = std::time::Instant::now();
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        times.push(started.elapsed());
+        let shaped = input.read_with(cx, |input, _| input.take_lines_shaped());
+        assert!(
+            shaped <= 2,
+            "a keystroke shaped {shaped} lines, not just the edited one"
+        );
+    }
+    times.sort();
+    let median = times[times.len() / 2];
+    eprintln!("2,000-line draft: median keystroke {median:?} (all: {times:?})");
+    assert!(
+        median < std::time::Duration::from_micros(8_300),
+        "a keystroke took {median:?}, over the 8.3 ms frame"
+    );
+}

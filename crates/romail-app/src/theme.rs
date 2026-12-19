@@ -205,6 +205,11 @@ pub struct ThemeEnv {
     pub high_contrast: bool,
     /// Reduce Motion: [`Theme::duration`] returns zero.
     pub reduce_motion: bool,
+    /// Reduce Transparency (the system setting itself, not the user's glass
+    /// override): the motion layer drops its translucent sheen, specular
+    /// sweeps and shimmers and draws flat, opaque materials
+    /// (`ui/components/motion`).
+    pub reduce_transparency: bool,
 }
 
 impl ThemeEnv {
@@ -224,6 +229,7 @@ impl ThemeEnv {
                 && (!high_contrast || translucency == Some(true)),
             high_contrast,
             reduce_motion: system.reduce_motion,
+            reduce_transparency: system.reduce_transparency,
         }
     }
 }
@@ -239,6 +245,8 @@ pub struct Theme {
     pub glass: bool,
     pub high_contrast: bool,
     pub reduce_motion: bool,
+    /// See [`ThemeEnv::reduce_transparency`].
+    pub reduce_transparency: bool,
 
     // ---- surfaces ----
     /// Content background (reader pane). Opaque.
@@ -298,6 +306,16 @@ pub struct Theme {
     pub border_focused: Hsla,
     /// The lit inner top edge of panels and raised controls.
     pub highlight_inner: Hsla,
+    /// **Light** of the glass (motion effects, `ui/components/motion`):
+    /// peak of a specular sweep crossing a panel. Light panels are nearly
+    /// white, so theirs is a faint accent glint rather than white on white.
+    pub light_specular: Hsla,
+    /// Peak of the shimmer crossing the (accent-tinted) selection.
+    pub light_shimmer: Hsla,
+    /// The sheen over the top of a glass panel.
+    pub light_sheen: Hsla,
+    /// The lit rim along a glass panel's top edge.
+    pub light_rim: Hsla,
 
     // ---- text ----
     pub text: Hsla,
@@ -305,6 +323,9 @@ pub struct Theme {
     pub text_faint: Hsla,
     /// Text on `accent_fill` (and on `accent`).
     pub text_on_accent: Hsla,
+    /// Glyphs on a saturated gradient tile (the Canvas mark), and the light
+    /// plate under sender logos: white in both themes.
+    pub on_tile: Hsla,
 
     // ---- semantic ----
     /// The system accent, adjusted so it reads as text and icons on every
@@ -495,6 +516,11 @@ impl Theme {
             (ink.alpha(0.045), ink.alpha(0.08), ink.alpha(0.075))
         };
         let highlight_inner = WHITE.alpha(if dark { 0.09 } else { 0.75 });
+        let (light_shimmer, light_sheen, light_rim) = if dark {
+            (WHITE.alpha(0.16), WHITE.alpha(0.045), WHITE.alpha(0.10))
+        } else {
+            (WHITE.alpha(0.55), WHITE.alpha(0.65), WHITE.alpha(0.9))
+        };
         let (control_fill, control_fill_hover) = if dark {
             (WHITE.alpha(0.075), WHITE.alpha(0.12))
         } else {
@@ -597,6 +623,7 @@ impl Theme {
             glass,
             high_contrast: hc,
             reduce_motion: env.reduce_motion,
+            reduce_transparency: env.reduce_transparency,
             background,
             surface_content: background,
             surface,
@@ -623,10 +650,19 @@ impl Theme {
             border_strong,
             border_focused: accent,
             highlight_inner,
+            light_specular: if dark {
+                WHITE.alpha(0.085)
+            } else {
+                accent.alpha(0.07)
+            },
+            light_shimmer,
+            light_sheen,
+            light_rim,
             text,
             text_muted,
             text_faint,
             text_on_accent,
+            on_tile: WHITE,
             accent,
             accent_hover,
             accent_text: accent,
@@ -964,6 +1000,7 @@ mod tests {
                                 translucent,
                                 high_contrast,
                                 reduce_motion: false,
+                                reduce_transparency: false,
                             },
                         ));
                     }
@@ -1219,6 +1256,7 @@ mod tests {
         system.reduce_transparency = true;
         let solid = Theme::from_system(ThemeMode::System, &system, None, None);
         assert!(!solid.glass);
+        assert!(solid.reduce_transparency && !theme.reduce_transparency);
         // The user's override beats the system either way.
         assert!(Theme::from_system(ThemeMode::System, &system, Some(true), None).glass);
         system.reduce_transparency = false;
@@ -1270,6 +1308,7 @@ mod tests {
                 translucent: true,
                 high_contrast: false,
                 reduce_motion: true,
+                reduce_transparency: false,
             };
             Theme::install(Theme::build(ThemeMode::Light, false, env), cx);
             Theme::set_mode(ThemeMode::Dark, cx);

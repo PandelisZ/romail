@@ -86,6 +86,21 @@ pub enum Error {
     #[error("cancelled")]
     Cancelled,
 
+    /// **(Round 4)** Plain SMTP: the message was transmitted but the
+    /// server's final answer never arrived (the connection dropped after
+    /// `DATA`). It may or may not have been sent; the outbox never retries
+    /// it on its own (`FailureKind::MaybeSent`). The payload is
+    /// user-presentable.
+    #[error("{0}")]
+    MaybeSent(String),
+
+    /// **(Round 4)** IMAP: the change names messages by UIDs of a mailbox
+    /// whose UIDVALIDITY has changed since, so they mean nothing any more.
+    /// The outbox remaps them by `Message-ID` or marks the entry
+    /// `FailureKind::StaleTarget`. The payload names the mailbox.
+    #[error("the server renumbered {0}")]
+    StaleTarget(String),
+
     /// Local file/process I/O outside the database.
     #[error("I/O error: {0}")]
     Io(String),
@@ -187,6 +202,9 @@ mod tests {
         );
         assert!(Error::MissingScope("x".into()).is_unavailable());
         assert!(!Error::HistoryExpired.is_unavailable());
+        // Neither may ever be retried automatically.
+        assert!(!Error::MaybeSent("x".into()).is_transient());
+        assert!(!Error::StaleTarget("INBOX".into()).is_transient());
     }
 
     #[test]

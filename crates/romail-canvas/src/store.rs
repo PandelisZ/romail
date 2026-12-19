@@ -12,12 +12,11 @@
 
 use crate::actions::{ActionId, ActionRecord, StoredAction};
 use crate::doc::{CanvasDoc, DocId};
-use crate::engine::{DocSummary, RunId, RunInfo};
+use crate::engine::{DocSummary, RunId, RunInfo, RunState};
 use parking_lot::Mutex;
 use romail_core::time::Timestamp;
 use romail_core::{Error, Result};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Version 1 of the canvas database.
 ///
@@ -30,6 +29,10 @@ use std::path::Path;
 /// * `actions`: the actions log (`record` is `serde_json(ActionRecord)`,
 ///   shell output included, capped). Pruned with its document.
 /// * `meta`: `last_seen_at`, `last_briefing_day`, …
+///
+/// `docs.badge` is the briefing's sidebar badge ("3 need you"), computed
+/// by [`crate::briefing::badge`] whenever the document is saved, so the
+/// day list never has to load blocks.
 pub const SCHEMA_V1: &str = "
 CREATE TABLE docs (
     id           TEXT PRIMARY KEY,
@@ -39,7 +42,8 @@ CREATE TABLE docs (
     version      INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL,
-    generated_at INTEGER
+    generated_at INTEGER,
+    badge        TEXT
 );
 CREATE UNIQUE INDEX docs_day ON docs (day) WHERE day IS NOT NULL;
 CREATE INDEX docs_updated ON docs (updated_at DESC);
@@ -105,6 +109,9 @@ pub trait CanvasStore: Send + Sync + 'static {
     fn set_meta(&self, key: &str, value: &str) -> Result<()>;
     /// Remove briefings older than `keep_days` (pages are kept).
     fn prune_briefings(&self, before_day: crate::doc::LocalDay) -> Result<usize>;
+    /// Runs still marked queued or running (left behind when Romail quit
+    /// mid-run); the engine marks them failed on open.
+    fn unfinished_runs(&self) -> Result<Vec<RunInfo>>;
 }
 
 /// In-memory store: tests, `FakeCanvas`, and the demo until the SQLite store
@@ -140,7 +147,7 @@ impl CanvasStore for MemoryCanvasStore {
                 title: d.title.clone(),
                 updated_at: d.updated_at,
                 generated_at: d.generated_at,
-                badge: None,
+                badge: crate::briefing::badge(d),
             })
             .collect();
         docs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
@@ -257,20 +264,21 @@ impl CanvasStore for MemoryCanvasStore {
         }
         Ok(old.len())
     }
-}
-
-/// The SQLite store. STUB (canvas-engine): `open` refuses until the schema
-/// above is implemented.
-pub struct SqliteCanvasStore {
-    _private: (),
-}
-
-impl SqliteCanvasStore {
-    pub fn open(path: &Path) -> Result<SqliteCanvasStore> {
-        let _ = path;
-        Err(Error::unimplemented("canvas: SqliteCanvasStore::open"))
+    fn unfinished_runs(&self) -> Result<Vec<RunInfo>> {
+        Ok(self
+            .inner
+            .lock()
+            .runs
+            .iter()
+            .filter(|r| matches!(r.state, RunState::Queued | RunState::Running))
+            .cloned()
+            .collect())
     }
 }
+
+pub use sqlite::SqliteCanvasStore;
+
+mod sqlite;
 
 #[cfg(test)]
 mod tests {

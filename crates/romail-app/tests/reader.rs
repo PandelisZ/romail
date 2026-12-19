@@ -114,6 +114,16 @@ struct TestService {
     html_thread: Mutex<Option<ThreadKey>>,
     /// How long the last `render_body` of an HTML body took.
     render_time: Mutex<Option<Duration>>,
+    /// Serve this rendered body for every message (corpus mail).
+    display_body: Option<RenderedBody>,
+    /// Scheduled sends moved with `reschedule_send` ("Send now").
+    rescheduled: Mutex<Vec<DraftId>>,
+    /// Give every message these parts (a corpus message's attachments);
+    /// `fetch_attachment` serves their real bytes.
+    corpus_parts: Option<Vec<romail_gmail::mime::parse::RawAttachment>>,
+    /// Give every message this body (a corpus message's), rendered by the
+    /// production renderer (`render_body_with`).
+    corpus_body: Option<MessageBody>,
 }
 
 impl TestService {
@@ -129,6 +139,10 @@ impl TestService {
             html_body: None,
             html_thread: Mutex::new(None),
             render_time: Mutex::new(None),
+            display_body: None,
+            rescheduled: Mutex::new(Vec::new()),
+            corpus_parts: None,
+            corpus_body: None,
         }
     }
 }
@@ -169,6 +183,16 @@ impl MailService for TestService {
             return Err(Error::Config("the network is unreachable".into()));
         }
         let mut detail = self.inner.load_thread(key)?;
+        if let Some(parts) = &self.corpus_parts {
+            for entry in &mut detail.messages {
+                entry.message.attachments = parts.iter().map(|p| p.meta.clone()).collect();
+            }
+        }
+        if let Some(body) = &self.corpus_body {
+            for entry in &mut detail.messages {
+                entry.body = Some(body.clone());
+            }
+        }
         if self.add_risky_attachment {
             for entry in &mut detail.messages {
                 if !entry.message.attachments.is_empty() {
@@ -195,7 +219,20 @@ impl MailService for TestService {
         }
         Ok(detail)
     }
+    fn render_body_with(
+        &self,
+        body: &MessageBody,
+        options: &romail_core::RenderOptions,
+    ) -> RenderedBody {
+        if self.corpus_body.is_some() {
+            return romail_gmail::mime::render_body_with(body, options);
+        }
+        self.render_body(body)
+    }
     fn render_body(&self, body: &MessageBody) -> RenderedBody {
+        if let Some(display) = &self.display_body {
+            return display.clone();
+        }
         if self.html_body.is_some() && body.html.is_some() {
             // The production path: sanitise and convert the HTML.
             let started = Instant::now();
@@ -235,7 +272,15 @@ impl MailService for TestService {
         };
         self.fetched.lock().unwrap().push(part_id.to_owned());
         let path = dir.join(format!("part-{part_id}.bin"));
-        std::fs::write(&path, format!("bytes of part {part_id}")).map_err(Error::from)?;
+        let corpus_part = self
+            .corpus_parts
+            .as_ref()
+            .and_then(|parts| parts.iter().find(|p| p.meta.part_id == part_id));
+        match corpus_part {
+            Some(part) => std::fs::write(&path, &part.data),
+            None => std::fs::write(&path, format!("bytes of part {part_id}")),
+        }
+        .map_err(Error::from)?;
         Ok(path)
     }
     fn search_remote(
@@ -293,6 +338,18 @@ impl MailService for TestService {
     }
     fn retry_all_failed(&self, scope: AccountScope) -> Result<u32> {
         self.inner.retry_all_failed(scope)
+    }
+    fn cancel_scheduled_send(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
+        self.inner.cancel_scheduled_send(account, draft)
+    }
+    fn reschedule_send(
+        &self,
+        _account: AccountId,
+        draft: &DraftId,
+        _send_at: romail_core::Timestamp,
+    ) -> Result<SendReceipt> {
+        self.rescheduled.lock().unwrap().push(draft.clone());
+        Err(Error::Config("recorded".into()))
     }
     fn unsubscribe(
         &self,
@@ -1968,4 +2025,1030 @@ fn opening_a_very_large_html_mail_is_bounded_in_time_and_memory(cx: &mut TestApp
         megabytes(retained),
         megabytes(html_bytes)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Readable mail (R1-R20): the mail corpus through the production parser and
+// renderer, and the reading layout in a window
+// ---------------------------------------------------------------------------
+
+fn corpus_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mail_corpus")
+        .join(name)
+}
+
+/// A corpus message as the reader renders it (R1: HTML preferred).
+fn corpus(name: &str) -> (romail_gmail::mime::parse::ParsedRaw, RenderedBody) {
+    let raw = std::fs::read(corpus_path(name)).unwrap();
+    let parsed = romail_gmail::mime::parse_rfc822(&raw).unwrap();
+    let rendered =
+        romail_gmail::mime::render_body_with(&parsed.body, &romail_core::RenderOptions::default());
+    (parsed, rendered)
+}
+
+fn kinds(body: &RenderedBody) -> Vec<&'static str> {
+    use romail_core::BodyBlock as B;
+    body.blocks
+        .iter()
+        .map(|b| match b.parts().1 {
+            B::Paragraph { .. } => "P",
+            B::Heading { .. } => "H",
+            B::Quote { .. } => "Q",
+            B::ListItem { .. } => "LI",
+            B::Preformatted { .. } => "PRE",
+            B::Rule => "HR",
+            B::Table(_) => "TABLE",
+            B::Button { .. } => "BUTTON",
+            B::Image(_) | B::ImagePlaceholder { .. } => "IMG",
+            B::Forwarded(_) => "FWD",
+            _ => "?",
+        })
+        .collect()
+}
+
+/// Every link target of a body, buttons and linked images included.
+fn corpus_links(body: &RenderedBody) -> Vec<(String, String)> {
+    use romail_core::BodyBlock as B;
+    let mut out = Vec::new();
+    for block in &body.blocks {
+        match block.parts().1 {
+            B::Button { label, link } => out.push((label.clone(), link.clone())),
+            B::Image(image) => {
+                if let Some(link) = &image.link {
+                    out.push((image.alt.clone(), link.clone()));
+                }
+            }
+            B::Table(table) => out.extend(
+                table
+                    .rows
+                    .iter()
+                    .flatten()
+                    .chain(&table.header)
+                    .flat_map(|c| &c.spans)
+                    .filter_map(|s| s.link.clone().map(|l| (s.text.clone(), l))),
+            ),
+            other => out.extend(
+                other
+                    .spans()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|s| s.link.clone().map(|l| (s.text.clone(), l))),
+            ),
+        }
+    }
+    out
+}
+
+/// R1: commercial mail renders from its HTML part; quoting and AI context
+/// keep the plain part; "prefer plain text" and degenerate HTML fall back.
+#[test]
+fn corpus_html_mail_keeps_its_structure() {
+    for name in [
+        "01-newsletter-substack.eml",
+        "02-receipt-alternative.eml",
+        "03-github-pr-review-request.eml",
+        "06-calendar-invite.eml",
+        "11-german-umlauts.eml",
+    ] {
+        let (parsed, display) = corpus(name);
+        assert!(
+            parsed.body.plain.is_some() && parsed.body.html.is_some(),
+            "{name}"
+        );
+        let from_html = romail_gmail::mime::html_to_blocks(parsed.body.html.as_deref().unwrap());
+        assert_eq!(display, from_html, "{name} renders from HTML");
+        // Quoting and AI context use the plain part.
+        let plain = romail_gmail::mime::render_body(&parsed.body);
+        assert_eq!(
+            plain,
+            romail_gmail::mime::plain_to_blocks(parsed.body.plain.as_deref().unwrap()),
+            "{name}"
+        );
+        let preferred = romail_gmail::mime::render_body_with(
+            &parsed.body,
+            &romail_core::RenderOptions { prefer_plain: true },
+        );
+        assert_eq!(preferred, plain, "{name} with prefer plain text");
+    }
+    let (_, newsletter) = corpus("01-newsletter-substack.eml");
+    let k = kinds(&newsletter);
+    assert!(
+        k.contains(&"H") && k.contains(&"LI") && k.contains(&"BUTTON"),
+        "{k:?}"
+    );
+    // A degenerate HTML part (image only) falls back to the plain text.
+    let body = MessageBody {
+        plain: Some("The whole message, readable.".into()),
+        html: Some(r#"<img src="https://x.example/all-of-it.png" alt="">"#.into()),
+    };
+    let shown = romail_gmail::mime::render_body_with(&body, &romail_core::RenderOptions::default());
+    assert_eq!(shown.to_plain_text(), "The whole message, readable.\n");
+}
+
+/// R4, R19: data tables are grids, tracker steps are separate blocks,
+/// placeholders are few, statuses sit on their job's line.
+#[test]
+fn corpus_tables_trackers_and_statuses() {
+    for name in ["24-html-edge-cases.eml", "02b-receipt-html-only.eml"] {
+        let (_, body) = corpus(name);
+        assert!(
+            kinds(&body).contains(&"TABLE"),
+            "{name}: {:?}",
+            kinds(&body)
+        );
+    }
+    let (_, statement) = corpus("24-html-edge-cases.eml");
+    let table = statement
+        .blocks
+        .iter()
+        .find_map(|b| match b.parts().1 {
+            romail_core::BodyBlock::Table(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(table.header.len(), 4);
+    assert_eq!(table.align.last(), Some(&romail_core::CellAlign::End));
+
+    let (_, shipping) = corpus("07-shipping-update-html.eml");
+    let text: Vec<String> = shipping.blocks.iter().map(|b| b.plain_text()).collect();
+    for step in ["Ordered", "Shipped", "Out for delivery", "Delivered"] {
+        let holders: Vec<&String> = text.iter().filter(|t| t.contains(step)).collect();
+        assert_eq!(holders.len(), 1, "{step}: {text:?}");
+        for other in ["Ordered", "Shipped", "Out for delivery", "Delivered"] {
+            if other != step {
+                assert!(
+                    !holders[0].contains(other),
+                    "{step} and {other} share a block"
+                );
+            }
+        }
+    }
+    // At most three placeholder rows once neighbouring images share one.
+    let prepared = romail_app::ui::reader::body::PreparedBody::new(&shipping);
+    let image_rows = prepared
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, romail_app::ui::reader::body::PreparedBlock::Images(_)))
+        .count();
+    assert!(image_rows <= 3, "{image_rows} placeholder rows");
+    // The social icons are one row of links.
+    assert!(
+        text.iter()
+            .any(|t| t == "Facebook · Instagram · Pinterest · TikTok"),
+        "{text:?}"
+    );
+
+    let (_, ci) = corpus("04-ci-run-failed-html.eml");
+    let text: Vec<String> = ci.blocks.iter().map(|b| b.plain_text()).collect();
+    assert!(
+        text.iter()
+            .any(|t| t.starts_with("✕ failed · test (macos-14, stable)")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter().any(|t| t.starts_with("✓ succeeded · clippy")),
+        "{text:?}"
+    );
+    assert!(!text.iter().any(|t| t.contains("Image not loaded")));
+}
+
+/// R5, R12, R17, R18: prices, struck prices, block spans, list items with
+/// several paragraphs, styled headlines, fine print, linkified text URLs.
+#[test]
+fn corpus_inline_styles_lists_and_headlines() {
+    let (_, edge) = corpus("24-html-edge-cases.eml");
+    let text = edge.to_plain_text();
+    assert!(
+        text.contains("$19.99 /mo") && text.contains("Footnote¹"),
+        "{text}"
+    );
+    assert!(text.contains("Order #A-1001\nPlaced Dec 3\n"), "{text}");
+    assert!(
+        text.contains("First block link\nSecond block link\n"),
+        "{text}"
+    );
+    assert!(matches!(
+        edge.blocks[0].parts().1,
+        romail_core::BodyBlock::Heading { level: 1, .. }
+    ));
+    // "1. First" then a marker-less continuation, then "2. Second".
+    let items: Vec<(Option<u32>, bool, String)> = edge
+        .blocks
+        .iter()
+        .filter_map(|b| match b.parts() {
+            (attrs, romail_core::BodyBlock::ListItem { ordinal, .. }) => {
+                Some((*ordinal, attrs.continuation, b.plain_text()))
+            }
+            _ => None,
+        })
+        .collect();
+    let first = items.iter().position(|i| i.2 == "First").unwrap();
+    assert_eq!(items[first].0, Some(1));
+    assert_eq!(items[first + 1], (None, true, "still first".into()));
+    assert_eq!(items[first + 2].0, Some(2));
+    let links: Vec<String> = corpus_links(&edge).into_iter().map(|(_, l)| l).collect();
+    assert!(
+        links
+            .iter()
+            .any(|l| l.starts_with("https://example.com/a/really/long/path")),
+        "{links:?}"
+    );
+
+    let (_, marketing) = corpus("10-marketing-heavy-tables-html.eml");
+    let parka = marketing
+        .blocks
+        .iter()
+        .find(|b| b.plain_text().starts_with("$189.99"))
+        .expect("the sale price");
+    assert!(
+        parka
+            .spans()
+            .unwrap()
+            .iter()
+            .any(|s| s.strikethrough && s.text.contains("$199.00"))
+    );
+    assert!(
+        marketing
+            .blocks
+            .iter()
+            .any(|b| matches!(b.parts().1, romail_core::BodyBlock::Heading { .. }))
+    );
+    let fine_print = marketing
+        .blocks
+        .iter()
+        .find(|b| b.plain_text().starts_with("*Offer valid"))
+        .unwrap();
+    assert!(fine_print.parts().0.small && fine_print.parts().0.muted);
+    for name in ["02b-receipt-html-only.eml", "07-shipping-update-html.eml"] {
+        let (_, body) = corpus(name);
+        assert!(
+            kinds(&body).contains(&"H")
+                || body
+                    .blocks
+                    .iter()
+                    .any(|b| b.plain_text().starts_with("Receipt from")),
+            "{name}"
+        );
+    }
+    let (_, outlook) = corpus("19-outlook-html-reply.eml");
+    let disclaimer = outlook.blocks.last().unwrap();
+    assert!(disclaimer.parts().0.small && disclaimer.parts().0.history);
+}
+
+/// R3, R6, R14, R15, R17: links are reachable, labelled and checked.
+#[test]
+fn corpus_links_buttons_and_phishing() {
+    // 14: image-only mail exposes its links.
+    let (_, image_only) = corpus("14-image-only-html.eml");
+    let links = corpus_links(&image_only);
+    assert!(
+        links.len() >= 3 && links.iter().all(|(_, l)| l.starts_with("https://")),
+        "{links:?}"
+    );
+    let prepared = romail_app::ui::reader::body::PreparedBody::new(&image_only);
+    assert!(prepared.mostly_images.is_some());
+    // Buttons in 04, 06, 07, 10.
+    for (name, label) in [
+        ("04-ci-run-failed-html.eml", "View workflow run"),
+        ("06-calendar-invite.eml", "Join with Google Meet"),
+        ("07-shipping-update-html.eml", "Track package"),
+        ("10-marketing-heavy-tables-html.eml", "SHOP NOW"),
+    ] {
+        let (_, body) = corpus(name);
+        assert!(
+            body.blocks.iter().any(|b| matches!(b.parts().1, romail_core::BodyBlock::Button { label: l, .. } if l == label)),
+            "{name}: {label}"
+        );
+    }
+    // 03: file names are not domains: no warnings.
+    let (_, github) = corpus("03-github-pr-review-request.eml");
+    for (label, url) in corpus_links(&github) {
+        assert!(
+            !romail_core::links::link_mismatch(&label, &url),
+            "{label} -> {url}"
+        );
+    }
+    // 16: every deceptive link is flagged, with the badge in the prepared
+    // text, and nothing unsafe survives.
+    let (_, phishing) = corpus("16-mismatched-links-phishing-html.eml");
+    let flagged: Vec<String> = corpus_links(&phishing)
+        .into_iter()
+        .filter(|(label, url)| romail_core::links::link_mismatch(label, url))
+        .map(|(label, _)| label)
+        .collect();
+    assert!(
+        flagged.iter().any(|l| l.contains("paypal.com/signin")),
+        "{flagged:?}"
+    );
+    assert!(
+        flagged.iter().any(|l| l.contains("paypal.com/myaccount")),
+        "{flagged:?}"
+    );
+    assert!(
+        flagged.iter().any(|l| l.contains("Visit paypal.com today")),
+        "{flagged:?}"
+    );
+    assert!(
+        !flagged.iter().any(|l| l.contains("northwind.example/help")),
+        "{flagged:?}"
+    );
+    let prepared = romail_app::ui::reader::body::PreparedBody::new(&phishing);
+    assert!(prepared.links.iter().filter(|(_, l)| l.mismatch).count() >= 3);
+    // 15: wrapped URLs are joined, bare domains linked, redirects unwrapped
+    // for display; no label is longer than a line.
+    let (_, tracking) = corpus("15-long-urls-tracking-plain.eml");
+    let links: Vec<String> = corpus_links(&tracking)
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect();
+    assert!(
+        links
+            .iter()
+            .any(|l| l.ends_with("Mail+Migration+Runbook+2026+Cutover+Plan")
+                || l.contains("Runbook+2026+Cutover")),
+        "{links:?}"
+    );
+    assert!(
+        links.contains(&"https://northwind.example/onboarding".to_owned()),
+        "{links:?}"
+    );
+    let prepared = romail_app::ui::reader::body::PreparedBody::new(&tracking);
+    for (visible, link) in &prepared.links {
+        assert!(visible.chars().count() <= 60, "{visible}");
+        assert!(!link.host.is_empty());
+    }
+    // The corpus redirectors live under `.example`, so none is trusted to
+    // stand in for its destination: the label and the picker show the
+    // host that opens, the tooltip names where it says it leads.
+    for destination in [
+        "docs.northwind.example",
+        "grafana.northwind.example",
+        "vendor.example",
+    ] {
+        let link = prepared
+            .links
+            .iter()
+            .find(|(_, l)| {
+                l.tooltip
+                    .contains(&format!("says it leads to {destination}"))
+            })
+            .unwrap_or_else(|| panic!("{destination}: {:?}", prepared.links));
+        assert_ne!(link.1.host.as_ref(), destination);
+        assert!(
+            link.0.starts_with(link.1.host.as_ref()),
+            "{} / {}",
+            link.0,
+            link.1.host
+        );
+    }
+    let (_, newsletter) = corpus("01-newsletter-substack.eml");
+    let prepared = romail_app::ui::reader::body::PreparedBody::new(&newsletter);
+    for (visible, _) in &prepared.links {
+        assert!(visible.chars().count() <= 60, "{visible}");
+    }
+}
+
+/// R10, R11, R13, R16, R20: plain-text structure, forwarded cards,
+/// attached messages, reply history, invitations.
+#[test]
+fn corpus_plain_text_replies_and_forwards() {
+    let (_, flowed) = corpus("21-format-flowed-plain.eml");
+    let first = flowed.blocks[0].plain_text();
+    assert!(
+        first.contains("a few thoughts that I want to share"),
+        "{first}"
+    );
+    assert!(flowed.blocks.last().unwrap().parts().0.signature);
+    let (_, patch) = corpus("22-dev-list-patch-plain.eml");
+    let k = kinds(&patch);
+    assert!(k.iter().filter(|k| **k == "PRE").count() >= 2, "{k:?}");
+    let (_, newsletter) = corpus("23-plain-text-newsletter.eml");
+    let k = kinds(&newsletter);
+    assert!(
+        k.contains(&"H") && k.contains(&"LI") && k.contains(&"PRE") && k.contains(&"HR"),
+        "{k:?}"
+    );
+    let (_, thread) = corpus("08-long-plain-thread.eml");
+    assert!(thread.blocks.iter().any(|b| b.parts().0.signature));
+    for name in [
+        "08-long-plain-thread.eml",
+        "20-apple-mail-reply.eml",
+        "20b-apple-mail-reply-html-only.eml",
+        "19-outlook-html-reply.eml",
+    ] {
+        let (_, body) = corpus(name);
+        let prepared = romail_app::ui::reader::body::PreparedBody::new(&body);
+        assert!(!prepared.folds.is_empty(), "{name} folds its history");
+    }
+    let (_, newsletter) = corpus("01-newsletter-substack.eml");
+    let prepared = romail_app::ui::reader::body::PreparedBody::new(&newsletter);
+    assert!(prepared.folds.is_empty(), "the pull-quote is not folded");
+    let (_, apple) = corpus("20b-apple-mail-reply-html-only.eml");
+    assert_eq!(
+        apple
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.parts().1, romail_core::BodyBlock::ListItem { .. }))
+            .count(),
+        3
+    );
+    for name in [
+        "09-forwarded-chain.eml",
+        "09b-forwarded-chain-html-only.eml",
+    ] {
+        let (_, body) = corpus(name);
+        assert_eq!(
+            kinds(&body).iter().filter(|k| **k == "FWD").count(),
+            2,
+            "{name}"
+        );
+    }
+    for name in [
+        "18-attachments-and-forwarded-eml.eml",
+        "18b-forward-as-inline-rfc822.eml",
+    ] {
+        let (parsed, _) = corpus(name);
+        assert!(
+            parsed
+                .attachments
+                .iter()
+                .any(|a| a.meta.mime_type == "message/rfc822"
+                    && a.meta.filename == "Revised offer.eml"),
+            "{name}: {:?}",
+            parsed
+                .attachments
+                .iter()
+                .map(|a| &a.meta.filename)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            parsed
+                .attachments
+                .iter()
+                .all(|a| a.meta.filename != "noname")
+        );
+    }
+    let (parsed, _) = corpus("06-calendar-invite.eml");
+    assert!(
+        !parsed
+            .body
+            .plain
+            .as_deref()
+            .unwrap_or("")
+            .contains("BEGIN:VCALENDAR")
+    );
+    let names: Vec<&str> = parsed
+        .attachments
+        .iter()
+        .map(|a| a.meta.filename.as_str())
+        .collect();
+    assert_eq!(names, ["invite.ics"]);
+    let (parsed, _) = corpus("12-japanese-iso2022jp.eml");
+    assert!(
+        parsed
+            .body
+            .plain
+            .as_deref()
+            .unwrap()
+            .contains("いつもお世話になっております")
+    );
+    assert!(
+        !parsed.fields.from.display().contains('$'),
+        "{}",
+        parsed.fields.from.display()
+    );
+    let (_, rtl) = corpus("13-rtl-arabic-hebrew-html.eml");
+    assert!(rtl.blocks.iter().filter(|b| b.parts().0.rtl).count() >= 5);
+}
+
+/// R2: the body keeps a reading measure in a wide window, in the reader's
+/// virtualised rows and in the one-piece renderer; text is 15/24.
+#[gpui::test]
+fn the_body_keeps_a_reading_measure_in_a_wide_window(cx: &mut TestAppContext) {
+    let (_, newsletter) = corpus("01-newsletter-substack.eml");
+    let (fixture, cx) = open_with(
+        |service| service.display_body = Some(newsletter.clone()),
+        cx,
+    );
+    cx.simulate_resize(size(px(1800.), px(900.)));
+    let detail = inbox_details(&fixture.provider).into_iter().next().unwrap();
+    read_thread(&fixture, &detail.summary.key, cx);
+    cx.run_until_parked();
+    let paragraph = cx
+        .debug_bounds("body-row-paragraph")
+        .expect("a paragraph row is drawn");
+    let measure = f32::from(romail_app::ui::reader::body::READING_MEASURE);
+    assert!(
+        f32::from(paragraph.size.width) <= measure + 0.5,
+        "{:?}",
+        paragraph.size
+    );
+    let pane = fixture
+        .reader
+        .read_with(cx, |reader, _| reader.pane_width());
+    assert!(
+        pane > measure + 100.,
+        "the pane ({pane}) is wider than the measure"
+    );
+    assert_eq!(f32::from(romail_app::ui::reader::body::BODY_SIZE), 15.);
+    assert_eq!(f32::from(romail_app::ui::reader::body::BODY_LINE), 24.);
+    assert_eq!(f32::from(romail_app::ui::reader::body::CODE_SIZE), 13.);
+
+    // The one-piece renderer (previews) keeps the same column.
+    struct Preview(RenderedBody);
+    impl gpui::Render for Preview {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div()
+                .w(px(1500.))
+                .child(romail_app::ui::reader::render_body(&self.0, 7, cx))
+        }
+    }
+    let preview = cx.cx.add_window(|_, _| Preview(newsletter.clone()));
+    let mut preview_cx = VisualTestContext::from_window(preview.into(), &cx.cx);
+    preview_cx.run_until_parked();
+    let row = preview_cx
+        .debug_bounds("body-row-paragraph")
+        .expect("drawn in the preview");
+    assert!(f32::from(row.size.width) <= measure + 0.5, "{:?}", row.size);
+}
+
+/// A8: at every window size every toolbar action is reachable (a button or
+/// an item of the "…" menu) and no two controls overlap; a narrow window
+/// gets a back button.
+#[gpui::test]
+fn every_toolbar_action_is_reachable_at_every_window_size(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let detail = inbox_details(&fixture.provider).into_iter().next().unwrap();
+    const IDS: [&str; 13] = [
+        "reader-archive",
+        "reader-trash",
+        "reader-unread",
+        "reader-star",
+        "reader-label",
+        "reader-move",
+        "reader-snooze",
+        "reader-reply",
+        "reader-reply-all",
+        "reader-forward",
+        "reader-summarize",
+        "reader-sender",
+        "reader-print",
+    ];
+    const SELECTORS: [&str; 13] = [
+        "reader-archive-icon",
+        "reader-trash-icon",
+        "reader-unread-icon",
+        "reader-star-icon",
+        "reader-label-icon",
+        "reader-move-icon",
+        "reader-snooze-icon",
+        "reader-reply-icon",
+        "reader-reply-all-icon",
+        "reader-forward-icon",
+        "reader-summarize-icon",
+        "reader-sender-icon",
+        "reader-print-icon",
+    ];
+    for (width, height) in [(760., 520.), (1000., 700.), (1320., 820.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        read_thread(&fixture, &detail.summary.key, cx);
+        cx.run_until_parked();
+        cx.run_until_parked();
+        let hidden = fixture
+            .reader
+            .read_with(cx, |reader, _| reader.hidden_toolbar_actions());
+        let mut boxes = Vec::new();
+        for (id, selector) in IDS.iter().zip(SELECTORS) {
+            match cx.debug_bounds(selector) {
+                Some(bounds) => {
+                    assert!(
+                        f32::from(bounds.origin.x + bounds.size.width) <= width,
+                        "{id} is off screen at {width}"
+                    );
+                    boxes.push((*id, bounds));
+                }
+                None => assert!(
+                    !hidden.is_empty(),
+                    "{id} is neither shown nor in the menu at {width}x{height}"
+                ),
+            }
+        }
+        assert_eq!(
+            boxes.len() + hidden.len(),
+            IDS.len(),
+            "at {width}: {hidden:?}"
+        );
+        if !hidden.is_empty() {
+            assert!(
+                cx.debug_bounds("reader-more-icon").is_some(),
+                "the … button at {width}"
+            );
+        }
+        for (a, (id_a, box_a)) in boxes.iter().enumerate() {
+            for (id_b, box_b) in &boxes[a + 1..] {
+                assert!(
+                    !box_a.intersects(box_b),
+                    "{id_a} overlaps {id_b} at {width}"
+                );
+            }
+        }
+        let list_hidden = fixture
+            .reader
+            .read_with(cx, |reader, _| reader.list_hidden());
+        assert_eq!(
+            cx.debug_bounds("reader-back-label").is_some(),
+            list_hidden,
+            "back button iff the list is hidden at {width}"
+        );
+    }
+    // The narrowest window hides the list: the back button returns to it.
+    cx.simulate_resize(size(px(760.), px(520.)));
+    read_thread(&fixture, &detail.summary.key, cx);
+    if fixture
+        .reader
+        .read_with(cx, |reader, _| reader.list_hidden())
+    {
+        let back = cx.debug_bounds("reader-back-label").unwrap();
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
+    }
+}
+
+fn failed_send(
+    id: i64,
+    account: AccountId,
+    draft: &str,
+    failure: romail_core::mutation::FailureKind,
+) -> PendingMutation {
+    PendingMutation {
+        id: MutationId(id),
+        account_id: account,
+        mutation: Mutation::SendDraft {
+            draft_id: DraftId::new(draft),
+            not_before: romail_core::Timestamp::now(),
+        },
+        state: MutationState::Failed,
+        created_at: romail_core::Timestamp::now(),
+        attempts: 5,
+        next_attempt_at: romail_core::Timestamp::now(),
+        last_error: Some("550 5.7.1 Message rejected".into()),
+        failure: Some(failure),
+    }
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// A10: Outbox and Scheduled entries have real buttons; the primary one
+/// follows why the send failed.
+#[gpui::test]
+fn outbox_and_scheduled_entries_have_buttons(cx: &mut TestAppContext) {
+    use romail_app::ui::thread_list::views::AuxKind;
+    use romail_core::mutation::FailureKind;
+    let (fixture, cx) = open_with(|_| {}, cx);
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    let account = fixture.provider.list_accounts().unwrap()[0].id;
+    fixture.provider.inject_outbox(failed_send(
+        9401,
+        account,
+        "local:transient",
+        FailureKind::Transient,
+    ));
+    cx.run_until_parked();
+    cx.update(|_, cx| MailViews::show(AuxKind::Outbox, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("reader-entry-retry-label").is_some());
+    assert!(
+        cx.debug_bounds("reader-entry-edit-label").is_none(),
+        "transient: no edit"
+    );
+    click(cx, "reader-entry-retry-label");
+    assert_eq!(fixture.provider.retried_mutations(), vec![MutationId(9401)]);
+
+    // A refused message: "Edit message" first, "Try again" still there.
+    fixture.provider.inject_outbox(failed_send(
+        9402,
+        account,
+        "local:permanent",
+        FailureKind::Permanent,
+    ));
+    cx.run_until_parked();
+    let views = cx.update(|_, cx| MailViews::global(cx));
+    let index = views.read_with(cx, |views, _| {
+        views
+            .outbox()
+            .iter()
+            .position(|row| row.entry.id == MutationId(9402))
+            .unwrap()
+    });
+    views.update(cx, |views, cx| views.move_cursor(index, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("reader-entry-edit-label").is_some());
+    let edit = cx.debug_bounds("reader-entry-edit-label").unwrap();
+    let retry = cx.debug_bounds("reader-entry-retry-label").unwrap();
+    assert!(
+        edit.origin.x < retry.origin.x,
+        "the primary button comes first"
+    );
+    click(cx, "reader-entry-discard-label");
+    assert!(
+        views.read_with(cx, |views, _| views
+            .outbox()
+            .iter()
+            .all(|row| row.entry.id != MutationId(9402))),
+        "discarded"
+    );
+
+    // Scheduled: Edit, Send now, Cancel sending.
+    let mut draft = Draft::new(DraftId::new("local:later"), account);
+    draft.subject = "Happy new year".into();
+    fixture.provider.inject_scheduled(
+        &draft,
+        romail_core::Timestamp::now().plus(Duration::from_secs(48 * 3600)),
+    );
+    cx.update(|_, cx| MailViews::show(AuxKind::Scheduled, cx));
+    cx.run_until_parked();
+    for selector in [
+        "reader-entry-edit-label",
+        "reader-entry-send-now-label",
+        "reader-entry-discard-label",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    click(cx, "reader-entry-send-now-label");
+    assert_eq!(
+        fixture.service.rescheduled.lock().unwrap().clone(),
+        vec![DraftId::new("local:later")]
+    );
+    click(cx, "reader-entry-discard-label");
+    assert!(
+        views.read_with(cx, |views, _| views.scheduled().is_empty()),
+        "cancelled"
+    );
+}
+
+/// A15: several checked conversations get a summary with labelled
+/// actions instead of a conversation; the toolbar is hidden.
+#[gpui::test]
+fn a_multi_selection_shows_a_summary_with_actions(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    cx.simulate_resize(size(px(1320.), px(820.)));
+    let details = inbox_details(&fixture.provider);
+    read_thread(&fixture, &details[0].summary.key, cx);
+    assert!(cx.debug_bounds("reader-archive-icon").is_some());
+    let keys: Vec<ThreadKey> = details
+        .iter()
+        .take(3)
+        .map(|d| d.summary.key.clone())
+        .collect();
+    fixture.shell.update(cx, |shell, cx| {
+        shell
+            .mailbox()
+            .update(cx, |mailbox, cx| mailbox.set_selection(keys.clone(), cx))
+    });
+    cx.run_until_parked();
+    let summary = fixture
+        .reader
+        .read_with(cx, |reader, _| reader.selection_summary().cloned())
+        .expect("a summary");
+    assert_eq!(summary.count, 3);
+    assert_eq!(summary.cards.len(), 3);
+    assert_eq!(
+        summary.cards[0].0.as_ref(),
+        details[0].summary.subject.trim()
+    );
+    assert!(
+        cx.debug_bounds("reader-archive-icon").is_none(),
+        "no per-thread toolbar"
+    );
+    for selector in [
+        "reader-selection-archive-label",
+        "reader-selection-trash-label",
+        "reader-selection-read-label",
+        "reader-selection-label-label",
+        "reader-selection-move-label",
+        "reader-selection-snooze-label",
+        "reader-selection-clear-label",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    // Archive acts on all three.
+    let before = inbox_len(&fixture.provider);
+    click(cx, "reader-selection-archive-label");
+    assert_eq!(inbox_len(&fixture.provider), before - 3);
+    // Clearing the selection brings the conversation back.
+    fixture.shell.update(cx, |shell, cx| {
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_selection(keys[..2].to_vec(), cx)
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "reader-selection-clear-label");
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.selection_summary().is_none())
+    );
+}
+
+/// R7: the `cid:` images of corpus 17b are drawn from the message's own
+/// parts, decoded off the UI thread, only for expanded messages, at their
+/// declared size; nothing else is fetched.
+#[gpui::test]
+fn inline_cid_images_are_drawn_from_the_message_itself(cx: &mut TestAppContext) {
+    let (parsed, _) = corpus("17b-inline-cid-images-html-only.eml");
+    let image_parts: Vec<String> = parsed
+        .attachments
+        .iter()
+        .filter(|p| p.meta.content_id.is_some())
+        .map(|p| p.meta.part_id.clone())
+        .collect();
+    assert_eq!(image_parts.len(), 3, "the fixture has three cid parts");
+    let dir = temp_dir("inline-images");
+    let (fixture, cx) = open_with(
+        |service| {
+            service.corpus_body = Some(parsed.body.clone());
+            service.corpus_parts = Some(parsed.attachments.clone());
+            service.attachments_dir = Some(dir.clone());
+        },
+        cx,
+    );
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    // A conversation of several messages: the older ones start collapsed.
+    let detail = inbox_details(&fixture.provider)
+        .into_iter()
+        .find(|d| d.messages.len() >= 2 && !d.messages[0].message.is_unread())
+        .expect("a demo conversation with an older read message");
+    read_thread(&fixture, &detail.summary.key, cx);
+    cx.run_until_parked();
+
+    let newest = detail.messages.last().unwrap().message.id.clone();
+    let oldest = detail.messages[0].message.id.clone();
+    let counts = |cx: &mut VisualTestContext, id: &romail_core::MessageId| {
+        fixture.reader.read_with(cx, |reader, _| {
+            reader
+                .inline_pictures(id)
+                .map(|p| (p.ready_count(), p.failed_count(), p.pending_count()))
+        })
+    };
+    assert_eq!(counts(cx, &newest), Some((3, 0, 0)));
+    // The collapsed message fetched nothing yet.
+    assert_eq!(counts(cx, &oldest), None);
+    let fetched = fixture.service.fetched.lock().unwrap().clone();
+    assert_eq!(fetched.len(), 3, "{fetched:?}");
+    assert!(fetched.iter().all(|part| image_parts.contains(part)));
+
+    // Drawn as pictures, the chart at its declared 480x240.
+    let picture = cx
+        .debug_bounds("body-picture")
+        .expect("an inline picture is drawn");
+    assert_eq!(
+        (
+            f32::from(picture.size.width),
+            f32::from(picture.size.height)
+        ),
+        (480., 240.)
+    );
+
+    // Opening the older message fetches its images too.
+    keys(cx, ";");
+    cx.run_until_parked();
+    assert_eq!(counts(cx, &oldest), Some((3, 0, 0)));
+
+    // Leaving the conversation (a view without any) releases them.
+    fixture.shell.update(cx, |shell, cx| {
+        shell
+            .mailbox()
+            .update(cx, |mailbox, cx| mailbox.search("zzzqqqxxnomatch", cx));
+    });
+    cx.run_until_parked();
+    assert!(fixture.reader.read_with(cx, |r, _| r.thread().is_none()));
+    assert_eq!(counts(cx, &newest), None);
+}
+
+/// R7: an inline part that is not a picture, or is corrupt, stays a
+/// placeholder; the reader does not panic and nothing remote is fetched.
+#[gpui::test]
+fn broken_inline_parts_stay_placeholders(cx: &mut TestAppContext) {
+    let (mut parsed, _) = corpus("17b-inline-cid-images-html-only.eml");
+    // First part: corrupt bytes. Second: not an image type at all.
+    parsed.attachments[0].data = b"\x89PNG\r\n\x1a\nnot really".to_vec();
+    parsed.attachments[1].meta.mime_type = "text/html".into();
+    parsed.attachments[1].data = b"<script>alert(1)</script>".to_vec();
+    let dir = temp_dir("inline-broken");
+    let (fixture, cx) = open_with(
+        |service| {
+            service.corpus_body = Some(parsed.body.clone());
+            service.corpus_parts = Some(parsed.attachments.clone());
+            service.attachments_dir = Some(dir.clone());
+        },
+        cx,
+    );
+    let detail = inbox_details(&fixture.provider).into_iter().next().unwrap();
+    read_thread(&fixture, &detail.summary.key, cx);
+    cx.run_until_parked();
+    let newest = detail.messages.last().unwrap().message.id.clone();
+    let counts = fixture.reader.read_with(cx, |reader, _| {
+        reader
+            .inline_pictures(&newest)
+            .map(|p| (p.ready_count(), p.failed_count(), p.pending_count()))
+    });
+    // One good picture, one failed decode; the text/html part is never
+    // requested.
+    assert_eq!(counts, Some((1, 1, 0)));
+    let fetched = fixture.service.fetched.lock().unwrap().clone();
+    assert!(
+        !fetched.contains(&parsed.attachments[1].meta.part_id),
+        "{fetched:?}"
+    );
+    assert!(
+        cx.debug_bounds("body-image").is_some(),
+        "placeholders remain"
+    );
+}
+
+/// R11: a message attached as `message/rfc822` (corpus 18) is named after
+/// its Subject and opens in place with Enter, sanitised like any body;
+/// Enter again closes it. Nothing is handed to Quick Look.
+#[gpui::test]
+fn an_attached_message_is_read_in_place(cx: &mut TestAppContext) {
+    let (parsed, _) = corpus("18-attachments-and-forwarded-eml.eml");
+    let rfc822 = parsed
+        .attachments
+        .iter()
+        .position(|p| p.meta.mime_type == "message/rfc822")
+        .expect("corpus 18 forwards a message as an attachment");
+    assert_eq!(
+        parsed.attachments[rfc822].meta.filename,
+        "Revised offer.eml"
+    );
+    let part_id = parsed.attachments[rfc822].meta.part_id.clone();
+    let dir = temp_dir("nested");
+    let (fixture, cx) = open_with(
+        |service| {
+            service.corpus_body = Some(parsed.body.clone());
+            service.corpus_parts = Some(parsed.attachments.clone());
+            service.attachments_dir = Some(dir.clone());
+        },
+        cx,
+    );
+    let detail = inbox_details(&fixture.provider).into_iter().next().unwrap();
+    let last = detail.messages.len() - 1;
+    let newest = detail.messages[last].message.id.clone();
+    read_thread(&fixture, &detail.summary.key, cx);
+    let chip = fixture.reader.read_with(cx, |reader, _| {
+        reader.thread().unwrap().messages[last]
+            .attachments
+            .iter()
+            .position(|a| a.index == rfc822)
+            .expect("the attached message has a chip")
+    });
+    for _ in 0..=chip {
+        keys(cx, ".");
+    }
+    assert_eq!(
+        fixture.reader.read_with(cx, |r, _| r.attachment_cursor()),
+        Some((last, chip))
+    );
+    keys(cx, "enter");
+    cx.run_until_parked();
+    let state = fixture
+        .reader
+        .read_with(cx, |r, _| r.nested_message(&newest, &part_id).cloned());
+    let Some(romail_app::ui::reader::nested::NestedState::Ready(message)) = state else {
+        panic!("the attached message opened in place: {state:?}");
+    };
+    assert_eq!(message.subject.as_ref(), "Revised offer");
+    assert!(message.from.contains("sales@vendor.example"));
+    assert!(
+        message
+            .body
+            .to_plain_text()
+            .contains("Please find our revised offer below")
+    );
+    assert!(cx.debug_bounds("nested-message").is_some());
+    assert!(fixture.opener.previewed.lock().unwrap().is_empty());
+    // The message stays expanded: Enter acted on the chip.
+    assert!(fixture.reader.read_with(cx, |r, _| r.expanded()[last]));
+
+    keys(cx, "enter");
+    cx.run_until_parked();
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |r, _| r.nested_message(&newest, &part_id).is_none())
+    );
+    assert!(cx.debug_bounds("nested-message").is_none());
 }

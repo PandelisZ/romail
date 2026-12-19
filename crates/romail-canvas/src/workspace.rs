@@ -9,13 +9,16 @@
 //! * Path: `Paths::canvas_workspaces_dir()/<doc-id>/` (0700). Doc ids are
 //!   `brief-YYYY-MM-DD` / `page-<hex>` and are validated here, so a path can
 //!   never escape the workspaces dir.
-//! * Deleting a document moves its workspace to the Trash (macOS
-//!   `NSFileManager trashItemAtURL`, via `romail-platform`), it is not
-//!   unlinked.
-//! * Suggested extra (canvas-engine verifies feasibility, else documents it
-//!   as a limitation): run Roder under `sandbox-exec` with a profile that
-//!   denies reads/writes of Romail's own data dir (except the workspace) and
-//!   the Keychain files, so a shell command cannot read the mail cache.
+//! * Deleting a document moves its workspace to the Trash through the
+//!   handler the app installs (`CanvasEngine::set_trash`, macOS
+//!   `NSFileManager trashItemAtURL` via `romail-platform`); without one it
+//!   moves to `canvas/deleted/`. It is never unlinked.
+//! * Hardening (verified, `agent::roder::sandbox_profile`): Roder runs under
+//!   `sandbox-exec` with a profile that denies reading and writing Romail's
+//!   data directories except the workspaces and the private runtime folder,
+//!   so a shell command cannot read the mail cache. The Keychain is not
+//!   denied (Roder's own provider sign-in may live there); Romail's Keychain
+//!   items are guarded by their access control list instead.
 
 use crate::doc::DocId;
 use romail_core::{Error, Result};

@@ -140,6 +140,8 @@ pub struct ImapBackend {
     pub(crate) pool: Pool,
     /// The connection dedicated to IDLE.
     pub(crate) idle: Mutex<Option<Conn>>,
+    /// Wakes the IDLE wait while one is running (`close`).
+    pub(crate) idle_waker: Mutex<Option<crate::net::Waker>>,
     pub(crate) folders: Mutex<Option<Arc<Folders>>>,
     /// The server's capabilities, once a connection has been opened.
     caps: Mutex<Option<HashSet<String>>>,
@@ -178,6 +180,7 @@ impl ImapBackend {
             // One connection of the budget is the IDLE connection.
             pool: Pool::new(pool_size.saturating_sub(1).max(1)),
             idle: Mutex::new(None),
+            idle_waker: Mutex::new(None),
             folders: Mutex::new(None),
             caps: Mutex::new(None),
             index: Mutex::new(index),
@@ -825,6 +828,29 @@ impl ImapBackend {
         folders: &Folders,
         ids: &[MessageId],
     ) -> Op<Vec<(String, Vec<u32>)>> {
+        self.plain_locate_checked(conn, folders, ids, false)
+    }
+
+    /// [`Self::plain_locate`] for a change: an id of another UIDVALIDITY is
+    /// `Error::StaleTarget` instead of being skipped, so the outbox remaps
+    /// it by `Message-ID` (or shows the failure) rather than reporting a
+    /// change that touched nothing.
+    fn plain_locate_for_change(
+        &self,
+        conn: &mut Conn,
+        folders: &Folders,
+        ids: &[MessageId],
+    ) -> Op<Vec<(String, Vec<u32>)>> {
+        self.plain_locate_checked(conn, folders, ids, true)
+    }
+
+    fn plain_locate_checked(
+        &self,
+        conn: &mut Conn,
+        folders: &Folders,
+        ids: &[MessageId],
+        stale_is_error: bool,
+    ) -> Op<Vec<(String, Vec<u32>)>> {
         let mut by_folder: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         for id in ids {
             if let Some((fid, uid_validity, uid)) = Self::parse_plain_id(id.as_str())
@@ -844,6 +870,13 @@ impl ImapBackend {
                 continue;
             };
             let ctx = self.enter(conn, folders, folder)?;
+            if stale_is_error
+                && by_folder[&name]
+                    .iter()
+                    .any(|(uid_validity, _)| *uid_validity != ctx.uid_validity)
+            {
+                return Err(OpError::Core(Error::StaleTarget(name)));
+            }
             let uids: Vec<u32> = by_folder[&name]
                 .iter()
                 .filter(|(uid_validity, _)| *uid_validity == ctx.uid_validity)
@@ -1263,7 +1296,7 @@ impl ImapBackend {
                 }
                 let places = match threads {
                     Some(ids) => self.plain_members(conn, &folders, ids)?,
-                    None => self.plain_locate(conn, &folders, messages)?,
+                    None => self.plain_locate_for_change(conn, &folders, messages)?,
                 };
                 self.plain_modify(conn, &folders, &places, delta)
             }
@@ -1573,13 +1606,51 @@ impl MailBackend for ImapBackend {
     fn close(&self) {
         self.pool.close();
         // The push thread notices the new epoch and lets go of its
-        // connection; if it is not waiting, drop the connection here.
+        // connection (woken now, not at its next timeout); if it is not
+        // waiting, drop the connection here.
+        if let Some(waker) = self.idle_waker.lock().as_ref() {
+            waker.wake();
+        }
         if let Some(mut slot) = self.idle.try_lock()
             && let Some(mut conn) = slot.take()
         {
             conn.shutdown();
         }
         self.index.lock().flush();
+    }
+
+    fn find_renumbered(
+        &self,
+        stale: &MessageId,
+        rfc822_message_id: &str,
+    ) -> Result<Option<MessageId>> {
+        // Gmail ids are `X-GM-MSGID`s, which never go stale.
+        let Some((fid, _, _)) = Self::parse_plain_id(stale.as_str()) else {
+            return Ok(None);
+        };
+        let wanted = rfc822_message_id.trim();
+        if wanted.is_empty() || wanted.contains(['\r', '\n']) {
+            return Ok(None);
+        }
+        self.with_conn(None, |conn| {
+            let folders = self.folder_list(conn, false)?;
+            let Some(folder) = folders.by_id(fid) else {
+                return Ok(None);
+            };
+            let ctx = self.enter(conn, &folders, folder)?;
+            let response = conn.run(
+                Cmd::new("UID SEARCH")
+                    .raw("HEADER Message-ID")
+                    .string(wanted),
+            )?;
+            let mut uids = response.search_uids();
+            uids.sort_unstable();
+            // Several copies in one folder: the newest is the one the
+            // engine will list after the resync.
+            Ok(uids
+                .last()
+                .map(|uid| Self::plain_message_id(folder, ctx.uid_validity, *uid)))
+        })
     }
 
     fn profile(&self) -> Result<Profile> {

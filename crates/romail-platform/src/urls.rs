@@ -1,4 +1,6 @@
-//! `romail://` links arriving from macOS (widget taps, other apps, `open`).
+//! `romail://` and `mailto:` links arriving from macOS (widget taps, other
+//! apps, `open`, and mail links once the user has made Romail the default
+//! mail app, A3).
 //!
 //! In the GPUI app the URLs arrive through GPUI's own application delegate:
 //! register `cx.on_open_urls(|urls| romail_platform::urls::dispatch(&urls, &bus))`.
@@ -17,13 +19,14 @@ use romail_core::platform::PlatformEvent;
 /// At most this many URLs of one open request are looked at.
 pub const MAX_URLS_PER_REQUEST: usize = 16;
 
-/// Parse the URLs macOS handed over; valid Romail links, in order.
+/// Parse the URLs macOS handed over; valid Romail links and `mailto:`
+/// links (a pre-filled composer, never a send), in order.
 pub fn parse_urls<S: AsRef<str>>(urls: &[S]) -> Vec<DeepLink> {
     urls.iter()
         .take(MAX_URLS_PER_REQUEST)
         .map(AsRef::as_ref)
         .filter(|url| url.len() <= MAX_LINK_BYTES)
-        .filter_map(DeepLink::parse)
+        .filter_map(DeepLink::parse_any)
         .collect()
 }
 
@@ -51,6 +54,8 @@ where
         .filter(|a| {
             a.get(..9)
                 .is_some_and(|p| p.eq_ignore_ascii_case("romail://"))
+                || a.get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
         })
         .collect();
     parse_urls(&candidates)
@@ -172,6 +177,39 @@ mod tests {
             }
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn mailto_links_open_a_prefilled_composer_and_hostile_ones_are_dropped() {
+        let events = EventBus::new();
+        let rx = events.subscribe();
+        let n = dispatch(
+            &[
+                "mailto:grace@example.com?subject=Hi&bcc=ada@example.com",
+                "mailto:a@b.co?subject=x%0D%0ABcc:eve@evil.test",
+                "mailto:a@b.co?body=%00",
+            ],
+            &events,
+        );
+        assert_eq!(n, 1);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            PlatformEvent::DeepLinkOpened {
+                link: DeepLink::Compose {
+                    account: None,
+                    to: "grace@example.com".into(),
+                    cc: String::new(),
+                    bcc: "ada@example.com".into(),
+                    subject: "Hi".into(),
+                    body: String::new(),
+                }
+            }
+        );
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            links_from_args(["--demo", "mailto:a@b.co", "https://x.y"]).len(),
+            1
+        );
     }
 
     #[test]

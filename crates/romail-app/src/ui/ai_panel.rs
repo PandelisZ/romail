@@ -614,7 +614,8 @@ impl AiPanel {
             let labels: Vec<String> = mailbox
                 .labels(key.account_id)
                 .iter()
-                .filter(|label| !label.is_system())
+                // A12: reserved labels are not suggestions.
+                .filter(|label| romail_core::labels::is_user_label(label))
                 .map(|label| label.name.clone())
                 .collect();
             (mailbox.store(), mailbox.service(), mailbox.ai(), labels)
@@ -713,7 +714,10 @@ impl AiPanel {
                     mailbox
                         .labels(key.account_id)
                         .iter()
-                        .find(|label| !label.is_system() && label.name.eq_ignore_ascii_case(name))
+                        .find(|label| {
+                            romail_core::labels::is_user_label(label)
+                                && label.name.eq_ignore_ascii_case(name)
+                        })
                         .map(|label| label.id.clone())
                 })
                 .collect()

@@ -337,3 +337,12 @@ CREATE TABLE blocked_senders (
 
 DROP TABLE messages_fts;
 ";
+
+/// v7 (round 4): `outbox.failure` is the `FailureKind` of a failed entry
+/// (snake_case; NULL = unknown, read as `Permanent`). The Waiting
+/// membership (A16) and the contact recount (A25) are the Rust half
+/// (`db::v7_backfill`); the Waiting view needs no index of its own: it is a
+/// range of the `thread_labels` primary key (and of `thread_labels_all`).
+pub(crate) const V7_ROUND4: &str = "
+ALTER TABLE outbox ADD COLUMN failure TEXT;
+";

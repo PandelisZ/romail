@@ -2054,6 +2054,7 @@ fn read_calls() -> Vec<(&'static str, Value)> {
         ("sync_now", json!({})),
         ("list_contacts", json!({})),
         ("list_outbox", json!({})),
+        ("list_waiting", json!({})),
         ("list_filters", json!({"account": "Work"})),
     ]
 }

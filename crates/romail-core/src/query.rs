@@ -65,8 +65,10 @@ pub enum MailboxView {
     /// Spam whose newest message is from one of the account's own addresses
     /// and is older than `older_than_days` days (default
     /// [`WAITING_DEFAULT_DAYS`]). One indexed, keyset-paged query in the
-    /// usual order. STUB (engine-items): the stores answer
-    /// `Error::unimplemented` until then.
+    /// usual order: the SQLite store keeps a `WAITING` pseudo-label
+    /// membership per thread (v7) and bounds `thread_labels.last_date`, so
+    /// it is the ordinary label-list query; `MemoryStore` applies the same
+    /// rule.
     Waiting { older_than_days: u32 },
 }
 

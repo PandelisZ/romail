@@ -158,6 +158,58 @@ pub(crate) struct Ctx {
     pub cfg: McpConfig,
     pub redactor: Redactor,
     pub drafts: Arc<DraftAliases>,
+    /// What this call changed, for the canvas "actions taken" record.
+    pub journal: Journal,
+}
+
+/// **(Round 4)** What one tool call did: the undo actions of every
+/// `MailService::apply` it made (in order), the threads they touched, the
+/// receipts' descriptions and a draft it created. Filled by
+/// [`Ctx::apply`] and the draft tools; read by the guard after a canvas
+/// call to report `CanvasMailAction`.
+#[derive(Default)]
+pub(crate) struct Journal {
+    inner: Mutex<Recorded>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Recorded {
+    pub undo: Vec<romail_core::mutation::MailAction>,
+    pub threads: Vec<ThreadKey>,
+    pub descriptions: Vec<String>,
+    pub draft: Option<(AccountId, String)>,
+}
+
+impl Journal {
+    pub fn take(&self) -> Recorded {
+        std::mem::take(&mut self.inner.lock())
+    }
+
+    pub fn created_draft(&self, draft: &Draft) {
+        self.inner.lock().draft = Some((draft.account_id, draft.id.as_str().to_owned()));
+    }
+}
+
+impl Ctx {
+    /// `MailService::apply`, recorded in the [`Journal`].
+    pub fn apply(
+        &self,
+        action: &romail_core::mutation::MailAction,
+    ) -> romail_core::Result<romail_core::mutation::ActionReceipt> {
+        let receipt = self.service.apply(action)?;
+        let mut recorded = self.journal.inner.lock();
+        // Undo restores in reverse order of what was done.
+        let mut undo = receipt.undo.clone();
+        undo.append(&mut recorded.undo);
+        recorded.undo = undo;
+        for key in action.threads() {
+            if !recorded.threads.contains(key) {
+                recorded.threads.push(key.clone());
+            }
+        }
+        recorded.descriptions.push(receipt.description.clone());
+        Ok(receipt)
+    }
 }
 
 /// Validate and resolve a call. `args` must not contain `confirmation_id`
@@ -198,6 +250,7 @@ pub(crate) fn plan(ctx: &Ctx, tool: &str, args: Value) -> ToolResult<Plan> {
         catalog::CREATE_FILTER => rules::create_filter(ctx, args),
         catalog::DELETE_FILTER => rules::delete_filter(ctx, args),
         catalog::UNSUBSCRIBE => rules::unsubscribe(ctx, args),
+        catalog::LIST_WAITING => read::list_waiting(ctx, args),
         other => Err(ToolError::invalid(format!("unknown tool: {other}"))),
     }
 }

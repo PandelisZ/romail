@@ -466,8 +466,19 @@ impl AddAccountFlow {
 
     // ---- the form ----
 
+    /// Keep the password field's placeholder in the provider's words.
+    fn sync_password_copy(&mut self, cx: &mut Context<Self>) {
+        let placeholder = password_placeholder(self.provider);
+        self.password.update(cx, |input, cx| {
+            if input.placeholder_text() != placeholder {
+                input.set_placeholder(placeholder, cx);
+            }
+        });
+    }
+
     fn fill_servers(&mut self, settings: &ServerSettings, cx: &mut Context<Self>) {
         self.provider = settings.provider;
+        self.sync_password_copy(cx);
         let values = [
             settings.imap.host.clone(),
             settings.imap.port.to_string(),
@@ -508,6 +519,7 @@ impl AddAccountFlow {
                 self.provider = MailProvider::Other;
             }
         }
+        self.sync_password_copy(cx);
     }
 
     fn email_changed(&mut self, cx: &mut Context<Self>) {
@@ -1113,7 +1125,80 @@ pub fn app_password_steps(provider: MailProvider) -> &'static [&'static str] {
     }
 }
 
+/// The password field's label for a provider: Google, Fastmail and Yahoo
+/// call it an app password, Apple an app-specific password, anyone else
+/// just a password.
+pub fn password_label(provider: MailProvider) -> &'static str {
+    match provider {
+        MailProvider::ICloud => "App-specific password",
+        MailProvider::Gmail | MailProvider::Fastmail | MailProvider::Yahoo => "App password",
+        MailProvider::Other => "Password",
+    }
+}
+
+/// The password field's placeholder: only Google's is the 16-letter shape.
+pub fn password_placeholder(provider: MailProvider) -> &'static str {
+    match provider {
+        MailProvider::Gmail => "abcd efgh ijkl mnop",
+        MailProvider::ICloud => "xxxx-xxxx-xxxx-xxxx",
+        MailProvider::Fastmail => "App password from Fastmail",
+        MailProvider::Yahoo => "App password from Yahoo",
+        MailProvider::Other => "Your mail password",
+    }
+}
+
+/// The form's first line, in the provider's words.
+pub fn password_intro(provider: MailProvider, updating: bool) -> &'static str {
+    match (provider, updating) {
+        (MailProvider::Other, true) => {
+            "Type the new password, or correct the servers under Advanced. Romail tests the \
+             connection before anything is saved."
+        }
+        (MailProvider::Other, false) => {
+            "All Romail needs is your address and the password your provider gives to mail \
+             apps. It connects over IMAP and SMTP, always encrypted, and keeps the password in \
+             your Keychain."
+        }
+        (_, true) => {
+            "Paste a new app password, or correct the servers under Advanced. Romail tests the \
+             connection before anything is saved."
+        }
+        (_, false) => {
+            "All Romail needs is your address and an app password. It connects over IMAP and \
+             SMTP, always encrypted, and keeps the password in your Keychain."
+        }
+    }
+}
+
+/// Which step names the provider's app-password page, and the words in it
+/// that are drawn as a link to [`MailProvider::app_password_url`].
+pub fn app_password_step_link(provider: MailProvider) -> Option<(usize, &'static str)> {
+    match provider {
+        MailProvider::Gmail => Some((1, "myaccount.google.com/apppasswords")),
+        MailProvider::ICloud => Some((0, "account.apple.com")),
+        MailProvider::Fastmail | MailProvider::Yahoo => Some((0, "security settings")),
+        MailProvider::Other => None,
+    }
+}
+
+/// The numbered steps, with the provider's app-password page as a link in
+/// the step that names it.
+fn password_steps(provider: MailProvider, cx: &App) -> impl IntoElement + use<> {
+    let link = app_password_step_link(provider)
+        .zip(provider.app_password_url())
+        .map(|((index, words), url)| (index, words, url));
+    numbered_with_link(app_password_steps(provider), link, cx)
+}
+
 fn numbered(steps: &[&'static str], cx: &App) -> impl IntoElement + use<> {
+    numbered_with_link(steps, None, cx)
+}
+
+fn numbered_with_link(
+    steps: &[&'static str],
+    link: Option<(usize, &'static str, &'static str)>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = Theme::get(cx);
     div()
         .flex()
@@ -1133,7 +1218,30 @@ fn numbered(steps: &[&'static str], cx: &App) -> impl IntoElement + use<> {
                         .text_color(theme.text_faint)
                         .child(format!("{}.", index + 1)),
                 )
-                .child(div().flex_1().min_w_0().child(*step))
+                .child(match link {
+                    Some((at, words, url)) if at == index && step.contains(words) => {
+                        let (before, after) = step.split_once(words).unwrap_or((step, ""));
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .child(before)
+                            .child(
+                                div()
+                                    .id(("app-password-link", index))
+                                    .role(gpui::Role::Link)
+                                    .aria_label(format!("{words}, link"))
+                                    .text_color(theme.accent)
+                                    .underline()
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| cx.open_url(url))
+                                    .child(words),
+                            )
+                            .child(after)
+                    }
+                    _ => div().flex_1().min_w_0().child(*step),
+                })
         }))
 }
 
@@ -1286,19 +1394,10 @@ impl AddAccountFlow {
         let theme = Theme::get(cx).clone();
         let updating = matches!(self.purpose, Purpose::Update(_));
         let provider = self.provider;
-        let password_label = match provider {
-            MailProvider::Other => "Password",
-            _ => "App password",
-        };
+        let password_label = password_label(provider);
         let warning = self.password_warning(cx);
         let art = Illustration::AddAccount.image(theme.dark, window.scale_factor());
-        let intro = if updating {
-            "Paste a new app password, or correct the servers under Advanced. Romail tests the \
-             connection before anything is saved."
-        } else {
-            "All Romail needs is your address and an app password. It connects over IMAP and \
-             SMTP, always encrypted, and keeps the password in your Keychain."
-        };
+        let intro = password_intro(provider, updating);
         let mut form = div()
             .flex()
             .flex_col()
@@ -1320,7 +1419,7 @@ impl AddAccountFlow {
                                     .text_color(theme.text_muted)
                                     .child(a11y::text("add-account-intro", intro)),
                             )
-                            .child(numbered(app_password_steps(provider), cx)),
+                            .child(password_steps(provider, cx)),
                     )
                     // Decorative: the meaning is in the text beside it.
                     .child(img(art).flex_none().w(px(144.)).h(px(108.))),
@@ -1941,9 +2040,54 @@ mod tests {
             assert!(!app_password_steps(provider).is_empty());
         }
         let gmail = app_password_steps(MailProvider::Gmail).join(" ");
+        // Step 2 names the page; those words are drawn as a link to it.
+        let (index, words) = app_password_step_link(MailProvider::Gmail).unwrap();
+        assert_eq!(index, 1);
+        assert!(app_password_steps(MailProvider::Gmail)[1].contains(words));
         assert!(gmail.contains("2-Step Verification"));
         assert!(gmail.contains("myaccount.google.com/apppasswords"));
         assert!(gmail.contains("16"));
         assert!(romail_core::account::GOOGLE_APP_PASSWORDS_URL.ends_with("apppasswords"));
+    }
+
+    #[test]
+    fn non_gmail_providers_get_their_own_password_words() {
+        assert_eq!(password_label(MailProvider::Gmail), "App password");
+        assert_eq!(
+            password_placeholder(MailProvider::Gmail),
+            "abcd efgh ijkl mnop"
+        );
+        for provider in [
+            MailProvider::ICloud,
+            MailProvider::Fastmail,
+            MailProvider::Yahoo,
+            MailProvider::Other,
+        ] {
+            let label = password_label(provider);
+            assert!(
+                label == "Password" || label.contains("pp") && label.contains("password"),
+                "{provider:?}: {label}"
+            );
+            assert_ne!(password_placeholder(provider), "abcd efgh ijkl mnop");
+            assert!(!password_intro(provider, false).contains("16"));
+            // Every link points at a step that really contains the words,
+            // and only providers with a page get one.
+            match (
+                app_password_step_link(provider),
+                provider.app_password_url(),
+            ) {
+                (Some((index, words)), Some(_)) => {
+                    assert!(app_password_steps(provider)[index].contains(words));
+                }
+                (None, None) => {}
+                other => panic!("{provider:?}: {other:?}"),
+            }
+        }
+        assert_eq!(password_label(MailProvider::Other), "Password");
+        assert!(!password_intro(MailProvider::Other, false).contains("app password"));
+        assert_eq!(
+            password_label(MailProvider::ICloud),
+            "App-specific password"
+        );
     }
 }

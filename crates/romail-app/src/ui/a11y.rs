@@ -199,3 +199,209 @@ fn say(text: SharedString, assertive: bool, cx: &mut App) {
 pub fn announcer(cx: &App) -> Option<Entity<Announcer>> {
     cx.try_global::<GlobalAnnouncer>().map(|g| g.0.clone())
 }
+
+// ---------------------------------------------------------------------------
+// Readable colour text (A17)
+// ---------------------------------------------------------------------------
+
+/// WCAG relative luminance of an opaque colour.
+pub fn relative_luminance(color: gpui::Hsla) -> f32 {
+    let rgba = gpui::Rgba::from(color);
+    let channel = |c: f32| {
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgba.r) + 0.7152 * channel(rgba.g) + 0.0722 * channel(rgba.b)
+}
+
+/// WCAG contrast ratio of two opaque colours (1..=21).
+pub fn contrast_ratio(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// `top` painted over the opaque `bottom` (selection fills are translucent).
+pub fn composite(top: gpui::Hsla, bottom: gpui::Hsla) -> gpui::Hsla {
+    let (t, b) = (gpui::Rgba::from(top), gpui::Rgba::from(bottom));
+    let a = top.a.clamp(0., 1.);
+    let mix = |x: f32, y: f32| x * a + y * (1. - a);
+    gpui::Hsla::from(gpui::Rgba {
+        r: mix(t.r, b.r),
+        g: mix(t.g, b.g),
+        b: mix(t.b, b.b),
+        a: 1.,
+    })
+}
+
+/// The minimum contrast for text: 4.5:1, 7:1 under Increase Contrast.
+pub fn min_text_contrast(high_contrast: bool) -> f32 {
+    if high_contrast { 7.0 } else { 4.5 }
+}
+
+/// A text variant of `color` (same hue and saturation) that reaches `min`
+/// contrast on every one of `backgrounds` (opaque): lightness is moved away
+/// from the backgrounds (darker on light surfaces, lighter on dark ones)
+/// until it does. The swatch itself stays as it is for dots and stripes.
+pub fn readable_text(color: gpui::Hsla, backgrounds: &[gpui::Hsla], min: f32) -> gpui::Hsla {
+    let ok = |c: gpui::Hsla| backgrounds.iter().all(|bg| contrast_ratio(c, *bg) >= min);
+    let color = gpui::Hsla { a: 1., ..color };
+    if ok(color) {
+        return color;
+    }
+    let mean: f32 = backgrounds
+        .iter()
+        .map(|bg| relative_luminance(*bg))
+        .sum::<f32>()
+        / backgrounds.len().max(1) as f32;
+    let step = if mean > 0.18 { -0.01 } else { 0.01 };
+    let mut candidate = color;
+    for _ in 0..100 {
+        candidate.l = (candidate.l + step).clamp(0., 1.);
+        if ok(candidate) {
+            return candidate;
+        }
+    }
+    // Black or white, whichever reads.
+    if step < 0. {
+        gpui::Hsla { l: 0., ..candidate }
+    } else {
+        gpui::Hsla { l: 1., ..candidate }
+    }
+}
+
+/// The account colour as text on the list and sidebar surfaces and on both
+/// selection fills, for the current theme (A17).
+pub fn account_text_color(color: gpui::Hsla, theme: &crate::theme::Theme) -> gpui::Hsla {
+    let base = gpui::Hsla {
+        a: 1.,
+        ..theme.surface
+    };
+    let backgrounds = [
+        base,
+        gpui::Hsla {
+            a: 1.,
+            ..theme.background
+        },
+        composite(theme.selection, base),
+        composite(theme.selection_inactive, base),
+        composite(theme.surface_hover, base),
+    ];
+    readable_text(color, &backgrounds, min_text_contrast(theme.high_contrast))
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+    use crate::theme::{Theme, ThemeEnv, ThemeMode};
+    use romail_core::color::ACCOUNT_COLORS;
+
+    fn themes() -> Vec<Theme> {
+        let mut out = vec![Theme::light(), Theme::dark()];
+        for dark in [false, true] {
+            out.push(Theme::build(
+                ThemeMode::System,
+                dark,
+                ThemeEnv {
+                    high_contrast: true,
+                    ..ThemeEnv::default()
+                },
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn every_account_colour_has_readable_text_in_both_themes() {
+        for theme in themes() {
+            let base = gpui::Hsla {
+                a: 1.,
+                ..theme.surface
+            };
+            let min = min_text_contrast(theme.high_contrast);
+            let swatches = ACCOUNT_COLORS
+                .iter()
+                .filter_map(|hex| crate::theme::hex_color(hex))
+                .chain((0..8).map(|i| theme.account_color(i)));
+            for swatch in swatches {
+                let text = account_text_color(swatch, &theme);
+                for bg in [
+                    base,
+                    gpui::Hsla {
+                        a: 1.,
+                        ..theme.background
+                    },
+                    composite(theme.selection, base),
+                    composite(theme.selection_inactive, base),
+                ] {
+                    let ratio = contrast_ratio(text, bg);
+                    assert!(
+                        ratio >= min,
+                        "{swatch:?} -> {text:?} on {bg:?}: {ratio:.2} < {min} (dark {}, hc {})",
+                        theme.dark,
+                        theme.high_contrast
+                    );
+                }
+                // Same hue: the text is recognisably the account's colour.
+                assert!((text.h - swatch.h).abs() < 0.01 || swatch.s < 0.05);
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_theme_green_was_too_faint_and_is_now_darkened() {
+        let theme = Theme::light();
+        let green = crate::theme::hex_color("#16a766").unwrap();
+        let surface = gpui::Hsla {
+            a: 1.,
+            ..theme.surface
+        };
+        assert!(contrast_ratio(green, surface) < 4.5, "the audit's finding");
+        let text = account_text_color(green, &theme);
+        assert!(contrast_ratio(text, surface) >= 4.5);
+        assert!(text.l < green.l);
+    }
+
+    #[test]
+    fn swatches_are_not_near_duplicates() {
+        fn lab(hex: &str) -> [f32; 3] {
+            let (r, g, b) = romail_core::color::parse_hex(hex).unwrap();
+            let lin = |c: u8| {
+                let c = f32::from(c) / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, b) = (lin(r), lin(g), lin(b));
+            let x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047;
+            let y = r * 0.2126 + g * 0.7152 + b * 0.0722;
+            let z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+            let f = |t: f32| {
+                if t > 0.008856 {
+                    t.cbrt()
+                } else {
+                    7.787 * t + 16. / 116.
+                }
+            };
+            [
+                116. * f(y) - 16.,
+                500. * (f(x) - f(y)),
+                200. * (f(y) - f(z)),
+            ]
+        }
+        for (i, a) in ACCOUNT_COLORS.iter().enumerate() {
+            for b in &ACCOUNT_COLORS[i + 1..] {
+                let (la, lb) = (lab(a), lab(b));
+                let distance =
+                    ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2))
+                        .sqrt();
+                assert!(distance >= 15., "{a} and {b} look alike (ΔE {distance:.1})");
+            }
+        }
+    }
+}

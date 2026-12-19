@@ -19,14 +19,16 @@
 //! | Feature callout (picture, title, text, action) | [`Callout`] |
 //! | Dialog | [`modal::modal_layer`] + [`ModalFrame`] |
 //! | Menu / picker | [`modal::popover`] + [`modal::popover_panel`] |
+//! | **(Round 4)** Right-click menu at the pointer | [`ContextMenu`] + [`MenuItem`] |
 //! | Transient message | [`toast::show`] |
 //! | Scrolling column | [`ScrollArea`], or [`scroll::scrollbar`] next to a list |
 //! | Resizable panes | [`SplitPane`] |
-//! | **(Round 4)** Springs, tweens, idle fades, effects | [`motion`] |
+//! | **(Round 4)** Springs, tweens, idle fades, effects, flourishes | [`motion`] |
 
 pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod context_menu;
 pub mod empty_state;
 pub mod glass;
 pub mod icon;
@@ -43,6 +45,7 @@ pub mod tooltip;
 pub use avatar::Avatar;
 pub use badge::{Badge, BadgeTone, Chip};
 pub use button::{Button, ButtonSize, ButtonStyle, IconButton};
+pub use context_menu::{ContextMenu, MenuItem};
 pub use empty_state::{Callout, EmptyState};
 pub use icon::{Icon, IconName};
 pub use key_hint::KeyHint;

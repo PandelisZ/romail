@@ -652,6 +652,19 @@ pub trait MailStore: Send + Sync + 'static {
     /// and stops being overlaid on incoming sync data).
     fn fail_mutation(&self, id: MutationId, error: &str) -> Result<()>;
 
+    /// **(Round 4)** [`MailStore::fail_mutation`] recording why, so the
+    /// Outbox can offer the right buttons (`PendingMutation::failure`). The
+    /// default ignores `kind`.
+    fn fail_mutation_as(
+        &self,
+        id: MutationId,
+        error: &str,
+        kind: crate::mutation::FailureKind,
+    ) -> Result<()> {
+        let _ = kind;
+        self.fail_mutation(id, error)
+    }
+
     /// Remove an entry without sending it (undo-send, dismissing a failure).
     /// Returns whether it existed.
     fn cancel_mutation(&self, id: MutationId) -> Result<bool>;
