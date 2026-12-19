@@ -279,7 +279,7 @@ Release build on Apple silicon, mock servers and `--demo` only; no real
 mailbox was used.
 
 - Final check: `cargo test --workspace --no-fail-fast` run twice on the
-  final tree, 69 test binaries, 1,572 passed, 0 failed, 0 ignored both
+  final tree, 69 test binaries, 1,573 passed, 0 failed, 0 ignored both
   times; `cargo clippy --workspace --all-targets` and `cargo fmt --all
   --check` clean; `cargo build --workspace --release` without warnings.
   One end-to-end test (`a_refused_change_is_listed_in_the_outbox_and_retry_succeeds`)
@@ -300,7 +300,19 @@ mailbox was used.
   you" badge counts each owed reply once; Waiting has a sidebar entry;
   attachments save with a Download icon; a horizontal rule no longer
   splits a message card; the Assistant title-bar button is a pure show /
-  hide and the panel has a close button (A13).
+  hide and the panel has a close button (A13). Found at the final check
+  and fixed: the release app opened with the Canvas row hidden above the
+  top of the (virtualised) sidebar, because the row arrives after the
+  first frame; it is shown now (seen live before and after).
+- Release dry run (`scripts/release.sh 0.2.0`, nothing published): a
+  Developer ID signed `Romail.app` 0.2.0 (build 24) with Sparkle, zip, DMG,
+  EdDSA signature (throwaway key), release notes and appcast in
+  `dist/release/0.2.0/`. A scratch copy launched in `--demo` ("Check for
+  Updates…" says updates are off in the demo). A copy re-signed under a
+  scratch bundle identifier, started without `--demo` on an empty scratch
+  data directory, asked the live feed and answered "You're up to date!
+  Romail 0.1.0 is currently the newest version available" (running
+  0.2.0).
 - End to end (`crates/romail-app/tests/e2e_canvas.rs`, a fake Roder that
   speaks the app-server protocol and calls the real MCP server): a briefing
   written from mock mail; the agent's archive, label, trash and draft reach

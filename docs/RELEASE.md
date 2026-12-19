@@ -137,17 +137,36 @@ of commits on `HEAD`, which only grows on `main`.
   `.github/workflows/ci.yml` (fmt, clippy `-D warnings`, `cargo test
   --workspace` on `macos-15`; vendored Sparkle checked against upstream).
   CI has not run on GitHub yet.
-- Secrets and PII scan of the whole history (2026-12-19, 18 commits,
-  `gitleaks` 8.30.1 over `--all` plus targeted searches for Google OAuth
-  secrets and client IDs, access and refresh tokens, API keys, private
-  keys, GitHub/Slack/OpenAI/AWS tokens, app-password shapes, e-mail
-  addresses, phone numbers and home-folder paths): **no secrets found**.
-  Every e-mail address in file contents is a fixture (`example.*`, made-up
-  Gmail names such as `ada@gmail.com`); the only personal address is the
-  commit author e-mail in git metadata. `GOCSPX-` strings are placeholders
-  and test values. One UK mobile-style number appears in a scam-mail test
-  fixture (fictional). The untracked audit corpus was scanned too: its only
-  hits are `token=` query parameters in fixture URLs.
+- Secrets and PII scan of the whole history, repeated at the final gate
+  (2026-12-19, all 27 commits on every local branch and tag, `gitleaks`
+  8.30.1 `git --log-opts=--all` plus `gitleaks dir` on the tree, and
+  targeted `git grep` over every revision for Google OAuth secrets and
+  client IDs, access and refresh tokens, API keys, private keys,
+  GitHub/Slack/OpenAI/AWS tokens, MCP and canvas run tokens, app-password
+  shapes, e-mail addresses, phone numbers, home-folder paths, the signing
+  identity and the team ID): **no secrets**. gitleaks' 5 hits are
+  `token=` query parameters in fictional corpus URLs (`*.example`,
+  base64 of `{"user":1}`-style JSON). What becomes public with the history:
+  - the commit author and committer on every commit, "Pandelis Zembashis
+    <p@ndel.is>" (already public for the commits on `origin/main`);
+  - the Apple team ID `7UNZ734ZYN` in `scripts/release.sh`, `docs/RELEASE.md`
+    and `crates/romail-platform/PLATFORM.md` (also inside every signed
+    build); the identity's organisation name is not in the repository;
+  - the GitHub owner `PandelisZ` in URLs (repository, feed);
+  - the local path `/Users/pz/w/romail` (user name `pz`) in
+    `crates/romail-app/tests/fixtures/mail_corpus/tools/render_harness.Cargo.toml`
+    as committed in c7d3b36; the gate commit replaced it with
+    `/path/to/romail`, but it stays in that commit unless history is
+    rewritten before pushing;
+  - scratch paths `/private/tmp/claude-501/...` in `docs/AUDIT.md` (no
+    personal data);
+  - the Sparkle EdDSA **public** key (intended).
+  Every other e-mail address is a fixture (`*.example`, `x.org`-style and
+  made-up provider addresses, brand `noreply@` senders in the one-time-code
+  corpus) or the Sparkle licence's author address; the one phone number is
+  the UK drama range `+44 7700 900123` in a scam-mail fixture; `GOCSPX-`,
+  `ya29.` and `romail_mcp_` strings are placeholders and test values.
+  Screenshots in `docs/screenshots` are `--demo` data.
 
 ## Verification (2026-12-19)
 
@@ -168,12 +187,48 @@ defaults, data or Keychain. The script removes the server, processes,
 scratch folder, the harness's defaults and caches and its LaunchServices
 registration on exit.
 
-**Not verified:** the Romail binary itself updating (the integrator has not
-wired `SparkleUpdater` yet, and a relaunch outside `--demo` would open the
-user's data; see the open issue on `ROMAIL_DEMO`), the HTTPS feed on
-GitHub (the repository is private, so the raw URL answers 404 until it is
-public), notarization (no `romail-notary` profile exists), and CI on
-GitHub's runners.
+**Not verified:** the Romail binary itself installing an update and
+relaunching (a relaunch outside `--demo` would open the user's data);
+notarization (the `romail-notary` profile exists now, but nothing was
+submitted); CI on GitHub's runners. The HTTPS feed on GitHub is public and
+answered (see the final-gate dry run below).
+
+## Final-gate dry run for 0.2.0 (19 Dec 2026, local `main` at the gate commit)
+
+- `scripts/release.sh 0.2.0` (dry run) exited 0: `dist/release/0.2.0/`
+  holds `Romail.app` (0.2.0, build 24, Developer ID, hardened runtime,
+  Sparkle 2.11.0, `SUFeedURL` raw.githubusercontent.com, `SUPublicEDKey`
+  as above; `codesign --verify --strict --deep` ok; `spctl`: Unnotarized
+  Developer ID), `Romail-0.2.0.zip`, `Romail-0.2.0.dmg` (plain: `dmgbuild`
+  was not on PATH, so no installer background), `SHA256SUMS`,
+  `RELEASE_NOTES.md`, `appcast.xml`. The EdDSA signature is a throwaway
+  key's. The `romail-notary` profile **exists**, so `--publish` will
+  notarize and staple.
+- `appcast.xml` there has one item, because local `main` has no
+  `appcast.xml`: the 0.1.0 appcast lives on `origin/main` (addfe96).
+  `appcast-merged-preview.xml` next to it is the 0.1.0 feed plus the 0.2.0
+  item (build 24 > 17), what a publish from a `main` that contains
+  `origin/main` would write.
+- Release notes were generated from the last 20 commits, because `v0.1.0`
+  is not an ancestor of local `main`; they list round 1 to 4 commit
+  subjects and say "not notarized". Write proper notes (`--notes`).
+- Launch: a scratch copy of the bundle opens in `--demo`; Check for
+  Updates… there shows "Updates are off in the demo". A copy with the
+  bundle identifier `sh.roder.romail.gatecheck` (re-signed with the same
+  Developer ID so its Sparkle defaults stay apart from the installed
+  app's), started without `--demo` on an empty scratch data directory
+  with Canvas and picture lookups off, reached the live feed: "You're up to
+  date! Romail 0.1.0 is currently the newest version available. (You are
+  currently running version 0.2.0.)" Its defaults, caches and
+  LaunchServices entries were removed afterwards.
+
+**Before publishing 0.2.0:** local `main` (round 4) and `origin/main`
+(b60dd8e release prep + addfe96 appcast) have diverged from 05379da; a
+merge conflicts in `crates/romail-app/src/app.rs` (2 hunks),
+`crates/romail-app/src/updates.rs` (4) and `crates/romail-core/src/config.rs`
+(1). Merge (or rebase) first, so the published tree carries
+`appcast.xml`, the release notes start at `v0.1.0` and the build number
+keeps growing.
 
 ## Publishing checklist (main session)
 

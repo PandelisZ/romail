@@ -105,8 +105,9 @@ copied one-time code from the pasteboard; the canvas outline reached the
 model as trusted; the sidebar was rebuilt every frame (now a cached,
 virtualised view with a linear-time label tree); the "need you" badge
 over-counted; the hr rule split message cards; settings controls did not
-share one right edge; update toggles looked active in the demo; and a racy
-outbox end-to-end assertion. Details in README "What was verified".
+share one right edge; update toggles looked active in the demo; a racy
+outbox end-to-end assertion; and (at the final check) the release app
+opening with the Canvas row hidden above the top of the sidebar. Details in README "What was verified".
 
 ---
 
