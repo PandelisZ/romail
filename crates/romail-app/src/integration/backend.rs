@@ -122,7 +122,13 @@ impl DemoOptions {
 /// outbox all run the production code paths.
 pub struct Demo {
     pub mock: MockGmail,
+    /// The mock IMAP + SMTP server behind the account that is connected the
+    /// default way: e-mail address + app password.
+    pub imap: romail_imap::mock::MockServer,
+    /// Gmail API accounts (signed in through the mock OAuth flow).
     pub accounts: Vec<DemoAccount>,
+    /// The IMAP account.
+    pub imap_account: DemoAccount,
     threads: usize,
     code_after: Option<Duration>,
     seeded: AtomicBool,
@@ -136,8 +142,20 @@ impl Demo {
     /// Bind the server (fast). Mail is generated later, in [`Demo::seed`].
     pub fn start(threads: usize, code_after: Option<Duration>) -> Result<Demo> {
         let mock = MockGmail::start()?;
+        let imap_account = DemoAccount {
+            email: "alex@sidequest.example".into(),
+            name: "Alex Morgan (Sidequest)".into(),
+            alias: "Side project",
+            color: "#f691b3",
+        };
+        let imap = romail_imap::mock::MockServer::start(romail_imap::mock::MockConfig {
+            email: imap_account.email.clone(),
+            ..romail_imap::mock::MockConfig::gmail()
+        });
         Ok(Demo {
             mock,
+            imap,
+            imap_account,
             accounts: vec![
                 DemoAccount {
                     email: "alex.morgan@example.com".into(),
@@ -151,12 +169,6 @@ impl Demo {
                     alias: "Work",
                     color: "#16a766",
                 },
-                DemoAccount {
-                    email: "alex@sidequest.example".into(),
-                    name: "Alex Morgan (Sidequest)".into(),
-                    alias: "Side project",
-                    color: "#f691b3",
-                },
             ],
             threads,
             code_after,
@@ -169,13 +181,10 @@ impl Demo {
         if self.seeded.swap(true, Ordering::SeqCst) {
             return;
         }
+        // The IMAP account is deliberately small.
+        self.imap.seed((self.threads / 4).max(1), 0x1ab5);
         for (index, account) in self.accounts.iter().enumerate() {
-            // The third account is deliberately small.
-            let threads = if index == 2 {
-                (self.threads / 4).max(1)
-            } else {
-                self.threads
-            };
+            let threads = self.threads;
             self.mock.seed_account(
                 &account.email,
                 &account.name,
@@ -217,7 +226,39 @@ impl Demo {
             service.update_account(&account)?;
             signed_in.push(account);
         }
+        signed_in.push(self.connect_imap(service)?);
         Ok(signed_in)
+    }
+
+    /// Connect the IMAP account the way the add-account form does: a live
+    /// connection test against the (mock) server, the app password into the
+    /// secret store, then the account row. Blocking.
+    pub fn connect_imap(&self, service: &GmailService) -> Result<Account> {
+        self.seed();
+        let demo = &self.imap_account;
+        if let Some(existing) = service.store().find_account_by_email(&demo.email)?
+            && existing.authenticated
+        {
+            return Ok(existing);
+        }
+        let mut request = self.imap.request();
+        request.display_name = demo.name.clone();
+        let outcome = service.connect_account(0, &request, &romail_core::CancelToken::new())?;
+        let mut account = match (outcome.account, outcome.report.failure) {
+            (Some(account), _) => account,
+            (None, Some(failure)) => {
+                return Err(failure.into_error(romail_core::account::MailProvider::Gmail));
+            }
+            (None, None) => {
+                return Err(Error::Auth(
+                    "the demo IMAP account could not be connected".into(),
+                ));
+            }
+        };
+        account.alias = Some(demo.alias.to_owned());
+        account.color = Some(demo.color.to_owned());
+        service.update_account(&account)?;
+        Ok(account)
     }
 
     /// Deliver a sign-in code mail to the first account, as a service would
@@ -288,7 +329,13 @@ pub fn sign_in(service: &GmailService, mock: &MockGmail, email: &str) -> Result<
 /// The app uses [`BackendParts::native`]; tests pass fakes and temp paths.
 pub struct BackendParts {
     pub tokens: Arc<dyn TokenStore>,
+    /// The MCP token and the IMAP accounts' app passwords: the Keychain in
+    /// the app, a memory store in demo mode and tests.
     pub secrets: Arc<dyn SecretStore>,
+    /// Which certificate authorities IMAP / SMTP connections trust. Always
+    /// the public roots in the app; demo mode and tests add the mock
+    /// server's throw-away CA. Verification is never off.
+    pub imap_trust: romail_imap::TrustRoots,
     pub platform: PlatformDeps,
 }
 
@@ -334,6 +381,7 @@ impl BackendParts {
         BackendParts {
             tokens,
             secrets,
+            imap_trust: romail_imap::TrustRoots::Public,
             platform: PlatformDeps {
                 scanner: Arc::new(Extractor::new()),
                 clipboard,
@@ -344,6 +392,12 @@ impl BackendParts {
             },
         }
     }
+}
+
+/// Where the IMAP backend keeps its UID index (ids only; no mail, no
+/// credentials).
+pub fn imap_state_dir(paths: &Paths) -> std::path::PathBuf {
+    paths.data_dir.join("imap")
 }
 
 pub struct Backend {
@@ -387,7 +441,9 @@ impl Backend {
             let _ = std::fs::remove_file(config.paths.data_dir.join(file));
         }
         let _ = std::fs::remove_dir_all(config.paths.attachments_dir());
-        let parts = parts(&config);
+        let _ = std::fs::remove_dir_all(imap_state_dir(&config.paths));
+        let mut parts = parts(&config);
+        parts.imap_trust = demo.imap.trust();
         Self::open_with_demo(config, parts, Some(Arc::new(demo)))
     }
 
@@ -400,6 +456,14 @@ impl Backend {
         let store = Arc::new(SqliteStore::open(config.paths.database_file())?);
         let store_dyn: Arc<dyn MailStore> = store.clone();
         let service = GmailService::new(store_dyn, config.clone(), parts.tokens);
+        // IMAP + SMTP accounts (the default connection kind) run on the same
+        // engine through this provider; XOAUTH2 accounts borrow the Gmail
+        // crate's OAuth tokens.
+        let imap = romail_imap::ImapProvider::new(parts.secrets.clone(), config.sync.clone())
+            .with_oauth(service.access_token_source())
+            .with_trust_roots(parts.imap_trust)
+            .with_state_dir(imap_state_dir(&config.paths));
+        let service = service.with_provider(Arc::new(imap));
         let service_dyn: Arc<dyn MailService> = Arc::new(service.clone());
         let ai = Arc::new(SwitchAi::new(config.ai.clone()));
         let shared: SharedConfig = Arc::new(RwLock::new(config));
@@ -546,5 +610,6 @@ impl Backend {
         if let Some(demo) = &self.demo {
             demo.mock.shutdown();
         }
+        // The IMAP mock stops when the `Demo` is dropped.
     }
 }

@@ -1729,7 +1729,13 @@ impl MailBackend for ImapBackend {
     }
 
     fn untrash_threads(&self, ids: &[ThreadId]) -> Result<()> {
-        self.modify(Some(ids), &[], &LabelDelta::new(&[], &[sys::TRASH]))
+        // As `threads.untrash` and the local model (`Mutation::local_delta`):
+        // restored conversations return to the Inbox.
+        self.modify(
+            Some(ids),
+            &[],
+            &LabelDelta::new(&[sys::INBOX], &[sys::TRASH]),
+        )
     }
 
     fn send_message(&self, rfc822: &[u8], thread_id: Option<&ThreadId>) -> Result<SentMessage> {

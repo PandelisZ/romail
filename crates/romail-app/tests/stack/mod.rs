@@ -9,7 +9,6 @@ use romail_app::integration::backend::{Backend, BackendParts, sign_in};
 use romail_app::integration::pipeline::PlatformDeps;
 use romail_core::config::{AppConfig, Paths};
 use romail_core::event::{EventBus, ServiceEvent};
-use romail_core::mcp::MemorySecretStore;
 use romail_core::platform::PlatformEvent;
 use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
 use romail_core::service::MailService;
@@ -118,6 +117,18 @@ impl Stack {
     /// Open the stack on `dir` against `mock`. Opening the same directory
     /// again is a restart: the cache, the outbox and the tokens are kept.
     pub fn open(mock: &Arc<MockGmail>, dir: &Path, tweak: impl FnOnce(&mut AppConfig)) -> Stack {
+        Self::open_trusting(mock, romail_imap::TrustRoots::Public, dir, tweak)
+    }
+
+    /// As [`Stack::open`], with IMAP / SMTP connections additionally
+    /// trusting `trust` (a mock IMAP server's throw-away CA). The secret
+    /// store (app passwords) is a file in `dir`, so it survives a restart.
+    pub fn open_trusting(
+        mock: &Arc<MockGmail>,
+        trust: romail_imap::TrustRoots,
+        dir: &Path,
+        tweak: impl FnOnce(&mut AppConfig),
+    ) -> Stack {
         let mut config = AppConfig {
             paths: Paths::at(dir),
             ..AppConfig::default()
@@ -146,7 +157,10 @@ impl Stack {
         };
         let parts = BackendParts {
             tokens: Arc::new(FileTokenStore::new(config.paths.tokens_file())),
-            secrets: Arc::new(MemorySecretStore::default()),
+            secrets: Arc::new(romail_imap::FileSecretStore::new(
+                config.paths.secrets_file(),
+            )),
+            imap_trust: trust,
             platform: PlatformDeps {
                 scanner: Arc::new(Extractor::new()),
                 clipboard: fakes.clipboard.clone(),

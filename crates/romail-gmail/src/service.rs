@@ -1238,11 +1238,16 @@ impl MailService for GmailService {
         let cached = store
             .get_message(account, message)?
             .ok_or_else(|| Error::not_found(format!("message {message}")))?;
-        let client = self.inner.client(account)?;
+        // Any connection kind: the Gmail API client or the IMAP backend.
+        let backend = self.inner.backend(account)?;
+        let gmail_client = match self.inner.account(account)?.connection.kind() {
+            romail_core::account::ConnectionKind::GmailApi => Some(self.inner.client(account)?),
+            _ => None,
+        };
         // Metadata-only messages do not know their attachments yet.
-        let refresh = |client: &GmailClient| -> Result<Option<romail_core::Attachment>> {
+        let refresh = || -> Result<Option<romail_core::Attachment>> {
             let fetched =
-                client.get_messages(std::slice::from_ref(message), MessageFormat::Full)?;
+                backend.get_messages(std::slice::from_ref(message), MessageFormat::Full)?;
             let found = fetched.first().and_then(|m| find(&m.message));
             let changes = store.apply_remote_batch(
                 account,
@@ -1256,7 +1261,7 @@ impl MailService for GmailService {
         };
         let mut attachment = match find(&cached) {
             Some(attachment) => attachment,
-            None => refresh(&client)?
+            None => refresh()?
                 .ok_or_else(|| Error::not_found(format!("attachment {part_id} of {message}")))?,
         };
 
@@ -1279,17 +1284,19 @@ impl MailService for GmailService {
 
         cancel.check()?;
         let download = |attachment: &romail_core::Attachment| -> Result<Vec<u8>> {
-            if attachment.id.as_str().is_empty() {
-                client.get_part_data(message, part_id)
-            } else {
-                client.get_attachment(message, &attachment.id)
+            match &gmail_client {
+                // Gmail inlines small parts in the payload, without an id.
+                Some(client) if attachment.id.as_str().is_empty() => {
+                    client.get_part_data(message, part_id)
+                }
+                _ => backend.get_attachment(message, &attachment.id),
             }
         };
         let bytes = match download(&attachment) {
             Ok(bytes) => bytes,
             // Attachment ids are short-lived tokens: get a fresh one once.
             Err(Error::NotFound(_) | Error::Http { status: 400, .. }) => {
-                attachment = refresh(&client)?.ok_or_else(|| {
+                attachment = refresh()?.ok_or_else(|| {
                     Error::not_found(format!("attachment {part_id} of {message}"))
                 })?;
                 download(&attachment)?
@@ -1317,7 +1324,7 @@ impl MailService for GmailService {
         if query.trim().is_empty() {
             return Ok((ThreadPage::default(), None));
         }
-        let client = self.inner.client(account)?;
+        let client = self.inner.backend(account)?;
         let listing = client.list_thread_ids(&ListThreadsRequest {
             label_ids: Vec::new(),
             query: Some(query.to_owned()),

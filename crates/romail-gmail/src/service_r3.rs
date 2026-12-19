@@ -69,17 +69,18 @@ fn in_inbox(summary: &ThreadSummary) -> bool {
 /// OAuth access tokens for `AUTHENTICATE XOAUTH2`, from the same token store
 /// and OAuth client the Gmail API accounts use.
 pub struct OAuthTokenSource {
-    inner: Arc<Inner>,
+    // Weak: the provider holding this source is itself owned by the service.
+    inner: std::sync::Weak<Inner>,
 }
 
 impl AccessTokenSource for OAuthTokenSource {
     fn access_token(&self, email: &str) -> Result<String> {
         let email = email.trim().to_ascii_lowercase();
-        crate::client::TokenManager::new(
-            email,
-            self.inner.tokens.clone(),
-            self.inner.oauth.read().clone(),
-        )
+        let inner = self
+            .inner
+            .upgrade()
+            .ok_or_else(|| Error::Internal("the mail service has shut down".into()))?;
+        crate::client::TokenManager::new(email, inner.tokens.clone(), inner.oauth.read().clone())
         .access_token()
     }
 }
@@ -89,7 +90,7 @@ impl GmailService {
     /// authenticate with `XOAUTH2`.
     pub fn access_token_source(&self) -> Arc<dyn AccessTokenSource> {
         Arc::new(OAuthTokenSource {
-            inner: self.inner.clone(),
+            inner: Arc::downgrade(&self.inner),
         })
     }
 
