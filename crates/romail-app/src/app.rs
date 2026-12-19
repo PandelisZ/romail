@@ -315,6 +315,7 @@ pub fn run(options: LaunchOptions) {
         init(&options, cx);
         crate::startup::mark("init_done");
         integration::ui::install(backend.clone(), cx);
+        crate::updates::install(&options, cx);
         crate::startup::mark(crate::startup::APP_INIT);
         let open = open_main_window(&options, cx);
         cx.spawn(async move |cx| match open.await {
@@ -410,6 +411,8 @@ fn menus() -> Vec<Menu> {
     use text_input as ti;
     vec![
         Menu::new("Romail").items([
+            MenuItem::action("Check for Updates…", keymap::CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Settings…", keymap::OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),

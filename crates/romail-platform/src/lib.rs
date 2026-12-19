@@ -73,6 +73,7 @@ pub mod signals;
 pub mod urls;
 pub mod watchdog;
 pub mod widget;
+pub mod updater;
 
 /// Whether the process runs from an application bundle (as opposed to
 /// `cargo run`): its executable sits in `<Name>.app/Contents/MacOS/`.

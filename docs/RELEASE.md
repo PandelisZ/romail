@@ -1,39 +1,190 @@
-# Release plan (from the user, 2026-12-19)
+# Release plan and auto-update (from the user, 2026-12-19)
 
-Status: **planned for the release round, after the Canvas/Opus round.** Do
-not start it unless it is in your task.
+Status: **round 4 prepares and dry-runs the release** (owner updater,
+ARCHITECTURE.md sections 21.6 and 22). This round must **not** create a
+GitHub release, push tags, change the repository's visibility, submit for
+notarization or upload anything: `scripts/release.sh` defaults to a dry run
+and the main session publishes after review. Local update tests use a
+scratch bundle with its own bundle identifier and an appcast served from
+127.0.0.1, never the user's running `dist/Romail.app` or their data.
 
 ## Goals
 
 - A production build of Romail, signed with the local Developer ID identity
   (team 7UNZ734ZYN), published as a GitHub release on `PandelisZ/romail` so
   the user can send it to people.
-- Open source: add a licence (MIT unless the user says otherwise) and make
-  the repository public.
+- Open source: MIT licence (`LICENSE`, done), `CONTRIBUTING.md` (done), CI
+  (`.github/workflows/ci.yml`, done), then make the repository public (the
+  user's step; nothing here changes visibility).
 - Notarize and staple when a `notarytool` keychain profile exists
   (`romail-notary`); otherwise publish signed-only and say so in the notes.
 
 ## Built-in auto-update (user request, 2026-12-19)
 
-- Use Sparkle 2 (the standard macOS updater): embed `Sparkle.framework` in
-  `Romail.app/Contents/Frameworks`, drive `SPUStandardUpdaterController`
-  from the Rust app through objc2, and add "Check for Updates…" to the app
-  menu and command palette plus an "Automatically check / download" setting.
-- Updates are verified with Sparkle's EdDSA signature (plus the Developer ID
-  signature). Generate the EdDSA key pair locally with Sparkle's
-  `generate_keys`; the **private key stays in the user's login Keychain and
-  is never committed, printed or uploaded**; only the public key goes into
+- Sparkle 2 (the standard macOS updater): `Sparkle.framework` embedded in
+  `Romail.app/Contents/Frameworks`, `SPUStandardUpdaterController` driven
+  from Rust through objc2, "Check for Updates…" in the app menu and command
+  palette, and an "Automatically check / download" setting.
+- Updates are verified with Sparkle's EdDSA signature plus the Developer ID
+  signature. The private key stays in the user's login Keychain and is
+  **never committed, printed or uploaded**; only the public key goes into
   Info.plist (`SUPublicEDKey`).
-- The appcast (`appcast.xml`) is served over HTTPS from the repository
-  (GitHub Pages or a raw file on the default branch); each enclosure points
-  at the zip/DMG attached to the GitHub release. `SUFeedURL` in Info.plist.
-- `scripts/release.sh` does the whole thing: bump version/build, release
-  build, bundle + sign (hardened runtime, Sparkle's XPC services signed
-  correctly), notarize + staple if configured, zip/DMG, `sign_update`,
-  update the appcast, create the GitHub release with notes, push.
-- Verify for real: install version N, publish N+1 to a test channel (or a
-  local appcast served from 127.0.0.1), and confirm the app finds, verifies,
-  installs and relaunches into N+1; confirm a tampered archive is rejected.
-- Updates never interrupt the user mid-compose: install on quit or when the
-  user chooses "Install and Relaunch"; drafts and the outbox are flushed
+- The appcast (`appcast.xml`) is served over HTTPS from the repository;
+  each enclosure points at the zip attached to the GitHub release.
+- Updates never interrupt the user mid-compose: they install on quit or when
+  the user chooses "Install and Relaunch"; drafts and the outbox are flushed
   first.
+
+## What exists (round 4)
+
+### Sparkle, vendored
+
+`vendor/sparkle/` holds Sparkle **2.11.0** (only the framework without
+headers or XPC services, `sign_update`, `generate_keys`, the licence). The
+archive's SHA-256 was checked against the digest GitHub publishes for the
+release asset, and the Swift-package zip of the same release against the
+`checksum` in `Package.swift` at the tag; see `vendor/sparkle/README.md`.
+Sparkle ships ad-hoc signed, so there is no upstream code signature to
+verify; Romail re-signs everything. `scripts/appcast/fetch-sparkle.sh`
+reproduces the folder from the digest-pinned archive (`--check` compares,
+and CI runs it).
+
+### Keys
+
+- The EdDSA key pair was generated with
+  `vendor/sparkle/bin/generate_keys --account sh.roder.romail` into the
+  login Keychain (service `https://sparkle-project.org`, account
+  `sh.roder.romail`) on 2026-12-19. Only the public key is in the
+  repository: `scripts/appcast/ed25519-public-key`
+  (`6oTy2mKQ4mWLpy9Xo1SN6znJekzpnDWT7y95fQ36AhA=`).
+- **Back it up.** Losing the private key means existing installs can never
+  update again (Sparkle refuses anything not signed with the key in their
+  Info.plist). Export it once to an offline, encrypted place:
+  `vendor/sparkle/bin/generate_keys --account sh.roder.romail -x <file>`,
+  then delete the file from disk.
+- The first `sign_update --account sh.roder.romail` (a `--publish` or
+  `--keychain-key` run) may show a Keychain prompt asking to let
+  `sign_update` use the key: choose "Always Allow". Dry runs sign with a
+  throwaway key and never touch the Keychain.
+
+### The bundle (`scripts/bundle.sh`, section 3 and the signing steps)
+
+- Info.plist: `SUFeedURL` =
+  `https://raw.githubusercontent.com/PandelisZ/romail/main/appcast.xml`
+  (`--feed-url` to change; GitHub Pages works too),
+  `SUPublicEDKey` from `scripts/appcast/ed25519-public-key`
+  (`--ed-public-key`), `SUEnableAutomaticChecks` true,
+  `SUAutomaticallyUpdate` false, `SUAllowsAutomaticUpdates` true (so the
+  app's "download automatically" setting works independently of automatic
+  checks). `--no-sparkle` builds without the updater.
+- Signing (`scripts/appcast/sparkle.sh`): Sparkle's nested code is signed
+  inside out with the app's identity, hardened runtime and timestamp, in
+  Sparkle's documented order (XPC services when present, `Autoupdate`,
+  `Updater.app`, the framework), then the helpers and the app; never
+  `--deep`. `sparkle_verify` checks every piece verifies strictly and
+  carries the app's team. Sparkle's licence is copied to
+  `Contents/Resources/Licenses/Sparkle.txt`.
+- The bundle grows by about 2.5 MB.
+
+### The app side (`romail_platform::updater`, `romail_core::update`)
+
+- `SparkleUpdater::start(hooks, config.updates)` loads the framework at run
+  time (`NSBundle -load`, so `cargo run` and tests need nothing), creates
+  `SPUStandardUpdaterController`, applies `[updates]` and starts it. Outside
+  a bundle with Sparkle, `SUPublicEDKey` and `SUFeedURL`, the status is
+  `Unavailable { reason }` and nothing panics.
+- `check_now()` is "Check for Updates…" (Sparkle's own window);
+  `configure()` applies `automatically_check` / `automatically_download`;
+  `install_and_relaunch()` installs a background-downloaded update
+  (`ReadyToInstall`); `status()` is kept current from Sparkle's delegate
+  callbacks (`Idle`, `Checking`, `UpdateAvailable`, `ReadyToInstall`,
+  `Failed`). A rejected signature reads "The update was rejected because
+  its signature is not valid".
+- Before every relaunch `UpdateHooks::prepare_to_install()` runs on the
+  main thread (flush drafts and the outbox); returning `false` postpones
+  the relaunch, and the update installs on quit or on
+  `install_and_relaunch()`.
+- Feed override for testing: `ROMAIL_UPDATE_FEED_URL` or
+  `[updates] feed_url_override`, accepted only for `https://` or
+  `http://` to a loopback host (`validate_feed_override`). Even an accepted
+  override cannot install anything not signed with the Info.plist key.
+- **Not in `--demo`:** Sparkle relaunches the bundle without its arguments,
+  which would reopen the app on the user's real data; use
+  `SparkleUpdater::unavailable("…")` there.
+
+### Release script (`scripts/release.sh`)
+
+`scripts/release.sh <x.y.z>` is a **dry run by default**: preconditions,
+the version bump it would make, release build + bundle + Developer ID
+signature into `dist/release/<version>/` (never `dist/Romail.app`),
+notarization check (offline Keychain lookup of `romail-notary`), zip
+(`ditto`) and signed DMG (`hdiutil`), EdDSA signature (throwaway key in a
+dry run) verified with `sign_update --verify`, release notes with SHA-256
+sums, `appcast.xml` with the new item, and the publish commands it would
+run. `--publish` (implemented, not run) refuses unless the tree is clean on
+`main`, asks for the version as confirmation (or `--yes`), bumps and tags,
+notarizes + staples when the profile exists, signs with the real key,
+pushes, creates the GitHub release with the zip and DMG, and only then
+commits and pushes the appcast. It never changes repository visibility.
+
+Build numbers (`CFBundleVersion`, `sparkle:version`) default to the number
+of commits on `HEAD`, which only grows on `main`.
+
+### Open-source readiness
+
+- `LICENSE` (MIT, "The Romail authors": change the holder if wanted; the
+  workspace manifest already says `license = "MIT"`), `CONTRIBUTING.md`,
+  `.github/workflows/ci.yml` (fmt, clippy `-D warnings`, `cargo test
+  --workspace` on `macos-15`; vendored Sparkle checked against upstream).
+  CI has not run on GitHub yet.
+- Secrets and PII scan of the whole history (2026-12-19, 18 commits,
+  `gitleaks` 8.30.1 over `--all` plus targeted searches for Google OAuth
+  secrets and client IDs, access and refresh tokens, API keys, private
+  keys, GitHub/Slack/OpenAI/AWS tokens, app-password shapes, e-mail
+  addresses, phone numbers and home-folder paths): **no secrets found**.
+  Every e-mail address in file contents is a fixture (`example.*`, made-up
+  Gmail names such as `ada@gmail.com`); the only personal address is the
+  commit author e-mail in git metadata. `GOCSPX-` strings are placeholders
+  and test values. One UK mobile-style number appears in a scam-mail test
+  fixture (fictional). The untracked audit corpus was scanned too: its only
+  hits are `token=` query parameters in fixture URLs.
+
+## Verification (2026-12-19)
+
+| What | How | Result |
+|---|---|---|
+| Find, download, verify, install, relaunch | `scripts/appcast/verify-local-update.sh`: harness bundle 0.2.0-test (build 200) and 0.2.1-test (201), Developer ID + hardened runtime, Sparkle signed as in `bundle.sh`, appcast and zip on 127.0.0.1, feed via `ROMAIL_UPDATE_FEED_URL`, background download + `install_and_relaunch()` | found, `ReadyToInstall`, `prepare_to_install` called, installed, relaunched process reports 0.2.1-test, installed bundle verifies |
+| Same through Sparkle's UI | `--interactive`, "Install Update" then "Install and Relaunch" clicked through Sparkle's windows | relaunched into 0.2.1-test, `prepare_to_install` called |
+| Tampered archive | modified app re-zipped, offered with the genuine signature | rejected (`SUInstallationError` wrapping `SUValidationError`), status "signature is not valid", 0.2.0-test kept, no relaunch |
+| Foreign key | genuine archive signed with another EdDSA key | rejected the same way |
+| Real bundle | `bundle.sh --team-id 7UNZ734ZYN --sign "Developer ID …"` into a scratch folder (not launched) | `codesign --verify --strict --deep` ok; Autoupdate, Updater.app, framework and app all hardened runtime, timestamped, team 7UNZ734ZYN; Info.plist keys present; `spctl`: "Unnotarized Developer ID" as expected. Ad-hoc and `--no-sparkle` builds verify too |
+| Release dry run | `scripts/release.sh 0.2.0 --skip-build` | every local step passed; nothing pushed, tagged, uploaded or submitted |
+
+The harness (`crates/romail-platform/examples/updater_harness.rs` →
+`romail_platform::updater::harness`) runs the real `SparkleUpdater` in a
+minimal AppKit app with its own bundle identifier
+(`sh.roder.romail.updaterharness`), so the tests never touch Romail's
+defaults, data or Keychain. The script removes the server, processes,
+scratch folder, the harness's defaults and caches and its LaunchServices
+registration on exit.
+
+**Not verified:** the Romail binary itself updating (the integrator has not
+wired `SparkleUpdater` yet, and a relaunch outside `--demo` would open the
+user's data; see the open issue on `ROMAIL_DEMO`), the HTTPS feed on
+GitHub (the repository is private, so the raw URL answers 404 until it is
+public), notarization (no `romail-notary` profile exists), and CI on
+GitHub's runners.
+
+## Publishing checklist (main session)
+
+1. Integrate the updater (menu, palette, Settings, hooks), commit.
+2. Optional: `xcrun notarytool store-credentials romail-notary --apple-id
+   <id> --team-id 7UNZ734ZYN`.
+3. Back up the EdDSA private key (above).
+4. `scripts/release.sh <version>` (dry run) and review
+   `dist/release/<version>/`.
+5. `scripts/release.sh <version> --publish`.
+6. Make the repository public (the appcast URL needs it), or move the
+   feed to GitHub Pages and rebuild with `--feed-url`.
+7. The copy in `dist/Romail.app` predates Sparkle: install the first
+   Sparkle-enabled release by hand once; later releases arrive by update.

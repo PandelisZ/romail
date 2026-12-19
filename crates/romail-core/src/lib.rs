@@ -65,6 +65,7 @@ pub mod store;
 pub mod syncpolicy;
 pub mod time;
 pub mod unsubscribe;
+pub mod update;
 
 pub use cancel::CancelToken;
 pub use error::{Error, Result};

@@ -60,6 +60,8 @@ actions!(
         ToggleCommandPalette,
         ToggleAiPanel,
         SyncNow,
+        /// Sparkle's "Check for Updates…".
+        CheckForUpdates,
         AddAccount,
         SwitchToAllAccounts,
         NextAccount,
@@ -612,6 +614,7 @@ pub fn palette_commands() -> Vec<Shortcut> {
         shortcut!("", None, NewSharedLabel, "New shared label…", Labels),
         shortcut!("", None, EditAccountTag, "Edit account tag…", Labels),
         shortcut!("", None, AddAccount, "Add account…", Application),
+        shortcut!("", None, CheckForUpdates, "Check for updates…", Application),
         shortcut!(
             "",
             None,

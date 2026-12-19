@@ -373,6 +373,8 @@ pub struct AppConfig {
     /// `[keymap]`: user key bindings (action id -> keystrokes); see
     /// `crate::keys`.
     pub keymap: KeymapOverrides,
+    /// `[updates]`: automatic updates (Sparkle).
+    pub updates: crate::update::UpdateConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.
