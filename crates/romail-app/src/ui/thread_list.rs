@@ -18,6 +18,16 @@
 //! | `l` / `v` | label as… / move to… (shared labels first) |
 //! | `e` `#` `!` `s` `shift-u` `shift-i` | thread actions on the checked rows, else the cursor row (handled by the shell) |
 //! | `z` / `cmd-z` | undo (shell) |
+//! | `h` / `shift-h` | snooze… (presets, or type a time) / bring back now |
+//! | `m` | mute / unmute |
+//! | `alt-r` | retry the failed change of the conversation |
+//! | `g z` | Snoozed |
+//!
+//! The sidebar's Outbox, Scheduled and Contacts rows show their lists in
+//! this pane ([`views`]). There the cursor keys work the
+//! same; `enter` retries a failed change / edits a scheduled message /
+//! shows a contact's conversations, and `#` discards an outbox entry or
+//! cancels a scheduled send.
 //!
 //! Mouse: click moves the cursor, double-click opens, `cmd`-click and a
 //! click in the left gutter check a row, `shift`-click checks a range.
@@ -48,12 +58,15 @@
 pub mod label_picker;
 pub mod picker;
 pub mod row;
+pub mod snooze;
+pub mod views;
 
+use crate::brand::Illustration;
 use crate::format;
 use crate::keymap::{
     ApplyLabel, Archive, ClearSelection, MarkRead, MarkUnread, MoveTo, OpenSelected, PageDown,
-    PageUp, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPrev, ToggleSelect, ToggleStar,
-    Trash, context, display_keys,
+    PageUp, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPrev, Snooze, ToggleMute,
+    ToggleSelect, ToggleStar, Trash, Unsnooze, context, display_keys,
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
@@ -65,14 +78,18 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use label_picker::{LabelPicker, PickerKind};
+use romail_core::labels::ReservedLabel;
+use romail_core::mutation::MailAction;
 use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadPage, ThreadQuery};
 use romail_core::store::MailStore;
 use romail_core::{ThreadKey, ThreadSummary, Timestamp};
 use row::{RowContext, RowDisplay};
+use snooze::SnoozePicker;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
+use views::{AuxKind, MailViews, ViewsEvent};
 
 /// Rows fetched per store read.
 pub const PAGE_SIZE: usize = 100;
@@ -90,8 +107,17 @@ actions!(
         ExtendSelectionDown,
         /// `shift-k` / `shift-up`: extend the checked range upwards.
         ExtendSelectionUp,
+        /// `alt-r`: retry the failed change of the selected conversations
+        /// (the open one in the reader).
+        RetryFailed,
+        /// Show the messages held for a later time (sidebar, palette).
+        GoToScheduled,
     ]
 );
+
+/// Frame-driven loads of one page allowed while nothing else changes (no
+/// cursor move, no scrolling, no new data). See [`ThreadList::ensure_range`].
+pub const MAX_IDLE_PAGE_LOADS: u8 = 3;
 
 struct ListKeysBound;
 impl Global for ListKeysBound {}
@@ -105,6 +131,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-down", ExtendSelectionDown, list),
         KeyBinding::new("shift-k", ExtendSelectionUp, list),
         KeyBinding::new("shift-up", ExtendSelectionUp, list),
+        KeyBinding::new("alt-r", RetryFailed, Some("ThreadList || Reader")),
     ]
 }
 
@@ -140,6 +167,11 @@ pub enum ThreadListEvent {
     CursorMoved(usize),
     /// `enter` / `o` / double-click: read this thread.
     Opened(ThreadKey),
+    /// `enter` on a scheduled message: open its draft in the composer.
+    EditScheduled {
+        account: romail_core::AccountId,
+        draft: romail_core::DraftId,
+    },
 }
 
 /// What the body of the list shows.
@@ -176,6 +208,11 @@ struct RangeSelect {
 
 struct HostedPicker {
     view: Entity<LabelPicker>,
+    _subscription: Subscription,
+}
+
+struct HostedSnooze {
+    view: Entity<SnoozePicker>,
     _subscription: Subscription,
 }
 
@@ -218,6 +255,18 @@ pub struct ThreadList {
     /// Whether the list had keyboard focus when it was last drawn.
     was_focused: bool,
     label_picker: Option<HostedPicker>,
+    snooze_picker: Option<HostedSnooze>,
+    /// Outbox state per conversation and the Outbox / Scheduled / Contacts
+    /// views of this pane.
+    views: Entity<MailViews>,
+    /// The auxiliary view shown when the list was last told about a change.
+    aux: Option<AuxKind>,
+    aux_scroll: UniformListScrollHandle,
+    /// How often each page was loaded because a frame asked for it, since
+    /// the last thing that legitimately changes what a frame needs.
+    idle_loads: HashMap<usize, u8>,
+    /// Scroll offset at the last frame (scrolling resets `idle_loads`).
+    last_scroll_top: gpui::Pixels,
     select_all: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -234,9 +283,19 @@ impl ThreadList {
     pub fn new(cx: &mut Context<Self>) -> Self {
         bind_keys(cx);
         let mailbox = AppState::mailbox(cx);
+        let views = MailViews::global(cx);
         let subscriptions = vec![
             cx.subscribe(&mailbox, Self::on_mailbox_event),
             cx.observe(&mailbox, |_, _, cx| cx.notify()),
+            cx.observe(&views, Self::on_views_changed),
+            cx.subscribe(&views, |_, _, event: &ViewsEvent, cx| match event {
+                ViewsEvent::EditScheduled { account, draft } => {
+                    cx.emit(ThreadListEvent::EditScheduled {
+                        account: *account,
+                        draft: draft.clone(),
+                    });
+                }
+            }),
         ];
         let mut this = Self {
             focus_handle: cx.focus_handle(),
@@ -264,6 +323,12 @@ impl ThreadList {
             decor_signature: 0,
             was_focused: true,
             label_picker: None,
+            snooze_picker: None,
+            views,
+            aux: None,
+            aux_scroll: UniformListScrollHandle::new(),
+            idle_loads: HashMap::new(),
+            last_scroll_top: px(0.),
             select_all: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -330,6 +395,39 @@ impl ThreadList {
     /// The last load error, also while older rows are still shown.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The open `h` picker, if any.
+    pub fn snooze_picker(&self) -> Option<&Entity<SnoozePicker>> {
+        self.snooze_picker.as_ref().map(|hosted| &hosted.view)
+    }
+
+    /// The Outbox / Scheduled / Contacts view shown instead of
+    /// conversations, if any.
+    pub fn aux_view(&self) -> Option<AuxKind> {
+        self.aux
+    }
+
+    /// The shared outbox and auxiliary-view model.
+    pub fn views(&self) -> &Entity<MailViews> {
+        &self.views
+    }
+
+    /// Drop a loaded page from memory (the rows come back the next time a
+    /// frame needs them). Returns whether it was loaded.
+    pub fn forget_page(&mut self, page: usize, cx: &mut Context<Self>) -> bool {
+        let dropped = self.pages.remove(&page).is_some();
+        self.stale.remove(&page);
+        if dropped {
+            cx.notify();
+        }
+        dropped
+    }
+
+    /// How often `page` was loaded by frames alone since the last cursor
+    /// move, scroll or data change (tests of the paging bound).
+    pub fn idle_loads_of(&self, page: usize) -> u8 {
+        self.idle_loads.get(&page).copied().unwrap_or(0)
     }
 
     /// The open `l` / `v` picker, if any.
@@ -419,6 +517,7 @@ impl ThreadList {
 
     fn start_loading(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.idle_loads.clear();
         self.in_flight.clear();
         self.failed.clear();
         self.now = Timestamp::now();
@@ -433,6 +532,7 @@ impl ThreadList {
     /// The data changed: keep showing what we have, refetch behind it.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.idle_loads.clear();
         self.in_flight.clear();
         self.failed.clear();
         self.stale = self.pages.keys().copied().collect();
@@ -535,7 +635,19 @@ impl ThreadList {
         .detach();
     }
 
-    /// Make sure the pages covering `range` are loaded and fresh.
+    /// Make sure the pages covering `range` are loaded and fresh. Called
+    /// while a frame is drawn.
+    ///
+    /// A page that arrives redraws the list, and the redraw asks for what it
+    /// needs: if a needed page were ever dropped again by the eviction, the
+    /// two would feed each other for ever (the app would spin, and a window
+    /// test would never leave `run_until_parked`; T1). The eviction keeps
+    /// the pages a frame asked for, and this is the backstop that makes the
+    /// cycle impossible rather than unlikely: while nothing changes what a
+    /// frame needs (no cursor move, no scrolling, no new data), frames load
+    /// a page at most [`MAX_IDLE_PAGE_LOADS`] times. After that the page
+    /// is treated like a failed read: the rows stay skeletons and the
+    /// Retry banner explains, instead of the pane burning a core.
     fn ensure_range(&mut self, range: &Range<usize>, cx: &mut Context<Self>) {
         if range.is_empty() {
             return;
@@ -543,9 +655,21 @@ impl ThreadList {
         for page in (range.start / PAGE_SIZE)..=((range.end - 1) / PAGE_SIZE) {
             self.wanted.insert(page);
             let wanted = !self.pages.contains_key(&page) || self.stale.contains(&page);
-            if wanted && !self.failed.contains(&page) {
-                self.request_page(page, cx);
+            if !wanted || self.failed.contains(&page) || self.in_flight.contains(&page) {
+                continue;
             }
+            let loads = self.idle_loads.entry(page).or_insert(0);
+            if *loads >= MAX_IDLE_PAGE_LOADS {
+                tracing::error!(
+                    page,
+                    "a page of the thread list kept reloading with nothing changing; stopped"
+                );
+                self.failed.insert(page);
+                self.error = Some("Loading this part of the list kept restarting.".into());
+                continue;
+            }
+            *loads += 1;
+            self.request_page(page, cx);
         }
     }
 
@@ -620,6 +744,11 @@ impl ThreadList {
             MailboxEvent::ThreadsChanged(changes)
                 if self.query.scope.includes(changes.account_id) =>
             {
+                self.refresh(cx);
+            }
+            MailboxEvent::Service(romail_core::ServiceEvent::SnoozeEnded {
+                account_id, ..
+            }) if self.query.scope.includes(*account_id) => {
                 self.refresh(cx);
             }
             MailboxEvent::SelectionChanged => {
@@ -733,6 +862,11 @@ impl ThreadList {
     /// hit outside the loaded rows), refreshes leave it alone: only a cursor
     /// move by the user replaces it.
     fn sync_cursor(&mut self, cx: &mut Context<Self>) {
+        if self.aux.is_some() || self.views.read(cx).kind().is_some() {
+            // The pane shows the Outbox or Contacts: no conversation is
+            // under the cursor, and thread keys must not find one.
+            return;
+        }
         let key = self.selected_thread().map(|thread| thread.key.clone());
         if key.is_none() && (self.total > 0 || self.loading) {
             // The page is still loading; keep what is shown until it arrives.
@@ -792,6 +926,7 @@ impl ThreadList {
         }
         let index = index.min(self.total - 1);
         self.detached = false;
+        self.idle_loads.clear();
         if index != self.selected {
             self.selected = index;
             cx.emit(ThreadListEvent::CursorMoved(index));
@@ -833,28 +968,58 @@ impl ThreadList {
         }
     }
 
+    /// Move the cursor of the Outbox / Scheduled / Contacts view; false
+    /// when the pane shows conversations.
+    fn aux_move(&mut self, to: impl FnOnce(usize) -> usize, cx: &mut Context<Self>) -> bool {
+        if self.aux.is_none() {
+            return false;
+        }
+        let cursor = self.views.update(cx, |views, cx| {
+            let to = to(views.cursor());
+            views.move_cursor(to, cx);
+            views.cursor()
+        });
+        self.aux_scroll
+            .scroll_to_item(cursor, ScrollStrategy::Nearest);
+        true
+    }
+
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(self.selected.saturating_add(1), cx);
+        if !self.aux_move(|at| at.saturating_add(1), cx) {
+            self.select(self.selected.saturating_add(1), cx);
+        }
     }
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(self.selected.saturating_sub(1), cx);
+        if !self.aux_move(|at| at.saturating_sub(1), cx) {
+            self.select(self.selected.saturating_sub(1), cx);
+        }
     }
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(0, cx);
+        if !self.aux_move(|_| 0, cx) {
+            self.select(0, cx);
+        }
     }
     fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(usize::MAX, cx);
+        if !self.aux_move(|_| usize::MAX, cx) {
+            self.select(usize::MAX, cx);
+        }
     }
     fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.rows_per_page(window, cx);
-        self.select(self.selected.saturating_add(page), cx);
+        if !self.aux_move(|at| at.saturating_add(page), cx) {
+            self.select(self.selected.saturating_add(page), cx);
+        }
     }
     fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.rows_per_page(window, cx);
-        self.select(self.selected.saturating_sub(page), cx);
+        if !self.aux_move(|at| at.saturating_sub(page), cx) {
+            self.select(self.selected.saturating_sub(page), cx);
+        }
     }
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
-        if self.total == 0 && self.error.is_some() {
+        if self.aux.is_some() {
+            self.views.update(cx, |views, cx| views.activate(cx));
+        } else if self.total == 0 && self.error.is_some() {
             self.retry(cx);
         } else {
             self.open(self.selected, cx);
@@ -872,7 +1037,9 @@ impl ThreadList {
     }
 
     fn toggle_select(&mut self, _: &ToggleSelect, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_index(self.selected, cx);
+        if self.aux.is_none() {
+            self.toggle_index(self.selected, cx);
+        }
     }
 
     /// Check everything between the range anchor and the cursor, on top of
@@ -900,7 +1067,7 @@ impl ThreadList {
     }
 
     fn extend_to(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.total == 0 {
+        if self.total == 0 || self.aux.is_some() {
             return;
         }
         if self.range.is_none() {
@@ -924,7 +1091,7 @@ impl ThreadList {
     /// [`SELECT_ALL_LIMIT`]); pressed again with everything checked, uncheck.
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.range = None;
-        if self.total == 0 {
+        if self.total == 0 || self.aux.is_some() {
             return;
         }
         let wanted = self.total.min(SELECT_ALL_LIMIT);
@@ -1036,6 +1203,88 @@ impl ThreadList {
         }
     }
 
+    // ---- snooze, mute, outbox ----
+
+    /// The auxiliary views changed (another view, rows, outbox state).
+    fn on_views_changed(&mut self, views: Entity<MailViews>, cx: &mut Context<Self>) {
+        let kind = views.read(cx).kind();
+        if kind != self.aux {
+            let leaving = self.aux.is_some() && kind.is_none();
+            self.aux = kind;
+            self.range = None;
+            self.aux_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            if leaving {
+                // Conversations again: the cursor row is the open one.
+                self.sync_cursor(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn snooze(&mut self, _: &Snooze, window: &mut Window, cx: &mut Context<Self>) {
+        if self.aux.is_some() {
+            return;
+        }
+        let targets = self.mailbox.read(cx).action_targets();
+        if targets.is_empty() {
+            toast::show(Toast::new("Select a conversation first"), cx);
+            return;
+        }
+        let view = cx.new(|cx| SnoozePicker::new(targets, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_snooze_picker(window, cx);
+            });
+        window.focus(&view.focus_handle(cx), cx);
+        self.snooze_picker = Some(HostedSnooze {
+            view,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn close_snooze_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.snooze_picker.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn unsnooze(&mut self, _: &Unsnooze, _: &mut Window, cx: &mut Context<Self>) {
+        let threads = self.mailbox.read(cx).action_targets();
+        unsnooze_threads(&self.mailbox, threads, cx);
+    }
+
+    fn toggle_mute(&mut self, _: &ToggleMute, _: &mut Window, cx: &mut Context<Self>) {
+        let threads = self.mailbox.read(cx).action_targets();
+        toggle_mute(&self.mailbox, threads, cx);
+    }
+
+    fn retry_failed(&mut self, _: &RetryFailed, _: &mut Window, cx: &mut Context<Self>) {
+        if self.aux.is_some() {
+            self.views.update(cx, |views, cx| views.activate(cx));
+            return;
+        }
+        let threads = self.mailbox.read(cx).action_targets();
+        let retried = self
+            .views
+            .update(cx, |views, cx| views.retry_threads(&threads, cx));
+        if retried == 0 {
+            toast::show(Toast::new("No change to this conversation has failed"), cx);
+        }
+    }
+
+    /// A click in an auxiliary view: select, and act on a double click.
+    fn aux_click(&mut self, ix: usize, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.views.update(cx, |views, cx| {
+            views.move_cursor(ix, cx);
+            if clicks > 1 {
+                views.activate(cx);
+            }
+        });
+    }
+
     // ---- rendering ----
 
     fn skeleton_row(&self, ix: usize, cx: &App) -> AnyElement {
@@ -1079,6 +1328,11 @@ impl ThreadList {
         let theme = Theme::get(cx);
         let is_cursor = ix == self.selected;
         let checked = self.checked.contains(&thread.key);
+        let views = self.views.read(cx);
+        let failure = views
+            .failure(&thread.key)
+            .map(|(id, error)| (id, error.clone()));
+        let waiting = failure.is_none() && views.is_waiting(&thread.key);
         let (primary, weight) = if row.unread {
             (theme.text, FontWeight::SEMIBOLD)
         } else {
@@ -1225,6 +1479,68 @@ impl ThreadList {
                                         .child("Draft"),
                                 )
                             })
+                            .when(row.resurfaced, |el| {
+                                // Back from a snooze: why it is at the top.
+                                el.child(
+                                    div()
+                                        .id(("row-resurfaced", ix))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(space::S1)
+                                        .text_size(text::XS)
+                                        .text_color(theme.accent)
+                                        .child(
+                                            Icon::new(IconName::Clock)
+                                                .size(px(11.))
+                                                .color(theme.accent),
+                                        )
+                                        .child("Back")
+                                        .tooltip(tooltip::text("Back from snooze", None)),
+                                )
+                            })
+                            .when(!row.snoozed.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(space::S1)
+                                        .text_size(text::XS)
+                                        .text_color(theme.warning)
+                                        .child(
+                                            Icon::new(IconName::Clock)
+                                                .size(px(11.))
+                                                .color(theme.warning),
+                                        )
+                                        .child(row.snoozed.clone()),
+                                )
+                            })
+                            .when(row.muted, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(text::XS)
+                                        .text_color(theme.text_faint)
+                                        .child("Muted"),
+                                )
+                            })
+                            .when(waiting, |el| {
+                                el.child(
+                                    div()
+                                        .id(("row-waiting", ix))
+                                        .flex_none()
+                                        .child(
+                                            Icon::new(IconName::Refresh)
+                                                .size(px(11.))
+                                                .color(theme.text_faint),
+                                        )
+                                        .tooltip(tooltip::text(
+                                            "A change is waiting to be saved; it will be tried again",
+                                            None,
+                                        )),
+                                )
+                            })
                             .child(div().flex_1())
                             .when(row.has_attachments, |el| {
                                 el.child(
@@ -1277,14 +1593,54 @@ impl ThreadList {
                                     .text_color(primary)
                                     .child(row.subject.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.text_faint)
-                                    .child(row.snippet.clone()),
-                            )
+                            .map(|el| match &failure {
+                                // A change to this conversation was refused:
+                                // say so where the snippet is, with Retry.
+                                Some((id, error)) => {
+                                    let id = *id;
+                                    el.child(
+                                        div()
+                                            .id(("row-failed", ix))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(space::S1)
+                                            .text_color(theme.danger)
+                                            .child(
+                                                Icon::new(IconName::Warning)
+                                                    .size(px(11.))
+                                                    .color(theme.danger),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(format!("Not saved: {error}")),
+                                            )
+                                            .tooltip(tooltip::text(error.clone(), None)),
+                                    )
+                                    .child(
+                                        Button::new(("row-retry", ix), "Retry")
+                                            .small()
+                                            .ghost()
+                                            .key(display_keys("alt-r"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.views
+                                                    .update(cx, |views, cx| views.retry(id, cx));
+                                                cx.stop_propagation();
+                                            })),
+                                    )
+                                }
+                                None => el.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(theme.text_faint)
+                                        .child(row.snippet.clone()),
+                                ),
+                            })
                             .children(chips)
                             .when(!row.more_chips.is_empty(), |el| {
                                 el.child(
@@ -1385,10 +1741,25 @@ impl ThreadList {
                 )
                 .into_any_element();
         }
-        let detail = if self.loading && self.total == 0 {
-            String::new()
-        } else {
-            format::count_noun(self.total as u64, "conversation", "conversations")
+        let views = self.views.read(cx);
+        let (title, detail) = match self.aux {
+            Some(kind) => {
+                let count = views.len() as u64;
+                let detail = match kind {
+                    AuxKind::Outbox if views.failed_count() > 0 => {
+                        format!("{} failed · enter retries", views.failed_count())
+                    }
+                    AuxKind::Outbox => format::count_noun(count, "change", "changes"),
+                    AuxKind::Scheduled => format::count_noun(count, "message", "messages"),
+                    AuxKind::Contacts => format::count_noun(count, "contact", "contacts"),
+                };
+                (SharedString::from(kind.title()), detail)
+            }
+            None if self.loading && self.total == 0 => (mailbox.title().into(), String::new()),
+            None => (
+                mailbox.title().into(),
+                format::count_noun(self.total as u64, "conversation", "conversations"),
+            ),
         };
         let account = mailbox
             .current_account()
@@ -1408,7 +1779,7 @@ impl ThreadList {
                             .text_size(text::BASE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(mailbox.title()),
+                            .child(title),
                     )
                     .when_some(account, |el, (tag, color)| {
                         el.child(
@@ -1471,7 +1842,77 @@ impl ThreadList {
             .into_any_element()
     }
 
-    fn render_placeholder(&self, state: &ListState, cx: &mut Context<Self>) -> AnyElement {
+    /// The Outbox / Scheduled / Contacts rows, or their empty state.
+    fn render_aux(
+        &self,
+        kind: AuxKind,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let count = self.views.read(cx).len();
+        if count == 0 {
+            let (title, hint) = views::empty_text(kind);
+            let art = match kind {
+                AuxKind::Contacts => Illustration::EmptyNoResults,
+                _ => Illustration::EmptyInboxZero,
+            };
+            return div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::S2)
+                .px(space::S5)
+                .text_size(text::BASE)
+                .text_color(theme.text_muted)
+                .child(art.element(theme.dark, window))
+                .child(title)
+                .child(
+                    div()
+                        .max_w(px(320.))
+                        .text_size(text::SM)
+                        .text_color(theme.text_faint)
+                        .child(hint),
+                )
+                .into_any_element();
+        }
+        let list = cx.weak_entity();
+        let on_click: views::RowClick = std::rc::Rc::new(move |ix, clicks, window, cx| {
+            list.update(cx, |list, cx| list.aux_click(ix, clicks, window, cx))
+                .ok();
+        });
+        let model = self.views.clone();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                uniform_list(
+                    "aux-rows",
+                    count,
+                    move |range: Range<usize>, _window, cx| {
+                        views::render_rows(model.read(cx), range, focused, &on_click, cx)
+                    },
+                )
+                .track_scroll(&self.aux_scroll)
+                .size_full(),
+            )
+            .child(scroll::scrollbar(
+                &self.aux_scroll.0.borrow().base_handle,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn render_placeholder(
+        &self,
+        state: &ListState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::get(cx).clone();
         if *state == ListState::Loading {
             // Skeleton rows keep the pane from flashing an empty message
@@ -1489,6 +1930,8 @@ impl ThreadList {
                 .accounts_in_scope()
                 .filter_map(|account| mailbox.sync_status(account.id)),
         );
+        // The brand illustration of the state, where one was drawn for it.
+        let mut art: Option<Illustration> = None;
         let (icon, title, hint): (IconName, String, String) = match state {
             ListState::Error(error) => (
                 IconName::Warning,
@@ -1496,11 +1939,14 @@ impl ThreadList {
                 error.to_string(),
             ),
             _ => match &self.query.view {
-                MailboxView::Search(query) => (
-                    IconName::Search,
-                    format!("No conversations match “{query}”"),
-                    "Press esc to go back to the Inbox".to_owned(),
-                ),
+                MailboxView::Search(query) => {
+                    art = Some(Illustration::EmptyNoResults);
+                    (
+                        IconName::Search,
+                        format!("No conversations match “{query}”"),
+                        "Press esc to go back to the Inbox".to_owned(),
+                    )
+                }
                 // An empty list during the first download is not an
                 // empty mailbox.
                 _ if first_sync.is_some() => (
@@ -1508,10 +1954,34 @@ impl ThreadList {
                     "Downloading your mail…".to_owned(),
                     first_sync.clone().unwrap_or_default(),
                 ),
-                MailboxView::Label(id) if id.as_str() == romail_core::system_labels::INBOX => (
-                    IconName::Check,
-                    "Inbox zero".to_owned(),
-                    "Nothing left to read here".to_owned(),
+                MailboxView::Label(id) if id.as_str() == romail_core::system_labels::INBOX => {
+                    art = Some(Illustration::EmptyInboxZero);
+                    (
+                        IconName::Check,
+                        "Inbox zero".to_owned(),
+                        "Nothing left to read here".to_owned(),
+                    )
+                }
+                MailboxView::Reserved(ReservedLabel::Snoozed) => (
+                    IconName::Clock,
+                    "Nothing is snoozed".to_owned(),
+                    format!(
+                        "Press {} on a conversation to hide it until later",
+                        display_keys("h")
+                    ),
+                ),
+                MailboxView::Reserved(ReservedLabel::Muted) => (
+                    IconName::MailOpen,
+                    "Nothing is muted".to_owned(),
+                    format!(
+                        "Press {} to keep a conversation out of the Inbox",
+                        display_keys("m")
+                    ),
+                ),
+                MailboxView::Contact(email) => (
+                    IconName::User,
+                    format!("No conversations with {email}"),
+                    String::new(),
                 ),
                 _ => (
                     IconName::MailOpen,
@@ -1521,6 +1991,8 @@ impl ThreadList {
             },
         };
         let is_error = matches!(state, ListState::Error(_));
+        let art = art.map(|art| art.element(theme.dark, window));
+        let has_art = art.is_some();
         div()
             .flex_1()
             .flex()
@@ -1531,11 +2003,14 @@ impl ThreadList {
             .px(space::S5)
             .text_size(text::BASE)
             .text_color(theme.text_muted)
-            .child(Icon::new(icon).size(px(22.)).color(if is_error {
-                theme.danger
-            } else {
-                theme.text_faint
-            }))
+            .children(art)
+            .when(!has_art, |el| {
+                el.child(Icon::new(icon).size(px(22.)).color(if is_error {
+                    theme.danger
+                } else {
+                    theme.text_faint
+                }))
+            })
             .child(title)
             .when(!hint.is_empty(), |el| {
                 el.child(
@@ -1595,9 +2070,17 @@ impl Render for ThreadList {
         self.wanted.clear();
         // The picker has focus while it is open; the list is still "the
         // pane the user is in".
-        self.was_focused = focused || self.label_picker.is_some();
+        self.was_focused = focused || self.label_picker.is_some() || self.snooze_picker.is_some();
+        // Scrolling is a reason for frames to need other pages.
+        let scroll_top = self.scroll_handle.0.borrow().base_handle.offset().y;
+        if scroll_top != self.last_scroll_top {
+            self.last_scroll_top = scroll_top;
+            self.idle_loads.clear();
+        }
         let state = self.state();
-        let body = if state == ListState::Rows {
+        let body = if let Some(kind) = self.aux {
+            self.render_aux(kind, focused, window, cx)
+        } else if state == ListState::Rows {
             div()
                 .relative()
                 .flex_1()
@@ -1622,12 +2105,26 @@ impl Render for ThreadList {
                 ))
                 .into_any_element()
         } else {
-            self.render_placeholder(&state, cx)
+            self.render_placeholder(&state, window, cx)
         };
         let banner = match (&state, &self.error) {
-            (ListState::Rows, Some(error)) => Some(self.render_error_banner(&error.clone(), cx)),
+            (ListState::Rows, Some(error)) if self.aux.is_none() => {
+                Some(self.render_error_banner(&error.clone(), cx))
+            }
             _ => None,
         };
+        let snooze = self.snooze_picker.as_ref().map(|hosted| {
+            let list = cx.weak_entity();
+            picker::window_layer(
+                hosted.view.clone(),
+                move |window, cx| {
+                    list.update(cx, |list, cx| list.close_snooze_picker(window, cx))
+                        .ok();
+                },
+                window,
+                cx,
+            )
+        });
         let picker = self.label_picker.as_ref().map(|hosted| {
             let list = cx.weak_entity();
             picker::window_layer(
@@ -1642,13 +2139,14 @@ impl Render for ThreadList {
         });
         // The outer element carries no key context: the picker's text field
         // must not sit inside `MailNav`.
+        let frame = div()
+            .id("thread-list")
+            .key_context(format!("{} {}", context::MAIL_NAV, context::THREAD_LIST).as_str())
+            .track_focus(&self.focus_handle);
         div()
             .size_full()
             .child(
-                div()
-                    .id("thread-list")
-                    .key_context(format!("{} {}", context::MAIL_NAV, context::THREAD_LIST).as_str())
-                    .track_focus(&self.focus_handle)
+                views::navigation(frame, &self.mailbox)
                     .on_action(cx.listener(Self::select_next))
                     .on_action(cx.listener(Self::select_prev))
                     .on_action(cx.listener(Self::select_first))
@@ -1666,6 +2164,29 @@ impl Render for ThreadList {
                     .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
                         this.open_label_picker(PickerKind::Move, window, cx);
                     }))
+                    .on_action(cx.listener(Self::snooze))
+                    .on_action(cx.listener(Self::unsnooze))
+                    .on_action(cx.listener(Self::toggle_mute))
+                    .on_action(cx.listener(Self::retry_failed))
+                    .on_action(cx.listener(|this, _: &crate::keymap::Print, _, cx| {
+                        // The conversation under the cursor (not a checked
+                        // batch: one print job at a time).
+                        if this.aux.is_none()
+                            && let Some(thread) = this.selected_thread()
+                        {
+                            crate::ui::reader::print_thread(thread.key.clone(), cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Trash, _, cx| {
+                        // `#` in the Outbox discards the entry; on a
+                        // conversation the shell's handler trashes it.
+                        if this.aux.is_some() {
+                            this.views
+                                .update(cx, |views, cx| views.discard_selected(cx));
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
                     .size_full()
                     .flex()
                     .flex_col()
@@ -1675,7 +2196,60 @@ impl Render for ThreadList {
                     .child(body),
             )
             .children(picker)
+            .children(snooze)
     }
+}
+
+/// Show `view` of the current scope (and leave any auxiliary view).
+pub fn go_to_view(mailbox: &Entity<Mailbox>, view: MailboxView, cx: &mut App) {
+    MailViews::leave(cx);
+    mailbox.update(cx, |mailbox, cx| {
+        let scope = mailbox.scope();
+        mailbox.set_query(ThreadQuery::new(scope, view), cx);
+    });
+}
+
+/// `shift-h`: bring snoozed conversations back now.
+pub fn unsnooze_threads(mailbox: &Entity<Mailbox>, threads: Vec<ThreadKey>, cx: &mut App) {
+    if threads.is_empty() {
+        return;
+    }
+    mailbox.update(cx, |mailbox, cx| {
+        mailbox.dispatch(MailAction::Unsnooze { threads }, cx);
+    });
+}
+
+/// `m`: mute the conversations, or unmute them when all are muted. Reads
+/// the store on the background executor to know which.
+pub fn toggle_mute(mailbox: &Entity<Mailbox>, threads: Vec<ThreadKey>, cx: &mut App) {
+    if threads.is_empty() {
+        return;
+    }
+    let store = AppState::store(cx);
+    let mailbox = mailbox.downgrade();
+    cx.spawn(async move |cx| {
+        let keys = threads.clone();
+        let all_muted = cx
+            .background_spawn(async move {
+                store.get_thread_summaries(&keys).map(|summaries| {
+                    !summaries.is_empty() && summaries.iter().all(|thread| thread.local.muted)
+                })
+            })
+            .await
+            .unwrap_or(false);
+        mailbox
+            .update(cx, |mailbox, cx| {
+                mailbox.dispatch(
+                    MailAction::SetMuted {
+                        threads,
+                        muted: !all_muted,
+                    },
+                    cx,
+                );
+            })
+            .ok();
+    })
+    .detach();
 }
 
 #[cfg(test)]

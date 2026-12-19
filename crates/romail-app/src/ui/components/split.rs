@@ -96,6 +96,9 @@ impl RenderOnce for SplitPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
         let (border, accent) = (theme.border, theme.border_focused);
+        // The line is drawn on an opaque base: with a blurred window a
+        // translucent hairline alone would be a see-through seam.
+        let base = theme.background;
         let size = self.state.read(cx).size();
         let fixed = self.fixed;
         let state = self.state.clone();
@@ -114,7 +117,8 @@ impl RenderOnce for SplitPane {
             .flex_none()
             .h_full()
             .w(px(1.))
-            .bg(border)
+            .bg(base)
+            .child(div().size_full().bg(border))
             .child(
                 div()
                     .id("split-handle")

@@ -182,21 +182,30 @@ fn mail_settings_change_the_configuration_and_tell_listeners(cx: &mut TestAppCon
         let seen = seen.clone();
         prefs::on_config_changed(cx, move |config, _| {
             seen.borrow_mut()
-                .push((config.sync.poll_interval_secs, config.sync.undo_send_secs));
+                .push((config.sync.polling.active_secs, config.sync.undo_send_secs));
         });
     });
     let before = config(cx);
 
-    select(&settings, RowId::SyncInterval, cx);
+    // How often accounts without push are checked while Romail is in use.
+    select(&settings, RowId::PollActive, cx);
     keys(cx, "right");
     let after = config(cx);
     assert!(
-        after.sync.poll_interval_secs > before.sync.poll_interval_secs,
+        after.sync.polling.active_secs > before.sync.polling.active_secs,
         "the next longer interval"
     );
+    assert!(
+        after.sync.polling.recent_secs >= after.sync.polling.active_secs,
+        "never checked more often when less in use"
+    );
+    // The idle interval and its ceiling stay in order.
+    select(&settings, RowId::PollMaxIdle, cx);
+    keys(cx, "left left left left left");
+    let polling = config(cx).sync.polling;
+    assert!(polling.idle_secs <= polling.max_idle_secs, "{polling:?}");
 
-    keys(cx, "down");
-    assert_eq!(current(&settings, cx).id, RowId::UndoSend);
+    select(&settings, RowId::UndoSend, cx);
     // Left as far as it goes turns undo-send off.
     keys(cx, "left left left left left left");
     assert_eq!(config(cx).sync.undo_send_secs, 0);
@@ -206,8 +215,43 @@ fn mail_settings_change_the_configuration_and_tell_listeners(cx: &mut TestAppCon
     assert_eq!(options[selected], "Off");
 
     let seen = seen.borrow();
-    assert_eq!(seen[0].0, after.sync.poll_interval_secs);
+    assert_eq!(seen[0].0, after.sync.polling.active_secs);
     assert_eq!(seen.last().unwrap().1, 0);
+}
+
+#[gpui::test]
+fn snooze_and_send_later_times_are_settings(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::General, cx);
+    let before = config(cx).snooze;
+
+    select(&settings, RowId::SnoozeMorning, cx);
+    keys(cx, "right");
+    assert_eq!(config(cx).snooze.morning_minute, before.morning_minute + 60);
+    select(&settings, RowId::SnoozeEvening, cx);
+    keys(cx, "left");
+    assert_eq!(config(cx).snooze.evening_minute, before.evening_minute - 60);
+    select(&settings, RowId::SnoozeLater, cx);
+    keys(cx, "right");
+    assert!(config(cx).snooze.later_hours > before.later_hours);
+    select(&settings, RowId::SnoozeWeekStart, cx);
+    keys(cx, "left");
+    assert_eq!(config(cx).snooze.week_start, before.week_start - 1);
+
+    // Send-later times are remembered with the other preferences.
+    let times = cx.update(|_, cx| prefs::send_later(cx));
+    select(&settings, RowId::SendLaterMorning, cx);
+    keys(cx, "right");
+    let changed = cx.update(|_, cx| prefs::send_later(cx));
+    assert_eq!(changed.morning_minute, times.morning_minute + 60);
+    assert!(changed.morning_minute < changed.afternoon_minute);
+    let saved = provider
+        .get_setting(prefs::SEND_LATER_KEY)
+        .unwrap()
+        .expect("saved");
+    assert_eq!(
+        serde_json::from_str::<prefs::SendLaterTimes>(&saved).unwrap(),
+        changed
+    );
 }
 
 #[gpui::test]
@@ -229,10 +273,6 @@ fn tab_moves_between_pages(cx: &mut TestAppContext) {
     for page in Page::ALL {
         settings.update(cx, |settings, cx| settings.show_page(page, cx));
         cx.run_until_parked();
-        if page == Page::Shortcuts {
-            assert!(settings.read_with(cx, |s, cx| s.current_row(cx)).is_none());
-            continue;
-        }
         let first = current(&settings, cx);
         assert!(first.is_selectable(), "{page:?}");
         keys(cx, "up");
@@ -340,6 +380,10 @@ fn google_credentials_are_entered_in_settings(cx: &mut TestAppContext) {
     let (settings, _provider, cx) = open_settings(Page::Accounts, cx);
     assert!(!config(cx).google.is_configured());
 
+    // The OAuth client is an advanced matter: it is behind a disclosure.
+    assert!(row(&settings, &RowId::GoogleClientId, cx).is_none());
+    select(&settings, RowId::AccountsAdvanced, cx);
+    keys(cx, "enter");
     select(&settings, RowId::GoogleClientId, cx);
     keys(cx, "enter");
     type_text(cx, "  1234-abc.apps.googleusercontent.com ");
@@ -674,7 +718,8 @@ fn the_shortcuts_page_lists_the_keymap(cx: &mut TestAppContext) {
         rows.iter()
             .find(|row| row.label == title)
             .map(|row| match &row.control {
-                Control::Info(keys) => keys.clone(),
+                // Shortcuts that can be changed are recordable rows.
+                Control::Keys { keys, .. } | Control::Info(keys) => keys.clone(),
                 other => panic!("{title}: {other:?}"),
             })
     };
@@ -807,8 +852,21 @@ fn auth_flow(id: u64) -> AuthFlow {
 }
 
 #[gpui::test]
-fn demo_mode_says_why_it_cannot_sign_in(cx: &mut TestAppContext) {
+fn adding_an_account_starts_with_the_app_password_form(cx: &mut TestAppContext) {
     let (flow, _provider, cx) = open_flow(cx, |_| {}, |_, _| {});
+    assert_eq!(state(&flow, cx), FlowState::Form);
+    assert!(!flow.read_with(cx, |flow, _| flow.advanced_open()));
+    // "Sign in with Google" is reached from the form and left with escape.
+    keys(cx, "cmd-g");
+    assert!(matches!(state(&flow, cx), FlowState::Failed(_)));
+    keys(cx, "escape");
+    assert_eq!(state(&flow, cx), FlowState::Form);
+}
+
+#[gpui::test]
+fn demo_mode_says_why_it_cannot_sign_in(cx: &mut TestAppContext) {
+    // By default the modal asks for an address and an app password.
+    let (flow, _provider, cx) = open_flow(cx, |_| {}, |_, cx| accounts::request_oauth(cx));
     let FlowState::Failed(message) = state(&flow, cx) else {
         panic!("the demo provider cannot start OAuth");
     };
@@ -829,7 +887,7 @@ fn missing_credentials_are_asked_for_and_saved(cx: &mut TestAppContext) {
             config.demo = false;
             config.paths.data_dir = data_dir.clone();
         },
-        |_, _| {},
+        |_, cx| accounts::request_oauth(cx),
     );
     assert_eq!(state(&flow, cx), FlowState::NeedsCredentials);
     assert!(!config(cx).google.is_configured());
@@ -1001,7 +1059,7 @@ fn signing_in_again_skips_the_naming_step(cx: &mut TestAppContext) {
 // ---------------------------------------------------------------------------
 
 #[gpui::test]
-fn onboarding_takes_credentials_and_starts_the_sign_in(cx: &mut TestAppContext) {
+fn onboarding_leads_to_the_app_password_form(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().to_path_buf();
@@ -1010,49 +1068,46 @@ fn onboarding_takes_credentials_and_starts_the_sign_in(cx: &mut TestAppContext) 
         config.paths.data_dir = data_dir.clone();
     });
     assert_eq!(overlay(&shell, cx), None);
+    assert!(!config(cx).google.is_configured());
 
-    // Enter goes to the client id; tab to the secret; enter saves and
-    // opens the sign-in.
-    keys(cx, "enter");
-    type_text(cx, "1234-abc.apps.googleusercontent.com");
-    keys(cx, "tab");
-    type_text(cx, "GOCSPX-secret");
+    // The pages turn from the keyboard; nothing has to be read first.
+    keys(cx, "right right right left");
     assert_eq!(overlay(&shell, cx), None);
+
+    // Enter adds an account: the address and app password form, with no
+    // OAuth client asked for.
     keys(cx, "enter");
-
-    let saved = config(cx);
-    assert_eq!(
-        saved.google.client_id.as_deref(),
-        Some("1234-abc.apps.googleusercontent.com")
-    );
-    assert_eq!(saved.google.client_secret.as_deref(), Some("GOCSPX-secret"));
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
-    let text = std::fs::read_to_string(data_dir.join("config.toml")).unwrap();
-    assert!(text.contains("GOCSPX-secret"));
+    assert!(!config(cx).google.is_configured());
+    assert!(!data_dir.join("config.toml").exists(), "nothing was saved");
 
-    // With a client configured, enter on the screen adds an account directly.
+    // Escape closes it; application shortcuts work on the screen.
     keys(cx, "escape");
     assert_eq!(overlay(&shell, cx), None);
-    keys(cx, "enter");
-    assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
+    keys(cx, "cmd-,");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
 }
 
 #[gpui::test]
-fn onboarding_refuses_an_empty_client_id(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let dir = tempfile::tempdir().unwrap();
-    let data_dir = dir.path().to_path_buf();
-    let (shell, _provider, cx) = open_shell_with(DemoProvider::empty(), cx, |config| {
-        config.demo = false;
-        config.paths.data_dir = data_dir.clone();
-    });
-    keys(cx, "enter enter");
-    assert_eq!(overlay(&shell, cx), None);
-    assert!(!config(cx).google.is_configured());
-    assert!(!data_dir.join("config.toml").exists());
-    // Escape leaves the field; application shortcuts work again.
-    keys(cx, "escape cmd-,");
-    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
+fn the_onboarding_pages_turn_and_stop_at_the_ends(cx: &mut TestAppContext) {
+    use romail_app::ui::onboarding::{Onboarding, Step};
+    let provider = DemoProvider::empty();
+    install(&provider, cx, |_| {});
+    let (screen, cx) = cx.add_window_view(|_, cx| Onboarding::new(cx));
+    cx.update(|window, cx| window.focus(&screen.focus_handle(cx), cx));
+    cx.run_until_parked();
+    let step = |cx: &mut VisualTestContext| screen.read_with(cx, |screen, _| screen.step());
+    assert_eq!(step(cx), Step::Welcome);
+    keys(cx, "left");
+    assert_eq!(step(cx), Step::Welcome);
+    keys(cx, "right");
+    assert_eq!(step(cx), Step::Connect);
+    keys(cx, "tab");
+    assert_eq!(step(cx), Step::Keyboard);
+    keys(cx, "right");
+    assert_eq!(step(cx), Step::Keyboard);
+    keys(cx, "shift-tab h");
+    assert_eq!(step(cx), Step::Welcome);
 }
 
 // ---------------------------------------------------------------------------

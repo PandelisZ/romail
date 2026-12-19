@@ -768,3 +768,173 @@ fn results_fit_above_the_footer_in_a_small_window(cx: &mut TestAppContext) {
     );
     assert!(rows.right() <= gpui::px(width) && rows.left() >= gpui::px(0.));
 }
+
+// ---------------------------------------------------------------------------
+// Round 3: new commands, the keymap in effect, superseded searches
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn round_three_commands_are_listed_with_their_keys_and_run(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let palette = open_palette(&shell, cx);
+    let rows = palette.read_with(cx, |palette, _| palette.visible_rows());
+    let keys_of = |title: &str| {
+        rows.iter()
+            .find(|(t, _, _)| t == title)
+            .map(|(_, _, keys)| keys.clone())
+            .unwrap_or_else(|| panic!("no row titled {title}"))
+    };
+    // Those with a default key show it.
+    for (title, key) in [
+        ("Go to Outbox", "g o"),
+        ("Go to Contacts", "g c"),
+        ("Go to Snoozed", "g z"),
+        ("Snooze…", "h"),
+        ("Mute / unmute", "m"),
+    ] {
+        assert_eq!(keys_of(title), key, "{title}");
+    }
+    assert_eq!(
+        keys_of("Send later…"),
+        romail_app::keymap::display_keys("cmd-shift-enter")
+    );
+    // The rest are found by name.
+    for title in [
+        "Gmail filters…",
+        "Vacation responder…",
+        "Blocked senders…",
+        "Customise keyboard shortcuts…",
+        "How much mail to keep…",
+        "Pause / resume downloading older mail",
+        "Retry all failed changes",
+        "Change app password or server settings…",
+        "Unsubscribe from this list…",
+        "Block this sender…",
+    ] {
+        assert_eq!(keys_of(title), "", "{title}");
+    }
+    // Quit is still there, after everything else was added.
+    assert!(rows.iter().any(|(t, _, _)| t == "Quit Romail"));
+
+    // Running one from the palette opens it.
+    type_text(cx, "go to outbox");
+    assert_eq!(
+        palette.read_with(cx, |p, _| p.selected_title()).as_deref(),
+        Some("Go to Outbox")
+    );
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+
+    let palette = open_palette(&shell, cx);
+    type_text(cx, "gmail filters");
+    assert_eq!(
+        palette.read_with(cx, |p, _| p.selected_title()).as_deref(),
+        Some("Gmail filters…")
+    );
+    keys(cx, "enter");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
+    keys(cx, "escape");
+    if overlay(&shell, cx).is_some() {
+        keys(cx, "escape");
+    }
+    assert_eq!(overlay(&shell, cx), None);
+}
+
+#[gpui::test]
+fn palette_and_help_show_the_users_own_keys(cx: &mut TestAppContext) {
+    use romail_app::keymap;
+    use romail_core::keys::KeymapOverrides;
+    let (shell, _provider, cx) = open_shell(cx);
+    let archive = gpui::Action::name(&keymap::Archive);
+    cx.update(|_, cx| {
+        let mut overrides = KeymapOverrides::default();
+        overrides.set(archive, vec!["cmd-shift-e".into()]);
+        overrides.set(gpui::Action::name(&keymap::MarkSpam), Vec::new());
+        keymap::apply_overrides(&overrides, cx);
+    });
+    let shown = keymap::display_keys("cmd-shift-e");
+
+    let palette = open_palette(&shell, cx);
+    let rows = palette.read_with(cx, |palette, _| palette.visible_rows());
+    let keys_of = |title: &str| {
+        rows.iter()
+            .find(|(t, _, _)| t == title)
+            .map(|(_, _, keys)| keys.clone())
+    };
+    assert_eq!(keys_of("Archive"), Some(shown.clone()));
+    // An action left without a key is still a command.
+    assert_eq!(keys_of("Report spam"), Some(String::new()));
+    keys(cx, "escape");
+
+    let help = open_help(&shell, cx);
+    let sections = help.read_with(cx, |help, _| help.visible_sections().to_vec());
+    let row = |title: &str| {
+        sections
+            .iter()
+            .flat_map(|section| section.rows.iter().map(move |row| (section, row)))
+            .find(|(_, row)| row.title == title)
+    };
+    let (_, archive_row) = row("Archive").expect("Archive is listed");
+    assert_eq!(archive_row.keys, [shown]);
+    let (section, _) = row("Report spam").expect("still listed");
+    assert_eq!(section.title, "Command palette only");
+    keys(cx, "escape");
+
+    cx.update(|_, cx| keymap::apply_overrides(&KeymapOverrides::default(), cx));
+    assert_eq!(keymap::hint::<keymap::Archive>(), "e");
+}
+
+#[gpui::test]
+fn a_search_overtaken_by_typing_never_shows_its_results(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let bar = open_search(&shell, cx);
+
+    // Typed without a pause: every keystroke starts a search and cancels
+    // the one before it. Only the last one may fill the list.
+    for ch in "sync engine design".chars() {
+        cx.simulate_input(&ch.to_string());
+    }
+    cx.run_until_parked();
+    bar.read_with(cx, |bar, _| {
+        assert_eq!(bar.total(), Some(1));
+        assert!(!bar.total_is_floor());
+        assert_eq!(bar.results().len(), 1);
+        assert_eq!(
+            bar.results()[0].summary.subject,
+            "Re: Sync engine design review"
+        );
+    });
+
+    // A search is under way when the field is emptied: its answer arrives
+    // afterwards and must not come back onto the screen.
+    cx.simulate_input(" review");
+    bar.update(cx, |bar, cx| {
+        bar.input().update(cx, |input, cx| input.set_text("", cx));
+    });
+    cx.run_until_parked();
+    bar.read_with(cx, |bar, _| {
+        assert!(bar.results().is_empty(), "{:?}", bar.results().len());
+        assert_eq!(bar.total(), None);
+    });
+
+    // And the other way round: a broad search overtaken by a narrow one.
+    cx.simulate_input("e");
+    cx.simulate_input("ngine zzqq");
+    cx.run_until_parked();
+    bar.read_with(cx, |bar, _| {
+        assert_eq!(bar.total(), Some(0));
+        assert!(bar.results().is_empty());
+    });
+
+    // Closing the bar mid-search cancels what is running; nothing is left
+    // to land on a view that is gone.
+    bar.update(cx, |bar, cx| {
+        bar.input()
+            .update(cx, |input, cx| input.set_text("sync", cx));
+    });
+    keys(cx, "escape");
+    assert_eq!(overlay(&shell, cx), None);
+    cx.run_until_parked();
+}

@@ -1,28 +1,71 @@
-//! Design tokens: colours, type scale, spacing, radii, metrics. Owner: shell.
+//! Design tokens: colours, glass layers, type scale, spacing, radii, motion,
+//! metrics. Owner: design (G1).
 //!
 //! Views read the theme with `Theme::get(cx)` (a GPUI global) and never
-//! hard-code colours or sizes, so light/dark switching is one
-//! `cx.set_global` followed by `cx.refresh_windows()`.
+//! hard-code colours or sizes (a test below scans `src/ui` for colour
+//! literals), so light/dark, the system accent, Reduce Transparency and
+//! Increase Contrast are each one `cx.set_global` + `cx.refresh_windows()`.
+//!
+//! ## The look
+//!
+//! A first-party macOS window: the **sidebar and chrome are glass** (the
+//! window is opened with `WindowBackgroundAppearance::Blurred`, which at the
+//! pinned GPUI rev puts a real `NSVisualEffectView`, behind-window blending,
+//! under the content view; our translucent neutral fills are painted on top
+//! of it), the **list and reader are calm, nearly opaque content surfaces**,
+//! and palettes, popovers, toasts and the composer are **floating panels**:
+//! rounded, hairline-bordered, with a one-pixel inner highlight and a soft
+//! shadow. Greys are neutral. Colour is the system accent (selection, focus,
+//! primary actions) and small account/label markers, nothing else.
+//!
+//! GPUI has no in-window backdrop filter, so a panel floating over the list
+//! cannot blur the mail under it (and text bleeding through an unblurred
+//! panel is illegible): [`Theme::glass_panel`] is therefore opaque and gets
+//! its glass character from edge, highlight and shadow. Only
+//! what sits directly on the window background ([`Theme::sidebar`],
+//! [`Theme::glass_chrome`]) shows the blurred desktop.
 //!
 //! ## Token groups
 //!
-//! * **Surfaces**, darkest to lightest in dark mode: [`Theme::sidebar`] (sunken
-//!   chrome) < [`Theme::surface`] (thread list) < [`Theme::background`]
-//!   (reader/content) < [`Theme::elevated`] (popovers, modals, toasts).
+//! * **Glass** (translucent when [`Theme::glass`], else their solid
+//!   fallbacks): `sidebar` = `glass_sidebar`, `glass_chrome` (toolbar, status
+//!   bar), `elevated` = `glass_panel`. Solid fallbacks are always available
+//!   as `sidebar_solid`, `chrome_solid`, `panel_solid`.
+//! * **Content**: `background` = `surface_content` (reader), `surface`
+//!   (thread list), `surface_raised` (cards on content).
 //! * **Fills** on top of a surface: `surface_hover`, `surface_active`,
-//!   `selection` (focused pane), `selection_inactive` (unfocused pane).
-//! * **Lines**: `border` (hairlines between panes and rows), `border_strong`
-//!   (inputs, buttons), `border_focused` (focus ring).
+//!   `selection` (focused pane), `selection_inactive` (unfocused pane),
+//!   `control_fill` / `control_fill_hover` (raised controls), `clear`.
+//! * **Lines**: `border_subtle` < `border` (hairlines) < `border_strong`
+//!   (inputs, buttons, panel edges), `border_focused` (focus ring),
+//!   `highlight_inner` (the lit top edge of a panel or control).
 //! * **Text**: `text`, `text_muted`, `text_faint`, `text_on_accent`.
-//! * **Semantic**: `accent`, `danger`, `warning`, `success`, `star`.
-//! * **Type scale**: [`text`] module (11/12/13/15/19 px). The UI base size is
-//!   13 px: dense, like a native mail client.
-//! * **Spacing**: [`space`] module, a 4 px grid. **Radii**: [`radius`].
+//! * **Accent**: `accent` (readable as text and icons on every surface),
+//!   `accent_fill` / `accent_fill_hover` (button fills; `text_on_accent`
+//!   reads on them), `accent_subtle` (tinted backgrounds).
+//! * **Semantic**: `danger`, `warning`, `success`, `star`.
+//! * **Elevation**: [`Theme::shadow_popover`], [`Theme::shadow_modal`],
+//!   [`Theme::shadow_panel`], [`Theme::shadow_control`].
+//! * **Type scale**: [`text`] (11/12/13/14/15/19 px; the UI base is 13 px,
+//!   the macOS body size). **Spacing**: [`space`], a 4 px grid. **Radii**:
+//!   [`radius`]. **Motion**: [`motion`] + [`Theme::duration`].
 //! * **Metrics**: fixed heights/widths (`row_height`, `titlebar_height`, ...).
+//!
+//! ## Following the system
+//!
+//! [`follow_system`] (called where the main window is created) reads the
+//! system appearance through `romail-platform` (dark/light, accent colour,
+//! Reduce Transparency, Increase Contrast, Reduce Motion), rebuilds the theme
+//! and keeps doing so on every change. Tests and `--screenshot` never call
+//! it: [`Theme::dark`] / [`Theme::light`] / [`Theme::resolve`] are pure and
+//! solid (no glass, built-in accent), so renders are deterministic.
 
 use gpui::{
-    App, BoxShadow, Global, Hsla, Pixels, SharedString, Window, WindowAppearance, hsla, point, px,
+    App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, Task, Window, WindowAppearance,
+    WindowBackgroundAppearance, hsla, point, px,
 };
+use romail_core::platform::SystemAppearance;
+use std::time::Duration;
 
 /// Type scale in pixels. Use with `.text_size(text::SM)`.
 pub mod text {
@@ -55,19 +98,40 @@ pub mod space {
     pub const S8: Pixels = px(32.);
 }
 
-/// Corner radii. Use with `.rounded(radius::MD)`.
+/// Corner radii, matched to current macOS. Use with `.rounded(radius::MD)`.
 pub mod radius {
     use gpui::{Pixels, px};
     /// Key caps, badges.
-    pub const SM: Pixels = px(4.);
+    pub const SM: Pixels = px(5.);
     /// Buttons, inputs, rows.
-    pub const MD: Pixels = px(6.);
-    /// Popovers, cards.
-    pub const LG: Pixels = px(8.);
-    /// Modals.
-    pub const XL: Pixels = px(12.);
+    pub const MD: Pixels = px(7.);
+    /// Popovers, cards, toasts.
+    pub const LG: Pixels = px(11.);
+    /// Modals, sheets.
+    pub const XL: Pixels = px(16.);
     /// Pills and avatars.
     pub const FULL: Pixels = px(999.);
+
+    /// Same scale by role.
+    pub const CHIP: Pixels = SM;
+    pub const CONTROL: Pixels = MD;
+    pub const PANEL: Pixels = LG;
+    pub const SHEET: Pixels = XL;
+    /// The window's own corner (drawn by the system); inset panels that
+    /// follow the window edge use this.
+    pub const WINDOW: Pixels = px(16.);
+}
+
+/// Motion: short and restrained. Always go through [`Theme::duration`], which
+/// returns zero under Reduce Motion.
+pub mod motion {
+    use std::time::Duration;
+    /// Hover and press feedback.
+    pub const FAST: Duration = Duration::from_millis(110);
+    /// Popovers, toasts.
+    pub const BASE: Duration = Duration::from_millis(180);
+    /// Modals, pane changes.
+    pub const SLOW: Duration = Duration::from_millis(260);
 }
 
 /// What the user asked for; `System` follows the macOS appearance.
@@ -127,52 +191,131 @@ impl ThemeMode {
     }
 }
 
+/// The inputs of the palette besides light/dark: what the system (and the
+/// user's overrides in `UiConfig`) say. The default is the deterministic
+/// one used by tests: solid, built-in accent, normal contrast.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeEnv {
+    /// The system accent colour; `None` uses the built-in accent.
+    pub accent: Option<Hsla>,
+    /// Glass sidebar/chrome over a blurred window. Off under Reduce
+    /// Transparency, Increase Contrast, or when the user turned it off.
+    pub translucent: bool,
+    /// Increase Contrast: stronger lines, no low-contrast text.
+    pub high_contrast: bool,
+    /// Reduce Motion: [`Theme::duration`] returns zero.
+    pub reduce_motion: bool,
+}
+
+impl ThemeEnv {
+    /// From the system's settings and the user's overrides
+    /// (`UiConfig::translucency`, `UiConfig::high_contrast`).
+    pub fn from_system(
+        system: &SystemAppearance,
+        translucency: Option<bool>,
+        high_contrast: Option<bool>,
+    ) -> Self {
+        let high_contrast = system.high_contrast(high_contrast);
+        Self {
+            accent: system.accent.as_deref().and_then(hex_color),
+            // Increase Contrast implies solid surfaces, as it does system-wide,
+            // unless the user explicitly forces glass.
+            translucent: system.translucent(translucency)
+                && (!high_contrast || translucency == Some(true)),
+            high_contrast,
+            reduce_motion: system.reduce_motion,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
     /// The mode that produced this palette.
     pub mode: ThemeMode,
+    /// The system inputs that produced this palette.
+    pub env: ThemeEnv,
+    /// Whether the glass tokens are translucent (the window is blurred).
+    pub glass: bool,
+    pub high_contrast: bool,
+    pub reduce_motion: bool,
 
     // ---- surfaces ----
-    /// Content background (reader pane).
+    /// Content background (reader pane). Opaque.
     pub background: Hsla,
-    /// Thread list background.
+    /// Same as `background`: the calm content surface.
+    pub surface_content: Hsla,
+    /// Thread list background. Nearly opaque.
     pub surface: Hsla,
-    /// Sidebar, titlebar and status bar (sunken chrome).
+    /// Cards and wells drawn on a content surface.
+    pub surface_raised: Hsla,
+    /// Sidebar (glass when [`Theme::glass`]). Same as `glass_sidebar`.
     pub sidebar: Hsla,
-    /// Popovers, modals, toasts, tooltips.
+    /// Popovers, modals, toasts, tooltips. Same as `glass_panel`.
     pub elevated: Hsla,
     /// Dimming layer behind a modal.
     pub scrim: Hsla,
+
+    // ---- glass ----
+    /// Sidebar material: the blurred desktop shows through.
+    pub glass_sidebar: Hsla,
+    /// Toolbar and status bar material.
+    pub glass_chrome: Hsla,
+    /// Floating panels (palette, popovers, toasts, composer).
+    pub glass_panel: Hsla,
+    /// Solid fallbacks (Reduce Transparency), also usable for anything that
+    /// must be opaque regardless.
+    pub sidebar_solid: Hsla,
+    pub chrome_solid: Hsla,
+    pub panel_solid: Hsla,
 
     // ---- fills ----
     /// Hovered row / subtle fill.
     pub surface_hover: Hsla,
     /// Pressed row / button.
     pub surface_active: Hsla,
-    /// Cursor row in the focused pane.
+    /// Cursor row in the focused pane: a tint of the accent.
     pub selection: Hsla,
-    /// Cursor row in an unfocused pane.
+    /// Cursor row in an unfocused pane: neutral.
     pub selection_inactive: Hsla,
     /// Text-selection highlight inside inputs.
     pub text_selection: Hsla,
+    /// Fully transparent (for "no fill" branches).
+    pub clear: Hsla,
+    /// Fill of a raised control (secondary button, search field, segmented
+    /// control) on any surface, glass included.
+    pub control_fill: Hsla,
+    pub control_fill_hover: Hsla,
 
     // ---- lines ----
+    /// The faintest separator (between rows, inside panels).
+    pub border_subtle: Hsla,
+    /// Hairlines between panes.
     pub border: Hsla,
-    /// Inputs and secondary buttons.
+    /// Inputs, secondary buttons, the edge of floating panels.
     pub border_strong: Hsla,
     /// Focus ring and the border of the pane that has keyboard focus.
     pub border_focused: Hsla,
+    /// The lit inner top edge of panels and raised controls.
+    pub highlight_inner: Hsla,
 
     // ---- text ----
     pub text: Hsla,
     pub text_muted: Hsla,
     pub text_faint: Hsla,
+    /// Text on `accent_fill` (and on `accent`).
     pub text_on_accent: Hsla,
 
     // ---- semantic ----
+    /// The system accent, adjusted so it reads as text and icons on every
+    /// surface of this palette.
     pub accent: Hsla,
     pub accent_hover: Hsla,
+    /// Same as `accent`: the accent as a text colour.
+    pub accent_text: Hsla,
+    /// The accent as a button fill; `text_on_accent` reads on it.
+    pub accent_fill: Hsla,
+    pub accent_fill_hover: Hsla,
     /// Tinted background for accent badges and the unread pill.
     pub accent_subtle: Hsla,
     pub danger: Hsla,
@@ -212,38 +355,289 @@ pub fn hex_color(hex: &str) -> Option<Hsla> {
         .map(|value| gpui::rgb(value).into())
 }
 
+// ---------------------------------------------------------------------------
+// Colour maths (WCAG 2.x)
+// ---------------------------------------------------------------------------
+
+/// WCAG relative luminance of an opaque colour (alpha ignored).
+pub fn relative_luminance(color: Hsla) -> f32 {
+    let rgb = Rgba::from(color);
+    let linear = |c: f32| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+/// WCAG contrast ratio of two opaque colours (1.0 ..= 21.0).
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `top` painted over the opaque `bottom` (source-over, in sRGB space, which
+/// is how the renderer blends).
+pub fn composite(top: Hsla, bottom: Hsla) -> Hsla {
+    let (t, b) = (Rgba::from(top), Rgba::from(bottom));
+    let mix = |t: f32, b: f32| t * top.a + b * (1. - top.a);
+    Rgba {
+        r: mix(t.r, b.r),
+        g: mix(t.g, b.g),
+        b: mix(t.b, b.b),
+        a: 1.,
+    }
+    .into()
+}
+
+/// Move `color`'s lightness (towards white when `lighten`, else towards
+/// black) until it has at least `min` contrast with every one of `against`.
+fn ensure_contrast(color: Hsla, against: &[Hsla], min: f32, lighten: bool) -> Hsla {
+    let mut out = color;
+    for _ in 0..100 {
+        if against.iter().all(|bg| contrast_ratio(out, *bg) >= min) {
+            break;
+        }
+        out.l = if lighten {
+            (out.l + 0.01).min(1.)
+        } else {
+            (out.l - 0.01).max(0.)
+        };
+    }
+    out
+}
+
+const WHITE: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 1.,
+};
+const BLACK: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.,
+    a: 1.,
+};
+
+/// A neutral grey with the faint cool cast of the system greys.
+fn grey(lightness: f32, alpha: f32) -> Hsla {
+    hsla(240. / 360., 0.025, lightness, alpha)
+}
+
 impl Theme {
+    /// The solid dark palette with the built-in accent (tests, screenshots).
     pub fn dark() -> Self {
-        const H: f32 = 222. / 360.;
-        const ACCENT: f32 = 214. / 360.;
+        Self::build(ThemeMode::Dark, true, ThemeEnv::default())
+    }
+
+    /// The solid light palette with the built-in accent.
+    pub fn light() -> Self {
+        Self::build(ThemeMode::Light, false, ThemeEnv::default())
+    }
+
+    /// The palette: a pure function of mode, darkness and the system inputs.
+    pub fn build(mode: ThemeMode, dark: bool, env: ThemeEnv) -> Self {
+        let glass = env.translucent;
+        let hc = env.high_contrast;
+
+        // ---- neutral surfaces ----
+        let (background, list, raised) = if dark {
+            (grey(0.118, 1.), grey(0.132, 0.95), grey(0.165, 1.))
+        } else {
+            (grey(1.0, 1.), grey(0.972, 0.95), grey(0.962, 1.))
+        };
+        let (sidebar_solid, chrome_solid, panel_solid) = if dark {
+            (grey(0.145, 1.), grey(0.158, 1.), grey(0.172, 1.))
+        } else {
+            (grey(0.948, 1.), grey(0.962, 1.), grey(0.992, 1.))
+        };
+        // Alphas are as low as WCAG AA allows for `text_muted` over the
+        // worst backdrop (white behind dark glass, black behind light
+        // glass); see `glass_keeps_text_readable_over_any_wallpaper`.
+        let (glass_sidebar, glass_chrome, glass_panel) = if dark {
+            (grey(0.10, 0.82), grey(0.125, 0.86), grey(0.172, 1.))
+        } else {
+            (grey(0.955, 0.83), grey(0.975, 0.87), grey(0.992, 1.))
+        };
+        let surface = if glass { list } else { list.alpha(1.) };
+        let (sidebar, chrome, panel) = if glass {
+            (glass_sidebar, glass_chrome, glass_panel)
+        } else {
+            (sidebar_solid, chrome_solid, panel_solid)
+        };
+
+        // ---- text ----
+        let (mut text, mut text_muted, mut text_faint) = if dark {
+            (grey(0.93, 1.), grey(0.70, 1.), grey(0.585, 1.))
+        } else {
+            (grey(0.105, 1.), grey(0.33, 1.), grey(0.435, 1.))
+        };
+        if hc {
+            text = if dark { WHITE } else { BLACK };
+            text_faint = text_muted;
+            text_muted = if dark { grey(0.84, 1.) } else { grey(0.20, 1.) };
+        }
+
+        // ---- lines and fills: translucent ink, so they sit on any surface ----
+        let ink = if dark { WHITE } else { BLACK };
+        let line = |normal: f32, strong: f32| ink.alpha(if hc { strong } else { normal });
+        let (border_subtle, border, border_strong) = if dark {
+            (line(0.055, 0.22), line(0.09, 0.34), line(0.16, 0.55))
+        } else {
+            (line(0.055, 0.25), line(0.10, 0.38), line(0.17, 0.60))
+        };
+        let (surface_hover, surface_active, selection_inactive) = if dark {
+            (ink.alpha(0.06), ink.alpha(0.10), ink.alpha(0.10))
+        } else {
+            (ink.alpha(0.045), ink.alpha(0.08), ink.alpha(0.075))
+        };
+        let highlight_inner = WHITE.alpha(if dark { 0.09 } else { 0.75 });
+        let (control_fill, control_fill_hover) = if dark {
+            (WHITE.alpha(0.075), WHITE.alpha(0.12))
+        } else {
+            (WHITE.alpha(0.78), WHITE.alpha(0.98))
+        };
+
+        // ---- accent ----
+        // What text is drawn on, as the eye sees it: each surface over the
+        // backdrop that is worst for this palette's text.
+        let worst = if dark { WHITE } else { BLACK };
+        let seen = |surfaces: &[Hsla]| -> Vec<Hsla> {
+            surfaces.iter().map(|s| composite(*s, worst)).collect()
+        };
+        let content = seen(&[
+            background,
+            surface,
+            raised,
+            panel,
+            sidebar_solid,
+            chrome_solid,
+            panel_solid,
+        ]);
+        let glassy = seen(&[sidebar, chrome]);
+        let system = env.accent.unwrap_or(if dark {
+            hsla(211. / 360., 1.0, 0.52, 1.)
+        } else {
+            hsla(211. / 360., 1.0, 0.50, 1.)
+        });
+        let system = Hsla { a: 1., ..system };
+        // As text and icons: readable on the content surfaces (AA), and at
+        // least "large text" readable on glass over the worst backdrop.
+        let accent = ensure_contrast(system, &content, 4.5, dark);
+        let accent = ensure_contrast(accent, &glassy, 3.0, dark);
+        let accent_hover = Hsla {
+            l: if dark {
+                (accent.l + 0.06).min(0.95)
+            } else {
+                (accent.l - 0.06).max(0.05)
+            },
+            ..accent
+        };
+        // As a fill: white text when the hue allows it, dark text otherwise
+        // (yellow, light graphite).
+        let dark_ink = grey(0.08, 1.);
+        let (accent_fill, text_on_accent) = {
+            let darkened = ensure_contrast(system, &[WHITE], 4.5, false);
+            if (system.l - darkened.l) <= 0.16 {
+                (darkened, WHITE)
+            } else {
+                (ensure_contrast(system, &[dark_ink], 4.5, true), dark_ink)
+            }
+        };
+        let accent_fill_hover = Hsla {
+            l: if text_on_accent == WHITE {
+                (accent_fill.l - 0.05).max(0.)
+            } else {
+                (accent_fill.l + 0.05).min(1.)
+            },
+            ..accent_fill
+        };
+        let tint = |alpha: f32| Hsla { a: alpha, ..system };
+        // The cursor row: an opaque wash of the accent's hue whose lightness
+        // is set so `text_muted` (snippets, dates) still meets AA on it,
+        // whatever the hue and whatever is behind the surface.
+        let selection = ensure_contrast(
+            if dark {
+                hsla(system.h, system.s.min(0.62) * 0.85, 0.27, 1.)
+            } else {
+                hsla(system.h, system.s.min(0.95), 0.905, 1.)
+            },
+            &[text_muted],
+            4.6,
+            !dark,
+        );
+
+        let mut semantic = if dark {
+            [
+                hsla(3. / 360., 0.92, 0.66, 1.),
+                hsla(36. / 360., 0.92, 0.60, 1.),
+                hsla(140. / 360., 0.55, 0.56, 1.),
+                hsla(46. / 360., 0.96, 0.58, 1.),
+            ]
+        } else {
+            [
+                hsla(3. / 360., 0.78, 0.46, 1.),
+                hsla(30. / 360., 0.94, 0.36, 1.),
+                hsla(142. / 360., 0.64, 0.29, 1.),
+                hsla(40. / 360., 0.96, 0.44, 1.),
+            ]
+        };
+        for color in &mut semantic[..3] {
+            *color = ensure_contrast(*color, &content, 4.5, dark);
+        }
+        let [danger, warning, success, star] = semantic;
+
         Self {
-            dark: true,
-            mode: ThemeMode::Dark,
-            background: hsla(H, 0.10, 0.125, 1.),
-            surface: hsla(H, 0.10, 0.105, 1.),
-            sidebar: hsla(H, 0.11, 0.085, 1.),
-            elevated: hsla(H, 0.10, 0.155, 1.),
-            scrim: hsla(H, 0.20, 0.03, 0.55),
-            surface_hover: hsla(H, 0.12, 0.92, 0.045),
-            surface_active: hsla(H, 0.12, 0.92, 0.08),
-            selection: hsla(ACCENT, 0.52, 0.24, 1.),
-            selection_inactive: hsla(H, 0.09, 0.175, 1.),
-            text_selection: hsla(ACCENT, 0.80, 0.55, 0.38),
-            border: hsla(H, 0.09, 0.165, 1.),
-            border_strong: hsla(H, 0.09, 0.25, 1.),
-            border_focused: hsla(ACCENT, 0.80, 0.58, 1.),
-            text: hsla(H, 0.14, 0.91, 1.),
-            text_muted: hsla(H, 0.09, 0.66, 1.),
-            text_faint: hsla(H, 0.07, 0.46, 1.),
-            text_on_accent: hsla(0., 0., 1., 1.),
-            accent: hsla(ACCENT, 0.86, 0.62, 1.),
-            accent_hover: hsla(ACCENT, 0.90, 0.68, 1.),
-            accent_subtle: hsla(ACCENT, 0.70, 0.55, 0.18),
-            danger: hsla(2. / 360., 0.74, 0.63, 1.),
-            warning: hsla(36. / 360., 0.88, 0.58, 1.),
-            success: hsla(148. / 360., 0.52, 0.52, 1.),
-            star: hsla(44. / 360., 0.94, 0.58, 1.),
-            account_colors: account_palette(0.58, 0.62),
+            dark,
+            mode,
+            env,
+            glass,
+            high_contrast: hc,
+            reduce_motion: env.reduce_motion,
+            background,
+            surface_content: background,
+            surface,
+            surface_raised: raised,
+            sidebar,
+            elevated: panel,
+            scrim: BLACK.alpha(if dark { 0.42 } else { 0.20 }),
+            glass_sidebar: sidebar,
+            glass_chrome: chrome,
+            glass_panel: panel,
+            sidebar_solid,
+            chrome_solid,
+            panel_solid,
+            surface_hover,
+            surface_active,
+            selection,
+            selection_inactive,
+            text_selection: tint(if dark { 0.42 } else { 0.28 }),
+            clear: ink.alpha(0.),
+            control_fill,
+            control_fill_hover,
+            border_subtle,
+            border,
+            border_strong,
+            border_focused: accent,
+            highlight_inner,
+            text,
+            text_muted,
+            text_faint,
+            text_on_accent,
+            accent,
+            accent_hover,
+            accent_text: accent,
+            accent_fill,
+            accent_fill_hover,
+            accent_subtle: tint(if dark { 0.22 } else { 0.13 }),
+            danger,
+            warning,
+            success,
+            star,
+            account_colors: account_palette(dark),
             font_ui: ".SystemUIFont".into(),
             font_mono: "Menlo".into(),
             row_height: px(54.),
@@ -251,56 +645,40 @@ impl Theme {
             sidebar_width: px(224.),
             list_width: px(400.),
             ai_panel_width: px(340.),
-            titlebar_height: px(40.),
+            titlebar_height: px(44.),
             statusbar_height: px(24.),
             control_height: px(28.),
         }
     }
 
-    pub fn light() -> Self {
-        const H: f32 = 222. / 360.;
-        const ACCENT: f32 = 214. / 360.;
-        Self {
-            dark: false,
-            mode: ThemeMode::Light,
-            background: hsla(0., 0., 1., 1.),
-            surface: hsla(H, 0.20, 0.985, 1.),
-            sidebar: hsla(H, 0.16, 0.955, 1.),
-            elevated: hsla(0., 0., 1., 1.),
-            scrim: hsla(H, 0.25, 0.15, 0.28),
-            surface_hover: hsla(H, 0.20, 0.20, 0.05),
-            surface_active: hsla(H, 0.20, 0.20, 0.09),
-            selection: hsla(ACCENT, 0.92, 0.915, 1.),
-            selection_inactive: hsla(H, 0.14, 0.925, 1.),
-            text_selection: hsla(ACCENT, 0.90, 0.55, 0.26),
-            border: hsla(H, 0.14, 0.905, 1.),
-            border_strong: hsla(H, 0.12, 0.82, 1.),
-            border_focused: hsla(ACCENT, 0.84, 0.52, 1.),
-            text: hsla(H, 0.22, 0.13, 1.),
-            text_muted: hsla(H, 0.10, 0.38, 1.),
-            text_faint: hsla(H, 0.08, 0.56, 1.),
-            text_on_accent: hsla(0., 0., 1., 1.),
-            accent: hsla(ACCENT, 0.84, 0.48, 1.),
-            accent_hover: hsla(ACCENT, 0.86, 0.42, 1.),
-            accent_subtle: hsla(ACCENT, 0.90, 0.50, 0.11),
-            danger: hsla(2. / 360., 0.70, 0.48, 1.),
-            warning: hsla(32. / 360., 0.90, 0.42, 1.),
-            success: hsla(148. / 360., 0.60, 0.34, 1.),
-            star: hsla(40. / 360., 0.96, 0.47, 1.),
-            account_colors: account_palette(0.62, 0.46),
-            ..Self::dark()
-        }
+    /// The solid palette for `mode` under the given window appearance.
+    pub fn resolve(mode: ThemeMode, appearance: WindowAppearance) -> Self {
+        Self::build(mode, mode.is_dark(appearance), ThemeEnv::default())
     }
 
-    /// The palette for `mode` under the given system appearance.
-    pub fn resolve(mode: ThemeMode, appearance: WindowAppearance) -> Self {
-        let mut theme = if mode.is_dark(appearance) {
-            Self::dark()
-        } else {
-            Self::light()
+    /// The palette for `mode` under the system's settings and the user's
+    /// overrides (`UiConfig::translucency`, `UiConfig::high_contrast`).
+    pub fn from_system(
+        mode: ThemeMode,
+        system: &SystemAppearance,
+        translucency: Option<bool>,
+        high_contrast: Option<bool>,
+    ) -> Self {
+        let dark = match mode {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => system.dark,
         };
-        theme.mode = mode;
-        theme
+        Self::build(
+            mode,
+            dark,
+            ThemeEnv::from_system(system, translucency, high_contrast),
+        )
+    }
+
+    /// The same palette with other system inputs.
+    pub fn with_env(&self, env: ThemeEnv) -> Self {
+        Self::build(self.mode, self.dark, env)
     }
 
     /// The active theme. Panics if [`Theme::install`] has not run, which is a
@@ -313,29 +691,81 @@ impl Theme {
         cx.set_global(theme);
     }
 
-    /// Switch mode at runtime (settings, `ToggleTheme`). Keeps pane metrics.
+    /// Switch mode at runtime (settings, `ToggleTheme`). Keeps the system
+    /// inputs (accent, glass, contrast).
     pub fn set_mode(mode: ThemeMode, cx: &mut App) {
-        let appearance = cx.window_appearance();
-        Self::apply(mode, appearance, cx);
+        let env = cx.try_global::<Theme>().map(|t| t.env).unwrap_or_default();
+        let dark = match (mode, cx.try_global::<SystemFollower>()) {
+            (ThemeMode::System, Some(follower)) => follower.last.dark,
+            _ => mode.is_dark(cx.window_appearance()),
+        };
+        Self::apply(Self::build(mode, dark, env), cx);
     }
 
-    /// Called when macOS switches appearance. No-op unless the mode is
+    /// Called when the window's appearance flips. No-op unless the mode is
     /// `System` and the palette actually changes.
     pub fn sync_with_system(window: &Window, cx: &mut App) {
         let current = Theme::get(cx);
         if current.mode != ThemeMode::System {
             return;
         }
-        let appearance = window.appearance();
-        if ThemeMode::System.is_dark(appearance) != current.dark {
-            Self::apply(ThemeMode::System, appearance, cx);
+        let dark = ThemeMode::System.is_dark(window.appearance());
+        if dark != current.dark {
+            let theme = Self::build(ThemeMode::System, dark, current.env);
+            Self::apply(theme, cx);
         }
     }
 
-    fn apply(mode: ThemeMode, appearance: WindowAppearance, cx: &mut App) {
-        let theme = Theme::resolve(mode, appearance);
+    /// The system's settings changed (`PlatformEvent::AppearanceChanged`):
+    /// rebuild with the current mode and the stored overrides.
+    pub fn apply_system(system: &SystemAppearance, cx: &mut App) {
+        let (translucency, high_contrast) = cx
+            .try_global::<SystemFollower>()
+            .map(|f| (f.translucency, f.high_contrast))
+            .unwrap_or_default();
+        if cx.has_global::<SystemFollower>() {
+            cx.global_mut::<SystemFollower>().last = system.clone();
+        }
+        let mode = cx.try_global::<Theme>().map(|t| t.mode).unwrap_or_default();
+        Self::apply(
+            Self::from_system(mode, system, translucency, high_contrast),
+            cx,
+        );
+    }
+
+    fn apply(theme: Theme, cx: &mut App) {
+        let background = theme.window_background();
         cx.set_global(theme);
+        // After the current update, when no window is borrowed.
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.set_background_appearance(background);
+                    })
+                    .ok();
+            }
+        });
         cx.refresh_windows();
+    }
+
+    /// What `WindowOptions::window_background` must be for this palette:
+    /// blurred while the glass tokens are translucent, opaque otherwise.
+    pub fn window_background(&self) -> WindowBackgroundAppearance {
+        if self.glass {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        }
+    }
+
+    /// `duration`, or zero under Reduce Motion.
+    pub fn duration(&self, duration: Duration) -> Duration {
+        if self.reduce_motion {
+            Duration::ZERO
+        } else {
+            duration
+        }
     }
 
     /// A decorative colour from the theme's own palette (avatars of
@@ -360,21 +790,52 @@ impl Theme {
             .and_then(|c| hex_color(&c.background))
     }
 
-    /// Shadow for popovers, menus and toasts.
+    /// The lit top edge drawn inside a panel or raised control.
+    fn inner_highlight(&self) -> BoxShadow {
+        BoxShadow {
+            color: self.highlight_inner,
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        }
+    }
+
+    /// Shadow for popovers, menus, toasts and tooltips: soft and close, with
+    /// the inner highlight.
     pub fn shadow_popover(&self) -> Vec<BoxShadow> {
-        let a = if self.dark { 0.50 } else { 0.14 };
+        let a = if self.dark { 0.42 } else { 0.13 };
         vec![
-            shadow(0., 8., 24., hsla(0., 0., 0., a)),
-            shadow(0., 1., 3., hsla(0., 0., 0., a * 0.6)),
+            shadow(0., 10., 30., hsla(0., 0., 0., a)),
+            shadow(0., 1., 3., hsla(0., 0., 0., a * 0.55)),
+            self.inner_highlight(),
         ]
     }
 
-    /// Shadow for modals (command palette, settings, composer).
+    /// Shadow for modals (command palette, settings, composer): wide and
+    /// soft, with the inner highlight.
     pub fn shadow_modal(&self) -> Vec<BoxShadow> {
-        let a = if self.dark { 0.60 } else { 0.20 };
+        let a = if self.dark { 0.50 } else { 0.18 };
         vec![
-            shadow(0., 24., 64., hsla(0., 0., 0., a)),
-            shadow(0., 2., 6., hsla(0., 0., 0., a * 0.5)),
+            shadow(0., 28., 72., hsla(0., 0., 0., a)),
+            shadow(0., 4., 12., hsla(0., 0., 0., a * 0.45)),
+            self.inner_highlight(),
+        ]
+    }
+
+    /// Same as [`Self::shadow_popover`]: the elevation of a floating glass
+    /// panel.
+    pub fn shadow_panel(&self) -> Vec<BoxShadow> {
+        self.shadow_popover()
+    }
+
+    /// A raised control (secondary button, search field): a whisper of
+    /// depth and the inner highlight.
+    pub fn shadow_control(&self) -> Vec<BoxShadow> {
+        let a = if self.dark { 0.28 } else { 0.07 };
+        vec![
+            shadow(0., 1., 1.5, hsla(0., 0., 0., a)),
+            self.inner_highlight(),
         ]
     }
 }
@@ -389,16 +850,128 @@ fn shadow(x: f32, y: f32, blur: f32, color: Hsla) -> BoxShadow {
     }
 }
 
-fn account_palette(saturation: f32, lightness: f32) -> Vec<Hsla> {
-    [214., 152., 28., 274., 338., 188., 96., 8.]
+/// Eight marker colours in the order of the system palette (blue, green,
+/// orange, purple, pink, teal, yellow-green, red), tuned per appearance.
+fn account_palette(dark: bool) -> Vec<Hsla> {
+    let (saturation, lightness) = if dark { (0.62, 0.64) } else { (0.66, 0.45) };
+    [211., 142., 28., 274., 338., 188., 96., 4.]
         .into_iter()
         .map(|hue: f32| hsla(hue / 360., saturation, lightness, 1.))
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Following the system
+// ---------------------------------------------------------------------------
+
+/// Keeps the theme in step with the system. Installed by [`follow_system`].
+struct SystemFollower {
+    last: SystemAppearance,
+    translucency: Option<bool>,
+    high_contrast: Option<bool>,
+    _source: Option<romail_platform::appearance::SystemAppearanceSource>,
+    _task: Option<Task<()>>,
+}
+
+impl Global for SystemFollower {}
+
+/// Adopt the system's appearance now (dark/light, accent colour, Reduce
+/// Transparency, Increase Contrast, Reduce Motion) and rebuild the theme on
+/// every later change. `translucency` / `high_contrast` are the user's
+/// overrides from `UiConfig` (`None` follows the system). Idempotent; call
+/// it before the main window is created so [`Theme::window_background`] is
+/// already right for `WindowOptions`. Main thread only (it is the app
+/// thread). Not called by tests: they keep the deterministic solid palette.
+pub fn follow_system(translucency: Option<bool>, high_contrast: Option<bool>, cx: &mut App) {
+    if cx.has_global::<SystemFollower>() {
+        set_overrides(translucency, high_contrast, cx);
+        return;
+    }
+    let events = std::sync::Arc::new(romail_core::event::EventBus::default());
+    let changes = events.subscribe();
+    let source = romail_platform::appearance::SystemAppearanceSource::new(Some(events));
+    let system = romail_core::platform::AppearanceSource::appearance(&source);
+    let task = cx.spawn(async move |cx| {
+        while let Ok(event) = changes.recv().await {
+            if let romail_core::platform::PlatformEvent::AppearanceChanged { appearance } = event {
+                cx.update(|cx| Theme::apply_system(&appearance, cx));
+            }
+        }
+    });
+    cx.set_global(SystemFollower {
+        last: system.clone(),
+        translucency,
+        high_contrast,
+        _source: Some(source),
+        _task: Some(task),
+    });
+    Theme::apply_system(&system, cx);
+}
+
+/// Change the user's overrides (Settings: "Translucent sidebar", "Increase
+/// contrast"; `None` follows the system) and rebuild the theme. Works with
+/// or without [`follow_system`].
+pub fn set_overrides(translucency: Option<bool>, high_contrast: Option<bool>, cx: &mut App) {
+    if !cx.has_global::<SystemFollower>() {
+        cx.set_global(SystemFollower {
+            last: SystemAppearance {
+                dark: cx.try_global::<Theme>().is_none_or(|t| t.dark),
+                // Without a system source the baseline is solid.
+                reduce_transparency: true,
+                ..SystemAppearance::default()
+            },
+            translucency: None,
+            high_contrast: None,
+            _source: None,
+            _task: None,
+        });
+    }
+    let follower = cx.global_mut::<SystemFollower>();
+    follower.translucency = translucency;
+    follower.high_contrast = high_contrast;
+    let system = follower.last.clone();
+    Theme::apply_system(&system, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn accents() -> Vec<Option<Hsla>> {
+        // None, then the system's choices: blue, purple, pink, red, orange,
+        // yellow, green, graphite (light and dark variants are close).
+        let mut all = vec![None];
+        for hex in [
+            "#007aff", "#0a84ff", "#a550a7", "#f74f9e", "#ff5257", "#f7821b", "#ffc600", "#62ba46",
+            "#8c8c8c", "#989898",
+        ] {
+            all.push(Some(hex_color(hex).unwrap()));
+        }
+        all
+    }
+
+    fn variants() -> Vec<Theme> {
+        let mut all = Vec::new();
+        for dark in [true, false] {
+            for translucent in [false, true] {
+                for high_contrast in [false, true] {
+                    for accent in accents() {
+                        all.push(Theme::build(
+                            ThemeMode::System,
+                            dark,
+                            ThemeEnv {
+                                accent,
+                                translucent,
+                                high_contrast,
+                                reduce_motion: false,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        all
+    }
 
     #[test]
     fn palettes_are_complete_and_cycle() {
@@ -407,7 +980,14 @@ mod tests {
             assert_eq!(theme.account_color(0), theme.account_color(8));
             assert_ne!(theme.account_color(0), theme.account_color(1));
             assert!(theme.row_height > px(0.));
-            assert_eq!(theme.shadow_popover().len(), 2);
+            // Two outer shadows and the inner highlight.
+            assert_eq!(theme.shadow_popover().len(), 3);
+            assert!(theme.shadow_modal().iter().any(|s| s.inset));
+            assert!(!theme.glass, "the default palette is solid");
+            assert_eq!(
+                theme.window_background(),
+                WindowBackgroundAppearance::Opaque
+            );
         }
         assert!(Theme::dark().dark);
         assert!(!Theme::light().dark);
@@ -432,20 +1012,349 @@ mod tests {
         }
     }
 
-    /// Text must stay readable on every surface it is drawn on.
     #[test]
-    fn text_contrasts_with_surfaces() {
-        for theme in [Theme::dark(), Theme::light()] {
+    fn colour_maths_matches_wcag() {
+        assert!((contrast_ratio(WHITE, BLACK) - 21.).abs() < 0.01);
+        assert!((contrast_ratio(WHITE, WHITE) - 1.).abs() < 0.001);
+        // #767676 on white is the canonical 4.54:1.
+        let grey = hex_color("#767676").unwrap();
+        assert!((contrast_ratio(grey, WHITE) - 4.54).abs() < 0.03);
+        let half = composite(BLACK.alpha(0.5), WHITE);
+        assert!((half.l - 0.5).abs() < 0.01);
+        assert_eq!(composite(BLACK, WHITE).l, 0.);
+    }
+
+    /// The surfaces text is drawn on, each over white and over black (what
+    /// a translucent surface can have behind it), as opaque colours.
+    fn seen_surfaces(theme: &Theme) -> Vec<(&'static str, Hsla)> {
+        let mut seen = Vec::new();
+        for (name, surface) in [
+            ("background", theme.background),
+            ("surface", theme.surface),
+            ("surface_raised", theme.surface_raised),
+            ("sidebar", theme.sidebar),
+            ("glass_chrome", theme.glass_chrome),
+            ("elevated", theme.elevated),
+            ("sidebar_solid", theme.sidebar_solid),
+            ("chrome_solid", theme.chrome_solid),
+            ("panel_solid", theme.panel_solid),
+        ] {
+            for backdrop in [WHITE, BLACK] {
+                seen.push((name, composite(surface, backdrop)));
+            }
+        }
+        seen
+    }
+
+    /// WCAG AA for body text (4.5:1) for `text` and `text_muted`, and the
+    /// large-text / UI-component level (3:1) for `text_faint`, on every
+    /// surface, over a white and over a black wallpaper, in every variant:
+    /// light/dark, glass/solid, normal/high contrast, every system accent.
+    #[test]
+    fn glass_keeps_text_readable_over_any_wallpaper() {
+        for theme in variants() {
+            let which = format!(
+                "dark={} glass={} hc={} accent={:?}",
+                theme.dark, theme.glass, theme.high_contrast, theme.env.accent
+            );
+            for (name, surface) in seen_surfaces(&theme) {
+                let on = |color: Hsla| contrast_ratio(color, surface);
+                assert!(on(theme.text) >= 7.0, "text on {name}: {which}");
+                assert!(
+                    on(theme.text_muted) >= 4.5,
+                    "text_muted on {name} is {:.2}: {which}",
+                    on(theme.text_muted)
+                );
+                assert!(
+                    on(theme.text_faint) >= 3.0,
+                    "text_faint on {name} is {:.2}: {which}",
+                    on(theme.text_faint)
+                );
+                assert!(
+                    on(theme.accent) >= 3.0,
+                    "accent on {name} is {:.2}: {which}",
+                    on(theme.accent)
+                );
+                // Rows under the cursor keep their primary text at AA even on
+                // glass over the worst wallpaper.
+                for fill in [
+                    theme.selection,
+                    theme.selection_inactive,
+                    theme.surface_active,
+                ] {
+                    let selected = composite(fill, surface);
+                    assert!(
+                        contrast_ratio(theme.text, selected) >= 4.5,
+                        "text on selected {name} is {:.2}: {which}",
+                        contrast_ratio(theme.text, selected)
+                    );
+                }
+            }
+            // On the content surfaces (thread list, reader, cards, panels),
+            // where rows carry secondary text, that stays at AA under the
+            // cursor too.
+            for (name, surface) in [
+                ("background", theme.background),
+                ("surface", theme.surface),
+                ("surface_raised", theme.surface_raised),
+                ("elevated", theme.elevated),
+            ] {
+                for backdrop in [WHITE, BLACK] {
+                    let surface = composite(surface, backdrop);
+                    for fill in [
+                        theme.selection,
+                        theme.selection_inactive,
+                        theme.surface_active,
+                    ] {
+                        let selected = composite(fill, surface);
+                        assert!(
+                            contrast_ratio(theme.text_muted, selected) >= 4.5,
+                            "text_muted on selected {name} is {:.2}: {which}",
+                            contrast_ratio(theme.text_muted, selected)
+                        );
+                    }
+                }
+            }
+            // On the calm content surfaces everything meets AA outright.
+            for surface in [theme.background, theme.surface_raised, theme.panel_solid] {
+                for (name, color) in [
+                    ("accent", theme.accent),
+                    ("danger", theme.danger),
+                    ("warning", theme.warning),
+                    ("success", theme.success),
+                    ("text_faint", theme.text_faint),
+                ] {
+                    assert!(
+                        contrast_ratio(color, surface) >= 4.5,
+                        "{name} on content is {:.2}: {which}",
+                        contrast_ratio(color, surface)
+                    );
+                }
+            }
+            assert!(
+                contrast_ratio(theme.text_on_accent, theme.accent_fill) >= 4.5,
+                "text_on_accent on accent_fill: {which}"
+            );
+            assert!(
+                contrast_ratio(theme.text_on_accent, theme.accent_fill_hover) >= 4.0,
+                "text_on_accent on accent_fill_hover: {which}"
+            );
+        }
+    }
+
+    #[test]
+    fn surfaces_are_neutral_and_only_glass_is_translucent() {
+        for theme in variants() {
             for surface in [
                 theme.background,
                 theme.surface,
+                theme.surface_raised,
                 theme.sidebar,
+                theme.glass_chrome,
                 theme.elevated,
+                theme.sidebar_solid,
+                theme.chrome_solid,
+                theme.panel_solid,
             ] {
-                assert!((theme.text.l - surface.l).abs() > 0.6);
-                assert!((theme.text_muted.l - surface.l).abs() > 0.4);
-                assert!((theme.text_faint.l - surface.l).abs() > 0.25);
+                assert!(surface.s <= 0.04, "surfaces carry no colour: {surface:?}");
+            }
+            assert_eq!(theme.background.a, 1., "the reader is always opaque");
+            for solid in [theme.sidebar_solid, theme.chrome_solid, theme.panel_solid] {
+                assert_eq!(solid.a, 1.);
+            }
+            if theme.glass {
+                assert!(theme.sidebar.a < 0.9 && theme.glass_chrome.a < 0.95);
+                assert_eq!(
+                    theme.elevated.a, 1.,
+                    "panels cannot blur what is under them"
+                );
+                assert!(theme.surface.a >= 0.94, "content stays calm");
+                assert_eq!(
+                    theme.window_background(),
+                    WindowBackgroundAppearance::Blurred
+                );
+            } else {
+                for surface in [
+                    theme.surface,
+                    theme.sidebar,
+                    theme.glass_chrome,
+                    theme.elevated,
+                ] {
+                    assert_eq!(surface.a, 1., "Reduce Transparency: everything solid");
+                }
+                assert_eq!(theme.sidebar, theme.sidebar_solid);
+                assert_eq!(theme.glass_chrome, theme.chrome_solid);
+                assert_eq!(theme.elevated, theme.panel_solid);
+                assert_eq!(
+                    theme.window_background(),
+                    WindowBackgroundAppearance::Opaque
+                );
             }
         }
+    }
+
+    #[test]
+    fn the_system_drives_accent_glass_contrast_and_motion() {
+        let mut system = SystemAppearance {
+            dark: false,
+            accent: Some("#a550a7".into()),
+            reduce_transparency: false,
+            increase_contrast: false,
+            reduce_motion: false,
+        };
+        let theme = Theme::from_system(ThemeMode::System, &system, None, None);
+        assert!(!theme.dark && theme.glass && !theme.high_contrast);
+        // The accent keeps the system's hue.
+        let purple = hex_color("#a550a7").unwrap();
+        assert!((theme.accent.h - purple.h).abs() < 0.01);
+        assert!((theme.accent_fill.h - purple.h).abs() < 0.01);
+        assert!((theme.selection.h - purple.h).abs() < 0.01);
+        assert_eq!(theme.duration(motion::BASE), motion::BASE);
+
+        // A forced mode wins over the system's darkness, not over its accent.
+        let forced = Theme::from_system(ThemeMode::Dark, &system, None, None);
+        assert!(forced.dark);
+        assert!((forced.accent.h - purple.h).abs() < 0.01);
+
+        system.reduce_transparency = true;
+        let solid = Theme::from_system(ThemeMode::System, &system, None, None);
+        assert!(!solid.glass);
+        // The user's override beats the system either way.
+        assert!(Theme::from_system(ThemeMode::System, &system, Some(true), None).glass);
+        system.reduce_transparency = false;
+        assert!(!Theme::from_system(ThemeMode::System, &system, Some(false), None).glass);
+
+        system.increase_contrast = true;
+        let contrast = Theme::from_system(ThemeMode::System, &system, None, None);
+        assert!(contrast.high_contrast && !contrast.glass);
+        assert!(contrast.border.a > theme.border.a * 2.);
+        assert!(
+            contrast_ratio(contrast.text_faint, contrast.background)
+                > contrast_ratio(theme.text_faint, theme.background)
+        );
+        assert!(!Theme::from_system(ThemeMode::System, &system, None, Some(false)).high_contrast);
+
+        system.reduce_motion = true;
+        let still = Theme::from_system(ThemeMode::System, &system, None, None);
+        assert_eq!(still.duration(motion::SLOW), Duration::ZERO);
+
+        // No readable accent (tests, odd values): the built-in one.
+        system.accent = Some("not a colour".into());
+        let fallback = Theme::from_system(ThemeMode::System, &system, None, None);
+        assert_eq!(fallback.accent, fallback.with_env(fallback.env).accent);
+        assert!(fallback.env.accent.is_none());
+    }
+
+    #[test]
+    fn a_light_accent_gets_dark_text() {
+        let yellow = Theme::build(
+            ThemeMode::Light,
+            false,
+            ThemeEnv {
+                accent: hex_color("#ffc600"),
+                ..ThemeEnv::default()
+            },
+        );
+        assert!(yellow.text_on_accent.l < 0.2, "dark text on a yellow fill");
+        let blue = Theme::light();
+        assert_eq!(blue.text_on_accent, WHITE);
+        // As text the yellow is darkened until it reads on white.
+        assert!(contrast_ratio(yellow.accent, yellow.background) >= 4.5);
+    }
+
+    #[gpui::test]
+    fn mode_changes_keep_the_system_inputs(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let env = ThemeEnv {
+                accent: hex_color("#62ba46"),
+                translucent: true,
+                high_contrast: false,
+                reduce_motion: true,
+            };
+            Theme::install(Theme::build(ThemeMode::Light, false, env), cx);
+            Theme::set_mode(ThemeMode::Dark, cx);
+            let theme = Theme::get(cx);
+            assert!(theme.dark && theme.glass && theme.reduce_motion);
+            assert_eq!(theme.env, env);
+
+            // Overrides without a system source: solid unless forced.
+            set_overrides(Some(false), Some(true), cx);
+            let theme = Theme::get(cx);
+            assert!(!theme.glass && theme.high_contrast && theme.dark);
+            set_overrides(Some(true), None, cx);
+            assert!(Theme::get(cx).glass);
+            assert!(!Theme::get(cx).high_contrast);
+        });
+    }
+
+    /// Views use tokens only: no colour literal anywhere under `src/ui`
+    /// (ARCHITECTURE.md section 19). `#[cfg(test)]` modules are exempt.
+    #[test]
+    fn views_contain_no_colour_literals() {
+        const PATTERNS: [&str; 12] = [
+            "rgb(",
+            "rgba(",
+            "hsla(",
+            "hsl(",
+            "gpui::black()",
+            "gpui::white()",
+            "gpui::red()",
+            "gpui::green()",
+            "gpui::blue()",
+            "gpui::yellow()",
+            "transparent_black()",
+            "transparent_white()",
+        ];
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (number, line) in source.lines().enumerate() {
+                    // Unit tests at the bottom of a file may build colours.
+                    if line.trim_start().starts_with("#[cfg(test)]") {
+                        break;
+                    }
+                    let code = line.split("//").next().unwrap_or("");
+                    for pattern in PATTERNS {
+                        let hit = code.match_indices(pattern).any(|(at, _)| {
+                            // `rgb(` must not be the tail of another name.
+                            !code[..at]
+                                .chars()
+                                .next_back()
+                                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        });
+                        if hit {
+                            found.push(format!(
+                                "{}:{}: {}",
+                                path.display(),
+                                number + 1,
+                                line.trim()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut found = Vec::new();
+        visit(&root, &mut found);
+        // Known, reported to the owners (use `theme.clear`): shrink this
+        // list, never grow it.
+        const KNOWN: [&str; 2] = ["src/ui/accounts.rs", "src/ui/settings.rs"];
+        found.retain(|hit| {
+            !(hit.contains("transparent_black()") && KNOWN.iter().any(|file| hit.contains(file)))
+        });
+        assert!(
+            found.is_empty(),
+            "colour literals in views:\n{}",
+            found.join("\n")
+        );
     }
 }

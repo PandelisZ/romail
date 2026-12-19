@@ -2,7 +2,7 @@
 
 use crate::keymap;
 use crate::theme::{Theme, radius, text};
-use gpui::{App, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Hsla, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px};
 
 /// A row of small key caps, one per keystroke of a sequence.
 #[derive(IntoElement)]
@@ -10,6 +10,7 @@ pub struct KeyHint {
     /// Already in display form (`⌘K`, `g i`).
     display: SharedString,
     subtle: bool,
+    color: Option<Hsla>,
 }
 
 impl KeyHint {
@@ -18,6 +19,7 @@ impl KeyHint {
         Self {
             display: display.into(),
             subtle: false,
+            color: None,
         }
     }
 
@@ -32,14 +34,21 @@ impl KeyHint {
         self.subtle = true;
         self
     }
+
+    /// Text colour, for hints on a coloured fill (a primary button).
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
 }
 
 impl RenderOnce for KeyHint {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
         let subtle = self.subtle;
-        let (fg, bg, border) = (theme.text_muted, theme.surface_hover, theme.border_strong);
-        let faint = theme.text_faint;
+        let (fg, bg, border) = (theme.text_muted, theme.surface_hover, theme.border);
+        let faint = self.color.unwrap_or(theme.text_faint);
+        let fg = self.color.unwrap_or(fg);
         let font = theme.font_ui.clone();
         div()
             .flex()

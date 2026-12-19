@@ -3,7 +3,10 @@
 
 use gpui::{ClipboardItem, Entity, EntityInputHandler, TestAppContext, VisualTestContext, px};
 use romail_app::app::{self, LaunchOptions};
+use romail_app::ui::text_input::rich::{Fragment, LineKind};
 use romail_app::ui::text_input::{TextInput, TextInputEvent};
+use romail_core::richtext::{BlockStyle, InlineStyle, RichText};
+use romail_core::{BodyBlock, TextSpan};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -309,4 +312,460 @@ fn ime_composition_marks_then_commits(cx: &mut TestAppContext) {
     // The whole composition is one undo step back to "a".
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(text(&input, cx), "a");
+}
+
+// ---------------------------------------------------------------------------
+// Rich text
+// ---------------------------------------------------------------------------
+
+fn rich(window: &mut gpui::Window, cx: &mut gpui::Context<TextInput>) -> TextInput {
+    TextInput::multi_line(window, cx).rich_text()
+}
+
+fn html(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
+    input.read_with(cx, |input, _| input.document().to_html())
+}
+
+fn plain(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
+    input.read_with(cx, |input, _| input.document().to_plain())
+}
+
+fn is_plain(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> bool {
+    input.read_with(cx, |input, _| input.document().is_plain())
+}
+
+fn active(input: &Entity<TextInput>, style: InlineStyle, cx: &mut VisualTestContext) -> bool {
+    input.read_with(cx, |input, _| input.inline_active(style))
+}
+
+#[gpui::test]
+fn formatting_keys_style_the_selection_and_what_is_typed_next(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    type_text(cx, "hello world");
+    assert!(is_plain(&input, cx), "typing alone formats nothing");
+    assert_eq!(plain(&input, cx), "hello world");
+
+    // A selection: the keys toggle.
+    cx.simulate_keystrokes("alt-shift-left cmd-b");
+    assert_eq!(html(&input, cx), "<p>hello <b>world</b></p>");
+    assert!(active(&input, InlineStyle::Bold, cx));
+    assert_eq!(text(&input, cx), "hello world", "formatting is not text");
+    cx.simulate_keystrokes("cmd-i cmd-u");
+    assert_eq!(html(&input, cx), "<p>hello <b><i><u>world</u></i></b></p>");
+    cx.simulate_keystrokes("cmd-b cmd-i cmd-u");
+    assert!(is_plain(&input, cx));
+    cx.simulate_keystrokes("cmd-shift-x cmd-e");
+    assert_eq!(html(&input, cx), "<p>hello <s><code>world</code></s></p>");
+    cx.simulate_keystrokes("cmd-shift-x cmd-e");
+    assert!(is_plain(&input, cx));
+
+    // A partly bold selection becomes bold as a whole, then plain.
+    cx.simulate_keystrokes("cmd-b cmd-a");
+    assert!(
+        !active(&input, InlineStyle::Bold, cx),
+        "only part of it is bold"
+    );
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(html(&input, cx), "<p><b>hello world</b></p>");
+    cx.simulate_keystrokes("cmd-b");
+    assert!(is_plain(&input, cx));
+
+    // No selection: the key sets what is typed next, and typing keeps it.
+    cx.simulate_keystrokes("cmd-down cmd-i");
+    assert!(active(&input, InlineStyle::Italic, cx));
+    assert!(is_plain(&input, cx), "nothing changed yet");
+    type_text(cx, "xy");
+    assert_eq!(html(&input, cx), "<p>hello world<i>xy</i></p>");
+    cx.simulate_keystrokes("cmd-i");
+    type_text(cx, "z");
+    assert_eq!(html(&input, cx), "<p>hello world<i>xy</i>z</p>");
+    // Moving the caret forgets a style chosen but not used.
+    cx.simulate_keystrokes("cmd-b left");
+    assert!(!active(&input, InlineStyle::Bold, cx));
+    // Text typed inside formatted text takes its formatting.
+    cx.simulate_keystrokes("left");
+    type_text(cx, "!");
+    assert_eq!(html(&input, cx), "<p>hello world<i>x!y</i>z</p>");
+}
+
+#[gpui::test]
+fn lists_and_quotes_follow_enter_backspace_and_tab(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    type_text(cx, "one");
+    cx.simulate_keystrokes("cmd-shift-8");
+    assert_eq!(plain(&input, cx), "- one");
+    assert_eq!(text(&input, cx), "one", "the bullet is not a character");
+    assert_eq!(
+        input.read_with(cx, |input, _| input.block_active()),
+        BlockStyle::BulletList
+    );
+
+    // `enter` continues the list; `tab` nests, `shift-tab` brings back.
+    cx.simulate_keystrokes("enter");
+    type_text(cx, "two");
+    assert_eq!(plain(&input, cx), "- one\n- two");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(plain(&input, cx), "- one\n  - two");
+    assert_eq!(
+        html(&input, cx),
+        "<ul><li>one<ul><li>two</li></ul></li></ul>"
+    );
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(plain(&input, cx), "- one\n- two");
+    // At the top level `shift-tab` has nowhere to go, but stays in the item.
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(plain(&input, cx), "- one\n- two");
+    assert!(input.read_with(cx, |input, _| input.line_kind()) == LineKind::Bullet(1));
+
+    // The caret moves through list lines like through any others, and is
+    // drawn inside the indentation.
+    cx.simulate_keystrokes("up");
+    assert_eq!(selection(&input, cx), 3..3);
+    let caret = input.read_with(cx, |input, _| input.caret_bounds().expect("painted"));
+    cx.simulate_keystrokes("cmd-left");
+    let line_start = input.read_with(cx, |input, _| input.caret_bounds().expect("painted"));
+    assert!(caret.origin.x > line_start.origin.x);
+    assert!(line_start.origin.x >= px(20.), "{line_start:?}");
+    cx.simulate_keystrokes("cmd-down");
+
+    // `enter` on an empty item ends the list.
+    cx.simulate_keystrokes("enter enter");
+    type_text(cx, "after");
+    assert_eq!(plain(&input, cx), "- one\n- two\n\nafter");
+    assert_eq!(
+        html(&input, cx),
+        "<ul><li>one</li><li>two</li></ul><p>after</p>"
+    );
+
+    // Numbered: the numbers are the list's, and switching kind keeps items.
+    cx.simulate_keystrokes("cmd-a cmd-shift-7");
+    assert_eq!(plain(&input, cx), "1. one\n2. two\n3. after");
+    cx.simulate_keystrokes("cmd-shift-7");
+    assert_eq!(plain(&input, cx), "one\ntwo\nafter", "the button toggles");
+    assert!(is_plain(&input, cx));
+
+    // `backspace` at the start of an item leaves the list before it joins
+    // lines.
+    cx.simulate_keystrokes("cmd-down cmd-shift-8 cmd-left backspace");
+    assert_eq!(text(&input, cx), "one\ntwo\nafter");
+    assert!(is_plain(&input, cx));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(&input, cx), "one\ntwoafter");
+
+    // Quote.
+    cx.simulate_keystrokes("cmd-shift-9");
+    assert_eq!(plain(&input, cx), "one\n\n> twoafter");
+    assert_eq!(
+        html(&input, cx),
+        "<p>one</p><blockquote><p>twoafter</p></blockquote>"
+    );
+    cx.simulate_keystrokes("cmd-down enter");
+    type_text(cx, "more");
+    assert_eq!(plain(&input, cx), "one\n\n> twoafter\n> more");
+    cx.simulate_keystrokes("enter enter");
+    type_text(cx, "out");
+    assert_eq!(plain(&input, cx), "one\n\n> twoafter\n> more\n\nout");
+}
+
+#[gpui::test]
+fn undo_and_redo_cross_formatting(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    type_text(cx, "abc");
+    cx.simulate_keystrokes("cmd-a cmd-b");
+    assert_eq!(html(&input, cx), "<p><b>abc</b></p>");
+    cx.simulate_keystrokes("cmd-shift-8");
+    assert_eq!(html(&input, cx), "<ul><li><b>abc</b></li></ul>");
+
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(html(&input, cx), "<p><b>abc</b></p>");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(html(&input, cx), "<p>abc</p>");
+    assert_eq!(text(&input, cx), "abc", "undoing formatting keeps the text");
+    cx.simulate_keystrokes("cmd-shift-z cmd-shift-z");
+    assert_eq!(html(&input, cx), "<ul><li><b>abc</b></li></ul>");
+
+    // Deleting formatted text and undoing brings the formatting back.
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(text(&input, cx), "");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(html(&input, cx), "<ul><li><b>abc</b></li></ul>");
+}
+
+#[gpui::test]
+fn ime_composition_keeps_formatting(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    type_text(cx, "ab");
+    cx.simulate_keystrokes("cmd-a cmd-b cmd-shift-8 right");
+
+    input.update_in(cx, |input, window, cx| {
+        input.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+    });
+    assert_eq!(html(&input, cx), "<ul><li><b>abni</b></li></ul>");
+    input.update_in(cx, |input, window, cx| {
+        input.replace_and_mark_text_in_range(None, "你", Some(1..1), window, cx);
+    });
+    assert_eq!(html(&input, cx), "<ul><li><b>ab你</b></li></ul>");
+    input.update_in(cx, |input, window, cx| {
+        input.replace_text_in_range(None, "你好", window, cx);
+    });
+    assert_eq!(html(&input, cx), "<ul><li><b>ab你好</b></li></ul>");
+    assert_eq!(text(&input, cx), "ab你好");
+
+    // A composition in the middle of plain text next to formatted text.
+    cx.simulate_keystrokes("enter enter");
+    input.update_in(cx, |input, window, cx| {
+        input.replace_and_mark_text_in_range(None, "ka", Some(2..2), window, cx);
+    });
+    cx.run_until_parked();
+    input.update_in(cx, |input, window, cx| {
+        input.replace_text_in_range(None, "か", window, cx);
+    });
+    assert_eq!(text(&input, cx), "ab你好\nか");
+    assert_eq!(plain(&input, cx), "- ab你好\n\nか");
+
+    // The whole composition is one undo step.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&input, cx), "ab你好\n");
+}
+
+#[gpui::test]
+fn paste_keeps_basic_formatting_or_none(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+
+    // Text from elsewhere: list and quote markers at line starts become
+    // structure; nothing else is interpreted.
+    cx.write_to_clipboard(ClipboardItem::new_string("- a\n- <b>b</b>\n> said".into()));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(text(&input, cx), "a\n<b>b</b>\nsaid");
+    assert_eq!(
+        html(&input, cx),
+        "<ul><li>a</li><li>&lt;b&gt;b&lt;/b&gt;</li></ul><blockquote><p>said</p></blockquote>"
+    );
+    // One undo step.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&input, cx), "");
+
+    // "Paste as plain text" takes the characters as they are.
+    cx.simulate_keystrokes("cmd-alt-shift-v");
+    assert_eq!(text(&input, cx), "- a\n- <b>b</b>\n> said");
+    assert!(is_plain(&input, cx));
+
+    // In the middle of a line the first pasted line continues it verbatim.
+    cx.simulate_keystrokes("cmd-a backspace");
+    type_text(cx, "see");
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(text(&input, cx), "see- a\n<b>b</b>\nsaid");
+    assert_eq!(plain(&input, cx), "see- a\n\n- <b>b</b>\n\n> said");
+
+    // Formatted text copied from a rich input keeps its formatting; other
+    // applications get the text.
+    cx.simulate_keystrokes("cmd-a backspace");
+    type_text(cx, "x");
+    cx.simulate_keystrokes("cmd-a cmd-b cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("x".to_owned())
+    );
+    cx.simulate_keystrokes("right cmd-b space cmd-v");
+    assert_eq!(html(&input, cx), "<p><b>x</b> <b>x</b></p>");
+    cx.simulate_keystrokes("cmd-alt-shift-v");
+    assert_eq!(html(&input, cx), "<p><b>x</b> <b>xx</b></p>");
+
+    // Whole list items travel as list items.
+    cx.simulate_keystrokes("cmd-a backspace");
+    type_text(cx, "one");
+    cx.simulate_keystrokes("enter");
+    type_text(cx, "two");
+    cx.simulate_keystrokes("cmd-a cmd-shift-7 cmd-x");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("1. one\n2. two".to_owned()),
+        "plain text for everyone else"
+    );
+    assert_eq!(text(&input, cx), "");
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(html(&input, cx), "<ol><li>one</li><li>two</li></ol>");
+
+    // What comes off the clipboard is not trusted: an unusable link target
+    // is dropped, the text stays.
+    cx.simulate_keystrokes("cmd-a backspace backspace");
+    cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
+        "click".to_owned(),
+        Fragment {
+            romail_rich: RichText {
+                blocks: vec![BodyBlock::Paragraph {
+                    spans: vec![TextSpan {
+                        text: "click".into(),
+                        link: Some("javascript:alert(1)".into()),
+                        italic: true,
+                        ..TextSpan::default()
+                    }],
+                }],
+            },
+        },
+    ));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(html(&input, cx), "<p><i>click</i></p>");
+}
+
+#[gpui::test]
+fn links_are_set_edited_and_removed(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    type_text(cx, "see docs now");
+    input.update(cx, |input, cx| {
+        input.set_selection(4..8, cx);
+        input.apply_link(Some("https://example.com/docs"), cx);
+    });
+    assert_eq!(
+        html(&input, cx),
+        "<p>see <a href=\"https://example.com/docs\">docs</a> now</p>"
+    );
+    assert_eq!(selection(&input, cx), 8..8);
+    assert_eq!(
+        input.read_with(cx, |input, _| input.link_at_selection()),
+        Some((4..8, "https://example.com/docs".to_owned())),
+        "the caret at the end of a link still finds it"
+    );
+    // Typing at the end of a link does not extend it; inside it does.
+    type_text(cx, "!");
+    assert_eq!(
+        html(&input, cx),
+        "<p>see <a href=\"https://example.com/docs\">docs</a>! now</p>"
+    );
+    cx.simulate_keystrokes("left left");
+    type_text(cx, "x");
+    assert_eq!(
+        html(&input, cx),
+        "<p>see <a href=\"https://example.com/docs\">docxs</a>! now</p>"
+    );
+    // Editing the target applies to the whole link, wherever the caret is.
+    input.update(cx, |input, cx| {
+        input.apply_link(Some("mailto:a@example.com"), cx)
+    });
+    assert_eq!(
+        html(&input, cx),
+        "<p>see <a href=\"mailto:a@example.com\">docxs</a>! now</p>"
+    );
+    cx.simulate_keystrokes("left");
+    input.update(cx, |input, cx| input.apply_link(None, cx));
+    assert!(is_plain(&input, cx));
+    assert_eq!(text(&input, cx), "see docxs! now");
+
+    // With nothing selected and no link there, the address is the text.
+    cx.simulate_keystrokes("cmd-down space");
+    input.update(cx, |input, cx| {
+        input.apply_link(Some("https://romail.example"), cx)
+    });
+    assert_eq!(
+        html(&input, cx),
+        "<p>see docxs! now <a href=\"https://romail.example\">https://romail.example</a></p>"
+    );
+    // All of it is undoable.
+    cx.simulate_keystrokes("cmd-z");
+    assert!(is_plain(&input, cx));
+}
+
+#[gpui::test]
+fn plain_text_mode_flattens_and_can_be_undone(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    type_text(cx, "one");
+    cx.simulate_keystrokes("cmd-a cmd-b cmd-shift-8");
+    assert!(input.read_with(cx, |input, _| input.formatting_enabled()));
+
+    input.update(cx, |input, cx| input.set_formatting_enabled(false, cx));
+    assert_eq!(text(&input, cx), "- one", "the bullet became characters");
+    assert!(is_plain(&input, cx));
+    // The formatting keys do nothing now.
+    cx.simulate_keystrokes("cmd-a cmd-b cmd-i cmd-shift-7 cmd-shift-9");
+    assert!(is_plain(&input, cx));
+    assert_eq!(text(&input, cx), "- one");
+    assert!(!active(&input, InlineStyle::Bold, cx));
+    // A paste is plain as well.
+    cx.write_to_clipboard(ClipboardItem::new_string("\n- two".into()));
+    cx.simulate_keystrokes("cmd-down cmd-v");
+    assert_eq!(text(&input, cx), "- one\n- two");
+    assert!(is_plain(&input, cx));
+
+    // Undo goes back through the switch.
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert!(input.read_with(cx, |input, _| input.formatting_enabled()));
+    assert_eq!(html(&input, cx), "<ul><li><b>one</b></li></ul>");
+}
+
+#[gpui::test]
+fn documents_load_and_text_updates_keep_formatting(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, rich);
+    let document = RichText {
+        blocks: vec![
+            BodyBlock::Paragraph {
+                spans: vec![
+                    TextSpan::plain("Hi "),
+                    TextSpan {
+                        text: "Ada".into(),
+                        bold: true,
+                        ..TextSpan::default()
+                    },
+                ],
+            },
+            BodyBlock::ListItem {
+                depth: 1,
+                ordinal: Some(1),
+                spans: vec![TextSpan::plain("first")],
+            },
+            BodyBlock::Quote {
+                depth: 1,
+                spans: vec![TextSpan::plain("quoted")],
+            },
+        ],
+    };
+    let changes = Rc::new(RefCell::new(0));
+    let seen = changes.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&input, move |_, event: &TextInputEvent, _| {
+            if *event == TextInputEvent::Changed {
+                *seen.borrow_mut() += 1;
+            }
+        })
+    });
+    input.update(cx, |input, cx| input.load_document(&document, cx));
+    cx.run_until_parked();
+    assert_eq!(*changes.borrow(), 1);
+    assert_eq!(text(&input, cx), "Hi Ada\nfirst\nquoted");
+    assert_eq!(input.read_with(cx, |input, _| input.document()), document);
+    assert_eq!(selection(&input, cx), 0..0);
+    assert!(
+        !input.read_with(cx, |input, _| input.can_undo()),
+        "loading is not an edit"
+    );
+
+    // Replacing the text only touches what differs.
+    input.update(cx, |input, cx| {
+        input.set_text("Hi dear Ada\nfirst\nquoted", cx)
+    });
+    assert_eq!(
+        html(&input, cx),
+        "<p>Hi dear <b>Ada</b></p><ol><li>first</li></ol><blockquote><p>quoted</p></blockquote>"
+    );
+    input.update(cx, |input, cx| input.replace_range(0..2, "Hello", cx));
+    assert_eq!(
+        html(&input, cx),
+        "<p>Hello dear <b>Ada</b></p><ol><li>first</li></ol><blockquote><p>quoted</p></blockquote>"
+    );
+}
+
+#[gpui::test]
+fn a_plain_input_ignores_the_formatting_keys(cx: &mut TestAppContext) {
+    let (input, cx) = open(cx, TextInput::multi_line);
+    type_text(cx, "- one");
+    cx.simulate_keystrokes("cmd-a cmd-b cmd-shift-8");
+    assert!(!input.read_with(cx, |input, _| input.is_rich()));
+    assert_eq!(text(&input, cx), "- one");
+    assert_eq!(
+        input.read_with(cx, |input, _| input.document()),
+        RichText::from_plain("- one")
+    );
+    // Its paste never builds structure.
+    cx.write_to_clipboard(ClipboardItem::new_string("\n- two".into()));
+    cx.simulate_keystrokes("cmd-down cmd-v");
+    assert_eq!(text(&input, cx), "- one\n- two");
 }

@@ -27,7 +27,7 @@ pub mod fuzzy;
 pub mod recent;
 
 use crate::format;
-use crate::keymap::{self, AiAsk, AiTriage, Confirm, SelectNext, SelectPrev, Shortcut};
+use crate::keymap::{self, AiAsk, AiTriage, Confirm, EffectiveShortcut, SelectNext, SelectPrev};
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::components::{
@@ -50,8 +50,9 @@ use romail_core::{
 use std::ops::Range;
 
 /// Rows drawn at most; the list is not virtualised, and nobody scrolls past
-/// a hundred matches instead of typing another letter.
-pub const MAX_ROWS: usize = 100;
+/// a few hundred matches instead of typing another letter. Large enough for
+/// every command plus a mailbox's labels when nothing is typed.
+pub const MAX_ROWS: usize = 240;
 /// Recent threads offered.
 pub const MAX_RECENT_THREADS: usize = 6;
 const ROW_HEIGHT: f32 = 32.;
@@ -256,7 +257,7 @@ pub struct CommandPalette {
     input: Entity<TextInput>,
     mailbox: Entity<Mailbox>,
     scope: PaletteScope,
-    commands: Vec<Shortcut>,
+    commands: Vec<EffectiveShortcut>,
     items: Vec<PaletteItem>,
     rows: Vec<Row>,
     selected: usize,
@@ -302,8 +303,9 @@ impl CommandPalette {
 
         // The palette toggles itself; listing it would reopen it on enter.
         let own = keymap::ToggleCommandPalette.name();
-        let mut commands: Vec<Shortcut> = Vec::new();
-        for command in keymap::all_commands() {
+        let mut commands: Vec<EffectiveShortcut> = Vec::new();
+        // The keymap in effect, so the hints show the user's own keys.
+        for command in keymap::effective_commands() {
             let name = command.action().name();
             let duplicate = commands
                 .iter()

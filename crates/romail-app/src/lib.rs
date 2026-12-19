@@ -11,6 +11,7 @@
 //! and apply the result in a foreground `cx.spawn`.
 
 pub mod app;
+pub mod brand;
 pub mod demo;
 pub mod format;
 pub mod integration;

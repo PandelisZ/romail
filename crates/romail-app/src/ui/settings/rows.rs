@@ -17,8 +17,17 @@ pub enum RowId {
     // ---- general ----
     Theme,
     Density,
-    SyncInterval,
     UndoSend,
+    PollActive,
+    PollIdle,
+    PollMaxIdle,
+    PollPushReconcile,
+    SnoozeLater,
+    SnoozeMorning,
+    SnoozeEvening,
+    SnoozeWeekStart,
+    SendLaterMorning,
+    SendLaterAfternoon,
     // ---- accounts ----
     Account(AccountId),
     AccountAlias(AccountId),
@@ -27,6 +36,18 @@ pub enum RowId {
     AccountSignature(AccountId),
     AccountNotify(AccountId),
     AccountReauth(AccountId),
+    /// Re-authorise a Gmail API account for the settings scope.
+    AccountReauthorize(AccountId),
+    /// Change an IMAP account's app password or servers.
+    AccountConnection(AccountId),
+    /// How much mail to keep on this Mac.
+    AccountBackfill(AccountId),
+    AccountBackfillPause(AccountId),
+    /// Give the account a colour no other account uses.
+    AccountColorSuggest(AccountId),
+    /// "Advanced": the Google OAuth client and "Sign in with Google".
+    AccountsAdvanced,
+    AddGoogleAccount,
     AccountRemove(AccountId),
     AddAccount,
     AllAccounts,
@@ -51,6 +72,41 @@ pub enum RowId {
     SharedLink(SharedLabelId, AccountId),
     SharedDelete(SharedLabelId),
     Suggestion(usize),
+    // ---- rules: filters, vacation responder, blocked senders ----
+    RulesAccount,
+    RulesReauthorize,
+    RulesRefresh,
+    Filter(String),
+    FilterDelete(String),
+    NewFilter,
+    NewFilterFrom,
+    NewFilterTo,
+    NewFilterSubject,
+    NewFilterQuery,
+    NewFilterNegatedQuery,
+    NewFilterHasAttachment,
+    NewFilterArchive,
+    NewFilterMarkRead,
+    NewFilterStar,
+    NewFilterImportant,
+    NewFilterTrash,
+    NewFilterNeverSpam,
+    NewFilterLabel,
+    NewFilterCreate,
+    VacationEnabled,
+    VacationSubject,
+    VacationBody,
+    VacationContactsOnly,
+    VacationDomainOnly,
+    VacationStart,
+    VacationEnd,
+    VacationSave,
+    BlockSender,
+    Blocked(AccountId, String),
+    // ---- shortcuts ----
+    /// One action's shortcut (the action's name).
+    Shortcut(String),
+    ShortcutsResetAll,
     // ---- notifications, codes, notch ----
     NotificationsEnabled,
     NotificationPreview,
@@ -125,6 +181,13 @@ pub enum Control {
     },
     Button {
         danger: bool,
+    },
+    /// A keyboard shortcut that can be recorded. `keys` is the display form
+    /// (empty = no shortcut).
+    Keys {
+        keys: String,
+        customized: bool,
+        recording: bool,
     },
     /// A row that opens to show more rows below it.
     Disclosure {
@@ -218,6 +281,23 @@ impl Row {
     pub fn danger(id: RowId, label: impl Into<String>) -> Self {
         Self::new(id, label, Control::Button { danger: true })
     }
+    pub fn keys(
+        id: RowId,
+        label: impl Into<String>,
+        keys: impl Into<String>,
+        customized: bool,
+        recording: bool,
+    ) -> Self {
+        Self::new(
+            id,
+            label,
+            Control::Keys {
+                keys: keys.into(),
+                customized,
+                recording,
+            },
+        )
+    }
     pub fn disclosure(
         id: RowId,
         label: impl Into<String>,
@@ -264,7 +344,7 @@ impl Row {
             Control::Swatches { colors, selected } if !colors.is_empty() => Some(Value::Index(
                 selected.map_or(0, |at| (at + 1) % colors.len()),
             )),
-            Control::Button { .. } => Some(Value::Press),
+            Control::Button { .. } | Control::Keys { .. } => Some(Value::Press),
             _ => None,
         }
     }

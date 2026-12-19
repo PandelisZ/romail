@@ -44,16 +44,36 @@
 //! boundaries. The platform input handler speaks UTF-16, converted at the
 //! boundary. Single-line inputs never contain `\n` (pasted newlines become
 //! spaces).
+//!
+//! ## Rich text
+//!
+//! A multi-line input built with [`TextInput::rich_text`] is the composer's
+//! formatted editor. The text stays one flat `String`; character formatting
+//! and the kind of every hard line (paragraph, list item, quote) live next to
+//! it ([`rich`]) and follow every edit, including IME composition, paste and
+//! undo/redo, because all of them go through one function
+//! (`splice_content`). [`TextInput::document`] is the
+//! `romail_core::RichText` contract; `cmd-b` / `cmd-i` / `cmd-u` and the
+//! other formatting keys are bound under `TextInput && rich`
+//! ([`rich_key_bindings`]). Nothing is ever parsed as HTML: a paste brings
+//! plain text (list and quote markers at line starts become structure) or
+//! the formatting of text copied from another rich input.
+
+pub mod rich;
 
 use crate::theme::{Theme, radius, space, text as text_size};
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderOnce, ScrollHandle,
-    SharedString, Style, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
+    Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, FontStyle, FontWeight, GlobalElementId, InspectorElementId, IntoElement, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderOnce,
+    Role, ScrollHandle, SharedString, StrikethroughStyle, Style, Subscription, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
+use rich::{Content, Fragment, LineKind, StyleRuns};
+use romail_core::richtext::{BlockStyle, InlineStyle, RichText};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
@@ -99,6 +119,28 @@ actions!(
         FocusNextField,
         FocusPrevField,
         ShowCharacterPalette,
+        /// `cmd-b` in a rich input.
+        Bold,
+        /// `cmd-i`.
+        Italic,
+        /// `cmd-u`.
+        Underline,
+        /// `cmd-shift-x`.
+        Strikethrough,
+        /// `cmd-e`: inline code.
+        InlineCode,
+        /// `cmd-shift-8`.
+        BulletList,
+        /// `cmd-shift-7`.
+        NumberedList,
+        /// `cmd-shift-9`.
+        BlockQuote,
+        /// `cmd-]`: nest the list item one level deeper (also `tab`).
+        Indent,
+        /// `cmd-[`: one level up (also `shift-tab`).
+        Outdent,
+        /// `cmd-alt-shift-v`: paste the clipboard's text exactly as it is.
+        PastePlain,
     ]
 );
 
@@ -106,6 +148,41 @@ actions!(
 pub const CONTEXT: &str = "TextInput";
 const MULTILINE: &str = "TextInput && multiline";
 const SINGLE_LINE: &str = "TextInput && !multiline";
+/// Key context of a rich input whose formatting is switched on.
+pub const RICH: &str = "TextInput && rich";
+
+/// Default keys of the formatting commands, in GPUI syntax, for hints.
+pub mod format_keys {
+    pub const BOLD: &str = "cmd-b";
+    pub const ITALIC: &str = "cmd-i";
+    pub const UNDERLINE: &str = "cmd-u";
+    pub const STRIKETHROUGH: &str = "cmd-shift-x";
+    pub const CODE: &str = "cmd-e";
+    pub const NUMBERED: &str = "cmd-shift-7";
+    pub const BULLETS: &str = "cmd-shift-8";
+    pub const QUOTE: &str = "cmd-shift-9";
+    pub const INDENT: &str = "cmd-]";
+    pub const OUTDENT: &str = "cmd-[";
+    pub const PASTE_PLAIN: &str = "cmd-alt-shift-v";
+}
+
+/// The formatting keymap of rich inputs (ARCHITECTURE.md section 9, R3).
+pub fn rich_key_bindings() -> Vec<KeyBinding> {
+    let r = Some(RICH);
+    vec![
+        KeyBinding::new(format_keys::BOLD, Bold, r),
+        KeyBinding::new(format_keys::ITALIC, Italic, r),
+        KeyBinding::new(format_keys::UNDERLINE, Underline, r),
+        KeyBinding::new(format_keys::STRIKETHROUGH, Strikethrough, r),
+        KeyBinding::new(format_keys::CODE, InlineCode, r),
+        KeyBinding::new(format_keys::NUMBERED, NumberedList, r),
+        KeyBinding::new(format_keys::BULLETS, BulletList, r),
+        KeyBinding::new(format_keys::QUOTE, BlockQuote, r),
+        KeyBinding::new(format_keys::INDENT, Indent, r),
+        KeyBinding::new(format_keys::OUTDENT, Outdent, r),
+        KeyBinding::new(format_keys::PASTE_PLAIN, PastePlain, Some(CONTEXT)),
+    ]
+}
 
 /// The editing keymap (macOS conventions), as `(keys, context, action)`.
 /// Exposed so tests and the help overlay can inspect it.
@@ -169,6 +246,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 /// Install the editing keymap. Called once from `app::init`.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings());
+    cx.bind_keys(rich_key_bindings());
 }
 
 /// Emitted by [`TextInput`]. Subscribe with `cx.subscribe(&input, ..)`.
@@ -193,6 +271,53 @@ enum EditKind {
 struct Snapshot {
     content: String,
     selection: Range<usize>,
+    /// Formatting of a rich input (and whether it was in plain-text mode),
+    /// so undo and redo cross formatting too.
+    rich: Option<(StyleRuns, Vec<LineKind>, bool)>,
+}
+
+/// The formatting of a rich input. `styles` always covers exactly the bytes
+/// of the content and `lines` has one entry per hard line.
+struct RichState {
+    styles: StyleRuns,
+    lines: Vec<LineKind>,
+    /// Formatting chosen at an empty selection, for the text typed next.
+    pending: Option<rich::Style>,
+    /// False in plain-text mode: the document is kept unformatted.
+    formatting: bool,
+}
+
+/// Indentation of a list level and of a quote.
+const LIST_INDENT: Pixels = px(22.);
+const QUOTE_INDENT: Pixels = px(14.);
+
+fn indent_of(kind: LineKind) -> Pixels {
+    match kind {
+        LineKind::Paragraph => px(0.),
+        LineKind::Bullet(depth) | LineKind::Numbered(depth) => LIST_INDENT * f32::from(depth),
+        LineKind::Quote => QUOTE_INDENT,
+    }
+}
+
+/// The formatting text inserted at `range` takes: that of what it replaces,
+/// otherwise that of the character before it. A link is only continued
+/// inside the link, not at its end.
+fn insert_style(content: &str, styles: &StyleRuns, range: &Range<usize>) -> rich::Style {
+    if !range.is_empty() {
+        let mut style = styles.at(range.start);
+        if content.as_bytes().get(range.start) == Some(&b'\n') {
+            style.link = None;
+        }
+        return style;
+    }
+    if range.start == 0 {
+        return rich::Style::default();
+    }
+    let mut style = styles.at(range.start - 1);
+    if style.link.is_some() && styles.at(range.start).link != style.link {
+        style.link = None;
+    }
+    style
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -210,9 +335,15 @@ struct LayoutSnapshot {
     line_height: Pixels,
     /// Window position of the first line's top-left (includes scroll).
     origin: Point<Pixels>,
+    /// Left indentation of each hard line (rich inputs); empty = none.
+    indents: Vec<Pixels>,
 }
 
 impl LayoutSnapshot {
+    fn indent(&self, ix: usize) -> Pixels {
+        self.indents.get(ix).copied().unwrap_or(px(0.))
+    }
+
     fn line_for_offset(&self, offset: usize) -> usize {
         self.starts
             .partition_point(|start| *start <= offset)
@@ -230,7 +361,7 @@ impl LayoutSnapshot {
         let position = line
             .position_for_index(local, self.line_height)
             .unwrap_or_default();
-        point(position.x, position.y + self.tops[ix])
+        point(position.x + self.indent(ix), position.y + self.tops[ix])
     }
 
     /// Display offset closest to a point relative to the text origin.
@@ -243,7 +374,10 @@ impl LayoutSnapshot {
             .partition_point(|top| *top <= position.y)
             .saturating_sub(1);
         let line = &self.lines[ix];
-        let local = point(position.x, position.y - self.tops[ix]);
+        let local = point(
+            (position.x - self.indent(ix)).max(px(0.)),
+            position.y - self.tops[ix],
+        );
         let index = match line.closest_index_for_position(local, self.line_height) {
             Ok(index) | Err(index) => index,
         };
@@ -285,6 +419,10 @@ pub struct TextInput {
     is_selecting: bool,
     cursor_visible: bool,
     blink_task: Option<Task<()>>,
+    /// `Some` for a rich input ([`TextInput::rich_text`]).
+    rich: Option<RichState>,
+    /// What assistive technology calls this field.
+    label: SharedString,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -349,6 +487,8 @@ impl TextInput {
             is_selecting: false,
             cursor_visible: false,
             blink_task: None,
+            rich: None,
+            label: SharedString::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -378,6 +518,25 @@ impl TextInput {
     /// A multi-line input taller than this scrolls instead of growing.
     pub fn max_height(mut self, height: Pixels) -> Self {
         self.max_height = Some(height);
+        self
+    }
+
+    /// A formatted editor (multi-line inputs only): character styles, lists
+    /// and quotes, read back with [`Self::document`].
+    pub fn rich_text(mut self) -> Self {
+        if self.multiline {
+            self.rich = Some(RichState {
+                styles: StyleRuns::plain(self.content.len()),
+                lines: vec![LineKind::Paragraph; self.content.matches('\n').count() + 1],
+                pending: None,
+                formatting: true,
+            });
+        }
+        self
+    }
+    /// The name assistive technology announces for this field.
+    pub fn labelled(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
         self
     }
 
@@ -434,7 +593,7 @@ impl TextInput {
             return;
         }
         self.record_undo(EditKind::Other);
-        self.content = text;
+        self.assign_text(&text);
         self.marked_range = None;
         self.set_selection_internal(self.content.len()..self.content.len(), false);
         self.after_edit(cx);
@@ -444,6 +603,11 @@ impl TextInput {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let changed = !self.content.is_empty();
         self.content.clear();
+        if let Some(rich) = self.rich.as_mut() {
+            rich.styles = StyleRuns::default();
+            rich.lines = vec![LineKind::Paragraph];
+            rich.pending = None;
+        }
         self.marked_range = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -504,6 +668,364 @@ impl TextInput {
 }
 
 // ---------------------------------------------------------------------------
+// Rich text: formatting commands and the document
+// ---------------------------------------------------------------------------
+
+impl TextInput {
+    /// Built with [`Self::rich_text`].
+    pub fn is_rich(&self) -> bool {
+        self.rich.is_some()
+    }
+
+    /// Whether formatting commands apply (a rich input outside plain-text
+    /// mode).
+    pub fn formatting_enabled(&self) -> bool {
+        self.rich.as_ref().is_some_and(|rich| rich.formatting)
+    }
+
+    /// Switch plain-text mode. Turning formatting off flattens the document
+    /// to its plain-text mirror (list numbers, bullets and quote marks
+    /// become characters). The switch is an undo step: undoing it brings
+    /// the formatting back.
+    pub fn set_formatting_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self
+            .rich
+            .as_ref()
+            .is_none_or(|rich| rich.formatting == enabled)
+        {
+            return;
+        }
+        self.record_undo(EditKind::Other);
+        if !enabled {
+            let plain = self.document().to_plain();
+            self.content = plain;
+            if let Some(rich) = self.rich.as_mut() {
+                rich.styles = StyleRuns::plain(self.content.len());
+                rich.lines = vec![LineKind::Paragraph; self.content.matches('\n').count() + 1];
+                rich.pending = None;
+            }
+            let end = self.selected_range.end.min(self.content.len());
+            let end = self.clamp_offset(end);
+            self.marked_range = None;
+            self.set_selection_internal(end..end, false);
+            cx.emit(TextInputEvent::Changed);
+        }
+        if let Some(rich) = self.rich.as_mut() {
+            rich.formatting = enabled;
+        }
+        cx.notify();
+    }
+
+    /// The document: what a draft stores and what is sent. For an input
+    /// that is not rich this is the plain text as a document.
+    pub fn document(&self) -> RichText {
+        match self.rich.as_ref() {
+            Some(rich) => rich::to_document(&self.content, &rich.styles, &rich.lines),
+            None => RichText::from_plain(&self.content),
+        }
+    }
+
+    /// Show `document` (a stored draft). Forgets the undo history; the caret
+    /// goes to the start. Emits `Changed` if the text differs.
+    pub fn load_document(&mut self, document: &RichText, cx: &mut Context<Self>) {
+        let content = rich::from_document(document);
+        let changed = content.text != self.content;
+        self.content = self.sanitize(&content.text);
+        match self.rich.as_mut() {
+            // A sanitised text of another length cannot keep its formatting.
+            Some(rich) if self.content.len() == content.styles.len() => {
+                rich.styles = content.styles;
+                rich.lines = content.lines;
+                rich.pending = None;
+            }
+            Some(rich) => {
+                rich.styles = StyleRuns::plain(self.content.len());
+                rich.lines = vec![LineKind::Paragraph; self.content.matches('\n').count() + 1];
+                rich.pending = None;
+            }
+            None => {}
+        }
+        self.marked_range = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_edit = None;
+        self.set_selection_internal(0..0, false);
+        if changed {
+            self.after_edit(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Whether `style` is on: for all of the selection, or for the text
+    /// that would be typed at the caret.
+    pub fn inline_active(&self, style: InlineStyle) -> bool {
+        let Some(rich) = self.rich.as_ref().filter(|rich| rich.formatting) else {
+            return false;
+        };
+        if self.selected_range.is_empty() {
+            return rich
+                .pending
+                .clone()
+                .unwrap_or_else(|| insert_style(&self.content, &rich.styles, &self.selected_range))
+                .has(style);
+        }
+        let bytes = self.content.as_bytes();
+        rich.styles
+            .all(self.selected_range.clone(), style, |at| bytes[at] != b'\n')
+    }
+
+    /// `cmd-b` and friends: switch `style` for the selection, or for what is
+    /// typed next when nothing is selected.
+    pub fn toggle_inline(&mut self, style: InlineStyle, cx: &mut Context<Self>) {
+        if self.disabled || !self.formatting_enabled() {
+            return;
+        }
+        let on = !self.inline_active(style);
+        let range = self.selected_range.clone();
+        if range.is_empty() {
+            if let Some(rich) = self.rich.as_mut() {
+                let mut pending = rich
+                    .pending
+                    .take()
+                    .unwrap_or_else(|| insert_style(&self.content, &rich.styles, &range));
+                pending.set(style, on);
+                rich.pending = Some(pending);
+            }
+            self.restart_blink(cx);
+            cx.notify();
+            return;
+        }
+        self.record_undo(EditKind::Other);
+        if let Some(rich) = self.rich.as_mut() {
+            rich.styles.update(range, |run| run.set(style, on));
+        }
+        self.after_edit(cx);
+    }
+
+    /// Indices of the hard lines the selection touches.
+    fn selected_lines(&self) -> Range<usize> {
+        let first = self.content[..self.selected_range.start]
+            .matches('\n')
+            .count();
+        let last = first
+            + self.content[self.selected_range.clone()]
+                .matches('\n')
+                .count();
+        first..last + 1
+    }
+
+    /// The kind of the line the caret is in.
+    pub fn line_kind(&self) -> LineKind {
+        let line = self.content[..self.cursor()].matches('\n').count();
+        self.rich
+            .as_ref()
+            .and_then(|rich| rich.lines.get(line).copied())
+            .unwrap_or_default()
+    }
+
+    /// The block style of the line the caret is in.
+    pub fn block_active(&self) -> BlockStyle {
+        self.line_kind().block_style()
+    }
+
+    /// Make the selected lines `style`; lines that all have it already go
+    /// back to paragraphs (the toolbar buttons toggle).
+    pub fn set_block(&mut self, style: BlockStyle, cx: &mut Context<Self>) {
+        if self.disabled || !self.formatting_enabled() {
+            return;
+        }
+        let lines = self.selected_lines();
+        let Some(rich) = self.rich.as_ref() else {
+            return;
+        };
+        let all = rich.lines[lines.clone()]
+            .iter()
+            .all(|kind| kind.block_style() == style);
+        let target = if all { BlockStyle::Paragraph } else { style };
+        let next: Vec<LineKind> = rich.lines[lines.clone()]
+            .iter()
+            .map(|kind| kind.with_style(target))
+            .collect();
+        if next == rich.lines[lines.clone()] {
+            return;
+        }
+        self.record_undo(EditKind::Other);
+        if let Some(rich) = self.rich.as_mut() {
+            rich.lines.splice(lines, next);
+        }
+        self.after_edit(cx);
+    }
+
+    /// Nest the selected list items deeper (`delta` = 1) or bring them up
+    /// (-1). False when the selection holds no list item that can move.
+    pub fn shift_list_depth(&mut self, delta: i8, cx: &mut Context<Self>) -> bool {
+        if self.disabled || !self.formatting_enabled() {
+            return false;
+        }
+        let lines = self.selected_lines();
+        let Some(rich) = self.rich.as_ref() else {
+            return false;
+        };
+        if !rich.lines[lines.clone()].iter().any(|kind| kind.is_list()) {
+            return false;
+        }
+        let next: Vec<LineKind> = rich.lines[lines.clone()]
+            .iter()
+            .map(|kind| kind.shifted(delta).unwrap_or(*kind))
+            .collect();
+        if next != rich.lines[lines.clone()] {
+            self.record_undo(EditKind::Other);
+            if let Some(rich) = self.rich.as_mut() {
+                rich.lines.splice(lines, next);
+            }
+            self.after_edit(cx);
+        }
+        // A list item swallows the key even at its limit.
+        true
+    }
+
+    /// Take the caret's line one step out of its block: a nested list item
+    /// goes up a level, anything else becomes a paragraph. False for a
+    /// paragraph.
+    fn leave_block(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.disabled || !self.formatting_enabled() {
+            return false;
+        }
+        let kind = self.line_kind();
+        if kind == LineKind::Paragraph {
+            return false;
+        }
+        let line = self.content[..self.cursor()].matches('\n').count();
+        self.record_undo(EditKind::Other);
+        if let Some(rich) = self.rich.as_mut() {
+            rich.lines[line] = kind.shifted(-1).unwrap_or(LineKind::Paragraph);
+        }
+        self.after_edit(cx);
+        true
+    }
+
+    /// Insert formatted content at the selection (one undo step). On an
+    /// empty line the content's first line brings its kind along; otherwise
+    /// it continues the line it is inserted in.
+    pub fn insert_formatted(&mut self, content: Content, cx: &mut Context<Self>) {
+        if self.disabled || !self.formatting_enabled() {
+            return;
+        }
+        let range = self.selected_range.clone();
+        let on_empty_line =
+            range.is_empty() && self.line_start(range.start) == self.line_end(range.start);
+        let first = self.content[..range.start].matches('\n').count();
+        self.record_undo(EditKind::Other);
+        self.splice_content(range.clone(), &content.text);
+        if let Some(rich) = self.rich.as_mut() {
+            let inserted = range.start..range.start + content.text.len();
+            rich.styles.splice_runs(inserted, &content.styles);
+            for (offset, kind) in content.lines.iter().enumerate() {
+                if offset == 0 && !on_empty_line {
+                    continue;
+                }
+                if let Some(line) = rich.lines.get_mut(first + offset) {
+                    *line = *kind;
+                }
+            }
+        }
+        let caret = range.start + content.text.len();
+        self.marked_range = None;
+        self.set_selection_internal(caret..caret, false);
+        self.after_edit(cx);
+    }
+
+    /// The link at the caret or at the start of the selection: its extent
+    /// and target.
+    pub fn link_at_selection(&self) -> Option<(Range<usize>, String)> {
+        let rich = self.rich.as_ref()?;
+        let (range, target) = rich.styles.link_around(self.selected_range.start)?;
+        Some((range, target.to_string()))
+    }
+
+    /// Set (`Some`) or remove (`None`) the link of the text the link editor
+    /// works on: the existing link at the caret, else the selection. With
+    /// neither, the target itself is inserted as the linked text. The
+    /// target must already be safe (`rich::normalize_link`).
+    pub fn apply_link(&mut self, target: Option<&str>, cx: &mut Context<Self>) {
+        if self.disabled || !self.formatting_enabled() {
+            return;
+        }
+        let existing = self.link_at_selection().map(|(range, _)| range);
+        let range = match (existing, self.selected_range.is_empty()) {
+            (Some(range), _) => range,
+            (None, false) => self.selected_range.clone(),
+            (None, true) => {
+                let Some(target) = target else {
+                    return;
+                };
+                let at = self.selected_range.start;
+                self.record_undo(EditKind::Other);
+                self.splice_content(at..at, target);
+                let range = at..at + target.len();
+                if let Some(rich) = self.rich.as_mut() {
+                    rich.styles
+                        .update(range.clone(), |run| run.link = Some(target.into()));
+                }
+                self.set_selection_internal(range.end..range.end, false);
+                self.after_edit(cx);
+                return;
+            }
+        };
+        self.record_undo(EditKind::Other);
+        if let Some(rich) = self.rich.as_mut() {
+            rich.styles
+                .update(range.clone(), |run| run.link = target.map(Into::into));
+        }
+        self.set_selection_internal(range.end..range.end, false);
+        self.after_edit(cx);
+    }
+
+    /// Where the caret was painted last, in window coordinates (to anchor a
+    /// popover at it).
+    pub fn caret_bounds(&self) -> Option<Bounds<Pixels>> {
+        let layout = self.layout.as_ref()?;
+        let position = layout.position_for_offset(self.to_display(self.cursor()));
+        Some(Bounds::new(
+            point(layout.origin.x + position.x, layout.origin.y + position.y),
+            size(px(1.5), layout.line_height),
+        ))
+    }
+
+    fn bold(&mut self, _: &Bold, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inline(InlineStyle::Bold, cx);
+    }
+    fn italic(&mut self, _: &Italic, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inline(InlineStyle::Italic, cx);
+    }
+    fn underline(&mut self, _: &Underline, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inline(InlineStyle::Underline, cx);
+    }
+    fn strikethrough(&mut self, _: &Strikethrough, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inline(InlineStyle::Strikethrough, cx);
+    }
+    fn inline_code(&mut self, _: &InlineCode, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inline(InlineStyle::Code, cx);
+    }
+    fn bullet_list(&mut self, _: &BulletList, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockStyle::BulletList, cx);
+    }
+    fn numbered_list(&mut self, _: &NumberedList, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockStyle::NumberedList, cx);
+    }
+    fn block_quote(&mut self, _: &BlockQuote, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockStyle::Quote, cx);
+    }
+    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
+        self.shift_list_depth(1, cx);
+    }
+    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        self.shift_list_depth(-1, cx);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Editing core
 // ---------------------------------------------------------------------------
 
@@ -540,7 +1062,68 @@ impl TextInput {
         Snapshot {
             content: self.content.clone(),
             selection: self.selected_range.clone(),
+            rich: self
+                .rich
+                .as_ref()
+                .map(|rich| (rich.styles.clone(), rich.lines.clone(), rich.formatting)),
         }
+    }
+
+    /// The one place the text changes: formatting and line kinds of a rich
+    /// input follow the edit. Text typed into a line continues that line's
+    /// kind (a new list item after `enter`), and takes the formatting chosen
+    /// for it or that of its surroundings.
+    fn splice_content(&mut self, range: Range<usize>, new_text: &str) {
+        if let Some(rich) = self.rich.as_mut() {
+            let style = rich
+                .pending
+                .take()
+                .unwrap_or_else(|| insert_style(&self.content, &rich.styles, &range));
+            let first = self.content[..range.start].matches('\n').count();
+            let removed = self.content[range.clone()].matches('\n').count();
+            let added = new_text.matches('\n').count();
+            let kind = rich.lines.get(first).copied().unwrap_or_default();
+            let from = (first + 1).min(rich.lines.len());
+            let to = (first + 1 + removed).min(rich.lines.len());
+            rich.lines
+                .splice(from..to, std::iter::repeat_n(kind, added));
+            rich.styles.splice(range.clone(), new_text.len(), &style);
+        }
+        self.content.replace_range(range, new_text);
+    }
+
+    /// Make the content `text`. A rich input only replaces the part that
+    /// differs, so formatting elsewhere survives.
+    fn assign_text(&mut self, text: &str) {
+        if self.rich.is_none() {
+            self.content = text.to_owned();
+            return;
+        }
+        let old = self.content.as_str();
+        let mut prefix = old
+            .bytes()
+            .zip(text.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !(old.is_char_boundary(prefix) && text.is_char_boundary(prefix)) {
+            prefix -= 1;
+        }
+        let mut suffix = old[prefix..]
+            .bytes()
+            .rev()
+            .zip(text[prefix..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !(old.is_char_boundary(old.len() - suffix)
+            && text.is_char_boundary(text.len() - suffix))
+        {
+            suffix -= 1;
+        }
+        let middle = text[prefix..text.len() - suffix].to_owned();
+        if let Some(rich) = self.rich.as_mut() {
+            rich.pending = None;
+        }
+        self.splice_content(prefix..old.len() - suffix, &middle);
     }
 
     fn record_undo(&mut self, kind: EditKind) {
@@ -579,7 +1162,7 @@ impl TextInput {
         if kind == EditKind::Typing && new_text.ends_with(char::is_whitespace) {
             self.last_edit = None;
         }
-        self.content.replace_range(range.clone(), &new_text);
+        self.splice_content(range.clone(), &new_text);
         let caret = range.start + new_text.len();
         self.marked_range = None;
         self.set_selection_internal(caret..caret, false);
@@ -595,6 +1178,9 @@ impl TextInput {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        if let Some(rich) = self.rich.as_mut() {
+            rich.pending = None;
+        }
         self.last_edit = None;
         self.reveal_cursor = true;
         self.restart_blink(cx);
@@ -914,6 +1500,13 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        // At the start of a list item or quote: first leave the block.
+        if self.selected_range.is_empty()
+            && self.cursor() == self.line_start(self.cursor())
+            && self.leave_block(cx)
+        {
+            return;
+        }
         self.delete_to(self.previous_boundary(self.cursor()), cx);
     }
 
@@ -940,6 +1533,14 @@ impl TextInput {
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         if self.multiline {
+            // `enter` on an empty list item or quote line ends the block.
+            let cursor = self.cursor();
+            if self.selected_range.is_empty()
+                && self.line_start(cursor) == self.line_end(cursor)
+                && self.leave_block(cx)
+            {
+                return;
+            }
             let range = self.selected_range.clone();
             self.replace(range, "\n", EditKind::Typing, cx);
         }
@@ -949,21 +1550,109 @@ impl TextInput {
         cx.emit(TextInputEvent::Submitted);
     }
 
+    /// What copy and cut put on the clipboard: the text, and for formatted
+    /// text from a rich input also the formatting (read back only by
+    /// another rich input; every other application sees the text).
+    fn clipboard_item(&self) -> ClipboardItem {
+        let range = self.selected_range.clone();
+        let Some(rich) = self.rich.as_ref().filter(|rich| rich.formatting) else {
+            return ClipboardItem::new_string(self.selected_text().to_owned());
+        };
+        let mut part = Content {
+            text: self.content.clone(),
+            styles: rich.styles.clone(),
+            lines: rich.lines.clone(),
+        }
+        .slice(range);
+        if part.lines.len() == 1 {
+            // Part of one line is text, not a list item or a quote.
+            part.lines[0] = LineKind::Paragraph;
+        }
+        let document = rich::to_document(&part.text, &part.styles, &part.lines);
+        if document.is_plain() {
+            return ClipboardItem::new_string(part.text);
+        }
+        ClipboardItem::new_string_with_json_metadata(
+            document.to_plain(),
+            Fragment {
+                romail_rich: document,
+            },
+        )
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.masked && !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text().to_owned()));
+            cx.write_to_clipboard(self.clipboard_item());
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.masked && !self.disabled && !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text().to_owned()));
+            cx.write_to_clipboard(self.clipboard_item());
             let range = self.selected_range.clone();
             self.replace(range, "", EditKind::Other, cx);
         }
     }
 
+    /// `cmd-v`. A rich input keeps basic formatting: that of text copied
+    /// from a rich input, and the lists and quotes plain text shows with
+    /// markers at its line starts. Everything else is inserted as text.
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let formatting = self.rich.as_ref().is_some_and(|rich| rich.formatting);
+        if formatting && !self.disabled {
+            let fragment = item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::String(string) => string.metadata_json::<Fragment>(),
+                _ => None,
+            });
+            if let Some(fragment) = fragment {
+                // Stored documents are untrusted input like any other.
+                let content = rich::from_document(&fragment.romail_rich.sanitized());
+                self.insert_formatted(content, cx);
+                return;
+            }
+            if let Some(text) = item.text() {
+                let text = self.sanitize(&text);
+                let cursor = self.selected_range.start;
+                let on_empty_line = self.line_start(cursor) == self.line_end(cursor);
+                let content = if on_empty_line {
+                    rich::parse_structure(&text)
+                } else if let Some((head, rest)) = text.split_once('\n') {
+                    // The first line continues the current one as it is.
+                    let tail = rich::parse_structure(rest);
+                    let mut content = Content::plain(head);
+                    content.text.push('\n');
+                    content.text.push_str(&tail.text);
+                    content.styles = StyleRuns::plain(content.text.len());
+                    content.lines.extend(tail.lines);
+                    content
+                } else {
+                    Content::plain(&text)
+                };
+                if content
+                    .lines
+                    .iter()
+                    .all(|kind| *kind == LineKind::Paragraph)
+                {
+                    let range = self.selected_range.clone();
+                    self.replace(range, &text, EditKind::Other, cx);
+                } else {
+                    self.insert_formatted(content, cx);
+                }
+            }
+            return;
+        }
+        if let Some(text) = item.text() {
+            let range = self.selected_range.clone();
+            self.replace(range, &text, EditKind::Other, cx);
+        }
+    }
+
+    /// `cmd-alt-shift-v`: the clipboard's text exactly as it is, in the
+    /// formatting of the place it is pasted at.
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let range = self.selected_range.clone();
             self.replace(range, &text, EditKind::Other, cx);
@@ -992,6 +1681,19 @@ impl TextInput {
 
     fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.content = snapshot.content;
+        if let Some(rich) = self.rich.as_mut() {
+            let (styles, lines, formatting) = snapshot.rich.unwrap_or_else(|| {
+                (
+                    StyleRuns::plain(self.content.len()),
+                    vec![LineKind::Paragraph; self.content.matches('\n').count() + 1],
+                    rich.formatting,
+                )
+            });
+            rich.styles = styles;
+            rich.lines = lines;
+            rich.formatting = formatting;
+            rich.pending = None;
+        }
         self.marked_range = None;
         self.last_edit = None;
         let end = snapshot.selection.end.min(self.content.len());
@@ -1006,7 +1708,10 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus_next(cx);
+        // `tab` in a list item nests it.
+        if !self.shift_list_depth(1, cx) {
+            window.focus_next(cx);
+        }
     }
 
     fn focus_prev_field(
@@ -1015,7 +1720,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus_prev(cx);
+        if !self.shift_list_depth(-1, cx) {
+            window.focus_prev(cx);
+        }
     }
 
     fn show_character_palette(
@@ -1156,7 +1863,7 @@ impl EntityInputHandler for TextInput {
         if composing {
             // The undo step was recorded when the composition started.
             let new_text = self.sanitize(new_text);
-            self.content.replace_range(range.clone(), &new_text);
+            self.splice_content(range.clone(), &new_text);
             let caret = range.start + new_text.len();
             self.marked_range = None;
             self.set_selection_internal(caret..caret, false);
@@ -1187,7 +1894,7 @@ impl EntityInputHandler for TextInput {
             self.record_undo(EditKind::Other);
         }
         let new_text = self.sanitize(new_text);
-        self.content.replace_range(range.clone(), &new_text);
+        self.splice_content(range.clone(), &new_text);
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         let selection = new_selected_range_utf16
@@ -1250,18 +1957,45 @@ impl EntityInputHandler for TextInput {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let element = TextElement { input: cx.entity() };
-        let context = if self.multiline {
-            "TextInput multiline"
-        } else {
-            CONTEXT
+        let context = match (self.multiline, self.formatting_enabled()) {
+            (true, true) => "TextInput multiline rich",
+            (true, false) => "TextInput multiline",
+            _ => CONTEXT,
         };
+        let role = if self.multiline {
+            Role::MultilineTextInput
+        } else {
+            Role::TextInput
+        };
+        let label = if self.label.is_empty() {
+            self.placeholder.clone()
+        } else {
+            self.label.clone()
+        };
+        // A secret is never handed to assistive technology.
+        let value = (!self.masked).then(|| SharedString::from(self.content.clone()));
         div()
             .id("text-input")
             .key_context(context)
             .track_focus(&self.focus_handle)
+            .role(role)
+            .when(!label.is_empty(), |el| el.aria_label(label))
+            .when_some(value, |el, value| el.aria_value(value))
+            .aria_placeholder(self.placeholder.clone())
             .flex_1()
             .min_w_0()
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::bold))
+            .on_action(cx.listener(Self::italic))
+            .on_action(cx.listener(Self::underline))
+            .on_action(cx.listener(Self::strikethrough))
+            .on_action(cx.listener(Self::inline_code))
+            .on_action(cx.listener(Self::bullet_list))
+            .on_action(cx.listener(Self::numbered_list))
+            .on_action(cx.listener(Self::block_quote))
+            .on_action(cx.listener(Self::indent))
+            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1326,21 +2060,86 @@ struct TextPrepaint {
     line_height: Pixels,
     selection: Vec<Bounds<Pixels>>,
     cursor: Option<Bounds<Pixels>>,
+    indents: Vec<Pixels>,
+    /// List and quote markers: hard line, its kind, its list number.
+    markers: Vec<(usize, LineKind, Option<u32>)>,
+    font_size: Pixels,
 }
 
-/// Shape `display` into hard lines (soft-wrapped at `wrap_width`).
+/// Narrowest a line is ever wrapped at, however deep it is nested.
+const MIN_WRAP_WIDTH: Pixels = px(48.);
+
+/// Shape `display` into hard lines (soft-wrapped at `wrap_width`). With
+/// `indents` (one per hard line, rich inputs) every line is wrapped at the
+/// width its indentation leaves.
 fn shape(
     display: &SharedString,
     runs: &[TextRun],
     font_size: Pixels,
     wrap_width: Option<Pixels>,
+    indents: Option<&[Pixels]>,
     window: &Window,
 ) -> Vec<WrappedLine> {
-    window
-        .text_system()
-        .shape_text(display.clone(), font_size, runs, wrap_width, None)
-        .map(|lines| lines.into_vec())
-        .unwrap_or_default()
+    let Some(indents) = indents else {
+        return window
+            .text_system()
+            .shape_text(display.clone(), font_size, runs, wrap_width, None)
+            .map(|lines| lines.into_vec())
+            .unwrap_or_default();
+    };
+    let mut queue: VecDeque<TextRun> = runs.iter().filter(|run| run.len > 0).cloned().collect();
+    let mut out = Vec::new();
+    for (ix, line) in display.split('\n').enumerate() {
+        let mut line_runs = Vec::new();
+        let mut need = line.len();
+        while need > 0 {
+            let Some(front) = queue.front_mut() else {
+                break;
+            };
+            let take = need.min(front.len);
+            line_runs.push(TextRun {
+                len: take,
+                ..front.clone()
+            });
+            front.len -= take;
+            need -= take;
+            if front.len == 0 {
+                queue.pop_front();
+            }
+        }
+        // The line break itself.
+        if let Some(front) = queue.front_mut() {
+            front.len -= 1;
+            if front.len == 0 {
+                queue.pop_front();
+            }
+        }
+        let indent = indents.get(ix).copied().unwrap_or(px(0.));
+        let width = wrap_width.map(|width| (width - indent).max(MIN_WRAP_WIDTH));
+        let system = window.text_system();
+        let shaped = system
+            .shape_text(
+                SharedString::from(line.to_owned()),
+                font_size,
+                &line_runs,
+                width,
+                None,
+            )
+            .ok()
+            .and_then(|lines| lines.into_iter().next())
+            .or_else(|| {
+                system
+                    .shape_text(SharedString::default(), font_size, &[], width, None)
+                    .ok()
+                    .and_then(|lines| lines.into_iter().next())
+            });
+        match shaped {
+            Some(shaped) => out.push(shaped),
+            // Without a line for every hard line offsets would be off.
+            None => return Vec::new(),
+        }
+    }
+    out
 }
 
 fn layout_height(lines: &[WrappedLine], line_height: Pixels, min_rows: usize) -> Pixels {
@@ -1371,6 +2170,64 @@ impl TextElement {
             .then(|| input.marked_range.clone())
             .flatten()
             .map(|range| input.to_display(range.start)..input.to_display(range.end));
+        if let Some(rich) = input
+            .rich
+            .as_ref()
+            .filter(|rich| !is_placeholder && rich.styles.len() == display.len())
+        {
+            let theme = Theme::get(cx);
+            let mut runs = Vec::new();
+            for (range, run_style) in rich.styles.slices(0..display.len()) {
+                let mut font = style.font();
+                if run_style.has(InlineStyle::Bold) {
+                    font.weight = FontWeight::BOLD;
+                }
+                if run_style.has(InlineStyle::Italic) {
+                    font.style = FontStyle::Italic;
+                }
+                let code = run_style.has(InlineStyle::Code);
+                if code {
+                    font.family = theme.font_mono.clone();
+                }
+                let linked = run_style.link.is_some();
+                let color = if linked { theme.accent } else { color };
+                // Split at the edges of the IME composition, which is
+                // underlined like in a plain input.
+                let mut cuts = vec![range.start, range.end];
+                if let Some(marked) = &marked {
+                    cuts.extend(
+                        [marked.start, marked.end]
+                            .into_iter()
+                            .filter(|cut| range.start < *cut && *cut < range.end),
+                    );
+                }
+                cuts.sort_unstable();
+                for pair in cuts.windows(2) {
+                    let composing = marked
+                        .as_ref()
+                        .is_some_and(|marked| marked.start <= pair[0] && pair[1] <= marked.end);
+                    let underlined = linked || composing || run_style.has(InlineStyle::Underline);
+                    runs.push(TextRun {
+                        len: pair[1] - pair[0],
+                        font: font.clone(),
+                        color,
+                        background_color: code.then_some(theme.surface_active),
+                        underline: underlined.then_some(UnderlineStyle {
+                            color: Some(color),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        strikethrough: run_style.has(InlineStyle::Strikethrough).then_some(
+                            StrikethroughStyle {
+                                color: Some(color),
+                                thickness: px(1.),
+                            },
+                        ),
+                    });
+                }
+            }
+            return (display, runs, is_placeholder);
+        }
         let runs = match marked {
             Some(marked) => vec![
                 TextRun {
@@ -1397,6 +2254,19 @@ impl TextElement {
             None => vec![base],
         };
         (display, runs, is_placeholder)
+    }
+}
+
+impl TextElement {
+    /// Indentation per hard line of a rich input; `None` for plain inputs.
+    fn indents(&self, is_placeholder: bool, cx: &App) -> Option<Vec<Pixels>> {
+        let rich = self.input.read(cx).rich.as_ref()?;
+        Some(if is_placeholder {
+            // The placeholder is shown where the first line would start.
+            vec![rich.lines.first().copied().map_or(px(0.), indent_of)]
+        } else {
+            rich.lines.iter().copied().map(indent_of).collect()
+        })
     }
 }
 
@@ -1429,7 +2299,8 @@ impl Element for TextElement {
         }
         // Multi-line: the height depends on the width the text wraps at.
         let min_rows = input.min_rows;
-        let (display, runs, _) = self.display(window, cx);
+        let (display, runs, is_placeholder) = self.display(window, cx);
+        let indents = self.indents(is_placeholder, cx);
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let layout_id =
             window.request_measured_layout(style, move |known, available, window, _cx| {
@@ -1437,7 +2308,14 @@ impl Element for TextElement {
                     gpui::AvailableSpace::Definite(width) => Some(width),
                     _ => None,
                 });
-                let lines = shape(&display, &runs, font_size, width, window);
+                let lines = shape(
+                    &display,
+                    &runs,
+                    font_size,
+                    width,
+                    indents.as_deref(),
+                    window,
+                );
                 size(
                     width.unwrap_or(px(0.)),
                     layout_height(&lines, line_height, min_rows),
@@ -1461,7 +2339,29 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let multiline = input.multiline;
         let wrap_width = multiline.then_some(bounds.size.width);
-        let lines = shape(&display, &runs, font_size, wrap_width, window);
+        let indents = self.indents(is_placeholder, cx);
+        let lines = shape(
+            &display,
+            &runs,
+            font_size,
+            wrap_width,
+            indents.as_deref(),
+            window,
+        );
+        let indents = indents.unwrap_or_default();
+        // Markers are drawn for empty lines too (a fresh list item).
+        let markers: Vec<(usize, LineKind, Option<u32>)> = match input.rich.as_ref() {
+            Some(rich) => {
+                let numbers = rich::ordinals(&rich.lines);
+                rich.lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, kind)| **kind != LineKind::Paragraph)
+                    .map(|(ix, kind)| (ix, *kind, numbers[ix]))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
 
         let mut starts = Vec::with_capacity(lines.len());
         let mut tops = Vec::with_capacity(lines.len());
@@ -1479,6 +2379,7 @@ impl Element for TextElement {
             tops,
             line_height,
             origin: bounds.origin,
+            indents,
         };
         let (cursor_offset, selection_range) = if is_placeholder {
             (0, 0..0)
@@ -1545,6 +2446,13 @@ impl Element for TextElement {
                     px(0.)
                 };
                 let right_edge = bounds.size.width.max(b.x);
+                // Wrapped rows start at the line's indentation.
+                let origin = point(origin.x + snapshot.indent(ix), origin.y);
+                let (a, b) = (
+                    point(a.x - snapshot.indent(ix), a.y),
+                    point(b.x - snapshot.indent(ix), b.y),
+                );
+                let right_edge = right_edge - snapshot.indent(ix);
                 if a.y == b.y {
                     selection.push(Bounds::from_corners(
                         point(origin.x + a.x, origin.y + a.y),
@@ -1582,6 +2490,7 @@ impl Element for TextElement {
             lines,
             starts,
             tops,
+            indents,
             ..
         } = snapshot;
         self.input.update(cx, |input, _| {
@@ -1596,6 +2505,9 @@ impl Element for TextElement {
             line_height,
             selection,
             cursor,
+            indents,
+            markers,
+            font_size,
         }
     }
 
@@ -1617,28 +2529,74 @@ impl Element for TextElement {
         );
         let theme = Theme::get(cx);
         let (selection_color, cursor_color) = (theme.text_selection, theme.accent);
+        let (marker_color, quote_color) = (theme.text_muted, theme.border_strong);
         let line_height = prepaint.line_height;
         let origin = prepaint.origin;
+        let font_size = prepaint.font_size;
         let lines = std::mem::take(&mut prepaint.lines);
         let tops = std::mem::take(&mut prepaint.tops);
+        let indents = std::mem::take(&mut prepaint.indents);
+        let markers = std::mem::take(&mut prepaint.markers);
         let selection = std::mem::take(&mut prepaint.selection);
         let cursor = prepaint.cursor.take();
+        let indent = |ix: usize| indents.get(ix).copied().unwrap_or(px(0.));
+        let marker_font = window.text_style().font();
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for quad in selection {
                 window.paint_quad(fill(quad, selection_color));
             }
-            for (line, top) in lines.iter().zip(&tops) {
+            for (ix, kind, number) in markers {
+                let (Some(line), Some(top)) = (lines.get(ix), tops.get(ix)) else {
+                    continue;
+                };
+                let label = match (kind, number) {
+                    (LineKind::Quote, _) => {
+                        // One bar down the whole (wrapped) line; bars of
+                        // neighbouring quote lines join up.
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(origin.x + px(3.), origin.y + *top),
+                                size(px(2.), line.size(line_height).height),
+                            ),
+                            quote_color,
+                        ));
+                        continue;
+                    }
+                    (LineKind::Numbered(_), Some(number)) => format!("{number}."),
+                    _ => "•".to_owned(),
+                };
+                let run = TextRun {
+                    len: label.len(),
+                    font: marker_font.clone(),
+                    color: marker_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window
+                    .text_system()
+                    .shape_line(label.into(), font_size, &[run], None);
+                let x = origin.x + indent(ix) - px(6.) - shaped.width;
+                shaped
+                    .paint(
+                        point(x.max(origin.x), origin.y + *top),
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .ok();
+            }
+            for (ix, (line, top)) in lines.iter().zip(&tops).enumerate() {
+                let at = point(origin.x + indent(ix), origin.y + *top);
+                // Inline code has a background.
+                line.paint_background(at, line_height, TextAlign::Left, None, window, cx)
+                    .ok();
                 // A shaping/paint failure only loses this line's glyphs.
-                line.paint(
-                    point(origin.x, origin.y + *top),
-                    line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .ok();
+                line.paint(at, line_height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
             if let Some(cursor) = cursor {
                 window.paint_quad(fill(cursor, cursor_color));
@@ -1653,6 +2611,7 @@ impl Element for TextElement {
                 tops,
                 line_height,
                 origin,
+                indents,
             });
         });
     }

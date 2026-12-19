@@ -26,7 +26,12 @@
 //! while a text field has focus (a text field must not be inside a `MailNav`
 //! element; overlays are siblings of the panes, not children).
 
-use gpui::{Action, App, KeyBinding, actions};
+use gpui::{
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Keystroke,
+    actions,
+};
+use romail_core::keys::{self, BindingSpec, ConflictKind, KeymapOverrides};
+use std::cell::RefCell;
 
 /// Context names (see the table above).
 pub mod context {
@@ -147,6 +152,57 @@ actions!(
         AiRewrite,
         AiSearch,
         AiCancel,
+        // ---- round 3: snooze, mute, outbox, contacts, print ----
+        /// `h`: snooze the selected conversations (presets + custom time).
+        Snooze,
+        /// `shift-h`: bring a snoozed conversation back now.
+        Unsnooze,
+        /// `m`: mute / unmute the conversation.
+        ToggleMute,
+        /// `g z`: the Snoozed list.
+        GoToSnoozed,
+        /// `g o`: the Outbox (failed and waiting changes, scheduled sends).
+        GoToOutbox,
+        /// `g c`: contacts, ranked by how often you write to them.
+        GoToContacts,
+        /// `shift-r`: reply inline, under the message in the reader.
+        ReplyInline,
+        /// `cmd-p`: print the conversation / save it as PDF.
+        Print,
+        /// Unsubscribe from the open message's mailing list (asks first).
+        Unsubscribe,
+        /// Block the sender of the open (or selected) conversation.
+        BlockSender,
+        /// Retry every failed change in the Outbox.
+        RetryAllFailed,
+        // ---- round 3: rich text and send later (composer) ----
+        FormatBold,
+        FormatItalic,
+        FormatUnderline,
+        FormatStrikethrough,
+        FormatNumberedList,
+        FormatBulletedList,
+        FormatQuote,
+        FormatCode,
+        /// `cmd-shift-u`: insert or edit a link (`cmd-k` stays the palette).
+        InsertLink,
+        /// `cmd-shift-enter`: send later…
+        SendLater,
+        // ---- round 3: settings destinations (palette) ----
+        /// Settings > Rules: Gmail filters.
+        ManageFilters,
+        /// Settings > Rules: the vacation responder.
+        VacationResponder,
+        /// Settings > Rules: blocked senders.
+        ManageBlockedSenders,
+        /// Settings > Shortcuts: rebind keys.
+        CustomizeShortcuts,
+        /// Settings > Accounts: how much mail to keep on this Mac.
+        MailToKeep,
+        /// Pause or resume downloading older mail (all accounts).
+        ToggleBackfillPaused,
+        /// Change the app password or server settings of the current account.
+        EditConnection,
     ]
 );
 
@@ -207,11 +263,34 @@ impl Shortcut {
     pub fn action(&self) -> Box<dyn Action> {
         (self.make_action)()
     }
-    /// Human form of the keys for display: `cmd-enter` -> `⌘↵`, `g i` -> `g i`.
+    /// Human form of the **default** keys: `cmd-enter` -> `⌘↵`, `g i` -> `g i`.
+    /// What the key is right now (after the user's changes) is
+    /// [`effective_shortcuts`].
     pub fn display_keys(&self) -> String {
         display_keys(self.keys)
     }
+    /// The stable action id (`"romail::Archive"`): the key of `[keymap]` in
+    /// `config.toml`.
+    pub fn id(&self) -> &'static str {
+        self.action().name()
+    }
+    /// Whether the shortcut editor offers this row. Aliases stay as they
+    /// are, and so do the per-account `cmd-1`…`cmd-9` (one action name with
+    /// nine different payloads cannot be told apart by an action id).
+    pub fn customizable(&self) -> bool {
+        !self.alias && !self.keys.is_empty() && self.id() != SWITCH_ACCOUNT
+    }
+    /// This default as a [`BindingSpec`] (keys in the canonical spelling).
+    pub fn spec(&self) -> BindingSpec {
+        BindingSpec {
+            action: self.id().to_owned(),
+            keys: keys::normalize_keys(self.keys).unwrap_or_else(|_| self.keys.to_owned()),
+            context: self.context.map(str::to_owned),
+        }
+    }
 }
+
+const SWITCH_ACCOUNT: &str = "romail::SwitchAccount";
 
 /// Human form of GPUI keystroke syntax: `"cmd-enter"` -> `⌘↵`,
 /// `"g i"` -> `g i` (keystrokes of a sequence stay space-separated).
@@ -223,13 +302,21 @@ pub fn display_keys(keys: &str) -> String {
         .join(" ")
 }
 
-/// The display form of the first non-alias default shortcut bound to an
-/// action with this name (`"romail::Archive"`), for tooltips and menus.
+/// The display form of the key that runs the action with this name
+/// (`"romail::Archive"`) **right now**: the user's key if they changed it,
+/// else the default. `None` when the action has no key (palette-only, or
+/// unbound by the user). For tooltips, menus, button hints and help.
 pub fn display_keys_for(action_name: &str) -> Option<String> {
-    default_shortcuts()
-        .iter()
-        .find(|s| !s.alias && s.action().name() == action_name)
-        .map(Shortcut::display_keys)
+    effective_shortcuts()
+        .into_iter()
+        .find(|s| !s.alias && s.action == action_name && !s.keys.is_empty())
+        .map(|s| s.display_keys())
+}
+
+/// [`display_keys_for`] by action type: `keymap::hint::<Archive>()`.
+/// Empty when the action has no key.
+pub fn hint<A: Action + Default>() -> String {
+    display_keys_for(A::default().name()).unwrap_or_default()
 }
 
 fn display_keystroke(keystroke: &str) -> String {
@@ -240,14 +327,17 @@ fn display_keystroke(keystroke: &str) -> String {
         Some((last, rest)) if !last.is_empty() => (rest, *last),
         _ => (&parts[..parts.len().saturating_sub(2)], "-"),
     };
+    // One order whatever the spelling (`cmd-shift-a` and the canonical
+    // `shift-cmd-a` of a saved override both read `⌘⇧a`).
+    for (name, symbol) in [("ctrl", "⌃"), ("alt", "⌥"), ("cmd", "⌘"), ("shift", "⇧")] {
+        if modifiers.contains(&name) {
+            out.push_str(symbol);
+        }
+    }
     for m in modifiers {
-        out.push_str(match *m {
-            "cmd" => "⌘",
-            "shift" => "⇧",
-            "alt" => "⌥",
-            "ctrl" => "⌃",
-            other => other,
-        });
+        if !matches!(*m, "ctrl" | "alt" | "cmd" | "shift") {
+            out.push_str(m);
+        }
     }
     out.push_str(match key {
         "enter" => "↵",
@@ -375,6 +465,9 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("g t", NAV, GoToSent, "Go to Sent", Navigation),
         shortcut!("g a", NAV, GoToAllMail, "Go to All Mail", Navigation),
         shortcut!("g l", NAV, GoToLabel, "Go to label…", Navigation),
+        shortcut!("g z", NAV, GoToSnoozed, "Go to Snoozed", Navigation),
+        shortcut!("g o", NAV, GoToOutbox, "Go to Outbox", Navigation),
+        shortcut!("g c", NAV, GoToContacts, "Go to Contacts", Navigation),
         shortcut!(
             "right",
             Some(context::SIDEBAR),
@@ -420,6 +513,23 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             Actions
         ),
         shortcut!("z", NAV, Undo, "Undo", Actions),
+        shortcut!("h", LIST_OR_READER, Snooze, "Snooze…", Actions),
+        shortcut!("shift-h", LIST_OR_READER, Unsnooze, "Unsnooze", Actions),
+        shortcut!("m", LIST_OR_READER, ToggleMute, "Mute / unmute", Actions),
+        shortcut!(
+            "=",
+            LIST_OR_READER,
+            ToggleImportant,
+            "Mark important / not important",
+            Actions
+        ),
+        shortcut!(
+            "cmd-p",
+            LIST_OR_READER,
+            Print,
+            "Print / save as PDF",
+            Actions
+        ),
         // ---- composing ----
         shortcut!("c", NAV, Compose, "Compose", Compose),
         shortcut!("r", LIST_OR_READER, Reply, "Reply", Compose),
@@ -435,6 +545,41 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         ),
         shortcut!("cmd-shift-a", COMPOSER, AttachFile, "Attach file", Compose),
         shortcut!("cmd-shift-c", COMPOSER, ToggleCcBcc, "Show Cc/Bcc", Compose),
+        shortcut!("shift-r", READER, ReplyInline, "Reply inline", Compose),
+        shortcut!(
+            "cmd-shift-enter",
+            COMPOSER,
+            SendLater,
+            "Send later…",
+            Compose
+        ),
+        shortcut!("cmd-b", COMPOSER, FormatBold, "Bold", Compose),
+        shortcut!("cmd-i", COMPOSER, FormatItalic, "Italic", Compose),
+        shortcut!("cmd-u", COMPOSER, FormatUnderline, "Underline", Compose),
+        shortcut!(
+            "cmd-shift-x",
+            COMPOSER,
+            FormatStrikethrough,
+            "Strikethrough",
+            Compose
+        ),
+        shortcut!(
+            "cmd-shift-7",
+            COMPOSER,
+            FormatNumberedList,
+            "Numbered list",
+            Compose
+        ),
+        shortcut!(
+            "cmd-shift-8",
+            COMPOSER,
+            FormatBulletedList,
+            "Bulleted list",
+            Compose
+        ),
+        shortcut!("cmd-shift-9", COMPOSER, FormatQuote, "Quote", Compose),
+        shortcut!("cmd-e", COMPOSER, FormatCode, "Inline code", Compose),
+        shortcut!("cmd-shift-u", COMPOSER, InsertLink, "Insert link…", Compose),
         // ---- AI ----
         shortcut!("cmd-shift-s", ROOT, AiSummarize, "Summarize thread", Ai),
         shortcut!("cmd-shift-r", ROOT, AiDraftReply, "Draft reply with AI", Ai),
@@ -467,13 +612,58 @@ pub fn palette_commands() -> Vec<Shortcut> {
         shortcut!("", None, NewSharedLabel, "New shared label…", Labels),
         shortcut!("", None, EditAccountTag, "Edit account tag…", Labels),
         shortcut!("", None, AddAccount, "Add account…", Application),
+        shortcut!(
+            "",
+            None,
+            EditConnection,
+            "Change app password or server settings…",
+            Labels
+        ),
         shortcut!("", None, EditDraft, "Edit draft", Compose),
         shortcut!(
             "",
             None,
-            ToggleImportant,
-            "Mark important / not important",
+            Unsubscribe,
+            "Unsubscribe from this list…",
             Actions
+        ),
+        shortcut!("", None, BlockSender, "Block this sender…", Actions),
+        shortcut!(
+            "",
+            None,
+            RetryAllFailed,
+            "Retry all failed changes",
+            Actions
+        ),
+        shortcut!("", None, ManageFilters, "Gmail filters…", Application),
+        shortcut!(
+            "",
+            None,
+            VacationResponder,
+            "Vacation responder…",
+            Application
+        ),
+        shortcut!(
+            "",
+            None,
+            ManageBlockedSenders,
+            "Blocked senders…",
+            Application
+        ),
+        shortcut!(
+            "",
+            None,
+            CustomizeShortcuts,
+            "Customise keyboard shortcuts…",
+            Application
+        ),
+        shortcut!("", None, MailToKeep, "How much mail to keep…", Application),
+        shortcut!(
+            "",
+            None,
+            ToggleBackfillPaused,
+            "Pause / resume downloading older mail",
+            Application
         ),
         shortcut!(
             "",
@@ -507,8 +697,9 @@ pub fn palette_commands() -> Vec<Shortcut> {
     ]
 }
 
-/// Everything the command palette lists: the default shortcuts (without
-/// aliases) followed by the palette-only commands.
+/// Everything the command palette lists **by default**: the default
+/// shortcuts (without aliases) followed by the palette-only commands. The
+/// palette itself shows [`effective_commands`].
 pub fn all_commands() -> Vec<Shortcut> {
     default_shortcuts()
         .into_iter()
@@ -517,9 +708,308 @@ pub fn all_commands() -> Vec<Shortcut> {
         .collect()
 }
 
-/// Install the default keymap. Call once at startup, before opening windows.
+// ---------------------------------------------------------------------------
+// The effective keymap: defaults + the user's `[keymap]` overrides
+// ---------------------------------------------------------------------------
+
+/// One binding (or key-less command) as it is right now. This is what the
+/// help overlay, the command palette, tooltips and the shortcut editor show.
+pub struct EffectiveShortcut {
+    /// Action id (`"romail::Archive"`).
+    pub action: &'static str,
+    /// GPUI keystroke syntax; empty for a command without a key.
+    pub keys: String,
+    pub context: Option<&'static str>,
+    pub title: &'static str,
+    pub section: Section,
+    /// Extra keys that are not listed on their own (arrow keys, `o`).
+    pub alias: bool,
+    /// The user changed (or removed) this action's keys.
+    pub customized: bool,
+    make_action: fn() -> Box<dyn Action>,
+}
+
+impl EffectiveShortcut {
+    pub fn action(&self) -> Box<dyn Action> {
+        (self.make_action)()
+    }
+    pub fn display_keys(&self) -> String {
+        display_keys(&self.keys)
+    }
+    fn from_default(shortcut: &Shortcut, customized: bool) -> Self {
+        Self {
+            action: shortcut.id(),
+            keys: shortcut.keys.to_owned(),
+            context: shortcut.context,
+            title: shortcut.title,
+            section: shortcut.section,
+            alias: shortcut.alias,
+            customized,
+            make_action: shortcut.make_action,
+        }
+    }
+}
+
+thread_local! {
+    /// The overrides the running app applied last (GPUI apps live on one
+    /// thread; every test has its own). Kept outside `App` so key hints can
+    /// be computed where there is no context (`display_keys_for`).
+    static OVERRIDES: RefCell<KeymapOverrides> = RefCell::new(KeymapOverrides::default());
+}
+
+/// The overrides in effect.
+pub fn overrides() -> KeymapOverrides {
+    OVERRIDES.with(|o| o.borrow().clone())
+}
+
+/// The keys of an override that can really be bound for `shortcut`; `None`
+/// when one of them is malformed or would swallow typing (the default then
+/// stays, so a hand-edited `config.toml` cannot lock the user out).
+fn valid_override(shortcut: &Shortcut, keys: &[String]) -> Option<Vec<String>> {
+    keys.iter()
+        .map(|k| {
+            keys::normalize_keys(k)
+                .ok()
+                .filter(|k| keys::validate_binding(k, shortcut.context).is_ok())
+        })
+        .collect()
+}
+
+fn effective_with(overrides: &KeymapOverrides, defaults: Vec<Shortcut>) -> Vec<EffectiveShortcut> {
+    let mut out = Vec::with_capacity(defaults.len());
+    let mut replaced: Vec<&'static str> = Vec::new();
+    for shortcut in &defaults {
+        let id = shortcut.id();
+        let custom = shortcut
+            .customizable()
+            .then(|| overrides.get(id))
+            .flatten()
+            .and_then(|keys| valid_override(shortcut, keys));
+        let Some(keys) = custom else {
+            // An override replaces every listed default of the action
+            // (`cmd-n` and `c` for Compose) with keys in the context of the
+            // first one; aliases of the action stay.
+            if !(replaced.contains(&id) && !shortcut.alias && !shortcut.keys.is_empty()) {
+                out.push(EffectiveShortcut::from_default(shortcut, false));
+            }
+            continue;
+        };
+        if replaced.contains(&id) {
+            continue;
+        }
+        replaced.push(id);
+        if keys.is_empty() {
+            // Unbound: still a command (palette, help), without a key.
+            out.push(EffectiveShortcut {
+                keys: String::new(),
+                ..EffectiveShortcut::from_default(shortcut, true)
+            });
+        }
+        for (index, keys) in keys.into_iter().enumerate() {
+            out.push(EffectiveShortcut {
+                keys,
+                alias: index > 0,
+                ..EffectiveShortcut::from_default(shortcut, true)
+            });
+        }
+    }
+    out
+}
+
+/// The keymap as it is bound right now: [`default_shortcuts`] with the
+/// user's overrides applied (see `romail_core::keys`).
+pub fn effective_shortcuts() -> Vec<EffectiveShortcut> {
+    effective_with(&overrides(), default_shortcuts())
+}
+
+/// What the command palette lists: every effective shortcut that is not an
+/// alias, then the commands without a key.
+pub fn effective_commands() -> Vec<EffectiveShortcut> {
+    effective_shortcuts()
+        .into_iter()
+        .filter(|s| !s.alias)
+        .chain(
+            palette_commands()
+                .iter()
+                .map(|s| EffectiveShortcut::from_default(s, false)),
+        )
+        .collect()
+}
+
+/// Every binding in effect as [`BindingSpec`]s (canonical key spelling),
+/// aliases included: the input of the conflict check.
+pub fn effective_specs() -> Vec<BindingSpec> {
+    effective_shortcuts()
+        .iter()
+        .filter(|s| !s.keys.is_empty())
+        .map(|s| BindingSpec {
+            action: s.action.to_owned(),
+            keys: keys::normalize_keys(&s.keys).unwrap_or_else(|_| s.keys.clone()),
+            context: s.context.map(str::to_owned),
+        })
+        .collect()
+}
+
+/// Why a key cannot be given to an action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BindingProblem {
+    /// Not a key combination, too long, or it would swallow typing.
+    Invalid(String),
+    /// Another action already has these keys (or they are the beginning of
+    /// its sequence, or the other way round) where this one would be active.
+    Conflict {
+        kind: ConflictKind,
+        /// Title of the other action ("Archive").
+        with: String,
+        /// Its keys, display form.
+        keys: String,
+    },
+    /// The action cannot be customised (no such action, or an alias).
+    NotCustomizable,
+}
+
+impl BindingProblem {
+    /// A sentence for the user.
+    pub fn message(&self) -> String {
+        match self {
+            BindingProblem::Invalid(message) => message.clone(),
+            BindingProblem::Conflict {
+                kind: ConflictKind::Prefix,
+                with,
+                keys,
+            } => format!("Clashes with \"{with}\" ({keys}): one is the beginning of the other."),
+            BindingProblem::Conflict { with, keys, .. } => {
+                format!("{keys} is already \"{with}\". Change that one first.")
+            }
+            BindingProblem::NotCustomizable => "This shortcut cannot be changed.".to_owned(),
+        }
+    }
+}
+
+/// What giving `keys` to `action` would do, without doing it: the canonical
+/// keys and the actions it would shadow (allowed, shown as a note), or why
+/// it is refused.
+pub fn check_binding(action: &str, keys: &str) -> Result<(String, Vec<String>), BindingProblem> {
+    let defaults = default_shortcuts();
+    let shortcut = defaults
+        .iter()
+        .find(|s| s.id() == action && s.customizable())
+        .ok_or(BindingProblem::NotCustomizable)?;
+    let keys = keys::normalize_keys(keys).map_err(|e| BindingProblem::Invalid(e.to_string()))?;
+    keys::validate_binding(&keys, shortcut.context)
+        .map_err(|e| BindingProblem::Invalid(e.to_string()))?;
+    let effective = effective_shortcuts();
+    let specs: Vec<BindingSpec> = effective
+        .iter()
+        .map(|s| BindingSpec {
+            action: s.action.to_owned(),
+            keys: keys::normalize_keys(&s.keys).unwrap_or_else(|_| s.keys.clone()),
+            context: s.context.map(str::to_owned),
+        })
+        .collect();
+    let mut shadows = Vec::new();
+    for (kind, index) in keys::conflicts_with(&specs, action, &keys, shortcut.context) {
+        let other = &effective[index];
+        if other.keys.is_empty() {
+            continue;
+        }
+        if kind.blocks() {
+            return Err(BindingProblem::Conflict {
+                kind,
+                with: other.title.to_owned(),
+                keys: other.display_keys(),
+            });
+        }
+        shadows.push(other.title.to_owned());
+    }
+    Ok((keys, shadows))
+}
+
+/// Marks the bindings this module owns inside GPUI's keymap, so they can be
+/// replaced without touching the ones other modules registered (text
+/// editing, overlay-local keys).
+const KEYMAP_META: KeyBindingMetaIndex = KeyBindingMetaIndex(0x726d);
+
+fn key_binding(shortcut: &EffectiveShortcut, cx: &App) -> Option<KeyBinding> {
+    if shortcut.keys.is_empty() {
+        return None;
+    }
+    let predicate = match shortcut.context {
+        Some(context) => Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
+        None => None,
+    };
+    KeyBinding::load(
+        &shortcut.keys,
+        shortcut.action(),
+        predicate,
+        false,
+        None,
+        cx,
+    )
+    .ok()
+    .map(|binding| binding.with_meta(KEYMAP_META))
+}
+
+/// Make `overrides` the keymap in effect: GPUI's bindings are rebuilt (this
+/// module's only; everything other modules bound stays, in its order), and
+/// from now on [`effective_shortcuts`], [`display_keys_for`], the help
+/// overlay and the palette report the new keys. Does not persist anything:
+/// the shortcut editor saves `[keymap]` through `settings::prefs`.
+pub fn apply_overrides(overrides: &KeymapOverrides, cx: &mut App) {
+    OVERRIDES.with(|o| *o.borrow_mut() = overrides.clone());
+    let others: Vec<KeyBinding> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|binding| binding.meta() != Some(KEYMAP_META))
+        .cloned()
+        .collect();
+    let mine: Vec<KeyBinding> = effective_shortcuts()
+        .iter()
+        .filter_map(|shortcut| key_binding(shortcut, cx))
+        .collect();
+    cx.clear_key_bindings();
+    cx.bind_keys(mine);
+    cx.bind_keys(others);
+    cx.refresh_windows();
+}
+
+/// A recorded keystroke in binding syntax. A shifted symbol is named by the
+/// symbol (`?`, `#`), as the defaults are; letters keep `shift-`.
+pub fn keystroke_to_keys(keystroke: &Keystroke) -> String {
+    let m = keystroke.modifiers;
+    let plain = !(m.platform || m.control || m.alt || m.function);
+    if plain
+        && let Some(typed) = keystroke.key_char.as_deref()
+        && typed.chars().count() == 1
+        && typed != keystroke.key
+        && !typed
+            .chars()
+            .any(|c| c.is_alphabetic() || c.is_whitespace())
+    {
+        return typed.to_owned();
+    }
+    keystroke.unparse(gpui::OperatingSystem::Mac)
+}
+
+struct GlobalActionsInstalled;
+impl Global for GlobalActionsInstalled {}
+
+/// Install the keymap: the defaults with the `[keymap]` overrides of the
+/// configuration (when `AppState` is installed), and the app-level handlers
+/// of the commands that belong to no pane (Outbox, Contacts, the Settings
+/// destinations). Call once at startup, before opening windows; calling it
+/// again re-applies the configuration.
 pub fn bind_default_keys(cx: &mut App) {
-    cx.bind_keys(default_shortcuts().iter().map(Shortcut::binding));
+    let overrides = cx
+        .try_global::<crate::state::AppState>()
+        .map(|state| state.config.keymap.clone())
+        .unwrap_or_default();
+    apply_overrides(&overrides, cx);
+    if !cx.has_global::<GlobalActionsInstalled>() {
+        cx.set_global(GlobalActionsInstalled);
+        crate::ui::settings::chrome::install_global_actions(cx);
+    }
 }
 
 #[cfg(test)]
@@ -687,5 +1177,221 @@ mod tests {
             Some("g i")
         );
         assert_eq!(display_keys_for("romail::NoSuchAction"), None);
+    }
+
+    // ---- round 3: new defaults, the effective keymap, rebinding ----
+
+    fn with_overrides<T>(overrides: KeymapOverrides, f: impl FnOnce() -> T) -> T {
+        OVERRIDES.with(|o| *o.borrow_mut() = overrides);
+        let out = f();
+        OVERRIDES.with(|o| *o.borrow_mut() = KeymapOverrides::default());
+        out
+    }
+
+    fn keys_of(action: &str) -> Vec<String> {
+        effective_shortcuts()
+            .into_iter()
+            .filter(|s| s.action == action && !s.alias)
+            .map(|s| s.keys)
+            .collect()
+    }
+
+    #[test]
+    fn round_three_defaults_are_bound() {
+        let shortcuts = default_shortcuts();
+        for (keys, action) in [
+            ("h", Snooze.name()),
+            ("shift-h", Unsnooze.name()),
+            ("m", ToggleMute.name()),
+            ("g z", GoToSnoozed.name()),
+            ("g o", GoToOutbox.name()),
+            ("g c", GoToContacts.name()),
+            ("shift-r", ReplyInline.name()),
+            ("cmd-p", Print.name()),
+            ("cmd-shift-enter", SendLater.name()),
+            ("cmd-b", FormatBold.name()),
+            ("cmd-i", FormatItalic.name()),
+            ("cmd-u", FormatUnderline.name()),
+        ] {
+            assert!(
+                shortcuts.iter().any(|s| s.keys == keys && s.id() == action),
+                "{keys} should run {action}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_new_action_is_in_the_palette() {
+        let listed: HashSet<&str> = effective_commands().iter().map(|c| c.action).collect();
+        for action in [
+            Snooze.name(),
+            Unsnooze.name(),
+            ToggleMute.name(),
+            GoToSnoozed.name(),
+            GoToOutbox.name(),
+            GoToContacts.name(),
+            ReplyInline.name(),
+            Print.name(),
+            SendLater.name(),
+            Unsubscribe.name(),
+            BlockSender.name(),
+            RetryAllFailed.name(),
+            ManageFilters.name(),
+            VacationResponder.name(),
+            ManageBlockedSenders.name(),
+            CustomizeShortcuts.name(),
+            MailToKeep.name(),
+            ToggleBackfillPaused.name(),
+            EditConnection.name(),
+            ToggleImportant.name(),
+        ] {
+            assert!(
+                listed.contains(action),
+                "{action} is missing from the palette"
+            );
+        }
+        // Those with a default key show it as their hint.
+        assert_eq!(hint::<GoToOutbox>(), "g o");
+        assert_eq!(hint::<GoToContacts>(), "g c");
+        assert_eq!(hint::<ManageFilters>(), "", "palette only");
+    }
+
+    #[test]
+    fn the_defaults_do_not_block_each_other() {
+        let specs: Vec<BindingSpec> = default_shortcuts().iter().map(|s| s.spec()).collect();
+        let blocking: Vec<String> = keys::find_conflicts(&specs)
+            .into_iter()
+            .filter(|c| c.kind.blocks())
+            .map(|c| {
+                format!(
+                    "{:?}: {} ({}) / {} ({})",
+                    c.kind,
+                    specs[c.first].action,
+                    specs[c.first].keys,
+                    specs[c.second].action,
+                    specs[c.second].keys
+                )
+            })
+            .collect();
+        assert!(blocking.is_empty(), "{blocking:#?}");
+    }
+
+    #[test]
+    fn an_override_replaces_the_default_everywhere_it_is_shown() {
+        let mut overrides = KeymapOverrides::default();
+        overrides.set(Archive.name(), vec!["cmd-shift-e".into()]);
+        with_overrides(overrides, || {
+            // Kept in the canonical spelling.
+            assert_eq!(
+                keys_of(Archive.name()),
+                [keys::normalize_keys("cmd-shift-e").unwrap()]
+            );
+            assert_eq!(hint::<Archive>(), display_keys("cmd-shift-e"));
+            assert_eq!(
+                display_keys_for(Archive.name()).as_deref(),
+                Some(display_keys("cmd-shift-e").as_str())
+            );
+            let command = effective_commands()
+                .into_iter()
+                .find(|c| c.action == Archive.name())
+                .unwrap();
+            assert!(command.customized);
+            assert_eq!(command.display_keys(), display_keys("cmd-shift-e"));
+            // The old key is free again.
+            assert!(check_binding(Trash.name(), "e").is_ok());
+        });
+        // Without overrides the default is back.
+        assert_eq!(keys_of(Archive.name()), ["e"]);
+    }
+
+    #[test]
+    fn a_sequence_can_be_bound_and_an_action_can_be_left_without_a_key() {
+        let mut overrides = KeymapOverrides::default();
+        overrides.set(Archive.name(), vec!["g x a".into()]);
+        overrides.set(Trash.name(), Vec::new());
+        with_overrides(overrides, || {
+            assert_eq!(keys_of(Archive.name()), ["g x a"]);
+            assert_eq!(hint::<Archive>(), "g x a");
+            assert_eq!(hint::<Trash>(), "", "unbound");
+            // Still a command, so the palette can run it.
+            assert!(
+                effective_commands()
+                    .iter()
+                    .any(|c| c.action == Trash.name() && c.keys.is_empty())
+            );
+            assert!(
+                effective_specs().iter().all(|s| s.action != Trash.name()),
+                "nothing is bound for it"
+            );
+        });
+    }
+
+    #[test]
+    fn a_broken_override_leaves_the_default() {
+        let mut overrides = KeymapOverrides::default();
+        overrides.set(Archive.name(), vec!["not a key at all !!".into()]);
+        with_overrides(overrides, || {
+            assert_eq!(keys_of(Archive.name()), ["e"]);
+        });
+    }
+
+    #[test]
+    fn taken_keys_are_refused_with_the_other_actions_name() {
+        // `#` is Trash by default.
+        let problem = check_binding(Archive.name(), "#").unwrap_err();
+        let BindingProblem::Conflict { kind, with, .. } = &problem else {
+            panic!("expected a conflict, got {problem:?}");
+        };
+        assert_eq!(*kind, ConflictKind::Same);
+        assert_eq!(with, "Move to Trash");
+        assert!(problem.message().contains("Move to Trash"));
+
+        // `g` alone would make every `g …` sequence unreachable.
+        let problem = check_binding(Archive.name(), "g").unwrap_err();
+        assert!(
+            matches!(
+                problem,
+                BindingProblem::Conflict {
+                    kind: ConflictKind::Prefix,
+                    ..
+                }
+            ),
+            "{problem:?}"
+        );
+
+        // Rubbish and unknown actions.
+        assert!(matches!(
+            check_binding(Archive.name(), "").unwrap_err(),
+            BindingProblem::Invalid(_)
+        ));
+        assert_eq!(
+            check_binding("romail::NoSuchAction", "cmd-shift-e").unwrap_err(),
+            BindingProblem::NotCustomizable
+        );
+        // A free key is accepted in its canonical spelling.
+        let (keys, _) = check_binding(Archive.name(), "shift-cmd-e").unwrap();
+        assert_eq!(keys, keys::normalize_keys("cmd-shift-e").unwrap());
+    }
+
+    #[test]
+    fn modifiers_are_shown_in_one_order() {
+        assert_eq!(display_keys("cmd-shift-x"), display_keys("shift-cmd-x"));
+        assert_eq!(display_keys("cmd-alt-p"), display_keys("alt-cmd-p"));
+        assert_eq!(display_keys("g i"), "g i");
+    }
+
+    #[test]
+    fn recorded_keystrokes_use_binding_syntax() {
+        let parse = |s: &'static str| Keystroke::parse(s).unwrap();
+        assert_eq!(keystroke_to_keys(&parse("cmd-shift-e")), "cmd-shift-e");
+        assert_eq!(keystroke_to_keys(&parse("g")), "g");
+        // A shifted symbol is named by what it types.
+        let mut question = parse("shift-/");
+        question.key_char = Some("?".into());
+        assert_eq!(keystroke_to_keys(&question), "?");
+        // Letters keep their modifier.
+        let mut capital = parse("shift-h");
+        capital.key_char = Some("H".into());
+        assert_eq!(keystroke_to_keys(&capital), "shift-h");
     }
 }

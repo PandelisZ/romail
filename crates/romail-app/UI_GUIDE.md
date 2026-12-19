@@ -9,6 +9,51 @@ something here and the compiler disagree, read the source for the pinned rev
 under `~/.cargo/git/checkouts/gpui-*/<rev>/crates/gpui` (the `examples/`
 directory is the best documentation there is).
 
+## 0. Standing requirements from the user
+
+- **Scrollbars are hidden when idle.** Every scrollable surface (thread list,
+  reader, sidebar, settings, composer body, palette and search results,
+  popovers) uses overlay scrollbars that are invisible at rest, fade in while
+  the content is being scrolled (wheel, trackpad, keyboard, programmatic
+  scroll-into-view) or while the pointer is over the scrollbar track, and fade
+  out again about a second after scrolling stops. They take no layout space,
+  so content does not shift when they appear. The owner of
+  `ui/components/scroll.rs` implements this once; feature modules must use
+  that component rather than drawing their own (`thread_list.rs` and
+  `reader.rs` currently reference scrollbars directly and must be brought in
+  line by their owner). Add a test that a scrollbar is not painted when idle.
+
+- **Buttons and icons are vertically aligned.** In every row of controls
+  (toolbar, title bar, list rows, sidebar entries, composer header and
+  toolbar, settings rows, palette rows, chips, toasts, banners) icons, button
+  labels, key hints and adjacent text share one vertical centre line: icons
+  are optically centred on the text's x-height/cap-height rather than sitting
+  on the baseline or riding high, icon buttons and text buttons in the same
+  row have the same height, and icon boxes are square with the glyph centred
+  inside. Fix this in the shared components (`ui/components/`: button, icon
+  button, list row, chip, key hint) with fixed control heights and centred
+  flex alignment so feature modules inherit it; feature modules must not
+  nudge icons with ad-hoc margins. Check it by zooming into screenshots of
+  each row type in light and dark, and add layout tests asserting that the
+  icon and label bounds in a button and in a list row share the same centre
+  (within 0.5 px).
+
+- **Playful GPU motion on the command surface (planned for the round after
+  the current one; do not start it unless it is in your task).** The command
+  palette (cmd-k), action feedback (archive, send, snooze, star, undo, code
+  copied) and similar "delight" moments get glass-like shader effects and
+  animations that show off the GPU renderer: e.g. a refractive/liquid glass
+  palette that springs open with a soft specular sweep, a shimmer following
+  the selection, fluid morphs between palette modes, send/archive
+  flourishes, a subtle animated highlight on the AI stream. Requirements:
+  spring-based and interruptible, never delaying input (keys act on the first
+  frame; animation is decoration), 120 fps with no measurable cost when idle,
+  honouring Reduce Motion and Reduce Transparency, and tasteful rather than
+  noisy. Find out what the pinned GPUI rev allows (gradients, shadows, paths,
+  animation helpers, any custom shader or surface hook) and, if true custom
+  shaders are not reachable through GPUI, whether a Metal layer composited
+  through AppKit behind/above the GPUI content is robust enough.
+
 ## 1. Run it, look at it, test it
 
 ```sh

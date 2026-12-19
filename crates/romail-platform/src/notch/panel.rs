@@ -4,6 +4,13 @@
 //! state lives in a main-thread `thread_local`; the public [`NotchPanel`]
 //! handle is `Send + Sync` and only posts work to the main queue.
 //!
+//! Look: on a notched display the popup is a pure black shape that merges
+//! with the camera housing (it must stay black). Everywhere else it is a
+//! floating **glass pill**: a real behind-window `NSVisualEffectView` (dark
+//! HUD material, masked to the pill) under a smoke tint and a light hairline
+//! edge, matching the app's floating panels. The system replaces
+//! the blur with a solid fill under Reduce Transparency by itself.
+//!
 //! Focus: the window is a borderless `NSPanel` with the non-activating style
 //! whose subclass answers `canBecomeKeyWindow`/`canBecomeMainWindow` with
 //! `NO`, shown with `orderFrontRegardless` (never `makeKey…`). Clicking it
@@ -21,13 +28,15 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimationContext, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSColor,
-    NSEvent, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSImage,
+    NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameVibrantDark,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSFont,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSImage, NSImageResizingMode,
     NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode,
     NSMainMenuWindowLevel, NSPanel, NSScreen, NSTextAlignment, NSTextField, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMediaTimingFunction;
 use romail_core::error::Result;
 use romail_core::event::EventBus;
@@ -185,8 +194,12 @@ define_class!(
 /// What a [`NotchView`] draws.
 #[derive(Clone, Copy, Debug)]
 enum Role {
-    /// The black shape: hanging from the notch, or a free pill.
+    /// The root: the black shape hanging from the notch, or (`notch: false`)
+    /// nothing of its own, because the pill is the glass backdrop plus a
+    /// [`Role::Tint`] view above it.
     Shape { notch: bool, corner: f64 },
+    /// The pill's smoke tint and hairline edge, over the backdrop.
+    Tint { corner: f64 },
     /// The content container: draws the coloured glyph tile.
     Content { tile: NSRect, accent: (u8, u8, u8) },
 }
@@ -210,7 +223,8 @@ define_class!(
             let bounds = self.bounds();
             match self.ivars().role.get() {
                 Role::Shape { notch: true, corner } => draw_notch_shape(bounds, corner),
-                Role::Shape { notch: false, corner } => draw_pill_shape(bounds, corner),
+                Role::Shape { notch: false, .. } => {}
+                Role::Tint { corner } => draw_pill_shape(bounds, corner),
                 Role::Content { tile, accent } => draw_tile(tile, accent),
             }
         }
@@ -256,6 +270,15 @@ define_class!(
             }
             let bounds = self.bounds();
             for subview in self.subviews().iter() {
+                // The pill's backdrop and tint fill the shape; only the
+                // content keeps its size and stays bottom-centred.
+                if subview
+                    .autoresizingMask()
+                    .contains(NSAutoresizingMaskOptions::ViewWidthSizable)
+                {
+                    subview.setFrame(bounds);
+                    continue;
+                }
                 let mut frame = subview.frame();
                 frame.origin.x = ((bounds.size.width - frame.size.width) / 2.0).round();
                 frame.origin.y = 0.0;
@@ -309,24 +332,73 @@ fn draw_notch_shape(bounds: NSRect, corner: f64) {
     path.fill();
 }
 
-/// The free-floating pill: near-black with a hairline highlight.
+/// What the free-floating pill paints over its glass backdrop: a neutral
+/// smoke tint (so white text keeps its contrast over a bright desktop) and
+/// a light hairline edge.
 fn draw_pill_shape(bounds: NSRect, corner: f64) {
+    let (w, h) = (bounds.size.width, bounds.size.height);
+    let r = corner.min(h / 2.0).min(w / 2.0).max(0.0);
+    let whole = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, r, r);
+    rgba(0.07, 0.07, 0.075, PILL_TINT_ALPHA).setFill();
+    whole.fill();
+
+    // One light hairline all round: the edge of the glass.
     let inset = NSRect::new(
         NSPoint::new(0.5, 0.5),
-        NSSize::new(
-            (bounds.size.width - 1.0).max(0.0),
-            (bounds.size.height - 1.0).max(0.0),
-        ),
+        NSSize::new((w - 1.0).max(0.0), (h - 1.0).max(0.0)),
     );
-    let r = corner
-        .min(inset.size.height / 2.0)
-        .min(inset.size.width / 2.0);
-    let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, r, r);
-    rgba(0.055, 0.055, 0.065, 1.0).setFill();
-    path.fill();
-    white(0.13).setStroke();
-    path.setLineWidth(1.0);
-    path.stroke();
+    let ri = (r - 0.5).max(0.0);
+    let edge = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, ri, ri);
+    edge.setLineWidth(1.0);
+    white(0.20).setStroke();
+    edge.stroke();
+}
+
+/// Opacity of the smoke tint over the pill's blur. With the dark HUD
+/// material under it, white text stays well above 4.5:1 over a white
+/// desktop.
+const PILL_TINT_ALPHA: f64 = 0.60;
+
+/// The glass under the pill: a behind-window blur in the dark HUD material,
+/// always active (the panel is never key) and always dark, whatever the
+/// system appearance, like the black notch it stands in for.
+fn make_backdrop(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSVisualEffectView> {
+    let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
+    view.setMaterial(NSVisualEffectMaterial::HUDWindow);
+    view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    view.setState(NSVisualEffectState::Active);
+    // SAFETY: reading an AppKit constant.
+    let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameVibrantDark });
+    view.setAppearance(dark.as_deref());
+    view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    view.setHidden(true);
+    view
+}
+
+/// A stretchable rounded-rectangle mask for the backdrop: the supported way
+/// to give a behind-window effect view round corners (a layer corner radius
+/// does not clip the blur).
+fn pill_mask(corner: f64) -> Retained<NSImage> {
+    let r = corner.max(1.0);
+    let side = 2.0 * r + 1.0;
+    let draw = RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, r, r);
+        NSColor::blackColor().setFill();
+        path.fill();
+        objc2::runtime::Bool::YES
+    });
+    let image =
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &draw);
+    image.setCapInsets(NSEdgeInsets {
+        top: r,
+        left: r,
+        bottom: r,
+        right: r,
+    });
+    image.setResizingMode(NSImageResizingMode::Stretch);
+    image
 }
 
 /// The rounded tile behind the glyph, in the account's colour.
@@ -368,6 +440,9 @@ struct Current {
 struct Controller {
     panel: Retained<NotchWindow>,
     root: Retained<NotchView>,
+    /// The pill's glass and what is painted over it; hidden for the notch.
+    backdrop: Retained<NSVisualEffectView>,
+    tint: Retained<NotchView>,
     content: Option<Retained<NotchView>>,
     current: Option<Current>,
     /// Bumped whenever the popup's lifetime changes, so stale timers and
@@ -423,9 +498,19 @@ fn make_controller(mtm: MainThreadMarker) -> Controller {
         },
     );
     panel.setContentView(Some(&root));
+    let backdrop = make_backdrop(mtm, frame);
+    root.addSubview(&backdrop);
+    let tint = NotchView::new(mtm, frame, Role::Tint { corner: 0.0 });
+    tint.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    tint.setHidden(true);
+    root.addSubview(&tint);
     Controller {
         panel,
         root,
+        backdrop,
+        tint,
         content: None,
         current: None,
         generation: 0,
@@ -764,6 +849,18 @@ fn show(
             corner: layout.corner_radius,
         });
         c.panel.setHasShadow(!layout.is_notch());
+        // The pill is glass; the notch shape is drawn black by the root.
+        let pill = !layout.is_notch();
+        c.backdrop.setHidden(!pill);
+        c.tint.setHidden(!pill);
+        if pill {
+            c.backdrop
+                .setMaskImage(Some(&pill_mask(layout.corner_radius)));
+            c.tint.ivars().role.set(Role::Tint {
+                corner: layout.corner_radius,
+            });
+            c.tint.setNeedsDisplay(true);
+        }
 
         let expanded = ns_rect(layout.expanded);
         let was_visible = c.visible;
@@ -779,6 +876,8 @@ fn show(
         }
         // Bottom-centred in whatever size the shape currently has.
         let bounds = c.root.bounds();
+        c.backdrop.setFrame(bounds);
+        c.tint.setFrame(bounds);
         content.setFrame(rect(
             ((bounds.size.width - size.width) / 2.0).round(),
             0.0,

@@ -77,7 +77,11 @@ impl RenderOnce for Avatar {
             .rounded(radius::FULL)
             .bg(color.opacity(if theme.dark { 0.24 } else { 0.16 }))
             .text_color(if theme.dark {
-                color.blend(gpui::hsla(0., 0., 1., 0.35))
+                // Lifted towards white so the initials read on the tint.
+                gpui::Hsla {
+                    l: (color.l + 0.16).min(0.92),
+                    ..color
+                }
             } else {
                 color
             })

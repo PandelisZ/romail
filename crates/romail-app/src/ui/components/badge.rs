@@ -58,7 +58,7 @@ impl RenderOnce for Badge {
         let theme = Theme::get(cx);
         let (fg, bg) = match self.tone {
             BadgeTone::Neutral => (theme.text_muted, theme.surface_active),
-            BadgeTone::Accent => (theme.accent, theme.accent_subtle),
+            BadgeTone::Accent => (theme.accent_text, theme.accent_subtle),
             BadgeTone::Success => (theme.success, theme.success.opacity(0.15)),
             BadgeTone::Warning => (theme.warning, theme.warning.opacity(0.15)),
             BadgeTone::Danger => (theme.danger, theme.danger.opacity(0.15)),
@@ -124,9 +124,10 @@ impl RenderOnce for Chip {
             .gap(space::S1)
             .h(px(18.))
             .px(space::S1_5)
-            .rounded(radius::SM)
+            .rounded(radius::CHIP)
             .border_1()
-            .border_color(theme.border_strong)
+            .border_color(theme.border)
+            .bg(theme.surface_hover)
             .text_color(theme.text_muted)
             .font_family(theme.font_ui.clone())
             .text_size(text::XS)

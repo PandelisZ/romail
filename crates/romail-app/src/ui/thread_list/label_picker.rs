@@ -514,7 +514,9 @@ impl LabelPicker {
         event: &PickerEvent,
         cx: &mut Context<Self>,
     ) {
-        let PickerEvent::Chosen { index, .. } = event;
+        let PickerEvent::Chosen { index, .. } = event else {
+            return;
+        };
         let (Some(choice), Some(mark)) = (self.choices.get(*index), self.marks.get(*index)) else {
             return;
         };

@@ -7,6 +7,11 @@
 //! collapsed parent shows the unread count of its whole subtree. Renaming,
 //! colours and deleting live in Settings → Labels.
 //!
+//! Below the mailboxes: Snoozed, Scheduled, Outbox (with a count, red when
+//! something failed) and Contacts ([`SideView`]). At the foot, one quiet
+//! line: how far the download of older mail is and whether new mail is
+//! pushed or polled ([`sync_footer`]).
+//!
 //! Entry points: [`Sidebar::new`] (mounted by the shell), [`Sidebar::rows`]
 //! (the model the view renders, also what the tests assert on).
 
@@ -17,13 +22,17 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::components::{Avatar, Badge, BadgeTone, Icon, IconName, ListRow, ScrollArea};
+use crate::ui::thread_list::views::{self, AuxKind, MailViews};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, ScrollHandle, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use romail_core::labels::{LabelTreeNode, build_label_tree};
+use romail_core::labels::{LabelTreeNode, ReservedLabel, build_label_tree};
 use romail_core::query::{AccountScope, MailboxView};
-use romail_core::{AccountId, LabelId, SharedLabelId, system_label_display_name, system_labels};
+use romail_core::syncpolicy::BackfillPhase;
+use romail_core::{
+    AccountId, LabelId, SharedLabelId, SyncStatus, system_label_display_name, system_labels,
+};
 use std::collections::HashSet;
 
 /// The mailboxes shown for every scope, in order.
@@ -57,6 +66,16 @@ pub enum SidebarRow {
         icon: IconName,
         title: SharedString,
         count: u32,
+    },
+    /// A view that is not a label: Snoozed, Scheduled, Outbox, Contacts.
+    View {
+        view: SideView,
+        icon: IconName,
+        title: SharedString,
+        count: u32,
+        /// Something in it failed (the Outbox): the count is drawn in the
+        /// danger tone.
+        alert: bool,
     },
     /// A shared label: one name and colour across accounts, one merged
     /// list. Baseline entry; the label-management owner adds the tree,
@@ -100,6 +119,104 @@ pub enum SidebarRow {
     },
 }
 
+/// The sidebar's entries that are not labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SideView {
+    /// Conversations hidden until later (`g z`).
+    Snoozed,
+    /// Messages held for a later time.
+    Scheduled,
+    /// Changes that failed or are waiting, and sends in flight.
+    Outbox,
+    /// Correspondents.
+    Contacts,
+}
+
+impl SideView {
+    pub const ALL: [SideView; 4] = [
+        SideView::Snoozed,
+        SideView::Scheduled,
+        SideView::Outbox,
+        SideView::Contacts,
+    ];
+
+    fn aux(self) -> Option<AuxKind> {
+        match self {
+            SideView::Snoozed => None,
+            SideView::Scheduled => Some(AuxKind::Scheduled),
+            SideView::Outbox => Some(AuxKind::Outbox),
+            SideView::Contacts => Some(AuxKind::Contacts),
+        }
+    }
+}
+
+/// The quiet status line at the foot of the sidebar: how far the download
+/// of older mail is (S1) and whether new mail is pushed or polled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncFooter {
+    /// "Older mail: 1240 of about 8000", empty when no download is running
+    /// or paused.
+    pub backfill: SharedString,
+    /// 0..=1 when the total is known.
+    pub fraction: Option<f32>,
+    pub paused: bool,
+    /// Every account in view has a live push connection.
+    pub push: bool,
+    /// "Live" / "Checks every few minutes".
+    pub push_text: SharedString,
+}
+
+/// What the footer says for the accounts in view; `None` when there is
+/// nothing to say (no account has reported a status yet).
+pub fn sync_footer<'a>(statuses: impl Iterator<Item = &'a SyncStatus>) -> Option<SyncFooter> {
+    let (mut accounts, mut pushed) = (0usize, 0usize);
+    let (mut running, mut paused) = (false, false);
+    let (mut done, mut total, mut total_known) = (0u64, 0u64, true);
+    for status in statuses {
+        accounts += 1;
+        pushed += usize::from(status.push_connected);
+        let backfill = &status.backfill;
+        match backfill.phase {
+            BackfillPhase::Running => running = true,
+            BackfillPhase::Paused => paused = true,
+            _ => continue,
+        }
+        done += backfill.threads_synced;
+        total += backfill.estimated_total;
+        total_known &= backfill.estimated_total > 0;
+    }
+    if accounts == 0 {
+        return None;
+    }
+    let known = total_known && total > 0;
+    let backfill = if running {
+        if known {
+            format!("Older mail: {} of about {}", done.min(total), total)
+        } else {
+            format!("Older mail: {done} conversations so far")
+        }
+    } else if paused {
+        format!("Older mail paused at {done}")
+    } else {
+        String::new()
+    };
+    let push = pushed == accounts;
+    Some(SyncFooter {
+        backfill: backfill.into(),
+        fraction: ((running || paused) && known)
+            .then(|| (done as f32 / total as f32).clamp(0., 1.)),
+        paused: paused && !running,
+        push,
+        push_text: if push {
+            "Live".into()
+        } else if pushed > 0 {
+            format!("Live for {pushed} of {accounts} accounts").into()
+        } else {
+            "Checks every few minutes".into()
+        },
+    })
+}
+
 impl SidebarRow {
     pub fn is_selectable(&self) -> bool {
         !matches!(self, SidebarRow::Header(_))
@@ -111,6 +228,7 @@ impl SidebarRow {
             SidebarRow::Header(_) => return None,
             SidebarRow::Scope { scope, .. } => RowId::Scope(*scope),
             SidebarRow::Mailbox { id, .. } => RowId::Mailbox(id),
+            SidebarRow::View { view, .. } => RowId::View(*view),
             SidebarRow::Shared { id, .. } => RowId::Shared(*id),
             SidebarRow::Label { account, id, .. } => RowId::Label(*account, id.clone()),
             SidebarRow::Folder { account, path, .. } => {
@@ -126,6 +244,7 @@ impl SidebarRow {
 enum RowId {
     Scope(AccountScope),
     Mailbox(&'static str),
+    View(SideView),
     Shared(romail_core::SharedLabelId),
     Label(AccountId, romail_core::LabelId),
     Folder(AccountId, String),
@@ -146,6 +265,10 @@ pub struct Sidebar {
     followed: Option<romail_core::query::ThreadQuery>,
     /// Collapsed parents: (account, lower-cased full label name).
     collapsed: HashSet<(AccountId, String)>,
+    /// Outbox counts and the Outbox / Scheduled / Contacts view on screen.
+    views: Entity<MailViews>,
+    /// The auxiliary view the cursor last followed.
+    followed_aux: Option<AuxKind>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,6 +285,11 @@ impl Sidebar {
             this.mailbox_changed(cx);
             cx.notify();
         });
+        let views = MailViews::global(cx);
+        let views_subscription = cx.observe(&views, |this, _, cx| {
+            this.mailbox_changed(cx);
+            cx.notify();
+        });
         Self {
             focus_handle: cx.focus_handle(),
             mailbox,
@@ -170,7 +298,9 @@ impl Sidebar {
             cursor_row: None,
             followed: None,
             collapsed: HashSet::new(),
-            _subscriptions: vec![subscription],
+            views,
+            followed_aux: None,
+            _subscriptions: vec![subscription, views_subscription],
         }
     }
 
@@ -211,6 +341,34 @@ impl Sidebar {
                 icon,
                 title: system_label_display_name(id).unwrap_or(id).into(),
                 count,
+            });
+        }
+        // Not labels: hidden until later, held for later, not saved yet,
+        // and who you write to.
+        let views = self.views.read(cx);
+        for view in SideView::ALL {
+            let (icon, title, count, alert) = match view {
+                SideView::Snoozed => (IconName::Clock, "Snoozed", 0, false),
+                SideView::Scheduled => (
+                    IconName::Send,
+                    "Scheduled",
+                    views.scheduled().len() as u32,
+                    false,
+                ),
+                SideView::Outbox => (
+                    IconName::Refresh,
+                    "Outbox",
+                    views.outbox().len() as u32,
+                    views.failed_count() > 0,
+                ),
+                SideView::Contacts => (IconName::User, "Contacts", 0, false),
+            };
+            rows.push(SidebarRow::View {
+                view,
+                icon,
+                title: title.into(),
+                count,
+                alert,
             });
         }
         let unified = mailbox.scope() == AccountScope::All;
@@ -343,9 +501,20 @@ impl Sidebar {
 
     fn is_current(&self, row: &SidebarRow, cx: &App) -> bool {
         let mailbox = self.mailbox.read(cx);
+        // While the list pane shows the Outbox, Scheduled or Contacts, no
+        // mailbox is "where you are".
+        let aux = self.views.read(cx).kind();
         match row {
             SidebarRow::Header(_) => false,
             SidebarRow::Scope { scope, .. } => *scope == mailbox.scope(),
+            SidebarRow::View { view, .. } => match view.aux() {
+                Some(kind) => aux == Some(kind),
+                None => {
+                    aux.is_none()
+                        && mailbox.query().view == MailboxView::Reserved(ReservedLabel::Snoozed)
+                }
+            },
+            _ if aux.is_some() => false,
             SidebarRow::Mailbox { id, .. } => mailbox.current_label_id() == Some(id),
             SidebarRow::Label { id, .. } => mailbox.current_label_id() == Some(id.as_str()),
             SidebarRow::Folder { .. } => false,
@@ -361,7 +530,10 @@ impl Sidebar {
     fn mailbox_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.mailbox.read(cx).query().clone();
         let rows = self.selectable(cx);
-        if self.followed.as_ref() != Some(&query) || self.cursor_row.is_none() {
+        let aux = self.views.read(cx).kind();
+        let aux_changed = aux != self.followed_aux;
+        self.followed_aux = aux;
+        if self.followed.as_ref() != Some(&query) || self.cursor_row.is_none() || aux_changed {
             let current = rows.iter().position(|row| {
                 !matches!(row, SidebarRow::Scope { .. }) && self.is_current(row, cx)
             });
@@ -431,8 +603,25 @@ impl Sidebar {
             self.set_expanded(row, !expanded, cx);
             return;
         }
+        match row {
+            SidebarRow::View { view, .. } => {
+                match view.aux() {
+                    Some(kind) => MailViews::show(kind, cx),
+                    None => crate::ui::thread_list::go_to_view(
+                        &self.mailbox,
+                        MailboxView::Reserved(ReservedLabel::Snoozed),
+                        cx,
+                    ),
+                }
+                return;
+            }
+            // Another account keeps the view; anything else is a mailbox,
+            // also when it is the one the query already names.
+            SidebarRow::Scope { .. } => {}
+            _ => MailViews::leave(cx),
+        }
         self.mailbox.update(cx, |mailbox, cx| match row {
-            SidebarRow::Header(_) | SidebarRow::Folder { .. } => {}
+            SidebarRow::Header(_) | SidebarRow::Folder { .. } | SidebarRow::View { .. } => {}
             SidebarRow::Scope { scope, .. } => mailbox.set_scope(*scope, cx),
             SidebarRow::Mailbox { id, .. } => mailbox.go_to_label(id, cx),
             SidebarRow::Shared { id, .. } => mailbox.go_to_shared_label(*id, cx),
@@ -615,6 +804,38 @@ impl Sidebar {
                 )
                 .when(count > 0, |row| {
                     row.trailing(Badge::count(count).tone(if current {
+                        BadgeTone::Accent
+                    } else {
+                        BadgeTone::Neutral
+                    }))
+                })
+                .into_any_element(),
+            SidebarRow::View {
+                icon,
+                title,
+                count,
+                alert,
+                ..
+            } => base
+                .leading(Icon::new(icon).color(if alert {
+                    theme.danger
+                } else if current {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(weight)
+                        .text_color(label_color)
+                        .child(title),
+                )
+                .when(count > 0, |row| {
+                    row.trailing(Badge::count(count).tone(if alert {
+                        BadgeTone::Danger
+                    } else if current {
                         BadgeTone::Accent
                     } else {
                         BadgeTone::Neutral
@@ -806,10 +1027,11 @@ impl Render for Sidebar {
                 selectable_ix += 1;
             }
         }
-        div()
+        let frame = div()
             .id("sidebar")
             .key_context(format!("{} {}", context::MAIL_NAV, context::SIDEBAR).as_str())
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.focus_handle);
+        views::navigation(frame, &self.mailbox)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_first))
@@ -825,17 +1047,134 @@ impl Render for Sidebar {
             // The rows are direct children of the scroll area, so the cursor
             // row can be scrolled into view by its index (plus the padding).
             .child(
-                ScrollArea::new("sidebar-scroll", &self.scroll)
-                    .child(div().flex_none().h(space::S2))
-                    .children(children)
-                    .child(div().flex_none().h(space::S2)),
+                div().flex_1().min_h_0().child(
+                    ScrollArea::new("sidebar-scroll", &self.scroll)
+                        .child(div().flex_none().h(space::S2))
+                        .children(children)
+                        .child(div().flex_none().h(space::S2)),
+                ),
             )
+            .children(self.footer(cx).map(|footer| {
+                let dot = if footer.push {
+                    theme.success
+                } else {
+                    theme.text_faint
+                };
+                div()
+                    .id("sidebar-status")
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .px(space::S5)
+                    .py(space::S2)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_size(text::XS)
+                    .text_color(theme.text_faint)
+                    .when(!footer.backfill.is_empty(), |el| {
+                        el.child(div().truncate().child(footer.backfill.clone()))
+                            .when_some(footer.fraction, |el, fraction| {
+                                el.child(
+                                    div()
+                                        .h(px(2.))
+                                        .w_full()
+                                        .rounded_full()
+                                        .bg(theme.border)
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative(fraction))
+                                                .rounded_full()
+                                                .bg(if footer.paused {
+                                                    theme.text_faint
+                                                } else {
+                                                    theme.accent
+                                                }),
+                                        ),
+                                )
+                            })
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                            .child(div().min_w_0().truncate().child(footer.push_text.clone())),
+                    )
+            }))
+    }
+}
+
+impl Sidebar {
+    /// The status line for the accounts in view.
+    pub fn footer(&self, cx: &App) -> Option<SyncFooter> {
+        let mailbox = self.mailbox.read(cx);
+        sync_footer(
+            mailbox
+                .accounts_in_scope()
+                .filter_map(|account| mailbox.sync_status(account.id)),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status(phase: BackfillPhase, synced: u64, total: u64, push: bool) -> SyncStatus {
+        SyncStatus {
+            backfill: romail_core::syncpolicy::BackfillProgress {
+                phase,
+                threads_synced: synced,
+                estimated_total: total,
+                oldest_synced: None,
+            },
+            push_connected: push,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_footer_reports_older_mail_and_push_without_shouting() {
+        assert_eq!(sync_footer([].iter()), None);
+
+        // Nothing downloading, mail is pushed: one quiet word.
+        let idle = [status(BackfillPhase::Done, 900, 900, true)];
+        let footer = sync_footer(idle.iter()).unwrap();
+        assert_eq!(footer.backfill, "");
+        assert_eq!(footer.fraction, None);
+        assert!(footer.push);
+        assert_eq!(footer.push_text, "Live");
+
+        // Two accounts, one still downloading, one polled.
+        let mixed = [
+            status(BackfillPhase::Running, 1240, 8000, true),
+            status(BackfillPhase::Complete, 300, 300, false),
+        ];
+        let footer = sync_footer(mixed.iter()).unwrap();
+        assert_eq!(footer.backfill, "Older mail: 1240 of about 8000");
+        assert_eq!(footer.fraction, Some(1240. / 8000.));
+        assert!(!footer.push && !footer.paused);
+        assert_eq!(footer.push_text, "Live for 1 of 2 accounts");
+
+        // The total is not known for every account: no bar, no "of".
+        let unknown = [
+            status(BackfillPhase::Running, 40, 0, false),
+            status(BackfillPhase::Running, 10, 500, false),
+        ];
+        let footer = sync_footer(unknown.iter()).unwrap();
+        assert_eq!(footer.backfill, "Older mail: 50 conversations so far");
+        assert_eq!(footer.fraction, None);
+        assert_eq!(footer.push_text, "Checks every few minutes");
+
+        let paused = [status(BackfillPhase::Paused, 70, 700, true)];
+        let footer = sync_footer(paused.iter()).unwrap();
+        assert_eq!(footer.backfill, "Older mail paused at 70");
+        assert!(footer.paused);
+        assert_eq!(footer.fraction, Some(0.1));
+    }
 
     #[test]
     fn hex_colours_parse() {

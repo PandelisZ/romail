@@ -1,19 +1,26 @@
 //! The composer, driven by keystrokes through the shell against the
 //! in-memory demo provider.
 
+mod stack;
+
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use romail_app::app::{self, LaunchOptions};
 use romail_app::demo::{DemoAi, DemoProvider};
 use romail_app::state::{AppState, Services};
+use romail_app::ui::composer::schedule::{Typed, describe, local_clock};
+use romail_app::ui::composer::send::KeepUnscheduled;
 use romail_app::ui::composer::send::{self, RemoveLastAttachment, UndoSend};
 use romail_app::ui::composer::{
     AUTOSAVE_DELAY, ComposeIntent, Composer, ComposerLayout, SaveState,
 };
 use romail_app::ui::shell::{OverlayKind, Shell};
+use romail_app::ui::text_input::TextInput;
 use romail_core::query::AccountScope;
+use romail_core::richtext::{BlockStyle, draft_html};
 use romail_core::service::MailService;
 use romail_core::store::MailStore;
 use romail_core::{Account, ComposeMode, Draft, ThreadSummary};
+use romail_core::{BodyBlock, Timestamp};
 use std::time::Duration;
 
 fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
@@ -577,4 +584,585 @@ fn the_assistant_rewrites_the_body_on_request(cx: &mut TestAppContext) {
     assert_ne!(after, before, "the rewrite replaced the text");
     assert_eq!(after, "please send the report");
     assert!(composer.read_with(cx, |c, _| c.error().is_none()));
+}
+
+// ---------------------------------------------------------------------------
+// Round 3: rich text, links, titles, inline reply, send later
+// ---------------------------------------------------------------------------
+
+/// A new message with a recipient and a subject, the caret in the body.
+fn start_message(cx: &mut VisualTestContext, subject: &str) -> Entity<Composer> {
+    keys(cx, "c");
+    let composer = composer(cx);
+    type_text(cx, "someone@example.com");
+    keys(cx, "tab");
+    type_text(cx, subject);
+    keys(cx, "tab");
+    composer
+}
+
+fn body_of(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> Entity<TextInput> {
+    composer.read_with(cx, |composer, _| composer.body().clone())
+}
+
+#[gpui::test]
+fn formatting_is_saved_as_a_document_and_survives_reopening(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let message = start_message(cx, "Plan");
+    type_text(cx, "Hello team");
+    let draft = draft_of(&message, cx);
+    assert_eq!(draft.body, "Hello team");
+    assert_eq!(draft.rich, None, "an unformatted message is plain text");
+    assert_eq!(draft_html(&draft), None);
+    cx.executor()
+        .advance_clock(AUTOSAVE_DELAY + Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(
+        message.read_with(cx, |c, _| c.save_state().clone()),
+        SaveState::Saved
+    );
+
+    // Bold alone is an edit worth saving, and the toolbar shows it.
+    keys(cx, "alt-shift-left cmd-b");
+    assert!(message.read_with(cx, |c, _| c.format_state().bold));
+    assert_eq!(
+        message.read_with(cx, |c, _| c.save_state().clone()),
+        SaveState::Unsaved
+    );
+    keys(cx, "cmd-down enter");
+    keys(cx, "cmd-b");
+    type_text(cx, "first");
+    keys(cx, "cmd-shift-7 enter");
+    type_text(cx, "second");
+    assert_eq!(
+        message.read_with(cx, |c, _| c.format_state().block),
+        BlockStyle::NumberedList
+    );
+    let draft = draft_of(&message, cx);
+    assert_eq!(
+        draft.body, "Hello team\n\n1. first\n2. second",
+        "the plain mirror"
+    );
+    assert_eq!(
+        draft_html(&draft).as_deref(),
+        Some("<p>Hello <b>team</b></p><ol><li>first</li><li>second</li></ol>")
+    );
+    cx.executor()
+        .advance_clock(AUTOSAVE_DELAY + Duration::from_millis(100));
+    cx.run_until_parked();
+    let stored = provider.list_drafts(AccountScope::All).unwrap().remove(0);
+    assert_eq!(stored.rich, draft.rich);
+    assert_eq!(stored.body, draft.body);
+
+    // Reopened, the document is back in the editor, formatting included.
+    drop(message);
+    keys(cx, "escape");
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_composer(
+            ComposeIntent::Edit {
+                account: stored.account_id,
+                draft: stored.id.clone(),
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let reopened = composer(cx);
+    let again = draft_of(&reopened, cx);
+    assert_eq!(again.rich, stored.rich);
+    assert_eq!(again.body, stored.body);
+    assert_eq!(
+        body_of(&reopened, cx).read_with(cx, |body, _| body.text().to_owned()),
+        "Hello team\nfirst\nsecond",
+        "list numbers are not characters in the editor"
+    );
+    // Nothing changed, so closing leaves the stored draft alone.
+    keys(cx, "escape");
+    let after = provider.list_drafts(AccountScope::All).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].rich, stored.rich);
+}
+
+#[gpui::test]
+fn plain_text_mode_sends_no_formatting(cx: &mut TestAppContext) {
+    let (_shell, _provider, cx) = open_shell(cx);
+    let composer = start_message(cx, "Plain");
+    type_text(cx, "item");
+    keys(cx, "cmd-a cmd-b cmd-shift-8");
+    assert!(draft_of(&composer, cx).rich.is_some());
+    assert!(!composer.read_with(cx, |c, cx| c.is_plain_text(cx)));
+
+    keys(cx, "cmd-shift-t");
+    assert!(composer.read_with(cx, |c, cx| c.is_plain_text(cx)));
+    assert!(!composer.read_with(cx, |c, _| c.format_state().formatting));
+    let draft = draft_of(&composer, cx);
+    assert_eq!(draft.rich, None);
+    assert_eq!(draft.body, "- item", "the bullet is kept as a character");
+    // Formatting keys and the link editor are off.
+    keys(cx, "cmd-a cmd-b cmd-shift-u");
+    assert_eq!(draft_of(&composer, cx).rich, None);
+    assert!(composer.read_with(cx, |c, _| c.link_input().is_none()));
+
+    // Back on: formatting works again; the text is what it was.
+    keys(cx, "cmd-shift-t");
+    assert!(!composer.read_with(cx, |c, cx| c.is_plain_text(cx)));
+    assert_eq!(draft_of(&composer, cx).body, "- item");
+    keys(cx, "cmd-a cmd-i");
+    assert_eq!(
+        draft_html(&draft_of(&composer, cx)).as_deref(),
+        Some("<p><i>- item</i></p>")
+    );
+    keys(cx, "cmd-shift-backspace");
+}
+
+#[gpui::test]
+fn links_are_edited_in_a_popover(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let composer = start_message(cx, "Link");
+    type_text(cx, "read the docs");
+    keys(cx, "alt-shift-left cmd-shift-u");
+    let field = composer
+        .read_with(cx, |c, _| c.link_input().cloned())
+        .expect("the link popover is open");
+    assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "");
+
+    // Something a link must not point to is refused and stays editable.
+    type_text(cx, "javascript:alert(1)");
+    keys(cx, "enter");
+    assert!(composer.read_with(cx, |c, _| c.link_input().is_some()));
+    assert_eq!(draft_of(&composer, cx).rich, None);
+
+    // A bare host is completed.
+    keys(cx, "cmd-a");
+    type_text(cx, "example.com/docs");
+    keys(cx, "enter");
+    assert!(composer.read_with(cx, |c, _| c.link_input().is_none()));
+    assert_eq!(
+        draft_html(&draft_of(&composer, cx)).as_deref(),
+        Some("<p>read the <a href=\"https://example.com/docs\">docs</a></p>")
+    );
+    assert!(composer.read_with(cx, |c, _| c.format_state().link));
+
+    // The caret is back in the body, at the link: the popover now edits it.
+    type_text(cx, "!");
+    assert_eq!(draft_of(&composer, cx).body, "read the docs!");
+    keys(cx, "left cmd-shift-u");
+    let field = composer
+        .read_with(cx, |c, _| c.link_input().cloned())
+        .expect("the popover opens for the existing link");
+    assert_eq!(
+        field.read_with(cx, |field, _| field.text().to_owned()),
+        "https://example.com/docs"
+    );
+    // `escape` closes only the popover.
+    keys(cx, "escape");
+    assert!(composer.read_with(cx, |c, _| c.link_input().is_none()));
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    assert!(draft_of(&composer, cx).rich.is_some());
+
+    // Emptying the field removes the link.
+    keys(cx, "cmd-shift-u cmd-a backspace enter");
+    assert_eq!(draft_of(&composer, cx).rich, None);
+    assert_eq!(draft_of(&composer, cx).body, "read the docs!");
+    keys(cx, "cmd-shift-backspace");
+}
+
+#[gpui::test]
+fn an_edited_quote_becomes_quote_lines(cx: &mut TestAppContext) {
+    let (_shell, _provider, cx) = open_shell(cx);
+    keys(cx, "r");
+    let reply = composer(cx);
+    type_text(cx, "Thanks");
+    keys(cx, "cmd-a cmd-b");
+    let quoted = draft_of(&reply, cx).quoted.expect("a reply quotes");
+    // Untouched, the quote is sent below the text, escaped, as before.
+    let html = draft_html(&draft_of(&reply, cx)).unwrap();
+    assert!(
+        html.starts_with("<p><b>Thanks</b></p><blockquote><pre>"),
+        "{html}"
+    );
+
+    keys(cx, "cmd-shift-e");
+    let draft = draft_of(&reply, cx);
+    assert_eq!(draft.quoted.as_deref().unwrap_or_default(), "");
+    let document = draft.rich.clone().expect("formatted");
+    let quote_lines = quoted.lines().filter(|line| line.starts_with('>')).count();
+    assert!(quote_lines > 0);
+    assert_eq!(
+        document
+            .blocks
+            .iter()
+            .filter(|block| matches!(block, BodyBlock::Quote { .. }))
+            .count(),
+        quote_lines,
+        "every quoted line is a quote line"
+    );
+    // The words of the original are all still there, in order.
+    let words = |text: &str| -> Vec<String> {
+        text.split_whitespace()
+            .filter(|word| *word != ">")
+            .map(|word| word.trim_start_matches('>').to_owned())
+            .filter(|word| !word.is_empty())
+            .collect()
+    };
+    assert_eq!(words(&draft.body), words(&format!("Thanks {quoted}")));
+    assert!(draft.body.starts_with("Thanks\n\n"));
+    // What was written keeps its formatting, and the caret its place.
+    assert!(
+        draft_html(&draft)
+            .unwrap()
+            .starts_with("<p><b>Thanks</b></p>")
+    );
+    type_text(cx, "!");
+    assert!(draft_of(&reply, cx).body.starts_with("Thanks!\n\n"));
+    keys(cx, "cmd-shift-backspace");
+}
+
+#[gpui::test]
+fn the_title_follows_the_subject(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    keys(cx, "c");
+    let fresh = composer(cx);
+    assert_eq!(fresh.read_with(cx, |c, cx| c.title(cx)), "New message");
+    type_text(cx, "someone@example.com");
+    keys(cx, "tab tab");
+    type_text(cx, "text");
+    assert_eq!(
+        fresh.read_with(cx, |c, cx| c.title(cx)),
+        "Draft",
+        "no longer a new message once something is written"
+    );
+    keys(cx, "shift-tab");
+    type_text(cx, "Quarterly numbers");
+    assert_eq!(
+        fresh.read_with(cx, |c, cx| c.title(cx)),
+        "Quarterly numbers"
+    );
+    drop(fresh);
+    keys(cx, "escape");
+
+    // A reopened draft is titled by its subject, in the modal and popped out.
+    let saved = provider.list_drafts(AccountScope::All).unwrap().remove(0);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_composer(
+            ComposeIntent::Edit {
+                account: saved.account_id,
+                draft: saved.id.clone(),
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let reopened = composer(cx);
+    assert_eq!(
+        reopened.read_with(cx, |c, cx| c.title(cx)),
+        "Quarterly numbers"
+    );
+    drop(reopened);
+    keys(cx, "cmd-shift-o");
+    let popped = composer(cx);
+    assert_eq!(
+        popped.read_with(cx, |c, cx| c.title(cx)),
+        "Quarterly numbers"
+    );
+
+    // A reply is titled by its subject too.
+    keys(cx, "r");
+    let open = cx.update(|_, cx| send::open_composers(cx));
+    let reply = open
+        .iter()
+        .find(|c| c.read_with(cx, |c, _| c.layout()) == ComposerLayout::Modal)
+        .expect("the reply is open")
+        .clone();
+    assert!(reply.read_with(cx, |c, cx| c.title(cx)).starts_with("Re: "));
+}
+
+#[gpui::test]
+fn an_inline_reply_starts_compact_and_pops_out(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    let intent = ComposeIntent::Respond {
+        thread: thread.key.clone(),
+        mode: ComposeMode::Reply,
+    };
+    // What the reader does to dock a reply under the conversation.
+    let (inline, cx) = cx.add_window_view(|window, cx| Composer::inline(intent, window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        inline.read_with(cx, |c, _| c.layout()),
+        ComposerLayout::Inline
+    );
+    assert!(inline.read_with(cx, |c, _| c.header_collapsed()));
+    assert!(inline.read_with(cx, |c, _| c.is_ready()));
+
+    // Typing goes straight into the body; formatting works there.
+    type_text(cx, "On it");
+    keys(cx, "cmd-a cmd-i");
+    let draft = draft_of(&inline, cx);
+    assert_eq!(draft.body, "On it");
+    assert_eq!(draft.mode, ComposeMode::Reply);
+    assert!(!draft.to.is_empty());
+    assert!(
+        draft_html(&draft)
+            .unwrap()
+            .starts_with("<p><i>On it</i></p>")
+    );
+
+    // `cmd-shift-c` shows the header fields, focus in To.
+    keys(cx, "cmd-shift-c");
+    assert!(!inline.read_with(cx, |c, _| c.header_collapsed()));
+    type_text(cx, "extra@example.com");
+    assert_eq!(
+        inline.read_with(cx, |c, cx| c.to().read(cx).pending_text(cx).to_owned()),
+        "extra@example.com"
+    );
+
+    // Pop out: the same draft, formatting included, in its own window.
+    let before = cx.update(|_, cx| cx.windows().len());
+    keys(cx, "cmd-shift-o");
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), before + 1);
+    let popped = cx
+        .update(|_, cx| send::open_composers(cx))
+        .into_iter()
+        .find(|c| c.read_with(cx, |c, _| c.layout()) == ComposerLayout::Window)
+        .expect("a composer window opened");
+    let moved = popped.read_with(cx, |c, cx| c.draft_lenient(cx).expect("ready"));
+    assert_eq!(moved.id, draft.id);
+    assert_eq!(moved.rich, draft.rich);
+    assert!(moved.to.iter().any(|a| a.email == "extra@example.com"));
+}
+
+#[gpui::test]
+fn send_later_needs_a_sendable_message_and_a_readable_time(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    keys(cx, "c");
+    let composer = composer(cx);
+    // Without a recipient there is nothing to schedule.
+    keys(cx, "cmd-shift-enter");
+    assert!(composer.read_with(cx, |c, _| c.send_later_picker().is_none()));
+    assert!(composer.read_with(cx, |c, _| c.error().is_some()));
+
+    type_text(cx, "someone@example.com");
+    keys(cx, "tab");
+    type_text(cx, "Later");
+    keys(cx, "tab");
+    type_text(cx, "See you then");
+    keys(cx, "cmd-shift-enter");
+    let picker = composer
+        .read_with(cx, |c, _| c.send_later_picker().cloned())
+        .expect("the picker is open");
+
+    // Presets first; the arrow keys walk them.
+    let first = picker
+        .read_with(cx, |p, cx| p.choice(cx))
+        .expect("a preset");
+    keys(cx, "down");
+    let second = picker
+        .read_with(cx, |p, cx| p.choice(cx))
+        .expect("a preset");
+    assert!(second > first);
+    keys(cx, "up");
+    assert_eq!(picker.read_with(cx, |p, cx| p.choice(cx)), Some(first));
+    assert!(first > Timestamp::now());
+
+    // Typing replaces the presets with the time that was read.
+    type_text(cx, "soon");
+    assert!(matches!(
+        picker.read_with(cx, |p, cx| p.typed(cx)),
+        Typed::Problem(_)
+    ));
+    keys(cx, "enter");
+    assert!(
+        composer.read_with(cx, |c, _| c.send_later_picker().is_some()),
+        "nothing is scheduled for a time that cannot be read"
+    );
+    keys(cx, "cmd-a");
+    type_text(cx, "in 2 hours");
+    let typed = picker.read_with(cx, |p, cx| p.choice(cx)).expect("read");
+    let two_hours = Timestamp::now().plus(Duration::from_secs(2 * 3600));
+    assert!(typed.since(two_hours) < Duration::from_secs(5));
+    assert!(two_hours.since(typed) < Duration::from_secs(5));
+
+    // `escape` closes the picker only, and the caret is back in the body.
+    keys(cx, "escape");
+    assert!(composer.read_with(cx, |c, _| c.send_later_picker().is_none()));
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    type_text(cx, ".");
+    assert_eq!(draft_of(&composer, cx).body, "See you then.");
+
+    // The in-memory sample provider cannot schedule: the refusal is shown
+    // and the message stays open, nothing is lost or sent.
+    keys(cx, "cmd-shift-enter enter");
+    assert!(composer.read_with(cx, |c, _| c.send_later_picker().is_none()));
+    let error = composer.read_with(cx, |c, _| c.error().map(str::to_owned));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Could not schedule")),
+        "{error:?}"
+    );
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    assert!(!composer.read_with(cx, |c, _| c.is_sending()));
+    assert!(
+        provider
+            .list_mutations(AccountScope::All)
+            .unwrap()
+            .iter()
+            .all(|entry| !entry.mutation.is_send())
+    );
+    keys(cx, "cmd-shift-backspace");
+}
+
+/// Open a composer in a window of its own (the app's `open_window`) and
+/// return it with a context that types into that window.
+fn open_composer_window(
+    cx: &mut TestAppContext,
+    intent: ComposeIntent,
+) -> (Entity<Composer>, VisualTestContext) {
+    cx.update(|cx| romail_app::ui::composer::open_window(intent, cx));
+    cx.run_until_parked();
+    let handle = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .rev()
+            .find(|window| window.downcast::<Composer>().is_some())
+            .expect("a composer window opened")
+    });
+    let composer = handle
+        .downcast::<Composer>()
+        .unwrap()
+        .entity(cx)
+        .expect("the window shows a composer");
+    let window_cx = VisualTestContext::from_window(handle, cx);
+    window_cx.run_until_parked();
+    (composer, window_cx)
+}
+
+/// Send later against the real service, store and outbox (mock Gmail).
+#[gpui::test]
+fn a_scheduled_message_is_reopened_edited_and_put_back(cx: &mut TestAppContext) {
+    use stack::{HOME, Stack};
+    let dir = tempfile::tempdir().unwrap();
+    let mock = Stack::mock(0);
+    let stack = Stack::open(&mock, dir.path(), |_| {});
+    let account = stack.sign_in(HOME);
+    let service = stack.service().clone();
+    let scheduled =
+        |service: &romail_gmail::GmailService| service.list_scheduled(AccountScope::All).unwrap();
+    cx.update(|cx| {
+        AppState::install(stack.backend.services(), cx);
+        app::init(&LaunchOptions::default(), cx);
+    });
+    // Windows come and go in this test; this context outlives them.
+    let mut app = cx.clone();
+
+    // Write a formatted message and schedule it with the picker.
+    let intent = ComposeIntent::New {
+        account: account.id,
+    };
+    let (composer, cx) = cx.add_window_view(|window, cx| {
+        Composer::with_layout(intent, ComposerLayout::Window, window, cx)
+    });
+    cx.run_until_parked();
+    type_text(cx, "ada@example.com");
+    keys(cx, "tab");
+    type_text(cx, "Later");
+    keys(cx, "tab");
+    type_text(cx, "See you then");
+    keys(cx, "alt-shift-left cmd-b");
+    let draft = draft_of(&composer, cx);
+    assert!(scheduled(&service).is_empty());
+    keys(cx, "cmd-shift-enter");
+    type_text(cx, "in 2 hours");
+    keys(cx, "enter");
+    let entries = scheduled(&service);
+    assert_eq!(entries.len(), 1, "one message is on the schedule");
+    assert_eq!(entries[0].draft_id, draft.id);
+    let due = entries[0].send_at;
+    let two_hours = Timestamp::now().plus(Duration::from_secs(2 * 3600));
+    assert!(due.since(two_hours) < Duration::from_secs(10));
+    assert!(two_hours.since(due) < Duration::from_secs(10));
+    drop(composer);
+    app.run_until_parked();
+    assert!(
+        app.update(|cx| send::open_composers(cx)).is_empty(),
+        "the composer closed"
+    );
+    let stored = stack
+        .store()
+        .get_draft(account.id, &draft.id)
+        .unwrap()
+        .expect("the draft waits in Drafts");
+    assert_eq!(stored.rich, draft.rich, "formatting is stored with it");
+    assert!(
+        mock.messages(HOME).iter().all(|m| !m.has_label("SENT")),
+        "nothing has been sent"
+    );
+
+    // Reopen it: it is off the schedule while it is edited.
+    let edit = ComposeIntent::Edit {
+        account: account.id,
+        draft: draft.id.clone(),
+    };
+    let (reopened, mut window_cx) = open_composer_window(&mut app, edit.clone());
+    let cx = &mut window_cx;
+    assert_eq!(reopened.read_with(cx, |c, _| c.scheduled_for()), Some(due));
+    assert!(
+        scheduled(&service).is_empty(),
+        "it cannot leave half-edited"
+    );
+    assert_eq!(reopened.read_with(cx, |c, cx| c.title(cx)), "Later");
+    assert_eq!(
+        draft_of(&reopened, cx).rich,
+        draft.rich,
+        "the formatting came back"
+    );
+
+    // Edit and close: back on the schedule for the same time, with the edit.
+    reopened.update_in(cx, |c, window, cx| {
+        let body = c.body().clone();
+        body.update(cx, |body, cx| {
+            let end = body.text().len();
+            body.set_selection(end..end, cx);
+            body.focus(window, cx);
+        });
+    });
+    type_text(cx, " at noon");
+    let edited = draft_of(&reopened, cx);
+    assert_eq!(edited.body, "See you then at noon");
+    cx.dispatch_action(romail_app::keymap::Cancel);
+    cx.run_until_parked();
+    let entries = scheduled(&service);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].send_at, due);
+    assert_eq!(entries[0].draft_id, draft.id);
+    let stored = stack
+        .store()
+        .get_draft(account.id, &draft.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.body, "See you then at noon");
+
+    // Reopen and take it off the schedule for good: it stays a draft.
+    let (again, mut window_cx) = open_composer_window(&mut app, edit.clone());
+    let cx = &mut window_cx;
+    assert_eq!(again.read_with(cx, |c, _| c.scheduled_for()), Some(due));
+    cx.dispatch_action(KeepUnscheduled);
+    cx.run_until_parked();
+    assert_eq!(again.read_with(cx, |c, _| c.scheduled_for()), None);
+    cx.dispatch_action(romail_app::keymap::Cancel);
+    cx.run_until_parked();
+    assert!(scheduled(&service).is_empty());
+    assert!(
+        stack
+            .store()
+            .get_draft(account.id, &draft.id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(mock.messages(HOME).iter().all(|m| !m.has_label("SENT")));
+    // The times read the way the user is told them.
+    assert!(describe(due, local_clock()).contains(':'));
 }

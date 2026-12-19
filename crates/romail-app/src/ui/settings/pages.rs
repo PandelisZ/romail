@@ -5,11 +5,12 @@ use super::prefs::{self, Density, describe_minute, describe_seconds, presets_wit
 use super::rows::{Row, RowId, TextKind};
 use super::{Page, Settings};
 use crate::format;
-use crate::keymap::{self, Section, display_keys};
+use crate::keymap::display_keys;
 use crate::state::AppState;
 use crate::theme::{Theme, ThemeMode};
 use crate::ui::composer::send::keys as composer_keys;
 use gpui::App;
+use romail_core::account::{Availability, Feature};
 use romail_core::ai::AiStatus;
 use romail_core::color::{ACCOUNT_COLORS, normalize_hex};
 use romail_core::mcp::{ActionPolicy, McpServerStatus};
@@ -17,7 +18,6 @@ use romail_core::notify::NotifyRule;
 use romail_core::otp::OtpPostAction;
 use romail_core::{Account, Label, SyncPhase, SyncStatus, Timestamp};
 
-pub const SYNC_INTERVALS: [u64; 6] = [15, 30, 60, 120, 300, 900];
 pub const UNDO_WINDOWS: [u64; 5] = [0, 5, 10, 20, 30];
 pub const CLEAR_DELAYS: [u64; 5] = [0, 30, 60, 120, 300];
 pub const NOTCH_DURATIONS_MS: [u64; 5] = [3000, 4000, 6000, 8000, 10_000];
@@ -148,10 +148,11 @@ impl Settings {
             Page::General => self.general_rows(cx),
             Page::Accounts => self.account_rows(cx),
             Page::Labels => self.label_rows(cx),
+            Page::Rules => self.rules_rows(cx),
             Page::Notifications => self.notification_rows(cx),
             Page::Assistant => self.assistant_rows(cx),
             Page::Agents => self.agent_rows(cx),
-            Page::Shortcuts => Self::shortcut_rows(),
+            Page::Shortcuts => self.shortcut_rows(),
             Page::Data => self.data_rows(cx),
         }
     }
@@ -176,14 +177,7 @@ impl Settings {
                 Density::ALL.iter().position(|d| *d == density).unwrap_or(0),
             )
             .help("Height of the rows in the conversation list."),
-            Row::header("Mail"),
-            seconds_choice(
-                RowId::SyncInterval,
-                "Check for new mail every",
-                config.sync.poll_interval_secs,
-                &SYNC_INTERVALS,
-                "Never",
-            ),
+            Row::header("Sending"),
             seconds_choice(
                 RowId::UndoSend,
                 "Undo send",
@@ -195,8 +189,9 @@ impl Settings {
                 "How long a sent message waits before it leaves. {} takes it back.",
                 display_keys(composer_keys::UNDO_SEND)
             )),
-            Row::header("Signatures"),
         ];
+        rows.extend(self.mail_rows(cx));
+        rows.push(Row::header("Signatures"));
         let accounts = self.mailbox.read(cx).accounts();
         if accounts.is_empty() {
             rows.push(Row::note("Add an account to give it a signature."));
@@ -281,8 +276,16 @@ impl Settings {
                             .position(|rule| *rule == account.notify)
                             .unwrap_or(0),
                     ),
-                    Row::button(RowId::AccountReauth(id), "Sign in again…")
-                        .help("Renews access when Google asks for a new sign-in."),
+                    if account.connection.settings().is_some() {
+                        Row::button(RowId::AccountReauth(id), "Change app password or servers…")
+                            .help(
+                                "Paste a new app password (after revoking the old one, or when \
+                             sign-in fails) or correct the IMAP and SMTP servers.",
+                            )
+                    } else {
+                        Row::button(RowId::AccountReauth(id), "Sign in again…")
+                            .help("Renews access when Google asks for a new sign-in.")
+                    },
                     Row::danger(
                         RowId::AccountRemove(id),
                         if self.confirm == Some(RowId::AccountRemove(id)) {
@@ -297,8 +300,20 @@ impl Settings {
                 ]
                 .map(|row| row.indent(1)),
             );
+            // Before "Sign in again" and "Remove": how it connects and
+            // what it keeps.
+            let at = rows.len() - 2;
+            let more: Vec<Row> = self
+                .account_more_rows(account, cx)
+                .into_iter()
+                .map(|row| row.indent(1))
+                .collect();
+            rows.splice(at..at, more);
         }
-        rows.push(Row::button(RowId::AddAccount, "Add Google account…"));
+        rows.push(
+            Row::button(RowId::AddAccount, "Add account…")
+                .help("With your e-mail address and an app password."),
+        );
         if mailbox.accounts().len() > 1 {
             rows.push(
                 Row::button(RowId::AllAccounts, "Show all accounts together").help(format!(
@@ -309,33 +324,53 @@ impl Settings {
                 )),
             );
         }
-        rows.push(Row::header("Google sign-in"));
-        rows.push(Row::note(
-            "Romail signs in with your own Google OAuth client (type \"Desktop app\", with the \
-             Gmail API enabled). The values are stored in config.toml on this Mac only.",
+        let advanced = self.expanded.contains(&RowId::AccountsAdvanced);
+        rows.push(Row::disclosure(
+            RowId::AccountsAdvanced,
+            "Advanced",
+            advanced,
+            "Sign in with Google (OAuth client)",
+            None,
         ));
-        rows.push(Row::text(
-            RowId::GoogleClientId,
-            "Client ID",
-            config.google.client_id.clone().unwrap_or_default(),
-            "1234-abc.apps.googleusercontent.com",
-            TextKind::Plain,
-        ));
-        rows.push(Row::text(
-            RowId::GoogleClientSecret,
-            "Client secret",
-            config.google.client_secret.clone().unwrap_or_default(),
-            "GOCSPX-…",
-            TextKind::Secret,
-        ));
-        rows.push(Row::info(
-            "Status",
-            if config.google.is_configured() {
-                "OAuth client configured"
-            } else {
-                "No OAuth client yet"
-            },
-        ));
+        if advanced {
+            rows.extend(
+                [
+                    Row::note(
+                        "Only needed for Gmail filters, the vacation responder and label \
+                         colours in Gmail. It uses the Gmail API with an OAuth client of your \
+                         own (type \"Desktop app\", Gmail API enabled); the values are stored \
+                         in config.toml on this Mac only.",
+                    ),
+                    Row::text(
+                        RowId::GoogleClientId,
+                        "Client ID",
+                        config.google.client_id.clone().unwrap_or_default(),
+                        "1234-abc.apps.googleusercontent.com",
+                        TextKind::Plain,
+                    ),
+                    Row::text(
+                        RowId::GoogleClientSecret,
+                        "Client secret",
+                        config.google.client_secret.clone().unwrap_or_default(),
+                        "GOCSPX-…",
+                        TextKind::Secret,
+                    ),
+                    Row::info(
+                        "Status",
+                        if config.google.is_configured() {
+                            "OAuth client configured"
+                        } else {
+                            "No OAuth client yet"
+                        },
+                    ),
+                    Row::button(
+                        RowId::AddGoogleAccount,
+                        "Sign in with Google (OAuth client required)…",
+                    ),
+                ]
+                .map(|row| row.indent(1)),
+            );
+        }
         if config.demo {
             rows.push(Row::info("Mode", "Demo data (nothing is sent)"));
         }
@@ -512,6 +547,9 @@ impl Settings {
         let notify_selected = label.local.notify.map_or(0, |rule| {
             1 + NotifyRule::ALL.iter().position(|r| *r == rule).unwrap_or(0)
         });
+        let remote_colors = self
+            .capabilities(account)
+            .availability(Feature::RemoteLabelColors);
         let mut inner = vec![
             Row::text(
                 RowId::LabelName(id.clone()),
@@ -521,13 +559,25 @@ impl Settings {
                 TextKind::Plain,
             )
             .help("Nested labels move with it. Parent/Child nests a label."),
-            Row::swatches(RowId::LabelColor(id.clone()), "Colour", colors, selected)
-                .help("Only in Romail; Gmail keeps its own colour."),
-            Row::button(
-                RowId::LabelPushColor(id.clone()),
-                "Use this colour in Gmail too",
-            )
-            .help("Works for colours in Gmail's label palette."),
+            Row::swatches(RowId::LabelColor(id.clone()), "Colour", colors, selected).help(
+                match &remote_colors {
+                    Availability::Unsupported { reason } => *reason,
+                    _ => "Only in Romail; Gmail keeps its own colour.",
+                },
+            ),
+        ];
+        // Writing the colour to Gmail needs the Gmail API; an IMAP account
+        // is told why (above) instead of being offered a button that fails.
+        if remote_colors == Availability::Available {
+            inner.push(
+                Row::button(
+                    RowId::LabelPushColor(id.clone()),
+                    "Use this colour in Gmail too",
+                )
+                .help("Works for colours in Gmail's label palette."),
+            );
+        }
+        inner.extend([
             Row::toggle(
                 RowId::LabelVisible(id.clone()),
                 "Show in the sidebar",
@@ -539,7 +589,7 @@ impl Settings {
                 notify_options,
                 notify_selected,
             ),
-        ];
+        ]);
         if shared.is_none() {
             inner.push(
                 Row::button(RowId::LabelShare(id.clone()), "Share across accounts")
@@ -802,54 +852,6 @@ impl Settings {
                 format!("{}  {}", format::list_date(entry.at, now), entry.tool),
                 format!("{:?} · {who} · {}", entry.outcome, entry.summary),
             ));
-        }
-        rows
-    }
-
-    fn shortcut_rows() -> Vec<Row> {
-        let shortcuts = keymap::default_shortcuts();
-        let sections = [
-            Section::Navigation,
-            Section::Actions,
-            Section::Compose,
-            Section::Labels,
-            Section::Ai,
-            Section::Integrations,
-            Section::Application,
-        ];
-        let mut rows = Vec::new();
-        for section in sections {
-            rows.push(Row::header(section.title()));
-            for shortcut in shortcuts
-                .iter()
-                .filter(|s| s.section == section && !s.alias)
-            {
-                rows.push(Row::info(shortcut.title, shortcut.display_keys()));
-            }
-            if section == Section::Compose {
-                for (title, keys) in [
-                    ("Send from the next account", composer_keys::NEXT_FROM),
-                    ("Open the composer in a window", composer_keys::POP_OUT),
-                    ("Edit the quoted text", composer_keys::EDIT_QUOTE),
-                    (
-                        "Remove the last attachment",
-                        composer_keys::REMOVE_ATTACHMENT,
-                    ),
-                    ("Undo send", composer_keys::UNDO_SEND),
-                ] {
-                    rows.push(Row::info(title, display_keys(keys)));
-                }
-            }
-        }
-        rows.push(Row::header("In Settings"));
-        for (title, keys) in [
-            ("Move", "up"),
-            ("Change a value", "left"),
-            ("Edit, toggle or press", "enter"),
-            ("Next page", "tab"),
-            ("Save a multi-line field", "cmd-enter"),
-        ] {
-            rows.push(Row::info(title, display_keys(keys)));
         }
         rows
     }

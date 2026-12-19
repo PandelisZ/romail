@@ -31,7 +31,11 @@
 //! [`set_theme_mode`], [`prefs`], and [`mcp_confirm`] (the dialog that asks
 //! before an agent's guarded action).
 
+pub mod chrome;
+pub mod contacts;
 pub mod mcp_confirm;
+pub mod more;
+pub mod outbox;
 pub mod pages;
 pub mod prefs;
 pub mod rows;
@@ -49,8 +53,8 @@ use gpui::{
     prelude::*, px,
 };
 use pages::{
-    CLEAR_DELAYS, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, SYNC_INTERVALS, UNDO_WINDOWS,
-    account_swatches, label_swatches,
+    CLEAR_DELAYS, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, UNDO_WINDOWS, account_swatches,
+    label_swatches,
 };
 use prefs::{Density, presets_with};
 use romail_core::ai::AiStatus;
@@ -81,6 +85,8 @@ pub enum Page {
     General,
     Accounts,
     Labels,
+    /// Gmail filters, vacation responder, blocked senders.
+    Rules,
     Notifications,
     Assistant,
     Agents,
@@ -89,10 +95,11 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::General,
         Page::Accounts,
         Page::Labels,
+        Page::Rules,
         Page::Notifications,
         Page::Assistant,
         Page::Agents,
@@ -105,6 +112,7 @@ impl Page {
             Page::General => "General",
             Page::Accounts => "Accounts",
             Page::Labels => "Labels",
+            Page::Rules => "Rules",
             Page::Notifications => "Notifications",
             Page::Assistant => "Assistant",
             Page::Agents => "Agents (MCP)",
@@ -118,11 +126,12 @@ impl Page {
             Page::General => IconName::Settings,
             Page::Accounts => IconName::User,
             Page::Labels => IconName::Tag,
+            Page::Rules => IconName::Layers,
             Page::Notifications => IconName::Mail,
             Page::Assistant => IconName::Sparkles,
             Page::Agents => IconName::Command,
             Page::Shortcuts => IconName::Keyboard,
-            Page::Data => IconName::Layers,
+            Page::Data => IconName::File,
         }
     }
 }
@@ -181,6 +190,8 @@ pub struct Settings {
     mcp_token: Option<Result<String, String>>,
     mcp_snippets: Vec<(String, String)>,
     mcp_status: Option<McpServerStatus>,
+    /// Capabilities, retention, rules and the shortcut recorder (`more.rs`).
+    extra: more::Extra,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -284,8 +295,10 @@ impl Settings {
             mcp_token: None,
             mcp_snippets: Vec::new(),
             mcp_status: None,
+            extra: more::Extra::default(),
             _subscriptions: subscriptions,
         };
+        this.load_extra(cx);
         this.page_shown(cx);
         this
     }
@@ -331,6 +344,7 @@ impl Settings {
         self.cursor = None;
         self.confirm = None;
         self.editing = None;
+        self.cancel_recording(cx);
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.page_shown(cx);
         cx.notify();
@@ -346,6 +360,7 @@ impl Settings {
     fn page_shown(&mut self, cx: &mut Context<Self>) {
         match self.page {
             Page::Labels => self.load_suggestions(cx),
+            Page::Rules => self.load_rules(true, cx),
             Page::Agents => self.load_agents(cx),
             Page::Data => self.load_stats(cx),
             _ => {}
@@ -587,6 +602,10 @@ impl Settings {
         if !matches!(value, V::Press) {
             self.confirm = None;
         }
+        let (id, value) = match self.apply_more(id, value, window, cx) {
+            Ok(()) => return,
+            Err(other) => other,
+        };
         match (id, value) {
             // ---- general ----
             (R::Theme, V::Index(i)) => {
@@ -600,12 +619,6 @@ impl Settings {
                     prefs::set_density(*density, cx);
                 }
             }
-            (R::SyncInterval, V::Index(i)) => self.config(cx, |c| {
-                let (values, _) = presets_with(c.sync.poll_interval_secs, &SYNC_INTERVALS);
-                if let Some(v) = values.get(i) {
-                    c.sync.poll_interval_secs = *v;
-                }
-            }),
             (R::UndoSend, V::Index(i)) => self.config(cx, |c| {
                 let (values, _) = presets_with(c.sync.undo_send_secs, &UNDO_WINDOWS);
                 if let Some(v) = values.get(i) {
@@ -1156,6 +1169,9 @@ impl Settings {
         event: &MailboxEvent,
         cx: &mut Context<Self>,
     ) {
+        if let MailboxEvent::Service(event) = event {
+            self.on_service_event(event, cx);
+        }
         match event {
             // A label created here got its Gmail id: follow it.
             MailboxEvent::Service(ServiceEvent::LabelIdAssigned {
@@ -1178,6 +1194,8 @@ impl Settings {
     fn on_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             self.cancel_edit(window, cx);
+        } else if self.recording().is_some() {
+            self.cancel_recording(cx);
         } else if self.confirm.take().is_some() {
             cx.notify();
         } else {
@@ -1197,6 +1215,10 @@ impl Settings {
             return;
         }
         if modifiers.platform || modifiers.control || modifiers.alt {
+            return;
+        }
+        if self.shortcut_key(key, modifiers.shift, cx) {
+            cx.stop_propagation();
             return;
         }
         match key {
@@ -1405,6 +1427,41 @@ impl Settings {
             Control::Button { .. } => div()
                 .flex_none()
                 .when(selected, |el| el.child(KeyHint::keys("enter").subtle()))
+                .into_any_element(),
+            Control::Keys {
+                keys,
+                customized,
+                recording,
+            } => div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::S2)
+                .when(*recording, |el| {
+                    el.child(
+                        div()
+                            .text_size(text::SM)
+                            .text_color(theme.accent)
+                            .child("Recording…"),
+                    )
+                })
+                .when(*customized && !*recording, |el| {
+                    el.child(
+                        div()
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child("Changed"),
+                    )
+                })
+                .child(if keys.is_empty() {
+                    div()
+                        .text_size(text::SM)
+                        .text_color(theme.text_faint)
+                        .child(if *recording { "" } else { "None" })
+                        .into_any_element()
+                } else {
+                    KeyHint::new(keys.clone()).into_any_element()
+                })
                 .into_any_element(),
             Control::Disclosure { detail, .. } => div()
                 .min_w_0()

@@ -37,7 +37,10 @@
 
 pub mod attachments;
 pub mod body;
+pub mod extras;
 pub mod sample;
+
+pub use extras::{print_thread, set_printer};
 
 pub use body::{is_safe_link, render_body};
 
@@ -95,6 +98,9 @@ actions!(
         OpenLink,
         /// `cmd-c`: copy the current message as plain text.
         CopyMessage,
+        /// `b`: the sender of the current message (history, conversations,
+        /// block).
+        PeekSender,
     ]
 );
 
@@ -116,6 +122,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-o", OpenAttachment, reader),
         KeyBinding::new("w", OpenLink, reader),
         KeyBinding::new("cmd-c", CopyMessage, reader),
+        KeyBinding::new("b", PeekSender, reader),
     ]
 }
 
@@ -439,6 +446,8 @@ pub struct Reader {
     pending_scroll: Option<usize>,
     label_picker: Option<HostedLabelPicker>,
     link_picker: Option<HostedLinkPicker>,
+    /// Snooze, unsubscribe, block, print, the sender card ([`extras`]).
+    extras: extras::Extras,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -453,6 +462,7 @@ impl Reader {
         bind_keys(cx);
         let mailbox = AppState::mailbox(cx);
         let subscription = cx.subscribe(&mailbox, Self::on_mailbox_event);
+        let (extras, extras_subscription) = extras::Extras::new(cx);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             service: AppState::service(cx),
@@ -480,7 +490,8 @@ impl Reader {
             pending_scroll: None,
             label_picker: None,
             link_picker: None,
-            _subscriptions: vec![subscription],
+            extras,
+            _subscriptions: vec![subscription, extras_subscription],
         };
         this.load(true, cx);
         this
@@ -796,6 +807,7 @@ impl Reader {
             self.marked_read = None;
             self.label_picker = None;
             self.link_picker = None;
+            self.extras.close();
         }
         self.thread = Some(Arc::new(thread));
         self.rebuild_header_chips(cx);
@@ -1176,6 +1188,7 @@ impl Reader {
             });
         window.focus(&view.focus_handle(cx), cx);
         self.link_picker = None;
+        self.extras.close();
         self.label_picker = Some(HostedLabelPicker {
             view,
             _subscription: subscription,
@@ -1224,7 +1237,9 @@ impl Reader {
         });
         let subscriptions = [
             cx.subscribe(&view, |this, _, event: &PickerEvent, cx| {
-                let PickerEvent::Chosen { index, .. } = event;
+                let PickerEvent::Chosen { index, .. } = event else {
+                    return;
+                };
                 let url = this
                     .link_picker
                     .as_ref()
@@ -1240,6 +1255,7 @@ impl Reader {
         ];
         window.focus(&view.focus_handle(cx), cx);
         self.label_picker = None;
+        self.extras.close();
         self.link_picker = Some(HostedLinkPicker {
             view,
             urls,
@@ -1249,7 +1265,9 @@ impl Reader {
     }
 
     fn close_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.label_picker.take().is_some() | self.link_picker.take().is_some();
+        let open = self.label_picker.take().is_some()
+            | self.link_picker.take().is_some()
+            | self.extras.close();
         if open {
             window.focus(&self.focus_handle, cx);
             cx.notify();
@@ -1320,6 +1338,11 @@ impl Reader {
                         .action(Box::new(MoveTo)),
                 )
             })
+            .child(
+                IconButton::new("reader-snooze", IconName::Clock)
+                    .tooltip("Snooze…", Some(&key("h")))
+                    .action(Box::new(crate::keymap::Snooze)),
+            )
             .child(divider())
             .child(
                 IconButton::new("reader-reply", IconName::Reply)
@@ -1344,9 +1367,22 @@ impl Reader {
                     .tooltip("Summarize with AI", Some(&key("cmd-shift-s")))
                     .action(Box::new(AiSummarize)),
             )
+            .when(!narrow, |el| {
+                el.child(
+                    IconButton::new("reader-sender", IconName::User)
+                        .tooltip("About the sender", Some(&key("b")))
+                        .action(Box::new(PeekSender)),
+                )
+                .child(
+                    IconButton::new("reader-print", IconName::File)
+                        .tooltip("Print or save as PDF", Some(&key("cmd-p")))
+                        .action(Box::new(crate::keymap::Print)),
+                )
+            })
     }
 
-    fn render_header(&self, thread: &LoadedThread, cx: &App) -> AnyElement {
+    fn render_header(&self, thread: &LoadedThread, cx: &mut Context<Self>) -> AnyElement {
+        let notices = self.render_notices(thread, cx);
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let summary = &thread.detail.summary;
@@ -1410,6 +1446,7 @@ impl Reader {
                     .child(format::count_noun(count as u64, "message", "messages"))
                     .children(chips),
             )
+            .children(notices)
             .into_any_element()
     }
 
@@ -2145,7 +2182,9 @@ impl Render for Reader {
                 .update(cx, |reader, cx| reader.close_pickers(window, cx))
                 .ok();
         };
-        let picker = if let Some(hosted) = &self.label_picker {
+        let picker = if let Some(view) = self.extras.overlay() {
+            Some(picker::window_layer(view, dismiss, window, cx))
+        } else if let Some(hosted) = &self.label_picker {
             Some(picker::window_layer(
                 hosted.view.clone(),
                 dismiss,
@@ -2159,13 +2198,32 @@ impl Render for Reader {
         };
         // The outer element carries no key context: a picker's text field
         // must not sit inside `MailNav`.
+        let frame = div()
+            .id("reader")
+            .key_context(format!("{} {}", context::MAIL_NAV, context::READER).as_str())
+            .track_focus(&self.focus_handle);
         div()
             .size_full()
             .child(
-                div()
-                    .id("reader")
-                    .key_context(format!("{} {}", context::MAIL_NAV, context::READER).as_str())
-                    .track_focus(&self.focus_handle)
+                crate::ui::thread_list::views::navigation(frame, &self.mailbox)
+                    .on_action(cx.listener(Self::snooze))
+                    .on_action(cx.listener(Self::unsnooze))
+                    .on_action(cx.listener(Self::toggle_mute))
+                    .on_action(cx.listener(Self::print))
+                    .on_action(cx.listener(Self::retry_failed))
+                    .on_action(cx.listener(|this, _: &PeekSender, window, cx| {
+                        this.peek_current_sender(window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &crate::keymap::Unsubscribe, window, cx| {
+                            this.confirm_unsubscribe(window, cx);
+                        }),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &crate::keymap::BlockSender, window, cx| {
+                            this.confirm_block_current(window, cx);
+                        }),
+                    )
                     .on_action(cx.listener(Self::select_next))
                     .on_action(cx.listener(Self::select_prev))
                     .on_action(cx.listener(Self::select_first))

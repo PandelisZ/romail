@@ -421,19 +421,40 @@ pub fn main_window_options(options: &LaunchOptions, cx: &App) -> WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("Romail".into()),
+            // The app draws a unified toolbar; the system draws only the
+            // traffic lights, on the glass sidebar.
             appears_transparent: true,
-            // Vertically centred in the 40px title bar.
-            traffic_light_position: Some(point(px(13.), px(13.))),
+            traffic_light_position: Some(point(px(TRAFFIC_LIGHTS.0), px(TRAFFIC_LIGHTS.1))),
         }),
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+        // Blurred (a real behind-window `NSVisualEffectView` under the
+        // content view) while the theme's glass is on; opaque under Reduce
+        // Transparency. `Theme::apply` keeps it in step afterwards.
+        window_background: Theme::get(cx).window_background(),
         ..Default::default()
     }
 }
+
+/// Where the traffic lights sit: vertically centred in the 44 px toolbar
+/// (`Theme::titlebar_height`), inset like a system sidebar window.
+pub const TRAFFIC_LIGHTS: (f32, f32) = (15., 15.);
 
 fn open_main_window(
     options: &LaunchOptions,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Shell>>> {
+    // G1: adopt the system's appearance (dark/light, accent colour, Reduce
+    // Transparency, Increase Contrast, Reduce Motion) before the window is
+    // created, so it opens blurred or opaque as the theme needs, and keep
+    // following it. A `--screenshot` run renders the scene without a
+    // desktop behind it, so it stays solid.
+    let ui = integration::ui::backend(cx).map(|backend| backend.config().ui);
+    let (translucency, high_contrast) = match (&options.screenshot, ui) {
+        (Some(_), ui) => (Some(false), ui.and_then(|ui| ui.high_contrast)),
+        (None, Some(ui)) => (ui.translucency, ui.high_contrast),
+        (None, None) => (None, None),
+    };
+    crate::theme::follow_system(translucency, high_contrast, cx);
     let window_options = main_window_options(options, cx);
     cx.open_window(window_options, |window, cx| {
         window.on_window_should_close(cx, |_, cx| {

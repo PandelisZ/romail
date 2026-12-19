@@ -42,6 +42,12 @@ pub struct RowDisplay {
     pub important: bool,
     pub has_attachments: bool,
     pub has_draft: bool,
+    /// `until Tue 08:00` while the thread is snoozed with a wake time this
+    /// Mac knows, `snoozed` when only the label says so, else empty.
+    pub snoozed: SharedString,
+    /// The thread came back from a snooze and is at the top because of it.
+    pub resurfaced: bool,
+    pub muted: bool,
 }
 
 /// What a row is drawn against. Borrowed from the mailbox while a page is
@@ -123,6 +129,11 @@ pub fn label_chips(
             continue;
         };
         if label.is_system() {
+            continue;
+        }
+        // Snoozed and Muted have their own markers; their carrier labels
+        // are not shown as chips.
+        if romail_core::labels::ReservedLabel::is_reserved_name(&label.name) {
             continue;
         }
         if matches!(view, Some(MailboxView::Label(viewed)) if viewed == id) {
@@ -213,6 +224,22 @@ impl RowDisplay {
             important: thread.important,
             has_attachments: thread.has_attachments,
             has_draft: thread.has_draft,
+            snoozed: match thread.local.snoozed_until {
+                Some(at) => format!("until {}", super::snooze::format_when(at, cx.now)).into(),
+                None if matches!(
+                    cx.view,
+                    MailboxView::Reserved(romail_core::labels::ReservedLabel::Snoozed)
+                ) =>
+                {
+                    "snoozed".into()
+                }
+                None => SharedString::default(),
+            },
+            resurfaced: thread
+                .local
+                .resurfaced_at
+                .is_some_and(|at| at >= thread.last_date),
+            muted: thread.local.muted,
         }
     }
 }
@@ -345,6 +372,22 @@ mod tests {
         assert!(row.unread && row.starred && row.has_attachments && !row.has_draft);
         assert!(row.chips.is_empty(), "system labels are not chips");
         assert!(row.account.is_none());
+        assert!(row.snoozed.is_empty() && !row.resurfaced && !row.muted);
+
+        // Snoozed with a wake time, muted, and back from a snooze.
+        let mut local = thread(&["INBOX"]);
+        local.local.snoozed_until = Some(Timestamp::from_millis(3 * 3_600_000));
+        local.local.muted = true;
+        let row = RowDisplay::build(&local, None, None, &labels(), &cx);
+        assert!(row.snoozed.starts_with("until "), "{}", row.snoozed);
+        assert!(row.muted && !row.resurfaced);
+        local.local.snoozed_until = None;
+        local.local.resurfaced_at = Some(Timestamp::from_millis(60_000));
+        let row = RowDisplay::build(&local, None, None, &labels(), &cx);
+        assert!(row.snoozed.is_empty() && row.resurfaced);
+        // A newer message than the wake-up: an ordinary row again.
+        local.last_date = Timestamp::from_millis(120_000);
+        assert!(!RowDisplay::build(&local, None, None, &labels(), &cx).resurfaced);
 
         let mut empty = thread(&[]);
         empty.subject = "  ".into();

@@ -97,6 +97,10 @@ impl Pane {
 /// with more claim to the space (see [`visible_panes`]).
 pub const READER_MIN_WIDTH: f32 = 340.;
 
+/// Room the toolbar leaves at its leading edge for the traffic lights when
+/// no sidebar column carries them (see `app::TRAFFIC_LIGHTS`).
+const TRAFFIC_LIGHTS_WIDTH: f32 = 82.;
+
 /// Widths of the fixed-size panes (the reader takes what is left).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneWidths {
@@ -957,7 +961,15 @@ impl Shell {
 
     // ---- rendering ----
 
-    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The unified toolbar over the content column. `leading_window_controls`
+    /// is false when the glass sidebar column sits to its left and carries
+    /// the traffic lights.
+    fn render_titlebar(
+        &self,
+        leading_window_controls: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = Theme::get(cx).clone();
         let mailbox = self.mailbox.read(cx);
         let scope: SharedString = match mailbox.current_account() {
@@ -986,8 +998,13 @@ impl Shell {
                 )
             })
         });
-        // Full-screen windows have no traffic lights to leave room for.
-        let lights = if window.is_fullscreen() { 12. } else { 78. };
+        // Full-screen windows have no traffic lights to leave room for, and
+        // neither has a toolbar that starts to the right of the sidebar.
+        let lights = if leading_window_controls && !window.is_fullscreen() {
+            TRAFFIC_LIGHTS_WIDTH
+        } else {
+            16.
+        };
         let key = |keys: &str| km::display_keys(keys);
         div()
             .id("titlebar")
@@ -997,8 +1014,8 @@ impl Shell {
             .items_center()
             .gap(space::S3)
             .pl(px(lights))
-            .pr(space::S2)
-            .bg(theme.sidebar)
+            .pr(space::S3)
+            .bg(theme.glass_chrome)
             .border_b_1()
             .border_color(theme.border)
             .window_control_area(WindowControlArea::Drag)
@@ -1044,23 +1061,25 @@ impl Shell {
                     .overflow_hidden()
                     .items_center()
                     .gap(space::S2)
-                    .w(px(300.))
-                    .h(px(26.))
-                    .px(space::S2)
-                    .rounded(radius::MD)
+                    .w(px(320.))
+                    .h(theme.control_height)
+                    .px(space::S3)
+                    // A capsule, like the system's toolbar search field.
+                    .rounded(radius::FULL)
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.background)
+                    .bg(theme.control_fill)
+                    .shadow(theme.shadow_control())
                     .text_size(text::SM)
-                    .text_color(theme.text_faint)
+                    .text_color(theme.text_muted)
                     .cursor_pointer()
-                    .hover(|style| style.border_color(theme.border_strong))
+                    .hover(|style| style.bg(theme.control_fill_hover))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(km::Search), cx))
                     .child(
                         Icon::new(IconName::Search)
                             .size(px(13.))
-                            .color(theme.text_faint),
+                            .color(theme.text_muted),
                     )
                     // While results are listed, the field shows what was
                     // searched for, as a search field would.
@@ -1161,11 +1180,11 @@ impl Shell {
             .justify_between()
             .gap(space::S4)
             .px(space::S3)
-            .bg(theme.sidebar)
+            .bg(theme.glass_chrome)
             .border_t_1()
             .border_color(theme.border)
             .text_size(text::XS)
-            .text_color(theme.text_faint)
+            .text_color(theme.text_muted)
             .child(
                 div()
                     .flex()
@@ -1206,12 +1225,76 @@ impl Shell {
             )
     }
 
-    fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The window below the overlays: the glass sidebar column (full height,
+    /// under the traffic lights) beside the content column (toolbar, panes,
+    /// status bar). Nothing here paints the window itself: what the sidebar
+    /// and chrome leave translucent shows the blurred desktop.
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let shown = if self.has_accounts(cx) {
+            self.panes_shown(window, cx)
+        } else {
+            Vec::new()
+        };
+        // Alone in a narrow window the sidebar is the content.
+        let sidebar_column = shown.contains(&Pane::Sidebar) && shown.len() > 1;
+        let content = div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(self.render_titlebar(!sidebar_column, window, cx))
+            .child(div().flex_1().min_h_0().flex().child(self.render_panes(
+                !sidebar_column,
+                window,
+                cx,
+            )))
+            .child(self.render_statusbar(window, cx));
+        if !sidebar_column {
+            return content.into_any_element();
+        }
+        let sidebar = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                // Room for the traffic lights; drags the window like a title bar.
+                div()
+                    .id("sidebar-titlebar")
+                    .flex_none()
+                    .h(theme.titlebar_height)
+                    .bg(theme.glass_sidebar)
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_click(|event, window, _| {
+                        if event.click_count() == 2 {
+                            window.titlebar_double_click();
+                        }
+                    }),
+            )
+            .child(div().flex_1().min_h_0().child(self.sidebar.clone()));
+        SplitPane::new(
+            "sidebar-split",
+            &self.sidebar_split,
+            FixedSide::Start,
+            sidebar,
+            content,
+        )
+        .into_any_element()
+    }
+
+    /// The panes of the content column. `with_sidebar` is true only when
+    /// the sidebar is not drawn as its own column by [`Self::render_body`].
+    fn render_panes(
+        &self,
+        with_sidebar: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if !self.has_accounts(cx) {
             return self.onboarding.clone().into_any_element();
         }
         let shown = self.panes_shown(window, cx);
-        let has = |pane: Pane| shown.contains(&pane);
+        let has = |pane: Pane| shown.contains(&pane) && (pane != Pane::Sidebar || with_sidebar);
         // Built right to left: each fixed-width pane splits off what is
         // left, and the reader (or, without it, the last pane) flexes.
         let mut rest: Option<AnyElement> = None;
@@ -1562,19 +1645,12 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            // No window fill: the sidebar and chrome are glass over the
+            // blurred window, and every pane paints its own surface.
             .text_color(theme.text)
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
-            .child(self.render_titlebar(window, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_panes(window, cx)),
-            )
-            .child(self.render_statusbar(window, cx))
+            .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
             .children(overlay)
             // Toasts float above everything, centred over the status bar.
             .child(

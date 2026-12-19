@@ -67,6 +67,9 @@ pub struct PickerItem {
     pub mark: Mark,
     /// Lower-cased text the filter matches against.
     haystack: String,
+    /// Listed whatever the filter text is (a row made *from* that text,
+    /// such as the snooze picker's typed time).
+    always: bool,
 }
 
 impl PickerItem {
@@ -81,6 +84,7 @@ impl PickerItem {
             icon: None,
             mark: Mark::Hidden,
             haystack,
+            always: false,
         }
     }
     pub fn color(mut self, color: Option<Hsla>) -> Self {
@@ -93,6 +97,11 @@ impl PickerItem {
     }
     pub fn mark(mut self, mark: Mark) -> Self {
         self.mark = mark;
+        self
+    }
+    /// List this row whatever the filter text is, after the matching rows.
+    pub fn always_listed(mut self) -> Self {
+        self.always = true;
         self
     }
 }
@@ -109,10 +118,12 @@ pub fn filter_items(items: &[PickerItem], query: &str) -> Vec<usize> {
     let mut matches: Vec<(u8, usize)> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| words.iter().all(|word| item.haystack.contains(word)))
+        .filter(|(_, item)| item.always || words.iter().all(|word| item.haystack.contains(word)))
         .map(|(ix, item)| {
             let title = item.title.to_lowercase();
-            let rank = if title.starts_with(&query) {
+            let rank = if item.always {
+                3
+            } else if title.starts_with(&query) {
                 0
             } else if title
                 .split(|c: char| !c.is_alphanumeric())
@@ -133,6 +144,9 @@ pub fn filter_items(items: &[PickerItem], query: &str) -> Vec<usize> {
 pub enum PickerEvent {
     /// The row at `index` (into the items given to the picker) was chosen.
     Chosen { index: usize, keep_open: bool },
+    /// The text in the filter field changed (for pickers whose rows depend
+    /// on it; answer with [`Picker::set_items`]).
+    QueryChanged(String),
 }
 
 const ROW_HEIGHT: f32 = 30.;
@@ -148,6 +162,8 @@ pub struct Picker {
     confirm_hint: SharedString,
     /// What `cmd-enter` does; `None` hides the hint.
     stay_hint: Option<SharedString>,
+    /// A remark at the right of the footer.
+    footer_note: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -181,6 +197,7 @@ impl Picker {
             empty_text: "Nothing matches".into(),
             confirm_hint: "choose".into(),
             stay_hint: None,
+            footer_note: None,
             _subscriptions: vec![subscription],
         }
     }
@@ -196,6 +213,15 @@ impl Picker {
     pub fn stay_hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.stay_hint = Some(hint.into());
         self
+    }
+    pub fn footer_note(mut self, note: impl Into<SharedString>) -> Self {
+        self.footer_note = Some(note.into());
+        self
+    }
+
+    /// The text in the filter field.
+    pub fn query(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_owned()
     }
 
     /// Replace the rows (the data changed underneath an open picker). The
@@ -236,9 +262,11 @@ impl Picker {
     ) {
         match event {
             TextInputEvent::Changed => {
-                self.matches = filter_items(&self.items, input.read(cx).text());
+                let query = input.read(cx).text().to_owned();
+                self.matches = filter_items(&self.items, &query);
                 self.selected = 0;
                 self.reveal_selected();
+                cx.emit(PickerEvent::QueryChanged(query));
                 cx.notify();
             }
             TextInputEvent::Submitted => self.choose(false, cx),
@@ -415,7 +443,15 @@ impl Render for Picker {
                             .when_some(self.stay_hint.clone(), |el, label| {
                                 el.child(hint("cmd-enter", label))
                             })
-                            .child(hint("escape", "close".into())),
+                            .child(hint("escape", "close".into()))
+                            .when_some(self.footer_note.clone(), |el, note| {
+                                el.child(div().flex_1()).child(
+                                    div()
+                                        .text_size(text::XS)
+                                        .text_color(theme.text_faint)
+                                        .child(note),
+                                )
+                            }),
                     ),
             )
     }

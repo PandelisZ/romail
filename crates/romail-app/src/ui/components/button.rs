@@ -136,25 +136,29 @@ impl RenderOnce for Button {
         let theme = Theme::get(cx);
         let (bg, fg, border, hover_bg) = match self.style {
             ButtonStyle::Primary => (
-                Some(theme.accent),
+                Some(theme.accent_fill),
                 theme.text_on_accent,
                 None,
-                theme.accent_hover,
+                theme.accent_fill_hover,
             ),
             ButtonStyle::Secondary => (
-                Some(theme.surface_hover),
+                Some(theme.control_fill),
                 theme.text,
                 Some(theme.border_strong),
-                theme.surface_active,
+                theme.control_fill_hover,
             ),
             ButtonStyle::Ghost => (None, theme.text_muted, None, theme.surface_hover),
             ButtonStyle::Danger => (
-                Some(theme.danger.opacity(0.14)),
+                Some(theme.danger.opacity(0.12)),
                 theme.danger,
-                Some(theme.danger.opacity(0.45)),
-                theme.danger.opacity(0.22),
+                Some(theme.danger.opacity(0.40)),
+                theme.danger.opacity(0.20),
             ),
         };
+        // Filled and bordered buttons are raised: a whisper of shadow and a
+        // lit top edge. Ghost buttons stay flat.
+        let raised = matches!(self.style, ButtonStyle::Primary | ButtonStyle::Secondary)
+            .then(|| theme.shadow_control());
         let selected_bg = theme.accent_subtle;
         let selected_fg = theme.text;
         let selected_border = theme.accent;
@@ -185,6 +189,7 @@ impl RenderOnce for Button {
             .when(self.full_width, |el| el.w_full())
             .when_some(bg, |el, bg| el.bg(bg))
             .when_some(border, |el, border| el.border_1().border_color(border))
+            .when_some(raised, |el, shadow| el.shadow(shadow))
             .when(self.selected, |el| {
                 el.bg(selected_bg)
                     .text_color(selected_fg)
@@ -214,7 +219,12 @@ impl RenderOnce for Button {
             })
             .when(!self.label.is_empty(), |el| el.child(self.label))
             .when_some(self.key, |el, key| {
-                el.child(div().opacity(0.8).child(KeyHint::new(key).subtle()))
+                // On a fill the hint takes the label's colour, dimmed.
+                let hint = match self.style {
+                    ButtonStyle::Primary | ButtonStyle::Danger => KeyHint::new(key).color(fg),
+                    _ => KeyHint::new(key),
+                };
+                el.child(div().opacity(0.8).child(hint.subtle()))
             })
     }
 }

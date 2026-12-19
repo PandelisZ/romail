@@ -3,26 +3,40 @@
 //! label and move pickers, cursor behaviour when rows shift, the view cache
 //! and the loading / empty / error states.
 
+mod hang_guard;
+
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use romail_app::app::{self, LaunchOptions};
 use romail_app::demo::{DemoAi, DemoProvider};
 use romail_app::state::{AppState, Services};
 use romail_app::ui::shell::{Pane, Shell};
+use romail_app::ui::sidebar::{SideView, SidebarRow};
 use romail_app::ui::thread_list::label_picker::PickerKind;
 use romail_app::ui::thread_list::picker::Mark;
-use romail_app::ui::thread_list::{ListState, MAX_PAGES, PAGE_SIZE, ThreadList, ThreadSource};
+use romail_app::ui::thread_list::views::{AuxKind, MailViews};
+use romail_app::ui::thread_list::{
+    ListState, MAX_IDLE_PAGE_LOADS, MAX_PAGES, PAGE_SIZE, ThreadList, ThreadListEvent, ThreadSource,
+};
+use romail_core::labels::ReservedLabel;
 use romail_core::mutation::MailAction;
+use romail_core::mutation::{LabelDelta, Mutation, MutationState, PendingMutation};
 use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadPage, ThreadQuery};
 use romail_core::service::MailService;
 use romail_core::store::MailStore;
-use romail_core::{AccountId, Error, SharedLabelId, ThreadKey, ThreadSummary, system_labels};
+use romail_core::{
+    AccountId, DraftId, Error, LabelId, MutationId, SharedLabelId, ThreadKey, ThreadSummary,
+    Timestamp, system_labels,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 fn open_with(
     provider: DemoProvider,
     cx: &mut TestAppContext,
 ) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
+    // No window test may run for ever (T1).
+    hang_guard::arm();
     cx.update(|cx| {
         AppState::install(Services::from_demo(&provider, DemoAi::instant()), cx);
         app::init(
@@ -795,4 +809,674 @@ fn accounts_arriving_during_the_first_read_do_not_restart_it(cx: &mut TestAppCon
     mailbox.update(cx, |_, cx| cx.emit(MailboxEvent::AccountsChanged));
     cx.run_until_parked();
     assert_eq!(source.page_reads.load(Ordering::SeqCst), 2);
+}
+
+// ---------------------------------------------------------------------------
+// T1: no endless reload, and no test that runs for ever
+// ---------------------------------------------------------------------------
+
+/// A source that counts page reads.
+struct CountingSource {
+    store: Arc<dyn MailStore>,
+    page_reads: AtomicUsize,
+}
+
+impl ThreadSource for CountingSource {
+    fn count(&self, query: &ThreadQuery) -> romail_core::Result<u64> {
+        self.store.count_threads(query)
+    }
+    fn page(&self, query: &ThreadQuery, request: &PageRequest) -> romail_core::Result<ThreadPage> {
+        self.page_reads.fetch_add(1, Ordering::SeqCst);
+        self.store.list_threads(query, request)
+    }
+}
+
+/// The livelock behind a test that never returns is "a frame loads a page,
+/// the page is dropped, the next frame loads it again". Whatever drops the
+/// page, frames alone may reload it only a bounded number of times.
+#[gpui::test]
+fn a_page_that_keeps_vanishing_is_not_reloaded_for_ever(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_with(DemoProvider::with_size(200), cx);
+    let list = list(&shell, cx);
+    let source = Arc::new(CountingSource {
+        store: provider.store(),
+        page_reads: AtomicUsize::new(0),
+    });
+    list.update(cx, |list, cx| list.set_source(source.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |list, _| list.state()), ListState::Rows);
+    let baseline = source.page_reads.load(Ordering::SeqCst);
+
+    // Something keeps dropping the page on screen, with no user activity.
+    for _ in 0..12 {
+        list.update(cx, |list, cx| {
+            list.forget_page(0, cx);
+        });
+        cx.run_until_parked();
+    }
+    let reads = source.page_reads.load(Ordering::SeqCst) - baseline;
+    assert!(
+        reads <= usize::from(MAX_IDLE_PAGE_LOADS),
+        "{reads} reloads of a page nothing asked to change"
+    );
+    assert!(reads >= 1, "a dropped page does come back");
+    // The pane says what happened instead of spinning.
+    let error = list.read_with(cx, |list, _| list.error().map(ToString::to_string));
+    assert!(
+        error.is_some_and(|error| error.contains("kept restarting")),
+        "the list reports the stopped reload"
+    );
+
+    // Moving the cursor is a reason to load again.
+    keys(cx, "j");
+    list.update(cx, |list, cx| list.retry(cx));
+    cx.run_until_parked();
+    list.read_with(cx, |list, _| {
+        assert!(list.selected_thread().is_some(), "rows are back");
+        assert_eq!(list.error(), None);
+    });
+}
+
+#[test]
+fn the_hang_guard_arms_a_test_and_lets_go_when_it_ends() {
+    let (armed_tx, armed_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let test = std::thread::Builder::new()
+        .name("a_window_test".into())
+        .spawn(move || {
+            hang_guard::arm_for(Duration::from_secs(3600));
+            // Arming again restarts the clock, it does not add an entry.
+            hang_guard::arm_for(Duration::from_secs(3600));
+            let me = std::thread::current().id();
+            armed_tx.send((me, hang_guard::is_armed(me))).unwrap();
+            done_rx.recv().ok();
+        })
+        .unwrap();
+    let (test_id, during) = armed_rx.recv().unwrap();
+    assert!(during, "the test thread is watched");
+    assert!(hang_guard::armed() >= 1);
+    done_tx.send(()).unwrap();
+    test.join().unwrap();
+    // The entry goes away with the thread (other tests of this binary run
+    // in parallel, so the count itself is not asserted on).
+    assert!(
+        !hang_guard::is_armed(test_id),
+        "a finished test is not watched"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Snooze and mute
+// ---------------------------------------------------------------------------
+
+/// Activate a row of the sidebar's views section, then put the keyboard in
+/// the list (as `tab` / `right` would).
+fn show_view(shell: &Entity<Shell>, view: SideView, cx: &mut VisualTestContext) {
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let row = sidebar
+        .read_with(cx, |sidebar, cx| {
+            sidebar
+                .rows(cx)
+                .into_iter()
+                .find(|row| matches!(row, SidebarRow::View { view: found, .. } if *found == view))
+        })
+        .expect("the sidebar has the row");
+    sidebar.update(cx, |sidebar, cx| sidebar.activate(&row, cx));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn views(cx: &mut VisualTestContext) -> Entity<MailViews> {
+    cx.update(|_, cx| MailViews::global(cx))
+}
+
+fn view_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> MailboxView {
+    shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).query().view.clone()
+    })
+}
+
+fn position_of(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    key: &ThreadKey,
+) -> Option<usize> {
+    shell.read_with(cx, |shell, cx| {
+        let list = shell.thread_list().read(cx);
+        (0..list.len()).find(|ix| list.row(*ix).is_some_and(|row| &row.key == key))
+    })
+}
+
+#[gpui::test]
+fn h_snoozes_with_a_preset_and_the_thread_comes_back_on_top_with_a_marker(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    keys(cx, "j j");
+    let thread = cursor_thread(&shell, cx);
+    let before = inbox_count(&provider);
+
+    keys(cx, "h");
+    let picker = list(&shell, cx)
+        .read_with(cx, |list, _| list.snooze_picker().cloned())
+        .expect("h opens the snooze picker");
+    let (titles, first) = picker.read_with(cx, |picker, _| {
+        (
+            picker
+                .choices()
+                .iter()
+                .map(|choice| choice.title.clone())
+                .collect::<Vec<_>>(),
+            picker.choices()[0].wake_at,
+        )
+    });
+    assert!(titles.contains(&"Tomorrow".to_owned()), "{titles:?}");
+    assert!(titles.contains(&"Next week".to_owned()), "{titles:?}");
+    assert!(first > Timestamp::now());
+    // Mail keys do not reach the list while the picker is open.
+    assert_eq!(inbox_count(&provider), before);
+
+    keys(cx, "enter");
+    assert!(
+        list(&shell, cx).read_with(cx, |list, _| list.snooze_picker().is_none()),
+        "choosing closes the picker"
+    );
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    assert_eq!(inbox_count(&provider), before - 1, "it left the Inbox");
+    assert_eq!(position_of(&shell, cx, &thread.key), None);
+    let local = provider.thread_local(&thread.key).unwrap();
+    assert_eq!(local.snoozed_until, Some(first));
+    assert!(
+        provider.has_reserved_label(thread.key.account_id, ReservedLabel::Snoozed),
+        "the reserved label exists once something is snoozed"
+    );
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.contains("nooze")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+
+    // `g z`: the Snoozed view lists it, with its wake time.
+    keys(cx, "g z");
+    assert_eq!(
+        view_of(&shell, cx),
+        MailboxView::Reserved(ReservedLabel::Snoozed)
+    );
+    let at = position_of(&shell, cx, &thread.key).expect("listed under Snoozed");
+    let display = shell.read_with(cx, |shell, cx| {
+        shell
+            .thread_list()
+            .read(cx)
+            .row_display(at)
+            .cloned()
+            .unwrap()
+    });
+    assert!(display.snoozed.starts_with("until "), "{}", display.snoozed);
+
+    // Its time comes: back in the Inbox, at the very top, marked.
+    keys(cx, "g i");
+    let woken = provider.wake_due_snoozes(Timestamp(first.as_millis() + 1));
+    assert_eq!(woken, vec![thread.key.clone()]);
+    cx.run_until_parked();
+    assert_eq!(inbox_count(&provider), before);
+    assert_eq!(position_of(&shell, cx, &thread.key), Some(0));
+    let display = shell.read_with(cx, |shell, cx| {
+        shell
+            .thread_list()
+            .read(cx)
+            .row_display(0)
+            .cloned()
+            .unwrap()
+    });
+    assert!(display.resurfaced, "the row says why it is on top");
+    assert!(display.snoozed.is_empty());
+}
+
+#[gpui::test]
+fn a_typed_time_snoozes_until_exactly_then_and_shift_h_brings_it_back(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    let before = inbox_count(&provider);
+    keys(cx, "h");
+    let picker = list(&shell, cx)
+        .read_with(cx, |list, _| list.snooze_picker().cloned())
+        .unwrap();
+    let presets = picker.read_with(cx, |picker, _| picker.choices().len());
+
+    // Nonsense offers nothing; enter does nothing.
+    type_text(cx, "zzz");
+    assert_eq!(
+        picker.read_with(cx, |picker, _| picker.choices().len()),
+        presets
+    );
+    keys(cx, "enter");
+    assert_eq!(inbox_count(&provider), before);
+    keys(cx, "backspace backspace backspace");
+
+    let earliest = Timestamp::now().plus(Duration::from_secs(3 * 3600));
+    type_text(cx, "in 3h");
+    let typed = picker.read_with(cx, |picker, _| picker.choices().to_vec());
+    assert_eq!(typed.len(), presets + 1, "the typed time is offered");
+    let wake = typed.last().unwrap().wake_at;
+    let latest = Timestamp::now().plus(Duration::from_secs(3 * 3600));
+    assert!(wake >= earliest && wake <= latest, "three hours from now");
+    keys(cx, "enter");
+    assert_eq!(
+        provider.thread_local(&thread.key).unwrap().snoozed_until,
+        Some(wake)
+    );
+    assert_eq!(inbox_count(&provider), before - 1);
+
+    // `shift-h` in the Snoozed view brings it back now.
+    keys(cx, "g z");
+    let at = position_of(&shell, cx, &thread.key).expect("listed under Snoozed");
+    list(&shell, cx).update(cx, |list, cx| list.select(at, cx));
+    cx.run_until_parked();
+    keys(cx, "shift-h");
+    assert_eq!(
+        provider.thread_local(&thread.key).unwrap().snoozed_until,
+        None
+    );
+    assert_eq!(inbox_count(&provider), before);
+    assert_eq!(
+        position_of(&shell, cx, &thread.key),
+        None,
+        "gone from Snoozed"
+    );
+
+    // Escape closes the picker without snoozing anything.
+    keys(cx, "g i h");
+    assert!(list(&shell, cx).read_with(cx, |list, _| list.snooze_picker().is_some()));
+    keys(cx, "escape");
+    assert!(list(&shell, cx).read_with(cx, |list, _| list.snooze_picker().is_none()));
+    assert_eq!(inbox_count(&provider), before);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
+#[gpui::test]
+fn m_mutes_and_unmutes(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    assert!(!provider.thread_local(&thread.key).unwrap().muted);
+    keys(cx, "m");
+    assert!(provider.thread_local(&thread.key).unwrap().muted);
+    assert!(provider.has_reserved_label(thread.key.account_id, ReservedLabel::Muted));
+    // A muted conversation is listed under All Mail, marked.
+    keys(cx, "g a");
+    let at = position_of(&shell, cx, &thread.key).expect("still in All Mail");
+    let display = shell.read_with(cx, |shell, cx| {
+        shell
+            .thread_list()
+            .read(cx)
+            .row_display(at)
+            .cloned()
+            .unwrap()
+    });
+    assert!(display.muted);
+    list(&shell, cx).update(cx, |list, cx| list.select(at, cx));
+    cx.run_until_parked();
+    keys(cx, "m");
+    assert!(!provider.thread_local(&thread.key).unwrap().muted);
+}
+
+// ---------------------------------------------------------------------------
+// Failed changes, the Outbox, Scheduled, Contacts
+// ---------------------------------------------------------------------------
+
+fn failed_entry(id: i64, thread: &ThreadSummary, error: &str) -> PendingMutation {
+    PendingMutation {
+        id: MutationId(id),
+        account_id: thread.key.account_id,
+        mutation: Mutation::ModifyThreads {
+            thread_ids: vec![thread.key.thread_id.clone()],
+            delta: LabelDelta {
+                add: vec![LabelId::new(system_labels::STARRED)],
+                remove: Vec::new(),
+            },
+        },
+        state: MutationState::Failed,
+        created_at: Timestamp::now(),
+        attempts: 5,
+        next_attempt_at: Timestamp::now(),
+        last_error: Some(error.to_owned()),
+    }
+}
+
+#[gpui::test]
+fn a_failed_change_marks_its_thread_and_alt_r_retries_it(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    keys(cx, "j");
+    let thread = cursor_thread(&shell, cx);
+    let other = row(&shell, cx, 3);
+    let views = views(cx);
+    assert!(views.read_with(cx, |views, _| !views.has_failures()));
+
+    provider.inject_outbox(failed_entry(9001, &thread, "The label no longer exists"));
+    let mut waiting = failed_entry(9002, &other, "timeout");
+    waiting.state = MutationState::Pending;
+    waiting.next_attempt_at = Timestamp::now().plus(Duration::from_secs(60));
+    provider.inject_outbox(waiting);
+    cx.run_until_parked();
+
+    views.read_with(cx, |views, _| {
+        let (id, error) = views.failure(&thread.key).expect("the thread is marked");
+        assert_eq!(id, MutationId(9001));
+        assert_eq!(error.as_ref(), "The label no longer exists");
+        assert!(!views.is_waiting(&thread.key));
+        assert!(
+            views.is_waiting(&other.key),
+            "a retry in waiting is marked too"
+        );
+        assert_eq!(views.failure(&other.key), None);
+        assert_eq!(views.failed_count(), 1);
+    });
+    // The sidebar's Outbox row counts both and raises the alarm.
+    let outbox = shell.read_with(cx, |shell, cx| {
+        shell
+            .sidebar()
+            .read(cx)
+            .rows(cx)
+            .into_iter()
+            .find(|row| {
+                matches!(
+                    row,
+                    SidebarRow::View {
+                        view: SideView::Outbox,
+                        ..
+                    }
+                )
+            })
+            .expect("the sidebar has an Outbox row")
+    });
+    assert!(
+        matches!(
+            outbox,
+            SidebarRow::View {
+                count: 2,
+                alert: true,
+                ..
+            }
+        ),
+        "{outbox:?}"
+    );
+
+    // `alt-r` on the thread retries its change.
+    keys(cx, "alt-r");
+    assert_eq!(provider.retried_mutations(), vec![MutationId(9001)]);
+    views.read_with(cx, |views, _| {
+        assert_eq!(views.failure(&thread.key), None, "the mark is gone");
+        assert!(views.is_waiting(&other.key));
+    });
+    // On a thread with nothing failed it says so and retries nothing.
+    keys(cx, "alt-r");
+    assert_eq!(provider.retried_mutations().len(), 1);
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.contains("No change")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+}
+
+#[gpui::test]
+fn the_outbox_view_lists_retries_and_discards(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let first = row(&shell, cx, 0);
+    let second = row(&shell, cx, 1);
+    provider.inject_outbox(failed_entry(9101, &first, "Quota exceeded"));
+    provider.inject_outbox(failed_entry(9102, &second, "Quota exceeded"));
+    cx.run_until_parked();
+    let views = views(cx);
+    let list = list(&shell, cx);
+    let open_before = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
+    assert!(open_before.is_some());
+
+    show_view(&shell, SideView::Outbox, cx);
+    assert_eq!(
+        list.read_with(cx, |list, _| list.aux_view()),
+        Some(AuxKind::Outbox)
+    );
+    views.read_with(cx, |views, _| {
+        let rows = views.outbox();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].subject.as_ref(), first.subject.trim());
+        assert_eq!(rows[0].state.as_ref(), "Failed");
+        assert_eq!(views.cursor(), 0);
+    });
+    // No conversation is "current" behind the Outbox: thread keys are inert.
+    shell.read_with(cx, |shell, cx| {
+        let mailbox = shell.mailbox().read(cx);
+        assert_eq!(mailbox.open_thread(), None);
+        assert!(mailbox.action_targets().is_empty());
+    });
+    let inbox = inbox_count(&provider);
+    keys(cx, "e s x");
+    assert_eq!(inbox_count(&provider), inbox, "e archives nothing here");
+    assert!(selection(&shell, cx).is_empty());
+
+    // j / k move, enter retries the failed entry under the cursor.
+    keys(cx, "j");
+    assert_eq!(views.read_with(cx, |views, _| views.cursor()), 1);
+    keys(cx, "j");
+    assert_eq!(
+        views.read_with(cx, |views, _| views.cursor()),
+        1,
+        "stops at the end"
+    );
+    keys(cx, "enter");
+    assert_eq!(provider.retried_mutations(), vec![MutationId(9102)]);
+    views.read_with(cx, |views, _| {
+        assert_eq!(views.outbox().len(), 1);
+        assert_eq!(views.cursor(), 0, "the cursor stays on a row");
+    });
+
+    // `#` gives up on the other one.
+    keys(cx, "#");
+    assert!(views.read_with(cx, |views, _| views.outbox().is_empty()));
+    assert_eq!(
+        provider.retried_mutations().len(),
+        1,
+        "discarding is not a retry"
+    );
+    assert_eq!(
+        inbox_count(&provider),
+        inbox,
+        "# trashes no conversation here"
+    );
+
+    // `g i` goes back to conversations even though the query never changed.
+    keys(cx, "g i");
+    assert_eq!(list.read_with(cx, |list, _| list.aux_view()), None);
+    assert_eq!(list.read_with(cx, |list, _| list.state()), ListState::Rows);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    assert!(cursor_thread(&shell, cx).key == first.key || selected(&shell, cx) < 60);
+}
+
+#[gpui::test]
+fn every_failed_change_can_be_retried_at_once(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    for (n, ix) in [0usize, 1, 2].into_iter().enumerate() {
+        let thread = row(&shell, cx, ix);
+        provider.inject_outbox(failed_entry(9200 + n as i64, &thread, "Server said no"));
+    }
+    cx.run_until_parked();
+    let views = views(cx);
+    assert_eq!(views.read_with(cx, |views, _| views.failed_count()), 3);
+    views.update(cx, |views, cx| views.retry_all(cx));
+    cx.run_until_parked();
+    assert_eq!(provider.retried_mutations().len(), 3);
+    assert_eq!(views.read_with(cx, |views, _| views.failed_count()), 0);
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.contains("Trying 3 changes again")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+}
+
+#[gpui::test]
+fn the_sidebar_opens_scheduled_and_enter_edits_while_hash_cancels(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let account = provider.list_accounts().unwrap()[0].id;
+    let mut draft = romail_core::Draft::new(DraftId::new("local:scheduled-1"), account);
+    draft.subject = "Quarterly numbers".into();
+    let send_at = Timestamp::now().plus(Duration::from_secs(26 * 3600));
+    provider.inject_scheduled(&draft, send_at);
+    let mut later = romail_core::Draft::new(DraftId::new("local:scheduled-2"), account);
+    later.subject = "Happy new year".into();
+    provider.inject_scheduled(
+        &later,
+        Timestamp::now().plus(Duration::from_secs(300 * 3600)),
+    );
+    cx.run_until_parked();
+
+    // Scheduled messages are not "in the outbox"; the sidebar counts them.
+    let views = views(cx);
+    views.read_with(cx, |views, _| {
+        assert!(views.outbox().is_empty());
+        assert_eq!(views.scheduled().len(), 2);
+        assert_eq!(views.failed_count(), 0);
+    });
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let scheduled_row = sidebar
+        .read_with(cx, |sidebar, cx| {
+            sidebar.rows(cx).into_iter().find(|row| {
+                matches!(
+                    row,
+                    SidebarRow::View {
+                        view: SideView::Scheduled,
+                        ..
+                    }
+                )
+            })
+        })
+        .expect("the sidebar has a Scheduled row");
+    assert!(
+        matches!(
+            scheduled_row,
+            SidebarRow::View {
+                count: 2,
+                alert: false,
+                ..
+            }
+        ),
+        "{scheduled_row:?}"
+    );
+    sidebar.update(cx, |sidebar, cx| sidebar.activate(&scheduled_row, cx));
+    cx.run_until_parked();
+    let list = list(&shell, cx);
+    assert_eq!(
+        list.read_with(cx, |list, _| list.aux_view()),
+        Some(AuxKind::Scheduled)
+    );
+    views.read_with(cx, |views, _| {
+        let rows = views.scheduled();
+        assert_eq!(
+            rows[0].subject.as_ref(),
+            "Quarterly numbers",
+            "soonest first"
+        );
+        assert!(rows[0].state.starts_with("Sends "), "{}", rows[0].state);
+    });
+
+    // enter asks for the draft to be edited.
+    let edits: Arc<parking_lot::Mutex<Vec<(AccountId, DraftId)>>> = Arc::default();
+    let seen = edits.clone();
+    let subscription = cx.update(|_, cx| {
+        cx.subscribe(&list, move |_, event: &ThreadListEvent, _| {
+            if let ThreadListEvent::EditScheduled { account, draft } = event {
+                seen.lock().push((*account, draft.clone()));
+            }
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx);
+    });
+    keys(cx, "enter");
+    assert_eq!(
+        edits.lock().clone(),
+        vec![(account, DraftId::new("local:scheduled-1"))]
+    );
+    drop(subscription);
+
+    // `#` cancels the send; the draft stays a draft.
+    keys(cx, "#");
+    views.read_with(cx, |views, _| {
+        let rows = views.scheduled();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].subject.as_ref(), "Happy new year");
+    });
+    assert!(
+        provider
+            .get_draft(account, &DraftId::new("local:scheduled-1"))
+            .unwrap()
+            .is_some(),
+        "cancelling a scheduled send keeps the draft"
+    );
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.contains("Send cancelled")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+
+    // Activating a mailbox in the sidebar leaves the view, also when it is
+    // the mailbox the query already names.
+    let inbox_row = sidebar
+        .read_with(cx, |sidebar, cx| {
+            sidebar.rows(cx).into_iter().find(
+                |row| matches!(row, SidebarRow::Mailbox { id, .. } if *id == system_labels::INBOX),
+            )
+        })
+        .unwrap();
+    sidebar.update(cx, |sidebar, cx| sidebar.activate(&inbox_row, cx));
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |list, _| list.aux_view()), None);
+}
+
+#[gpui::test]
+fn the_contacts_row_lists_contacts_and_enter_shows_their_conversations(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    show_view(&shell, SideView::Contacts, cx);
+    assert_eq!(
+        list.read_with(cx, |list, _| list.aux_view()),
+        Some(AuxKind::Contacts)
+    );
+    let views = views(cx);
+    let contacts = views.read_with(cx, |views, _| views.contacts().to_vec());
+    assert!(contacts.len() > 2, "{} contacts", contacts.len());
+    // Ranked: the store's order is kept.
+    let expected = provider
+        .list_contacts(&romail_core::contacts::ContactQuery::top(
+            AccountScope::All,
+            romail_app::ui::thread_list::views::CONTACT_LIMIT,
+        ))
+        .unwrap();
+    assert_eq!(contacts, expected);
+
+    keys(cx, "j");
+    let chosen = contacts[1].clone();
+    keys(cx, "enter");
+    assert_eq!(list.read_with(cx, |list, _| list.aux_view()), None);
+    assert_eq!(
+        view_of(&shell, cx),
+        MailboxView::Contact(chosen.email.clone())
+    );
+    let len = list.read_with(cx, |list, _| list.len());
+    assert!(len > 0, "the contact has conversations");
+    let expected = provider
+        .count_threads(&ThreadQuery::new(
+            AccountScope::All,
+            MailboxView::Contact(chosen.email.clone()),
+        ))
+        .unwrap() as usize;
+    assert_eq!(len, expected);
 }

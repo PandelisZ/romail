@@ -141,7 +141,7 @@ impl PerfMonitor {
                 .rounded(radius::LG)
                 .border_1()
                 .border_color(theme.border_strong)
-                .bg(theme.elevated.opacity(0.94))
+                .bg(theme.glass_panel)
                 .shadow(theme.shadow_popover())
                 .font_family(theme.font_mono.clone())
                 .text_size(text::XS)

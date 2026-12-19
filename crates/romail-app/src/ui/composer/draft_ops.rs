@@ -1,6 +1,7 @@
 //! Pure composer logic: attachments, signatures, validation. No GPUI here,
 //! so all of it is unit-tested directly.
 
+use crate::ui::text_input::rich::{Content, LineKind, StyleRuns};
 use romail_core::{Address, ComposeMode, Draft, DraftAttachment};
 use std::path::Path;
 
@@ -154,6 +155,8 @@ pub fn same_content(a: &Draft, b: &Draft) -> bool {
         && a.bcc == b.bcc
         && a.subject == b.subject
         && a.body == b.body
+        // Formatting is content: making a word bold is an edit to save.
+        && a.rich == b.rich
         && a.quoted == b.quoted
         && a.attachments == b.attachments
 }
@@ -169,6 +172,35 @@ pub fn inline_quote(body: &str, quoted: &str) -> String {
     }
 }
 
+/// The quoted original as editor content, to be inserted on a line of its
+/// own below what was written: every `> ` line becomes a quote line without
+/// its marker (deeper levels keep theirs as text), everything else (the
+/// "On … wrote:" line, a forward's header block) stays a paragraph. The
+/// content starts with the line break that ends the line above, and with a
+/// blank line when the quote opens with such a paragraph.
+pub fn quote_content(quoted: &str) -> Content {
+    let mut content = Content::plain("");
+    let mut text = String::new();
+    let quoted = quoted.replace("\r\n", "\n");
+    if !quoted.starts_with('>') {
+        text.push('\n');
+        content.lines.push(LineKind::Paragraph);
+    }
+    for line in quoted.split('\n') {
+        text.push('\n');
+        let (kind, body) = match line.strip_prefix("> ") {
+            Some(body) => (LineKind::Quote, body),
+            None if line == ">" => (LineKind::Quote, ""),
+            None => (LineKind::Paragraph, line),
+        };
+        content.lines.push(kind);
+        text.push_str(body);
+    }
+    content.styles = StyleRuns::plain(text.len());
+    content.text = text;
+    content
+}
+
 /// The first `max_lines` lines of the quoted text and how many were left out.
 pub fn quote_preview(quoted: &str, max_lines: usize) -> (String, usize) {
     let lines: Vec<&str> = quoted.lines().collect();
@@ -180,6 +212,71 @@ pub fn quote_preview(quoted: &str, max_lines: usize) -> (String, usize) {
 mod tests {
     use super::*;
     use romail_core::{AccountId, DraftId};
+
+    #[test]
+    fn the_quote_becomes_quote_lines_with_the_same_plain_text() {
+        use crate::ui::text_input::rich::to_document;
+        let quoted = "On Mon, Ada wrote:\n> first\n>\n> > older\n> last";
+        let content = quote_content(quoted);
+        assert_eq!(
+            content.text,
+            "\n\nOn Mon, Ada wrote:\nfirst\n\n> older\nlast"
+        );
+        assert_eq!(
+            content.lines,
+            vec![
+                LineKind::Paragraph,
+                LineKind::Paragraph,
+                LineKind::Paragraph,
+                LineKind::Quote,
+                LineKind::Quote,
+                LineKind::Quote,
+                LineKind::Quote,
+            ]
+        );
+        assert_eq!(content.styles.len(), content.text.len());
+        // Below a line of text it reads like the plain quote did, with the
+        // quote set off as a block.
+        let text = format!("Thanks{}", content.text);
+        let document = to_document(&text, &StyleRuns::plain(text.len()), &content.lines);
+        assert_eq!(
+            document.to_plain(),
+            "Thanks\n\nOn Mon, Ada wrote:\n\n> first\n> \n> > older\n> last"
+        );
+        // A quote that starts with quoted lines needs no blank line.
+        let bare = quote_content("> a\n> b");
+        assert_eq!(bare.text, "\na\nb");
+        assert_eq!(
+            to_document("\na\nb", &bare.styles, &bare.lines).to_plain(),
+            "\n\n> a\n> b"
+        );
+        assert_eq!(
+            document.to_html(),
+            "<p>Thanks</p><p>On Mon, Ada wrote:</p>\
+             <blockquote><p>first</p><p></p><p>&gt; older</p><p>last</p></blockquote>"
+        );
+    }
+
+    #[test]
+    fn formatting_counts_as_content() {
+        use romail_core::richtext::RichText;
+        use romail_core::{BodyBlock, TextSpan};
+        let mut plain = Draft::new(DraftId::new("local:1"), AccountId(1));
+        plain.body = "hello".into();
+        let mut bold = plain.clone();
+        bold.set_rich(RichText {
+            blocks: vec![BodyBlock::Paragraph {
+                spans: vec![TextSpan {
+                    text: "hello".into(),
+                    bold: true,
+                    ..TextSpan::default()
+                }],
+            }],
+        });
+        assert_eq!(plain.body, bold.body);
+        assert!(!same_content(&plain, &bold));
+        assert!(same_content(&bold, &bold.clone()));
+    }
 
     #[test]
     fn mime_types_follow_the_extension() {

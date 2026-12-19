@@ -45,7 +45,7 @@ use romail_core::{
     Account, AccountId, Address, Attachment, AttachmentId, BodyBlock, CancelToken, ComposeMode,
     Draft, DraftId, Error, EventBus, Label, LabelId, LabelKind, Message, MessageBody, MessageId,
     MessageWithBody, MutationId, NewAccount, RenderedBody, Result, ServiceEvent, SharedLabelId,
-    SyncPhase, SyncState, SyncStatus, TextSpan, ThreadDetail, ThreadId, ThreadKey, ThreadSummary,
+    SyncState, SyncStatus, TextSpan, ThreadDetail, ThreadId, ThreadKey, ThreadSummary,
     Timestamp, forward_subject, reply_recipients, reply_subject, system_labels,
 };
 use std::collections::HashMap;
@@ -63,6 +63,8 @@ const UNSUPPORTED: &str = "not available with the in-memory demo provider";
 // ---------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------
+
+mod r3;
 
 struct DemoThread {
     summary: ThreadSummary,
@@ -88,6 +90,8 @@ struct Data {
     sync: HashMap<AccountId, SyncState>,
     /// Sends inside the undo window: mutation id -> (draft, sent message).
     sent: HashMap<i64, (Draft, ThreadKey, MessageId)>,
+    /// Snooze, outbox, blocked senders and the rest of round 3 (`r3.rs`).
+    r3: r3::Extra,
 }
 
 struct Inner {
@@ -232,7 +236,8 @@ fn summarize(key: ThreadKey, messages: &[(Message, MessageBody)]) -> ThreadSumma
 
 fn sort_key(summary: &ThreadSummary) -> (Timestamp, AccountId, &ThreadId) {
     (
-        summary.last_date,
+        // A thread back from a snooze sorts by when it came back.
+        summary.sort_date(),
         summary.key.account_id,
         &summary.key.thread_id,
     )
@@ -257,9 +262,9 @@ impl Data {
             return false;
         }
         match &query.view {
-            // STUB (integrator): the offline demo provider has no reserved
-            // labels or contacts view yet.
-            MailboxView::Reserved(_) | MailboxView::Contact(_) => false,
+            MailboxView::Reserved(_) | MailboxView::Contact(_) => {
+                self.matches_r3(thread, &query.view)
+            }
             MailboxView::Label(label) => thread_in_label(thread, label.as_str()),
             MailboxView::SharedLabel(id) => self
                 .shared
@@ -322,7 +327,7 @@ impl Data {
             }
         }
         if changed {
-            thread.summary = summarize(key.clone(), &thread.messages);
+            thread.resummarize();
         }
         changed
     }
@@ -658,7 +663,7 @@ impl MailStore for DemoProvider {
                 }
             }
             if touched {
-                thread.summary = summarize(thread.summary.key.clone(), &thread.messages);
+                thread.resummarize();
                 changes
                     .threads_changed
                     .push(thread.summary.key.thread_id.clone());
@@ -977,6 +982,13 @@ impl MailStore for DemoProvider {
                 last_error: None,
             })
             .collect();
+        pending.extend(
+            data.r3
+                .outbox
+                .iter()
+                .filter(|entry| scope.includes(entry.account_id))
+                .cloned(),
+        );
         pending.sort_by_key(|p| p.id);
         Ok(pending)
     }
@@ -995,7 +1007,47 @@ impl MailStore for DemoProvider {
     }
 
     fn cancel_mutation(&self, id: MutationId) -> Result<bool> {
-        Ok(self.inner.data.lock().sent.remove(&id.0).is_some())
+        if self.inner.data.lock().sent.remove(&id.0).is_some() {
+            return Ok(true);
+        }
+        Ok(self.r3_cancel(id))
+    }
+
+    fn reserved_label(
+        &self,
+        account: AccountId,
+        which: romail_core::labels::ReservedLabel,
+    ) -> Result<Option<Label>> {
+        Ok(self.r3_reserved_label(account, which))
+    }
+
+    fn list_snoozes(
+        &self,
+        scope: AccountScope,
+    ) -> Result<Vec<romail_core::snooze::SnoozedThread>> {
+        Ok(self.r3_list_snoozes(scope))
+    }
+
+    fn list_blocked_senders(
+        &self,
+        scope: AccountScope,
+    ) -> Result<Vec<romail_core::filters::BlockedSender>> {
+        Ok(self.r3_blocked(scope))
+    }
+
+    fn list_contacts(
+        &self,
+        query: &romail_core::contacts::ContactQuery,
+    ) -> Result<Vec<romail_core::contacts::Contact>> {
+        Ok(self.r3_list_contacts(query))
+    }
+
+    fn get_contact(
+        &self,
+        scope: AccountScope,
+        email: &str,
+    ) -> Result<Option<romail_core::contacts::Contact>> {
+        Ok(self.r3_get_contact(scope, email))
     }
 
     fn save_draft(&self, draft: &Draft) -> Result<()> {
@@ -1257,7 +1309,7 @@ impl DemoProvider {
             // Translated into per-account `ModifyLabels` by `apply` before
             // it gets here.
             MailAction::ModifySharedLabels { .. } => {}
-            // Refused by `apply` before it gets here (see the stub there).
+            // Handled by `apply_r3` (`demo/r3.rs`) before it gets here.
             MailAction::Snooze { .. }
             | MailAction::Unsnooze { .. }
             | MailAction::SetMuted { .. } => {}
@@ -1482,11 +1534,41 @@ impl MailService for DemoProvider {
         }
     }
 
-    fn sync_status(&self, _account: AccountId) -> SyncStatus {
-        SyncStatus {
-            phase: SyncPhase::Idle,
-            ..SyncStatus::default()
-        }
+    fn sync_status(&self, account: AccountId) -> SyncStatus {
+        self.r3_sync_status(account)
+    }
+
+    fn retry_mutation(&self, id: MutationId) -> Result<bool> {
+        Ok(self.r3_retry(id))
+    }
+
+    fn retry_all_failed(&self, scope: AccountScope) -> Result<u32> {
+        Ok(self.r3_retry_all(scope))
+    }
+
+    fn unsubscribe(
+        &self,
+        thread: &ThreadKey,
+        message: &MessageId,
+        _cancel: &CancelToken,
+    ) -> Result<romail_core::unsubscribe::UnsubscribeOutcome> {
+        self.r3_unsubscribe(thread, message)
+    }
+
+    fn block_sender(
+        &self,
+        account: AccountId,
+        email: &str,
+    ) -> Result<romail_core::service::BlockOutcome> {
+        self.r3_block(account, email)
+    }
+
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<bool> {
+        Ok(self.r3_unblock(account, email))
+    }
+
+    fn cancel_scheduled_send(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
+        Ok(self.r3_cancel_scheduled(account, draft))
     }
 
     fn load_thread(&self, key: &ThreadKey) -> Result<ThreadDetail> {
@@ -1531,13 +1613,11 @@ impl MailService for DemoProvider {
         {
             return self.apply_shared(action, threads, add, remove);
         }
-        // STUB (integrator): the offline demo provider does not model
-        // snooze or mute yet.
         if matches!(
             action,
             MailAction::Snooze { .. } | MailAction::Unsnooze { .. } | MailAction::SetMuted { .. }
         ) {
-            return Err(Error::unimplemented("DemoProvider::apply(snooze / mute)"));
+            return self.apply_r3(action);
         }
         let (undo, changes, affected) = self.apply_action(action);
         self.publish_changes(changes);
@@ -1969,7 +2049,7 @@ impl MailService for DemoProvider {
             match data.thread_mut(&key) {
                 Some(thread) => {
                     thread.messages.push((message, body));
-                    thread.summary = summarize(key.clone(), &thread.messages);
+                    thread.resummarize();
                 }
                 None => {
                     let messages = vec![(message, body)];
@@ -2013,7 +2093,7 @@ impl MailService for DemoProvider {
             };
             if let Some(thread) = data.thread_mut(&key) {
                 thread.messages.retain(|(m, _)| m.id != message_id);
-                thread.summary = summarize(key.clone(), &thread.messages);
+                thread.resummarize();
             }
             data.threads.retain(|t| !t.messages.is_empty());
             data.sort();

@@ -188,10 +188,10 @@ impl RenderOnce for ModalFrame {
                     .map_or(limit.height, |h| h.min(limit.height)),
             )
             .overflow_hidden()
-            .rounded(radius::XL)
+            .rounded(radius::SHEET)
             .border_1()
             .border_color(theme.border_strong)
-            .bg(theme.elevated)
+            .bg(theme.glass_panel)
             .shadow(theme.shadow_modal())
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
@@ -201,7 +201,7 @@ impl RenderOnce for ModalFrame {
                     div()
                         .flex_none()
                         .border_b_1()
-                        .border_color(theme.border)
+                        .border_color(theme.border_subtle)
                         .child(header),
                 )
             })
@@ -211,10 +211,10 @@ impl RenderOnce for ModalFrame {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .h(px(40.))
+                        .h(px(44.))
                         .px(space::S4)
                         .border_b_1()
-                        .border_color(theme.border)
+                        .border_color(theme.border_subtle)
                         .text_size(text::BASE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
@@ -237,11 +237,11 @@ impl RenderOnce for ModalFrame {
                         .items_center()
                         .justify_end()
                         .gap(space::S2)
-                        .min_h(px(40.))
+                        .min_h(px(44.))
                         .px(space::S3)
-                        .py(space::S1_5)
+                        .py(space::S2)
                         .border_t_1()
-                        .border_color(theme.border)
+                        .border_color(theme.border_subtle)
                         .bg(theme.surface_hover)
                         .child(footer),
                 )
@@ -249,20 +249,16 @@ impl RenderOnce for ModalFrame {
     }
 }
 
-/// The surface of a popover/menu: elevated, bordered, shadowed. Add children
+/// The surface of a popover/menu: a floating glass panel. Add children
 /// (typically `ListRow`s) and `.on_mouse_down_out(..)` to close it.
 pub fn popover_panel(cx: &App) -> Div {
     let theme = Theme::get(cx);
-    div()
+    super::glass::panel(cx)
         .flex()
         .flex_col()
+        // Rows (radius MD) sit concentric in the panel (radius PANEL).
         .p(space::S1)
         .min_w(px(180.))
-        .rounded(radius::LG)
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(theme.elevated)
-        .shadow(theme.shadow_popover())
         .font_family(theme.font_ui.clone())
         .text_size(text::BASE)
         .text_color(theme.text)

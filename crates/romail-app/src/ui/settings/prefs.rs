@@ -64,6 +64,44 @@ impl Density {
     }
 }
 
+/// Store-settings key of [`SendLaterTimes`] (JSON).
+pub const SEND_LATER_KEY: &str = "compose.send_later";
+
+/// What "morning", "afternoon" and "evening" mean when a message is
+/// scheduled: minutes of the local day. The composer's send-later picker
+/// reads them with [`send_later`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SendLaterTimes {
+    pub morning_minute: u32,
+    pub afternoon_minute: u32,
+    pub evening_minute: u32,
+}
+
+impl Default for SendLaterTimes {
+    fn default() -> Self {
+        Self {
+            morning_minute: 8 * 60,
+            afternoon_minute: 13 * 60,
+            evening_minute: 18 * 60,
+        }
+    }
+}
+
+impl SendLaterTimes {
+    /// Whole hours within the day, morning before afternoon before evening.
+    pub fn normalized(self) -> Self {
+        let morning = self.morning_minute.min(21 * 60);
+        let afternoon = self.afternoon_minute.clamp(morning + 60, 22 * 60);
+        let evening = self.evening_minute.clamp(afternoon + 60, 23 * 60);
+        Self {
+            morning_minute: morning,
+            afternoon_minute: afternoon,
+            evening_minute: evening,
+        }
+    }
+}
+
 /// A blocking call that produces a secret or reports why it cannot.
 pub type SecretFn = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
@@ -90,6 +128,7 @@ type ConfigListener = Rc<dyn Fn(&AppConfig, &mut App)>;
 
 struct Prefs {
     density: Density,
+    send_later: SendLaterTimes,
     listeners: Vec<ConfigListener>,
     mcp: McpHooks,
     _theme: Subscription,
@@ -109,6 +148,7 @@ pub fn install(cx: &mut App) {
     });
     cx.set_global(Prefs {
         density: Density::default(),
+        send_later: SendLaterTimes::default(),
         listeners: Vec::new(),
         mcp: McpHooks::default(),
         _theme: theme,
@@ -118,16 +158,26 @@ pub fn install(cx: &mut App) {
     }
     let store = AppState::store(cx);
     cx.spawn(async move |cx| {
-        let saved = cx
-            .background_spawn(async move { store.get_setting(DENSITY_KEY) })
+        let (density, send_later) = cx
+            .background_spawn(async move {
+                (
+                    store.get_setting(DENSITY_KEY),
+                    store.get_setting(SEND_LATER_KEY),
+                )
+            })
             .await;
-        if let Ok(Some(value)) = saved {
-            cx.update(|cx| {
+        cx.update(|cx| {
+            if let Ok(Some(value)) = density {
                 let density = Density::from_setting(&value);
                 cx.global_mut::<Prefs>().density = density;
                 apply_density(density, cx);
-            });
-        }
+            }
+            if let Ok(Some(json)) = send_later
+                && let Ok(times) = serde_json::from_str::<SendLaterTimes>(&json)
+            {
+                cx.global_mut::<Prefs>().send_later = times.normalized();
+            }
+        });
     })
     .detach();
 }
@@ -158,6 +208,30 @@ pub fn set_density(density: Density, cx: &mut App) {
     cx.background_spawn(async move {
         if let Err(error) = store.set_setting(DENSITY_KEY, density.as_setting()) {
             tracing::warn!(%error, "could not save the density setting");
+        }
+    })
+    .detach();
+}
+
+/// The times "send later" offers.
+pub fn send_later(cx: &App) -> SendLaterTimes {
+    cx.try_global::<Prefs>()
+        .map(|prefs| prefs.send_later)
+        .unwrap_or_default()
+}
+
+/// Change the send-later times and remember them.
+pub fn set_send_later(times: SendLaterTimes, cx: &mut App) {
+    install(cx);
+    let times = times.normalized();
+    cx.global_mut::<Prefs>().send_later = times;
+    let store = AppState::store(cx);
+    cx.background_spawn(async move {
+        let saved = serde_json::to_string(&times)
+            .map_err(|e| romail_core::Error::Invalid(e.to_string()))
+            .and_then(|json| store.set_setting(SEND_LATER_KEY, &json));
+        if let Err(error) = saved {
+            tracing::warn!(%error, "could not save the send-later times");
         }
     })
     .detach();

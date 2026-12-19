@@ -48,9 +48,11 @@ use gpui::{
 };
 use highlight::{MatchStyle, find_terms, styled};
 use romail_core::ai::{AiEvent, AiOutput, AiRequest, AiStatus, AiTask};
+use romail_core::cancel::Supersede;
 use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
 use romail_core::search::{Filter, SearchQuery};
 use romail_core::{AccountId, SyncPhase, ThreadKey, ThreadSummary, Timestamp};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Local results listed under the field.
@@ -63,10 +65,9 @@ pub const MAX_RESULTS: usize = 14;
 pub const REMOTE_DEBOUNCE: Duration = Duration::from_millis(350);
 /// The server is not asked about a single character.
 const REMOTE_MIN_CHARS: usize = 2;
-/// Queries shorter than this wait [`SHORT_QUERY_PAUSE`] before the cache is
-/// asked (the next letter usually arrives first).
-const QUICK_MIN_CHARS: usize = 3;
-pub const SHORT_QUERY_PAUSE: Duration = Duration::from_millis(70);
+/// The match count is exact up to this many conversations and "N+" beyond:
+/// counting is a (cancellable) page read, never a scan of every match.
+pub const COUNT_CAP: u32 = PageRequest::MAX_PAGE_SIZE;
 const HISTORY_ROWS: usize = 8;
 
 const ROW_PLAIN: f32 = 32.;
@@ -233,6 +234,12 @@ pub struct SearchBar {
     results: Vec<SearchResult>,
     /// Local match count for the current text.
     total: Option<u64>,
+    /// `total` is a lower bound (the count stopped at [`COUNT_CAP`]).
+    total_is_floor: bool,
+    /// One generation per keystroke: starting the next cancels the store
+    /// query of the previous one (`MailStore::list_threads_cancellable`),
+    /// and a result is applied only while its generation is current.
+    supersede: Arc<Supersede>,
     remote: RemoteState,
     selected: usize,
     /// Bumped on every text change; stale background results are dropped.
@@ -302,6 +309,8 @@ impl SearchBar {
             cx.subscribe_in(&input, window, Self::on_input_event),
             cx.observe(&mailbox, |_, _, cx| cx.notify()),
         ];
+        // Closing the bar abandons whatever query is still running.
+        cx.on_release(|this, _| this.supersede.cancel()).detach();
         let store = AppState::store(cx);
         cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -322,6 +331,8 @@ impl SearchBar {
             history: Vec::new(),
             results: Vec::new(),
             total: None,
+            total_is_floor: false,
+            supersede: Arc::new(Supersede::new()),
             remote: RemoteState::Idle,
             selected: 0,
             generation: 0,
@@ -367,6 +378,11 @@ impl SearchBar {
     /// How many threads match locally (`None` until the first answer).
     pub fn total(&self) -> Option<u64> {
         self.total
+    }
+    /// Whether [`SearchBar::total`] is "at least" (more than [`COUNT_CAP`]
+    /// conversations match).
+    pub fn total_is_floor(&self) -> bool {
+        self.total_is_floor
     }
     pub fn remote_state(&self) -> &RemoteState {
         &self.remote
@@ -447,9 +463,14 @@ impl SearchBar {
         }
         self.ai_state = AiRunState::Idle;
         let query = text.trim().to_owned();
+        // Whatever the previous keystroke started is no longer wanted: its
+        // running SQLite statement is interrupted, and nothing it returns
+        // will be shown.
+        let run = self.supersede.begin();
         if query.is_empty() {
             self.results.clear();
             self.total = None;
+            self.total_is_floor = false;
             self.remote = RemoteState::Idle;
             self.local_task = Task::ready(());
             cx.notify();
@@ -462,31 +483,31 @@ impl SearchBar {
             RemoteState::Idle
         };
         let store = AppState::store(cx);
-        let generation = self.generation;
+        let supersede = self.supersede.clone();
         let thread_query = ThreadQuery::new(self.scope, MailboxView::Search(query));
-        // One or two letters match a large part of the mailbox and are
-        // nearly always followed by a third: wait a moment before asking.
-        let pause = (query_chars < QUICK_MIN_CHARS).then_some(SHORT_QUERY_PAUSE);
-        // A keystroke replaces this task, which drops whatever of it has
-        // not started yet. The rows come first; the exact number of matches
-        // (a second, slower query) follows and only when there are more
-        // matches than rows.
+        // The rows come first; the number of matches (a second, bounded
+        // read) follows and only when there are more matches than rows.
+        // Both run under this keystroke's cancel token.
         self.local_task = cx.spawn(async move |this, cx| {
-            if let Some(pause) = pause {
-                cx.background_executor().timer(pause).await;
-            }
             let page_store = store.clone();
             let page_query = thread_query.clone();
+            let page_cancel = run.cancel.clone();
             let found: romail_core::Result<Vec<ThreadSummary>> = cx
                 .background_spawn(async move {
                     Ok(page_store
-                        .list_threads(&page_query, &PageRequest::top(LOCAL_LIMIT))?
+                        .list_threads_cancellable(
+                            &page_query,
+                            &PageRequest::top(LOCAL_LIMIT),
+                            &page_cancel,
+                        )?
                         .threads)
                 })
                 .await;
             let mut count_needed = false;
             this.update(cx, |this, cx| {
-                if this.generation != generation {
+                // Superseded while it ran: the list keeps what it shows
+                // until the newer query answers.
+                if !supersede.is_current(&run) {
                     return;
                 }
                 match found {
@@ -499,6 +520,7 @@ impl SearchBar {
                                 source: ResultSource::Local,
                             })
                             .collect();
+                        this.total_is_floor = false;
                         if shown < LOCAL_LIMIT as usize {
                             this.total = Some(shown as u64);
                         } else {
@@ -506,9 +528,11 @@ impl SearchBar {
                             count_needed = true;
                         }
                     }
+                    Err(romail_core::Error::Cancelled) => return,
                     Err(_) => {
                         this.results.clear();
                         this.total = Some(0);
+                        this.total_is_floor = false;
                     }
                 }
                 if this.remote == RemoteState::Pending {
@@ -520,14 +544,24 @@ impl SearchBar {
             if !count_needed {
                 return;
             }
-            let total = cx
-                .background_spawn(async move { store.count_threads(&thread_query) })
+            let count_cancel = run.cancel.clone();
+            let counted = cx
+                .background_spawn(async move {
+                    store
+                        .list_threads_cancellable(
+                            &thread_query,
+                            &PageRequest::top(COUNT_CAP),
+                            &count_cancel,
+                        )
+                        .map(|page| page.threads.len() as u64)
+                })
                 .await;
             this.update(cx, |this, cx| {
-                if this.generation == generation
-                    && let Ok(total) = total
+                if supersede.is_current(&run)
+                    && let Ok(total) = counted
                 {
                     this.total = Some(total);
+                    this.total_is_floor = total >= u64::from(COUNT_CAP);
                     cx.notify();
                 }
             })
@@ -992,6 +1026,9 @@ impl SearchBar {
                             )
                             .child(div().truncate().text_color(theme.text).child(
                                 match self.total {
+                                    Some(total) if self.total_is_floor => {
+                                        format!("Show all {total}+ results in the list")
+                                    }
                                     Some(total) => format!(
                                         "Show all {} in the list",
                                         format::count_noun(total, "result", "results")
@@ -1062,7 +1099,7 @@ impl SearchBar {
 }
 
 impl Render for SearchBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let text_value = self.input.read(cx).text().trim().to_owned();
         let natural = self.mode == SearchMode::Natural;
@@ -1205,8 +1242,36 @@ impl Render for SearchBar {
                     .into_any_element(),
             );
             if no_matches {
+                // Decorative picture; the sentence under it carries the meaning.
                 body.push(
-                    note("No conversations match.".to_owned(), theme.text_faint).into_any_element(),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(space::S1)
+                        .py(space::S3)
+                        .child(
+                            crate::brand::Illustration::EmptyNoResults
+                                .element(theme.dark, window)
+                                .w(px(120.))
+                                .h(px(96.)),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::SM)
+                                .text_color(theme.text_muted)
+                                .child("No conversations match."),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::XS)
+                                .text_color(theme.text_faint)
+                                .child(format!(
+                                    "{} asks the server too.",
+                                    crate::keymap::display_keys("cmd-enter")
+                                )),
+                        )
+                        .into_any_element(),
                 );
             }
         }

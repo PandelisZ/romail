@@ -1,4 +1,4 @@
-//! The component kit. Owner: shell. Usage guide: `crates/romail-app/UI_GUIDE.md`.
+//! The component kit. Owner: design. Usage guide: `crates/romail-app/UI_GUIDE.md`.
 //!
 //! Everything here is a stateless builder (`#[derive(IntoElement)]` +
 //! `RenderOnce`) styled from [`crate::theme::Theme`], except the three
@@ -14,6 +14,9 @@
 //! | Count / status pill | [`Badge`], label pill: [`Chip`] |
 //! | Shortcut label | [`KeyHint`] |
 //! | Hover hint | [`tooltip::text`] / `.tooltip(..)` on `Button`/`IconButton` |
+//! | Floating glass panel, card, well | [`glass::panel`], [`glass::card`], [`glass::well`] |
+//! | Empty list / first-run message with a picture | [`EmptyState`] |
+//! | Feature callout (picture, title, text, action) | [`Callout`] |
 //! | Dialog | [`modal::modal_layer`] + [`ModalFrame`] |
 //! | Menu / picker | [`modal::popover`] + [`modal::popover_panel`] |
 //! | Transient message | [`toast::show`] |
@@ -23,6 +26,8 @@
 pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod empty_state;
+pub mod glass;
 pub mod icon;
 pub mod key_hint;
 pub mod list_row;
@@ -36,6 +41,7 @@ pub mod tooltip;
 pub use avatar::Avatar;
 pub use badge::{Badge, BadgeTone, Chip};
 pub use button::{Button, ButtonSize, ButtonStyle, IconButton};
+pub use empty_state::{Callout, EmptyState};
 pub use icon::{Icon, IconName};
 pub use key_hint::KeyHint;
 pub use list_row::ListRow;

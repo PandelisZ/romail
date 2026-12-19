@@ -79,14 +79,22 @@ fn push_key(row: &mut HelpRow, key: String) {
 
 /// The whole reference, generated from the registered bindings.
 pub fn build_sections() -> Vec<HelpSection> {
-    let shortcuts = keymap::default_shortcuts();
+    // The keymap in effect: the user's own keys where they changed them.
+    let shortcuts = keymap::effective_shortcuts();
     let mut sections: Vec<HelpSection> = Vec::new();
+    // Actions the user left without a key: listed with the palette-only
+    // commands, since that is where they are found now.
+    let mut unbound: Vec<&'static str> = Vec::new();
 
     for section in SECTIONS {
         // (row, action name) so aliases can find the row they duplicate.
         let mut rows: Vec<(HelpRow, &'static str)> = Vec::new();
         for shortcut in shortcuts.iter().filter(|s| s.section == section) {
-            let name = shortcut.action().name();
+            let name = shortcut.action;
+            if shortcut.keys.is_empty() {
+                unbound.push(shortcut.title);
+                continue;
+            }
             let existing = rows
                 .iter_mut()
                 .find(|(row, action)| *action == name && row.title == shortcut.title);
@@ -138,10 +146,15 @@ pub fn build_sections() -> Vec<HelpSection> {
 
     let palette_key = keymap::display_keys_for(keymap::ToggleCommandPalette.name())
         .unwrap_or_else(|| display_keys("cmd-k"));
-    let palette_rows: Vec<HelpRow> = keymap::palette_commands()
-        .iter()
-        .map(|command| HelpRow {
-            title: command.title.to_owned(),
+    let palette_rows: Vec<HelpRow> = unbound
+        .into_iter()
+        .chain(
+            keymap::palette_commands()
+                .iter()
+                .map(|command| command.title),
+        )
+        .map(|title| HelpRow {
+            title: title.to_owned(),
             keys: vec![format!("{palette_key} …")],
         })
         .collect();

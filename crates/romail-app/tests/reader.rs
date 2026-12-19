@@ -5,27 +5,80 @@
 //! out attachment files and fail on demand. Quick Look and "open with the
 //! default app" are replaced by a recorder.
 
+mod hang_guard;
+
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use romail_app::app::{self, LaunchOptions};
 use romail_app::demo::{DemoAi, DemoProvider};
 use romail_app::state::{AppState, Services};
 use romail_app::ui::reader::attachments::AttachmentOpener;
-use romail_app::ui::reader::{Reader, default_expanded, sample};
+use romail_app::ui::reader::extras::{Choice, unsubscribe_target};
+use romail_app::ui::reader::{Reader, default_expanded, sample, set_printer};
 use romail_app::ui::shell::{OverlayKind, Pane, Shell};
 use romail_app::ui::thread_list::label_picker::PickerKind;
+use romail_app::ui::thread_list::views::MailViews;
 use romail_core::backend::LabelSpec;
+use romail_core::labels::ReservedLabel;
 use romail_core::mutation::{ActionReceipt, MailAction};
+use romail_core::mutation::{LabelDelta, Mutation, MutationState, PendingMutation};
+use romail_core::platform::{PrintDocument, Printer};
+use romail_core::query::MailboxView;
 use romail_core::query::{AccountScope, PageRequest, ThreadPage, ThreadQuery};
+use romail_core::service::BlockOutcome;
 use romail_core::service::{AuthFlow, MailService, SendReceipt};
 use romail_core::store::MailStore;
+use romail_core::unsubscribe::{MailtoTarget, UnsubscribeInfo, UnsubscribeOutcome};
 use romail_core::{
     Account, AccountId, Attachment, CancelToken, ComposeMode, Draft, DraftId, Error, Label,
     LabelId, MessageBody, MessageId, MutationId, RenderedBody, Result, ServiceEvent, SyncStatus,
     ThreadDetail, ThreadKey,
 };
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Counts the bytes this test binary has allocated, for the large-mail
+/// measurement (V1). Everything else is the system allocator.
+struct CountingAlloc;
+
+static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged to the system allocator.
+        let pointer = unsafe { System.alloc(layout) };
+        if !pointer.is_null() {
+            let live = LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+            PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+        }
+        pointer
+    }
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: `pointer` came from `alloc` above with this layout.
+        unsafe { System.dealloc(pointer, layout) };
+        LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: forwarded unchanged to the system allocator.
+        let new = unsafe { System.realloc(pointer, layout, new_size) };
+        if !new.is_null() {
+            if new_size >= layout.size() {
+                let grown = new_size - layout.size();
+                let live = LIVE_BYTES.fetch_add(grown, Ordering::Relaxed) + grown;
+                PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+            } else {
+                LIVE_BYTES.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+            }
+        }
+        new
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAlloc = CountingAlloc;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -54,6 +107,13 @@ struct TestService {
     attachments_dir: Option<PathBuf>,
     fail_loads: AtomicBool,
     fetched: Mutex<Vec<String>>,
+    /// Serve this HTML as the body of every message, converted by the real
+    /// sanitising renderer.
+    html_body: Option<Arc<String>>,
+    /// The only conversation that gets `html_body` (`None`: none does).
+    html_thread: Mutex<Option<ThreadKey>>,
+    /// How long the last `render_body` of an HTML body took.
+    render_time: Mutex<Option<Duration>>,
 }
 
 impl TestService {
@@ -66,6 +126,9 @@ impl TestService {
             attachments_dir: None,
             fail_loads: AtomicBool::new(false),
             fetched: Mutex::new(Vec::new()),
+            html_body: None,
+            html_thread: Mutex::new(None),
+            render_time: Mutex::new(None),
         }
     }
 }
@@ -121,9 +184,25 @@ impl MailService for TestService {
                 }
             }
         }
+        if let Some(html) = &self.html_body
+            && self.html_thread.lock().unwrap().as_ref() == Some(key)
+            && let Some(last) = detail.messages.last_mut()
+        {
+            last.body = Some(MessageBody {
+                plain: None,
+                html: Some(html.as_ref().clone()),
+            });
+        }
         Ok(detail)
     }
     fn render_body(&self, body: &MessageBody) -> RenderedBody {
+        if self.html_body.is_some() && body.html.is_some() {
+            // The production path: sanitise and convert the HTML.
+            let started = Instant::now();
+            let rendered = romail_gmail::mime::render::render_body(body);
+            *self.render_time.lock().unwrap() = Some(started.elapsed());
+            return rendered;
+        }
         if let Some(paragraphs) = self.huge_bodies {
             RenderedBody {
                 blocks: (0..paragraphs)
@@ -209,6 +288,26 @@ impl MailService for TestService {
     fn undo_send(&self, receipt: &SendReceipt) -> Result<bool> {
         self.inner.undo_send(receipt)
     }
+    fn retry_mutation(&self, id: MutationId) -> Result<bool> {
+        MailService::retry_mutation(&self.inner, id)
+    }
+    fn retry_all_failed(&self, scope: AccountScope) -> Result<u32> {
+        self.inner.retry_all_failed(scope)
+    }
+    fn unsubscribe(
+        &self,
+        thread: &ThreadKey,
+        message: &MessageId,
+        cancel: &CancelToken,
+    ) -> Result<UnsubscribeOutcome> {
+        self.inner.unsubscribe(thread, message, cancel)
+    }
+    fn block_sender(&self, account: AccountId, email: &str) -> Result<BlockOutcome> {
+        MailService::block_sender(&self.inner, account, email)
+    }
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<bool> {
+        MailService::unblock_sender(&self.inner, account, email)
+    }
 }
 
 /// Records what would have been handed to Quick Look / `open`.
@@ -241,6 +340,8 @@ fn open_with(
     configure: impl FnOnce(&mut TestService),
     cx: &mut TestAppContext,
 ) -> (Fixture, &mut VisualTestContext) {
+    // No window test may run for ever (T1).
+    hang_guard::arm();
     let provider = DemoProvider::with_size(60);
     let mut service = TestService::new(&provider);
     configure(&mut service);
@@ -1050,4 +1151,686 @@ fn a_huge_body_only_builds_the_rows_on_screen(cx: &mut TestAppContext) {
     keys(cx, "enter");
     let (rows, built) = drawn(cx);
     assert!(rows > PARAGRAPHS && built < 200);
+}
+
+// ---------------------------------------------------------------------------
+// Snooze, mute, failed changes
+// ---------------------------------------------------------------------------
+
+fn inbox_len(provider: &DemoProvider) -> u64 {
+    provider
+        .count_threads(&ThreadQuery::inbox(AccountScope::All))
+        .unwrap()
+}
+
+#[gpui::test]
+fn h_m_and_shift_h_act_on_the_open_conversation(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let detail = inbox_details(&fixture.provider).remove(2);
+    let key = detail.summary.key.clone();
+    read_thread(&fixture, &key, cx);
+    let before = inbox_len(&fixture.provider);
+
+    // m mutes; the reader says so under the subject.
+    keys(cx, "m");
+    assert!(fixture.provider.thread_local(&key).unwrap().muted);
+    assert_eq!(
+        inbox_len(&fixture.provider),
+        before - 1,
+        "muting takes it out of the Inbox"
+    );
+    // It left the Inbox, so the reader moved on: open it again to unmute
+    // (which puts it back, like Undo would).
+    read_thread(&fixture, &key, cx);
+    fixture.reader.read_with(cx, |reader, _| {
+        assert!(reader.thread().unwrap().detail.summary.local.muted);
+    });
+    keys(cx, "m");
+    assert!(!fixture.provider.thread_local(&key).unwrap().muted);
+    fixture.shell.update(cx, |shell, cx| {
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.dispatch(
+                MailAction::Unarchive {
+                    threads: vec![key.clone()],
+                },
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    read_thread(&fixture, &key, cx);
+    let before = inbox_len(&fixture.provider);
+
+    // h opens the picker over the reader; enter takes the first preset.
+    keys(cx, "h");
+    let picker = fixture
+        .reader
+        .read_with(cx, |reader, _| reader.snooze_picker().cloned())
+        .expect("h opens the snooze picker");
+    let targets = picker.read_with(cx, |picker, _| picker.targets().to_vec());
+    assert_eq!(targets, vec![key.clone()]);
+    // Reader keys do not fire while the picker has the keyboard.
+    keys(cx, "e");
+    assert_eq!(
+        inbox_len(&fixture.provider),
+        before,
+        "e went into the field"
+    );
+    keys(cx, "backspace");
+    // "Later today" counts from now: read the time offered at this moment.
+    let wake = picker.read_with(cx, |picker, _| picker.choices()[0].wake_at);
+    keys(cx, "enter");
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.snooze_picker().is_none())
+    );
+    assert_eq!(
+        fixture.provider.thread_local(&key).unwrap().snoozed_until,
+        Some(wake)
+    );
+    assert_eq!(inbox_len(&fixture.provider), before - 1);
+    assert!(
+        fixture
+            .provider
+            .has_reserved_label(key.account_id, ReservedLabel::Snoozed)
+    );
+
+    // Open it from Snoozed and bring it back.
+    fixture.shell.update(cx, |shell, cx| {
+        shell.mailbox().update(cx, |mailbox, cx| {
+            let scope = mailbox.scope();
+            mailbox.set_query(
+                ThreadQuery::new(scope, MailboxView::Reserved(ReservedLabel::Snoozed)),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    read_thread(&fixture, &key, cx);
+    fixture.reader.read_with(cx, |reader, _| {
+        let local = &reader.thread().unwrap().detail.summary.local;
+        assert_eq!(
+            local.snoozed_until,
+            Some(wake),
+            "the reader knows the wake time"
+        );
+    });
+    keys(cx, "shift-h");
+    assert_eq!(
+        fixture.provider.thread_local(&key).unwrap().snoozed_until,
+        None
+    );
+    assert_eq!(inbox_len(&fixture.provider), before);
+}
+
+#[gpui::test]
+fn a_failed_change_is_shown_in_the_reader_and_alt_r_retries_it(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let detail = inbox_details(&fixture.provider).remove(1);
+    let key = detail.summary.key.clone();
+    read_thread(&fixture, &key, cx);
+    let views = cx.update(|_, cx| MailViews::global(cx));
+    assert_eq!(
+        views.read_with(cx, |views, _| views.failure(&key).map(|f| f.0)),
+        None
+    );
+
+    fixture.provider.inject_outbox(PendingMutation {
+        id: MutationId(7001),
+        account_id: key.account_id,
+        mutation: Mutation::ModifyThreads {
+            thread_ids: vec![key.thread_id.clone()],
+            delta: LabelDelta {
+                add: vec![LabelId::new("Label_gone")],
+                remove: Vec::new(),
+            },
+        },
+        state: MutationState::Failed,
+        created_at: romail_core::Timestamp::now(),
+        attempts: 5,
+        next_attempt_at: romail_core::Timestamp::now(),
+        last_error: Some("The label no longer exists".into()),
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        views.read_with(cx, |views, _| views.failure(&key).map(|f| f.0)),
+        Some(MutationId(7001))
+    );
+    keys(cx, "alt-r");
+    assert_eq!(fixture.provider.retried_mutations(), vec![MutationId(7001)]);
+    assert_eq!(
+        views.read_with(cx, |views, _| views.failure(&key).map(|f| f.0)),
+        None
+    );
+    assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::Reader));
+}
+
+// ---------------------------------------------------------------------------
+// Unsubscribe and block
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn unsubscribing_asks_first_and_escape_sends_nothing(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let details = inbox_details(&fixture.provider);
+    let list_mail = details[1].summary.key.clone();
+    let plain_mail = details[2].summary.key.clone();
+    fixture.provider.set_unsubscribe(
+        &list_mail,
+        UnsubscribeInfo {
+            url: Some("https://lists.example.com/u/abc123".into()),
+            mailto: None,
+            one_click: true,
+        },
+    );
+
+    // A conversation without the header offers nothing.
+    read_thread(&fixture, &plain_mail, cx);
+    fixture.reader.read_with(cx, |reader, _| {
+        assert!(unsubscribe_target(reader.thread().unwrap()).is_none());
+    });
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.choice_picker().is_none())
+    );
+    assert!(
+        toasts(&fixture.shell, cx)
+            .iter()
+            .any(|toast| toast.contains("does not offer a way to unsubscribe")),
+        "{:?}",
+        toasts(&fixture.shell, cx)
+    );
+
+    // With the header: the reader knows, and asks before doing anything.
+    read_thread(&fixture, &list_mail, cx);
+    let message = fixture.reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        let (index, method) = unsubscribe_target(thread).expect("the list offers one-click");
+        assert_eq!(method.destination(), "lists.example.com");
+        thread.detail.messages[index].message.id.clone()
+    });
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    let (picker, choices) = fixture.reader.read_with(cx, |reader, _| {
+        let (picker, choices) = reader.choice_picker().expect("a confirmation is open");
+        (picker.clone(), choices.to_vec())
+    });
+    assert_eq!(
+        choices,
+        vec![
+            Choice::Unsubscribe {
+                message: message.clone()
+            },
+            Choice::Cancel
+        ]
+    );
+    picker.read_with(cx, |picker, _| {
+        let items = picker.items();
+        assert_eq!(items[0].title.as_ref(), "Unsubscribe");
+        assert_eq!(
+            items[0].detail.as_ref(),
+            "Sends an unsubscribe request to lists.example.com",
+            "the dialog names who is contacted"
+        );
+    });
+    assert!(
+        fixture.provider.unsubscribe_calls().is_empty(),
+        "nothing yet"
+    );
+
+    // escape: nothing is sent.
+    keys(cx, "escape");
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.choice_picker().is_none())
+    );
+    assert!(fixture.provider.unsubscribe_calls().is_empty());
+    assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::Reader));
+
+    // The Cancel row: nothing is sent either.
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    keys(cx, "down enter");
+    assert!(fixture.provider.unsubscribe_calls().is_empty());
+
+    // enter on "Unsubscribe": one request, for this message.
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    keys(cx, "enter");
+    assert_eq!(
+        fixture.provider.unsubscribe_calls(),
+        vec![(list_mail.clone(), message)]
+    );
+    assert!(
+        toasts(&fixture.shell, cx)
+            .iter()
+            .any(|toast| toast.contains("Unsubscribe request sent")),
+        "{:?}",
+        toasts(&fixture.shell, cx)
+    );
+}
+
+#[gpui::test]
+fn a_mailto_unsubscribe_is_explained_as_an_email(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let key = inbox_details(&fixture.provider)[0].summary.key.clone();
+    fixture.provider.set_unsubscribe(
+        &key,
+        UnsubscribeInfo {
+            url: None,
+            mailto: Some(MailtoTarget {
+                to: "leave@lists.example.org".into(),
+                subject: Some("unsubscribe".into()),
+                body: None,
+            }),
+            one_click: false,
+        },
+    );
+    read_thread(&fixture, &key, cx);
+    cx.dispatch_action(romail_app::keymap::Unsubscribe);
+    cx.run_until_parked();
+    let detail = fixture.reader.read_with(cx, |reader, cx| {
+        let (picker, _) = reader.choice_picker().expect("a confirmation is open");
+        picker.read(cx).items()[0].detail.to_string()
+    });
+    assert_eq!(
+        detail,
+        "Sends an unsubscribe email to leave@lists.example.org"
+    );
+    keys(cx, "enter");
+    assert_eq!(fixture.provider.unsubscribe_calls().len(), 1);
+    assert!(
+        toasts(&fixture.shell, cx)
+            .iter()
+            .any(|toast| toast.contains("Unsubscribe email queued")),
+        "{:?}",
+        toasts(&fixture.shell, cx)
+    );
+}
+
+#[gpui::test]
+fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let me: Vec<String> = fixture
+        .provider
+        .list_accounts()
+        .unwrap()
+        .iter()
+        .map(|account| account.email.to_lowercase())
+        .collect();
+    // A conversation whose newest message is from somebody else.
+    let detail = inbox_details(&fixture.provider)
+        .into_iter()
+        .find(|detail| {
+            detail
+                .messages
+                .last()
+                .is_some_and(|entry| !me.contains(&entry.message.from.email.to_lowercase()))
+        })
+        .expect("mail from somebody else");
+    let key = detail.summary.key.clone();
+    let sender = detail
+        .messages
+        .last()
+        .unwrap()
+        .message
+        .from
+        .email
+        .to_lowercase();
+    let blocked = |provider: &DemoProvider| -> Vec<String> {
+        provider
+            .list_blocked_senders(AccountScope::All)
+            .unwrap()
+            .into_iter()
+            .map(|sender| sender.email)
+            .collect()
+    };
+    read_thread(&fixture, &key, cx);
+    keys(cx, "shift-g");
+
+    keys(cx, "b");
+    let choices = fixture.reader.read_with(cx, |reader, _| {
+        reader
+            .choice_picker()
+            .expect("b opens the sender card")
+            .1
+            .to_vec()
+    });
+    assert_eq!(
+        choices,
+        vec![
+            Choice::ShowConversations {
+                email: sender.clone()
+            },
+            Choice::CopyAddress {
+                email: sender.clone()
+            },
+            Choice::AskBlock {
+                account: key.account_id,
+                email: sender.clone()
+            },
+        ]
+    );
+    // "Block sender…" only asks.
+    type_text(cx, "block");
+    keys(cx, "enter");
+    assert!(blocked(&fixture.provider).is_empty(), "not blocked yet");
+    let choices = fixture.reader.read_with(cx, |reader, _| {
+        reader
+            .choice_picker()
+            .expect("the confirmation opened")
+            .1
+            .to_vec()
+    });
+    assert_eq!(
+        choices,
+        vec![
+            Choice::Block {
+                account: key.account_id,
+                email: sender.clone()
+            },
+            Choice::Cancel
+        ]
+    );
+    keys(cx, "escape");
+    assert!(
+        blocked(&fixture.provider).is_empty(),
+        "escape blocks nobody"
+    );
+
+    // The palette's "Block sender" goes straight to the confirmation.
+    cx.dispatch_action(romail_app::keymap::BlockSender);
+    cx.run_until_parked();
+    keys(cx, "enter");
+    assert_eq!(blocked(&fixture.provider), vec![sender.clone()]);
+    assert!(
+        toasts(&fixture.shell, cx)
+            .iter()
+            .any(|toast| toast.contains("Blocked") && toast.contains("on this Mac")),
+        "{:?}",
+        toasts(&fixture.shell, cx)
+    );
+
+    // The card now offers to unblock.
+    keys(cx, "b");
+    let choices = fixture.reader.read_with(cx, |reader, _| {
+        reader.choice_picker().expect("the sender card").1.to_vec()
+    });
+    assert_eq!(
+        choices.last(),
+        Some(&Choice::Unblock {
+            account: key.account_id,
+            email: sender.clone()
+        })
+    );
+    type_text(cx, "unblock");
+    keys(cx, "enter");
+    assert!(blocked(&fixture.provider).is_empty());
+
+    // "Show conversations" lists the correspondent's mail.
+    keys(cx, "b");
+    keys(cx, "enter");
+    let view = fixture.shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).query().view.clone()
+    });
+    assert_eq!(view, MailboxView::Contact(sender));
+}
+
+// ---------------------------------------------------------------------------
+// Print
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct RecordingPrinter {
+    printed: Mutex<Vec<PrintDocument>>,
+}
+
+impl Printer for RecordingPrinter {
+    fn print(&self, document: &PrintDocument) -> Result<()> {
+        self.printed.lock().unwrap().push(document.clone());
+        Ok(())
+    }
+}
+
+#[gpui::test]
+fn cmd_p_hands_the_conversation_to_the_printer(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|service| service.rich_bodies = true, cx);
+    let printer = Arc::new(RecordingPrinter::default());
+    cx.update(|_, cx| set_printer(cx, printer.clone()));
+    let detail = inbox_details(&fixture.provider)
+        .into_iter()
+        .find(|detail| detail.messages.len() > 1)
+        .expect("a conversation with several messages");
+    let key = detail.summary.key.clone();
+    read_thread(&fixture, &key, cx);
+
+    keys(cx, "cmd-p");
+    let printed = printer.printed.lock().unwrap().clone();
+    assert_eq!(printed.len(), 1, "one print job");
+    let document = &printed[0];
+    assert_eq!(document.title, detail.summary.subject.trim());
+    let account = fixture
+        .provider
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|account| account.id == key.account_id)
+        .unwrap();
+    assert_eq!(document.account, account.email);
+    // Every message, collapsed or not, in order, with its text.
+    assert_eq!(document.messages.len(), detail.messages.len());
+    for (printed, entry) in document.messages.iter().zip(&detail.messages) {
+        assert!(printed.from.contains(&entry.message.from.email));
+        assert!(!printed.date.is_empty());
+        assert_eq!(printed.body, sample::rich_body());
+        assert_eq!(
+            printed.attachments.len(),
+            entry
+                .message
+                .attachments
+                .iter()
+                .filter(|attachment| !attachment.inline)
+                .count()
+        );
+    }
+
+    // From the list: the conversation under the cursor.
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx);
+    });
+    cx.run_until_parked();
+    keys(cx, "cmd-p");
+    assert_eq!(printer.printed.lock().unwrap().len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// V1: opening a very large HTML mail
+// ---------------------------------------------------------------------------
+
+/// A newsletter-shaped HTML document of about `bytes` bytes: nested layout
+/// tables, inline styles, links, remote images, lists, quotes, and things
+/// that must never be shown or run.
+fn big_html(bytes: usize) -> String {
+    let mut html = String::with_capacity(bytes + 4096);
+    html.push_str(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>\
+         body{font-family:Helvetica;margin:0}.h{color:#123}td{padding:8px}</style>\
+         <script>document.title='never runs'</script></head><body>\
+         <table width=\"600\" cellpadding=\"0\" cellspacing=\"0\" align=\"center\">",
+    );
+    let mut section = 0usize;
+    while html.len() < bytes {
+        section += 1;
+        html.push_str(&format!(
+            "<tr><td style=\"padding:12px 24px;border-bottom:1px solid #eee\">\
+             <h2 class=\"h\" style=\"font-size:18px;margin:0 0 8px\">Section {section}: \
+             quarterly figures</h2>\
+             <p style=\"font-size:14px;line-height:21px;color:#333\">The figures for region \
+             {section} are <b>attached</b>, with the notes from <i>finance</i> and the open \
+             questions for the next review. Read the <a href=\"https://example.com/report/\
+             {section}?utm_source=mail&amp;id={section}\">full report</a> or \
+             <a href=\"javascript:alert({section})\">click here</a>.</p>\
+             <img src=\"https://tracker.example.net/open.gif?m={section}\" width=\"1\" \
+             height=\"1\" alt=\"\"><img src=\"https://cdn.example.net/chart-{section}.png\" \
+             width=\"552\" alt=\"Chart {section}\">\
+             <ul><li>Revenue up {section} percent</li><li>Costs flat</li>\
+             <li><span style=\"color:#090\">Margin</span> improved</li></ul>\
+             <blockquote style=\"margin:0 0 0 12px;border-left:2px solid #ccc\">\
+             <p>On the previous call we agreed to revisit item {section}.</p></blockquote>\
+             <table><tr><td>Q1</td><td>{section}00</td></tr><tr><td>Q2</td>\
+             <td>{section}50</td></tr></table></td></tr>\n"
+        ));
+    }
+    html.push_str("</table><iframe src=\"https://evil.example/\"></iframe></body></html>");
+    html
+}
+
+fn megabytes(bytes: usize) -> f64 {
+    bytes as f64 / (1024. * 1024.)
+}
+
+/// V1: time and memory of opening a very large HTML mail in the virtualised
+/// reader. Prints its measurements (`--nocapture`); run it alone for clean
+/// memory numbers (`--exact`), since the allocator counts the whole test
+/// binary. `ROMAIL_BIG_HTML_MB` sets the size (default 5). The sanitising
+/// renderer converts at most the first 2 MB of an HTML part
+/// (`MAX_INPUT_BYTES` in `romail-gmail`), so beyond that only the raw size
+/// that is loaded and dropped grows, not what is kept or drawn.
+#[gpui::test]
+fn opening_a_very_large_html_mail_is_bounded_in_time_and_memory(cx: &mut TestAppContext) {
+    let megabytes_wanted: usize = std::env::var("ROMAIL_BIG_HTML_MB")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(5);
+    let html = Arc::new(big_html(megabytes_wanted * 1024 * 1024));
+    let html_bytes = html.len();
+    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+    cx.simulate_resize(size(px(1100.), px(700.)));
+    // The list previews its cursor row (an ordinary small mail); the large
+    // one is another conversation, so the difference is the large mail.
+    let detail = inbox_details(&fixture.provider).remove(3);
+    let key = detail.summary.key.clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    cx.run_until_parked();
+
+    let live_before = LIVE_BYTES.load(Ordering::Relaxed);
+    PEAK_BYTES.store(live_before, Ordering::Relaxed);
+    let started = Instant::now();
+    read_thread(&fixture, &key, cx);
+    let open_time = started.elapsed();
+    let peak = PEAK_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_sub(live_before);
+    let retained = LIVE_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_sub(live_before);
+    let render_time = fixture
+        .service
+        .render_time
+        .lock()
+        .unwrap()
+        .expect("the HTML went through the sanitising renderer");
+
+    let reader = &fixture.reader;
+    let (rows, built, blocks, links) = reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        let body = &thread.messages.last().unwrap().body;
+        (
+            reader.rows().len(),
+            reader.rows_drawn(),
+            body.blocks.len(),
+            body.links.len(),
+        )
+    });
+
+    // Frames while reading: a page down, and the jump to the very end.
+    let frame = |cx: &mut VisualTestContext, keystrokes: &str| {
+        let started = Instant::now();
+        keys(cx, keystrokes);
+        let built = reader.read_with(cx, |reader, _| reader.rows_drawn());
+        (started.elapsed(), built)
+    };
+    let (page_time, page_built) = frame(cx, "space");
+    let (end_time, end_built) = frame(cx, "shift-g");
+    let retained_after_scroll = LIVE_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_sub(live_before);
+
+    eprintln!(
+        "V1 large HTML mail ({} build): html {:.2} MB -> {blocks} blocks, {links} links, \
+         {rows} list rows\n\
+         V1   sanitise + convert (background): {:.0} ms\n\
+         V1   open to first frame (load + prepare + draw): {:.0} ms, {built} rows built\n\
+         V1   memory: peak +{:.1} MB while opening, +{:.1} MB retained ({:.1}x the HTML), \
+         +{:.1} MB after scrolling to the end\n\
+         V1   page down: {:.1} ms ({page_built} rows built); jump to end: {:.1} ms \
+         ({end_built} rows built)",
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+        megabytes(html_bytes),
+        render_time.as_secs_f64() * 1000.,
+        open_time.as_secs_f64() * 1000.,
+        megabytes(peak),
+        megabytes(retained),
+        retained as f64 / html_bytes as f64,
+        megabytes(retained_after_scroll),
+        page_time.as_secs_f64() * 1000.,
+        end_time.as_secs_f64() * 1000.,
+    );
+
+    // What is drawn is safe and complete.
+    reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        assert!(
+            thread.detail.messages.iter().all(|m| m.body.is_none()),
+            "the raw HTML is not kept once it is prepared"
+        );
+        let body = &thread.messages.last().unwrap().body;
+        let text = body.to_plain_text();
+        assert!(text.contains("Section 1: quarterly figures"));
+        assert!(!text.contains("never runs"), "script text is dropped");
+        assert!(
+            body.links.iter().all(|(_, link)| {
+                link.url.starts_with("https://") || link.url.starts_with("http://")
+            }),
+            "only http(s) links survive"
+        );
+    });
+    // Virtualised: a frame builds a screenful whatever the size of the mail.
+    assert!(blocks > 1_000, "{blocks} blocks");
+    assert!(rows >= blocks, "{rows} rows for {blocks} blocks");
+    for (what, built) in [
+        ("open", built),
+        ("page down", page_built),
+        ("end", end_built),
+    ] {
+        assert!(
+            (1..200).contains(&built),
+            "{what}: built {built} rows for one frame"
+        );
+    }
+    // Generous ceilings (a loaded machine, a debug build): they catch a
+    // return to "lay the whole mail out" or "keep every copy", not jitter.
+    assert!(
+        open_time < Duration::from_secs(20),
+        "opening took {open_time:?}"
+    );
+    assert!(
+        page_time < Duration::from_secs(2) && end_time < Duration::from_secs(5),
+        "page down {page_time:?}, jump to end {end_time:?}"
+    );
+    assert!(
+        retained < html_bytes * 12,
+        "{:.1} MB retained for {:.1} MB of HTML",
+        megabytes(retained),
+        megabytes(html_bytes)
+    );
 }

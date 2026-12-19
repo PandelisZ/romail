@@ -12,8 +12,8 @@ use crate::state::AppState;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::shell::Shell;
 use gpui::{App, AppContext as _, Global, KeyBinding, WeakEntity, actions};
-use romail_core::Timestamp;
 use romail_core::service::SendReceipt;
+use romail_core::{DraftId, Timestamp};
 use std::time::Duration;
 
 actions!(
@@ -29,6 +29,16 @@ actions!(
         EditQuotedText,
         /// `cmd-alt-backspace`: remove the attachment added last.
         RemoveLastAttachment,
+        /// `cmd-shift-enter`: choose when the message is sent.
+        SendLater,
+        /// `cmd-shift-u`: insert or edit the link at the caret or selection
+        /// (`cmd-k` stays the palette).
+        EditLink,
+        /// `cmd-shift-t`: switch between formatted and plain text.
+        TogglePlainText,
+        /// Take a reopened scheduled message off the schedule for good (it
+        /// stays a draft).
+        KeepUnscheduled,
     ]
 );
 
@@ -39,6 +49,9 @@ pub mod keys {
     pub const POP_OUT: &str = "cmd-shift-o";
     pub const EDIT_QUOTE: &str = "cmd-shift-e";
     pub const REMOVE_ATTACHMENT: &str = "cmd-alt-backspace";
+    pub const SEND_LATER: &str = "cmd-shift-enter";
+    pub const EDIT_LINK: &str = "cmd-shift-u";
+    pub const PLAIN_TEXT: &str = "cmd-shift-t";
 }
 
 /// The toast shown while a send can still be undone never disappears sooner
@@ -49,6 +62,9 @@ const UNDO_TOAST_RANGE: (Duration, Duration) = (Duration::from_secs(4), Duration
 struct ComposerGlobal {
     last_send: Option<SendReceipt>,
     open: Vec<WeakEntity<Composer>>,
+    /// Scheduled times travelling with a draft from one composer to the
+    /// next (pop-out), keyed by draft id.
+    schedules: Vec<(DraftId, Timestamp)>,
 }
 
 impl Global for ComposerGlobal {}
@@ -67,6 +83,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(keys::POP_OUT, PopOut, composer),
         KeyBinding::new(keys::EDIT_QUOTE, EditQuotedText, composer),
         KeyBinding::new(keys::REMOVE_ATTACHMENT, RemoveLastAttachment, composer),
+        KeyBinding::new(keys::SEND_LATER, SendLater, composer),
+        KeyBinding::new(keys::EDIT_LINK, EditLink, composer),
+        KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, composer),
         // Inside a text field `cmd-shift-z` stays "redo" (deeper context).
         KeyBinding::new(keys::UNDO_SEND, UndoSend, Some(context::ROOT)),
     ]);
@@ -78,6 +97,27 @@ pub(super) fn register(composer: WeakEntity<Composer>, cx: &mut App) {
     let global = cx.global_mut::<ComposerGlobal>();
     global.open.retain(|c| c.upgrade().is_some());
     global.open.push(composer);
+}
+
+/// A composer that held a reopened scheduled message hands the draft to
+/// another one: the time it was scheduled for goes along.
+pub(super) fn hand_over_schedule(draft: DraftId, at: Timestamp, cx: &mut App) {
+    init(cx);
+    let global = cx.global_mut::<ComposerGlobal>();
+    global.schedules.retain(|(id, _)| *id != draft);
+    global.schedules.push((draft, at));
+}
+
+pub(super) fn take_schedule(draft: &DraftId, cx: &mut App) -> Option<Timestamp> {
+    let global = cx.try_global::<ComposerGlobal>()?;
+    let at = global.schedules.iter().position(|(id, _)| id == draft)?;
+    Some(cx.global_mut::<ComposerGlobal>().schedules.remove(at).1)
+}
+
+/// Tell the user a message was put on the schedule.
+pub(super) fn scheduled(at: Timestamp, cx: &mut App) {
+    let when = super::schedule::describe(at, super::schedule::local_clock());
+    toast::show(Toast::success(format!("Will be sent {when}")), cx);
 }
 
 /// Composers currently open (the modal one, inline ones and windows).
