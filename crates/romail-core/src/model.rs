@@ -5,11 +5,15 @@
 //! they can cross threads and be cached freely. Field semantics follow the
 //! Gmail REST API unless stated otherwise.
 
+use crate::account::{Connection, SyncCursor};
 use crate::ids::{
     AccountId, AttachmentId, DraftId, HistoryId, LabelId, MessageId, ThreadId, ThreadKey,
 };
 use crate::notify::NotifyRule;
+use crate::richtext::RichText;
+use crate::syncpolicy::BackfillState;
 use crate::time::Timestamp;
+use crate::unsubscribe::UnsubscribeInfo;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -167,8 +171,10 @@ impl std::fmt::Display for Address {
 // Accounts
 // ---------------------------------------------------------------------------
 
-/// A signed-in Gmail account. Tokens are **not** part of this type: they live
-/// in the Keychain (`backend::TokenStore`) keyed by [`Account::email`].
+/// A connected mail account. Credentials are **not** part of this type:
+/// OAuth tokens (`backend::TokenStore`) and app passwords
+/// (`mcp::SecretStore`, see [`crate::account`]) live in the Keychain keyed by
+/// [`Account::email`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: AccountId,
@@ -201,6 +207,13 @@ pub struct Account {
     /// "sign in again" affordance and sync is paused.
     pub authenticated: bool,
     pub created_at: Timestamp,
+    /// How this account reaches its server: Gmail API, or IMAP/SMTP with
+    /// its (non-secret) server settings. Fixed when the account is added,
+    /// except that IMAP server settings can be edited
+    /// (`MailService::update_connection`). What the account can do follows
+    /// from it: `MailService::account_capabilities`.
+    #[serde(default)]
+    pub connection: Connection,
 }
 
 impl Account {
@@ -250,15 +263,54 @@ impl Account {
 pub struct NewAccount {
     pub email: String,
     pub display_name: String,
+    #[serde(default)]
+    pub connection: Connection,
+}
+
+impl NewAccount {
+    /// A Gmail API (OAuth) account.
+    pub fn gmail_api(email: impl Into<String>, display_name: impl Into<String>) -> Self {
+        Self {
+            email: email.into(),
+            display_name: display_name.into(),
+            connection: Connection::GmailApi,
+        }
+    }
+}
+
+/// Pairs of accounts whose tag colour is the same (compared
+/// case-insensitively on [`Account::tag_color`]), each pair once, in list
+/// order. The accounts settings screen and the add-account screen show a
+/// hint next to both ("Same colour as Work") so the user can tell them apart
+/// in unified views; it is a hint, never an error.
+pub fn accounts_sharing_color(accounts: &[Account]) -> Vec<(AccountId, AccountId)> {
+    let mut out = Vec::new();
+    for (i, a) in accounts.iter().enumerate() {
+        for b in &accounts[i + 1..] {
+            if a.tag_color().eq_ignore_ascii_case(&b.tag_color()) {
+                out.push((a.id, b.id));
+            }
+        }
+    }
+    out
 }
 
 /// Per-account sync cursor persisted by the store.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
-    /// The mailbox version our cache reflects. `None` until the first initial
-    /// sync has recorded one. Incremental sync asks Gmail for history after
-    /// this id.
+    /// Gmail API accounts: the mailbox version our cache reflects. `None`
+    /// until the first initial sync has recorded one. Kept in step with
+    /// `cursor` for those accounts; always `None` for other backends.
     pub history_id: Option<HistoryId>,
+    /// The backend's incremental-sync position, opaque to everyone but the
+    /// backend (`MailBackend::changes_since`). `None` until the initial sync
+    /// has recorded one. A row written before this field existed has only
+    /// `history_id`; readers use [`SyncState::effective_cursor`].
+    #[serde(default)]
+    pub cursor: Option<SyncCursor>,
+    /// Progressive backfill of older mail; see [`crate::syncpolicy`].
+    #[serde(default)]
+    pub backfill: BackfillState,
     /// True once the initial sync has completely finished at least once.
     pub initial_sync_done: bool,
     /// Resume point for an interrupted initial sync: the `threads.list`
@@ -270,6 +322,15 @@ pub struct SyncState {
     pub last_synced_at: Option<Timestamp>,
     /// Human-readable description of the last sync failure, cleared on success.
     pub last_error: Option<String>,
+}
+
+impl SyncState {
+    /// `cursor`, or the cursor equivalent of a legacy `history_id`.
+    pub fn effective_cursor(&self) -> Option<SyncCursor> {
+        self.cursor
+            .clone()
+            .or_else(|| self.history_id.map(SyncCursor::gmail_history))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -438,9 +499,42 @@ pub struct ThreadSummary {
     pub has_draft: bool,
     /// Union of the label ids of all messages in the thread.
     pub label_ids: Vec<LabelId>,
+    /// State only this Mac knows (snooze wake time, resurfacing, mute).
+    #[serde(default)]
+    pub local: ThreadLocal,
+}
+
+/// Per-thread state kept by the store next to the synced data. `Default` is
+/// "nothing special", which is what every thread literal in tests uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThreadLocal {
+    /// The thread is snoozed until this time (it carries the
+    /// `Romail/Snoozed` label and is out of the Inbox). `None` for a thread
+    /// that is not snoozed **or** that carries the label without a wake time
+    /// known to this Mac (snoozed by another Romail install).
+    pub snoozed_until: Option<Timestamp>,
+    /// Set when a snooze ended: the thread sorts as if its newest message
+    /// had arrived at this time ([`ThreadSummary::sort_date`]), so it
+    /// reappears at the top. Cleared when a newer message arrives.
+    pub resurfaced_at: Option<Timestamp>,
+    /// The thread carries the `Romail/Muted` label.
+    pub muted: bool,
 }
 
 impl ThreadSummary {
+    /// The list's sort key: `last_date`, or the later time at which a snooze
+    /// brought the thread back. This (not `last_date`) is what
+    /// `thread_labels.last_date` and [`crate::query::ThreadCursor`] hold.
+    pub fn sort_date(&self) -> Timestamp {
+        match self.local.resurfaced_at {
+            Some(at) if at > self.last_date => at,
+            _ => self.last_date,
+        }
+    }
+    pub fn is_snoozed(&self) -> bool {
+        self.local.snoozed_until.is_some()
+    }
     pub fn has_label(&self, id: &str) -> bool {
         self.label_ids.iter().any(|l| l.as_str() == id)
     }
@@ -490,8 +584,15 @@ pub struct Message {
     /// RFC 5322 `References` header, split into individual ids.
     pub references: Vec<String>,
     pub attachments: Vec<Attachment>,
-    /// The mailbox version at which Gmail last changed this message.
+    /// The mailbox version at which Gmail last changed this message
+    /// (Gmail API; IMAP backends leave it `None`).
     pub history_id: Option<HistoryId>,
+    /// What the message offers for unsubscribing (`List-Unsubscribe`),
+    /// parsed by the backend at sync time; `None` for ordinary mail. Present
+    /// with `MessageFormat::Metadata` too. Acting on it is always
+    /// user-initiated (`MailService::unsubscribe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsubscribe: Option<UnsubscribeInfo>,
 }
 
 impl Message {
@@ -734,6 +835,11 @@ pub struct Draft {
     /// changes: an edited draft is a different message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_message_id: Option<String>,
+    /// The formatted document when the user used rich text; `body` is then
+    /// its plain-text mirror (`RichText::to_plain`). `None` for plain-text
+    /// drafts. See [`crate::richtext`] for how it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<RichText>,
 }
 
 impl Draft {
@@ -758,6 +864,31 @@ impl Draft {
             created_at: now,
             updated_at: now,
             send_message_id: None,
+            rich: None,
+        }
+    }
+
+    /// Replace the text with a formatted document, keeping `body` in step.
+    /// A document without formatting is stored as plain text only.
+    pub fn set_rich(&mut self, document: RichText) {
+        let document = document.sanitized();
+        self.body = document.to_plain();
+        self.rich = (!document.is_plain()).then_some(document);
+    }
+
+    /// What the composer's title bar says: the subject if there is one,
+    /// otherwise what kind of message this is. (A reopened draft is not a
+    /// "New message".)
+    pub fn title(&self) -> String {
+        let subject = self.subject.trim();
+        if !subject.is_empty() {
+            return subject.to_owned();
+        }
+        match self.mode {
+            ComposeMode::New if self.is_blank() => "New message".into(),
+            ComposeMode::New => "Draft".into(),
+            ComposeMode::Reply | ComposeMode::ReplyAll => "Reply".into(),
+            ComposeMode::Forward => "Forward".into(),
         }
     }
 
@@ -774,6 +905,7 @@ impl Draft {
             && self.bcc == other.bcc
             && self.subject == other.subject
             && self.body == other.body
+            && self.rich == other.rich
             && self.quoted == other.quoted
             && self.attachments == other.attachments
     }
@@ -800,6 +932,42 @@ impl Draft {
             _ => self.body.clone(),
         }
     }
+}
+
+/// A snippet without the quoted mail of a reply: the text before the
+/// "On … wrote:" attribution line, or, when the snippet starts with that
+/// line, what follows it. Without this a sent reply is summarised by the
+/// header of the mail it answers instead of by what was written.
+///
+/// The store applies it when it writes `messages.snippet` and derives
+/// `ThreadSummary::snippet`, so every consumer (thread list, search overlay,
+/// MCP, notifications, widget) sees the cleaned text.
+pub fn clean_snippet(snippet: &str) -> &str {
+    const MAX_HEADER: usize = 160;
+    const WROTE: &str = " wrote:";
+    let Some(end) = snippet.find(WROTE) else {
+        return snippet;
+    };
+    // The "On " that starts the attribution: the last one before "wrote:"
+    // at the start of the text or after white space.
+    let head = &snippet[..end];
+    let start = head
+        .rmatch_indices("On ")
+        .map(|(at, _)| at)
+        .find(|at| *at == 0 || head[..*at].ends_with(char::is_whitespace));
+    let Some(start) = start else {
+        return snippet;
+    };
+    if end - start > MAX_HEADER {
+        return snippet;
+    }
+    let before = snippet[..start].trim_end();
+    if !before.is_empty() {
+        return before;
+    }
+    let after =
+        snippet[end + WROTE.len()..].trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+    if after.is_empty() { snippet } else { after }
 }
 
 /// Subject for a reply: prefixes `Re: ` unless already present (any case).
@@ -881,6 +1049,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reply_snippets_lose_the_quote_header() {
+        assert_eq!(
+            clean_snippet(
+                "Agreed, Saturday works. On Thu, 17 Dec 2026 at 10:02, Priya <p@x.example> wrote: > Shall we"
+            ),
+            "Agreed, Saturday works."
+        );
+        assert_eq!(
+            clean_snippet("On Thu, 17 Dec 2026, Priya Raman wrote: > > Shall we meet?"),
+            "Shall we meet?"
+        );
+        for text in [
+            "",
+            "Morning! I went through the document.",
+            "She wrote: yes",
+            "Once upon a time someone wrote: hello",
+            "On Thursday wrote:",
+        ] {
+            assert_eq!(clean_snippet(text), text);
+        }
+        assert_eq!(
+            clean_snippet("Très bien — à samedi. On Fri, Zoë wrote: > d’accord"),
+            "Très bien — à samedi."
+        );
+    }
+
+    #[test]
+    fn draft_titles_and_rich_text() {
+        let mut draft = Draft::new(DraftId::new("local:1"), AccountId(1));
+        assert_eq!(draft.title(), "New message");
+        draft.body = "half-written".into();
+        assert_eq!(draft.title(), "Draft", "a reopened draft is not new");
+        draft.mode = ComposeMode::ReplyAll;
+        assert_eq!(draft.title(), "Reply");
+        draft.subject = "  Q3 plan ".into();
+        assert_eq!(draft.title(), "Q3 plan");
+
+        let plain = draft.clone();
+        draft.set_rich(RichText::from_plain("just text"));
+        assert_eq!(draft.body, "just text");
+        assert_eq!(draft.rich, None, "unformatted documents stay plain");
+        draft.set_rich(RichText {
+            blocks: vec![BodyBlock::Paragraph {
+                spans: vec![TextSpan {
+                    text: "half-written".into(),
+                    bold: true,
+                    ..TextSpan::default()
+                }],
+            }],
+        });
+        assert_eq!(draft.body, "half-written");
+        assert!(draft.rich.is_some());
+        let mut same_text = plain.clone();
+        same_text.subject = draft.subject.clone();
+        same_text.mode = draft.mode;
+        assert!(!draft.same_content(&same_text), "formatting is content");
+    }
+
+    #[test]
+    fn local_thread_state_and_legacy_rows() {
+        let json = r#"{"key":{"account_id":1,"thread_id":"t"},"subject":"s","snippet":"",
+            "participants":[],"last_date":100,"message_count":1,"unread":false,
+            "starred":false,"important":false,"has_attachments":false,"has_draft":false,
+            "label_ids":[]}"#;
+        let mut t: ThreadSummary = serde_json::from_str(json).unwrap();
+        assert_eq!(t.local, ThreadLocal::default());
+        assert_eq!(t.sort_date(), Timestamp(100));
+        t.local.resurfaced_at = Some(Timestamp(500));
+        assert_eq!(t.sort_date(), Timestamp(500));
+        t.last_date = Timestamp(900);
+        assert_eq!(t.sort_date(), Timestamp(900), "a newer message wins");
+        assert!(!t.is_snoozed());
+
+        let state: SyncState = serde_json::from_str(
+            r#"{"history_id":7,"initial_sync_done":true,
+                "initial_page_token":null,"initial_threads_synced":3,
+                "last_synced_at":null,"last_error":null}"#,
+        )
+        .unwrap();
+        assert_eq!(state.cursor, None);
+        assert_eq!(
+            state.effective_cursor(),
+            Some(SyncCursor::gmail_history(HistoryId(7)))
+        );
+        assert!(!state.backfill.complete);
+
+        let account: Account = serde_json::from_str(
+            r#"{"id":1,"email":"a@b.c","display_name":"A","position":0,"color_index":0,
+                "signature":"","authenticated":true,"created_at":0}"#,
+        )
+        .unwrap();
+        assert_eq!(account.connection, Connection::GmailApi);
+    }
+
+    #[test]
     fn drafts_saved_before_the_send_marker_existed_still_load() {
         let mut draft = Draft::new(DraftId::new("local:1"), AccountId(1));
         draft.subject = "Hi".into();
@@ -921,6 +1184,7 @@ mod tests {
             references: vec![],
             attachments: vec![],
             history_id: None,
+            unsubscribe: None,
         }
     }
 
@@ -1105,7 +1369,18 @@ mod tests {
             signature: String::new(),
             authenticated: true,
             created_at: Timestamp(0),
+            connection: Connection::default(),
         };
+        let mut b = a.clone();
+        b.id = AccountId(2);
+        b.color_index = 2;
+        assert!(accounts_sharing_color(&[a.clone(), b.clone()]).is_empty());
+        b.color = Some(a.tag_color().to_uppercase());
+        assert_eq!(
+            accounts_sharing_color(&[a.clone(), b.clone()]),
+            vec![(AccountId(1), AccountId(2))],
+            "same colour, different spelling"
+        );
         assert_eq!(a.tag(), "ada.lovelace");
         assert_eq!(a.label(), "ada.lovelace@example.com");
         assert_eq!(a.tag_color(), crate::color::ACCOUNT_COLORS[1]);

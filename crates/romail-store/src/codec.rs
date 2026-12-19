@@ -82,6 +82,9 @@ pub(crate) fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
         has_attachments: r.get(10)?,
         has_draft: r.get(11)?,
         label_ids: from_json(&r.get::<_, String>(12)?),
+        // STUB (store owner, v5): snooze wake time, resurfacing and mute are
+        // not stored yet; every thread reads as "nothing special".
+        local: Default::default(),
     })
 }
 
@@ -137,6 +140,8 @@ pub(crate) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<(i64, Message)> {
         references: from_json(&r.get::<_, String>(17)?),
         attachments: Vec::new(),
         history_id: r.get::<_, Option<i64>>(18)?.map(|h| HistoryId(h as u64)),
+        // STUB (store owner, v5): List-Unsubscribe data is not stored yet.
+        unsubscribe: None,
     };
     Ok((rowid, message))
 }

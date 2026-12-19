@@ -121,6 +121,20 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
                 }
             }
         }
+        // STUB (store owner): `Romail/Snoozed` / `Romail/Muted` resolved per
+        // account by name, and the per-contact conversation list.
+        MailboxView::Reserved(_) => {
+            return Err(romail_core::Error::unimplemented(
+                "MailStore::list_threads(MailboxView::Reserved)",
+            )
+            .into());
+        }
+        MailboxView::Contact(_) => {
+            return Err(romail_core::Error::unimplemented(
+                "MailStore::list_threads(MailboxView::Contact)",
+            )
+            .into());
+        }
     };
     Ok(Plan {
         scope: query.scope,

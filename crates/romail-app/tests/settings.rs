@@ -891,6 +891,7 @@ fn a_finished_sign_in_asks_for_an_alias_and_colour(cx: &mut TestAppContext) {
     // Somebody else's flow finishing is not ours.
     let account = provider
         .insert_account(&romail_core::NewAccount {
+            connection: Default::default(),
             email: "new@example.com".into(),
             display_name: "New".into(),
         })

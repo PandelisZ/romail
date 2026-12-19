@@ -64,6 +64,10 @@ struct Inner {
     tuning: Mutex<EngineTuning>,
     auth_timeout: Mutex<Duration>,
     draft_delay: Mutex<Duration>,
+    /// Backend providers of the other connection kinds (IMAP), registered by
+    /// the app. STUB (engine owner, I1): stored but not consulted yet; every
+    /// worker is still built on a `GmailClient`.
+    providers: Mutex<Vec<Arc<dyn romail_core::account::BackendProvider>>>,
 }
 
 /// The Gmail-backed mail service. Cheap to clone.
@@ -99,8 +103,36 @@ impl GmailService {
                 tuning: Mutex::new(EngineTuning::default()),
                 auth_timeout: Mutex::new(DEFAULT_AUTH_TIMEOUT),
                 draft_delay: Mutex::new(DRAFT_UPLOAD_DELAY),
+                providers: Mutex::new(Vec::new()),
             }),
         }
+    }
+
+    /// Register the provider of a connection kind (the app registers
+    /// `romail_imap::ImapProvider`). A later registration for the same kind
+    /// replaces the earlier one. Call before [`MailService::start`].
+    ///
+    /// The Gmail API kind is built in and needs no registration.
+    pub fn with_provider(self, provider: Arc<dyn romail_core::account::BackendProvider>) -> Self {
+        {
+            let mut providers = self.inner.providers.lock();
+            providers.retain(|p| p.kind() != provider.kind());
+            providers.push(provider);
+        }
+        self
+    }
+
+    /// The registered provider for `kind`, if any.
+    pub fn provider(
+        &self,
+        kind: romail_core::account::ConnectionKind,
+    ) -> Option<Arc<dyn romail_core::account::BackendProvider>> {
+        self.inner
+            .providers
+            .lock()
+            .iter()
+            .find(|p| p.kind() == kind)
+            .cloned()
     }
 
     /// Replace the engine tuning for workers started after this call
@@ -398,6 +430,7 @@ impl Inner {
                 existing
             }
             None => self.store.insert_account(&NewAccount {
+                connection: Default::default(),
                 display_name: name.unwrap_or_else(|| name_from_email(&email)),
                 email,
             })?,
@@ -623,6 +656,12 @@ pub fn plan_action(
         // planning (`romail_core::shared::resolve_shared_delta`); nothing to
         // plan here.
         MailAction::ModifySharedLabels { .. } => {}
+        // The reserved label's id differs per account as well: the service
+        // resolves it (`ReservedLabel`, `MailStore::reserved_label`) and
+        // builds `SnoozeThreads` / `UnsnoozeThreads` / `ModifyThreads`
+        // itself. STUB until the engine owner implements F1; `apply`
+        // refuses these actions before planning.
+        MailAction::Snooze { .. } | MailAction::Unsnooze { .. } | MailAction::SetMuted { .. } => {}
         MailAction::ModifyLabels { .. } | MailAction::Move { .. } => {
             let delta = action.thread_delta().unwrap_or_default();
             // Group threads by what actually changes for them, so undo
@@ -1102,6 +1141,14 @@ impl MailService for GmailService {
     // ----- actions ---------------------------------------------------------------
 
     fn apply(&self, action: &MailAction) -> Result<ActionReceipt> {
+        // STUB (engine owner, F1): snooze and mute need the account's
+        // `Romail/*` label (created on first use) before planning.
+        if matches!(
+            action,
+            MailAction::Snooze { .. } | MailAction::Unsnooze { .. } | MailAction::SetMuted { .. }
+        ) {
+            return Err(Error::unimplemented("MailService::apply(snooze / mute)"));
+        }
         if let MailAction::ModifySharedLabels {
             threads,
             add,
@@ -1568,6 +1615,7 @@ mod tests {
 
     fn summary(id: &str, labels: &[&str]) -> ThreadSummary {
         ThreadSummary {
+            local: Default::default(),
             key: ThreadKey::new(AccountId(1), id),
             subject: String::new(),
             snippet: String::new(),
@@ -1859,6 +1907,7 @@ mod tests {
             "\n\n-- \nAda\nAnalytical Engines"
         );
         let message = Message {
+            unsubscribe: None,
             account_id: AccountId(1),
             id: MessageId::new("m"),
             thread_id: ThreadId::new("t"),

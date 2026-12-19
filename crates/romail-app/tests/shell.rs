@@ -648,6 +648,7 @@ fn without_accounts_the_onboarding_screen_takes_over(cx: &mut TestAppContext) {
     // An account appearing (sign-in finished) brings the panes back.
     provider
         .insert_account(&romail_core::NewAccount {
+            connection: Default::default(),
             email: "new@example.com".into(),
             display_name: "New".into(),
         })

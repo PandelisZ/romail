@@ -161,6 +161,7 @@ mod tests {
     fn remote(in_reply_to: Option<&str>) -> RemoteMessage {
         RemoteMessage {
             message: Message {
+                unsubscribe: None,
                 account_id: AccountId(3),
                 id: MessageId::new("m9"),
                 thread_id: ThreadId::new("t9"),

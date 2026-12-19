@@ -2217,6 +2217,7 @@ mod tests {
     fn message(id: &str, unread: bool) -> MessageWithBody {
         MessageWithBody {
             message: Message {
+                unsubscribe: None,
                 account_id: AccountId(1),
                 id: MessageId::new(id),
                 thread_id: ThreadId::new("t"),
@@ -2256,6 +2257,7 @@ mod tests {
     fn detail(unread: &[bool]) -> ThreadDetail {
         ThreadDetail {
             summary: ThreadSummary {
+                local: Default::default(),
                 key: ThreadKey::new(AccountId(1), "t"),
                 subject: "Launch plan".into(),
                 snippet: String::new(),

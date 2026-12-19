@@ -584,6 +584,7 @@ mod tests {
 
     fn summary(account: i64, thread: &str, labels: &[&str]) -> ThreadSummary {
         ThreadSummary {
+            local: Default::default(),
             key: key(account, thread),
             subject: String::new(),
             snippet: String::new(),

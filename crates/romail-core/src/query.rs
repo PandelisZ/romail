@@ -51,6 +51,16 @@ pub enum MailboxView {
     /// Gmail labels linked to this shared label, restricted to the query's
     /// scope. Same ordering and paging as any other view.
     SharedLabel(SharedLabelId),
+    /// Threads carrying one of Romail's own labels (`Romail/Snoozed`,
+    /// `Romail/Muted`), resolved per account with
+    /// `MailStore::reserved_label`; accounts where the label does not exist
+    /// yet contribute nothing. This is what the sidebar's "Snoozed" row
+    /// shows (soonest wake time first is **not** applied: the usual order).
+    Reserved(crate::labels::ReservedLabel),
+    /// Every conversation with a correspondent: threads outside Trash and
+    /// Spam in which some message is from, to or cc the address (lower-case;
+    /// see [`crate::contacts`]).
+    Contact(String),
 }
 
 impl MailboxView {
@@ -88,6 +98,8 @@ impl ThreadQuery {
 /// Keyset cursor: the sort key of the last row of the previous page.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ThreadCursor {
+    /// The row's **sort date** (`ThreadSummary::sort_date`: its newest
+    /// message, or the later time a snooze brought it back).
     pub last_date: Timestamp,
     pub account_id: AccountId,
     pub thread_id: ThreadId,
@@ -96,7 +108,7 @@ pub struct ThreadCursor {
 impl ThreadCursor {
     pub fn after(row: &ThreadSummary) -> Self {
         Self {
-            last_date: row.last_date,
+            last_date: row.sort_date(),
             account_id: row.key.account_id,
             thread_id: row.key.thread_id.clone(),
         }

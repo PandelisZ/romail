@@ -122,6 +122,13 @@ string_id!(
     DraftId
 );
 
+string_id!(
+    /// Gmail filter id (`users.settings.filters`). A filter created locally
+    /// whose `filters.create` is still queued has a `"local:<uuid>"` id
+    /// ([`FilterId::is_local`]) until `MailStore::rebind_filter`.
+    FilterId
+);
+
 /// Prefix of ids minted locally before Gmail has assigned a real one.
 pub const LOCAL_ID_PREFIX: &str = "local:";
 
@@ -138,6 +145,12 @@ impl DraftId {
 }
 
 impl LabelId {
+    pub fn is_local(&self) -> bool {
+        self.0.starts_with(LOCAL_ID_PREFIX)
+    }
+}
+
+impl FilterId {
     pub fn is_local(&self) -> bool {
         self.0.starts_with(LOCAL_ID_PREFIX)
     }

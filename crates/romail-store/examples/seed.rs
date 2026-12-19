@@ -21,6 +21,7 @@ fn main() -> romail_core::Result<()> {
         let account = match store.find_account_by_email(&email)? {
             Some(account) => account,
             None => store.insert_account(&NewAccount {
+                connection: Default::default(),
                 email,
                 display_name: "Seed".into(),
             })?,

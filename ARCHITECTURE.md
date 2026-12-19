@@ -1,6 +1,8 @@
 # Romail architecture
 
-Romail is a native macOS Gmail client written in Rust with GPUI. Priorities, in
+Romail is a native macOS mail client for Gmail written in Rust with GPUI. An
+account is connected over **IMAP + SMTP with an app password by default**, or
+over the Gmail REST API with OAuth (advanced). Priorities, in
 order: **speed** (instant start from a local cache, 120 fps lists, no UI-thread
 blocking), **keyboard-first** operation, **multiple accounts**, **safety with
 untrusted mail**, and **built-in AI** through the local Roder CLI.
@@ -14,11 +16,22 @@ Contents: 1 Crates · 2 Threading model · 3 Data model and SQLite schema ·
 cheat-sheet) · 8 romail-app module ownership · 9 Default keymap · 10 Testing
 and demo mode · 11 Build notes · 12 Roder notes · 13 Account tags, labels and
 label colours · 14 Shared labels · 15 MCP server · 16 macOS integration
-(notifications, one-time codes, notch popup, widget, deep links)
+(notifications, one-time codes, notch popup, widget, deep links) ·
+17 Connection kinds and the IMAP backend · 18 Round-3 features (snooze,
+send later, backfill, polling and push, outbox view, filters, vacation,
+unsubscribe, block, rich text, contacts, shortcuts, clipboard watchdog,
+accessibility) · 19 Visual design and brand assets · 20 Ownership for the
+round-3 phases
 
 Sections 13-16 and the additions marked **(A-I)** elsewhere were added after
 the first crates were written. Where an earlier implementation does not yet
 do what they say, the implementation is what has to change.
+
+Sections 17-20 and the additions marked **(R3)** describe round 3. Their
+contracts are in `romail-core` with real signatures; implementations that do
+not exist yet are **stubs that return `Error::unimplemented` (never panic)**
+and are marked `STUB (<owner>)` in the code. Section 20 says who replaces
+which stub.
 
 ---
 
@@ -30,7 +43,10 @@ target dirs or worktrees.
 ```
 crates/romail-core    domain types, Error, contracts (traits). No heavy deps.
 crates/romail-store   SQLite cache (rusqlite bundled, WAL, FTS5), outbox, sync state
-crates/romail-gmail   OAuth, Gmail REST client, MIME, sync engine, service facade, mock server
+crates/romail-gmail   OAuth, Gmail REST client, MIME, sync engine + outbox (backend-neutral),
+                      service facade, mock Gmail server
+crates/romail-imap    IMAP + SMTP backend (app password / XOAUTH2), own protocol layer,
+                      mock IMAP + SMTP servers                                   (R3)
 crates/romail-ai      Roder integration (sandboxed process, streaming, cancellation)
 crates/romail-mcp     built-in MCP server (loopback Streamable HTTP) + stdio bridge binary `romail-mcp`
 crates/romail-platform macOS integration: notifications, clipboard, notch popup, one-time-code
@@ -44,12 +60,19 @@ Dependency direction (no cycles, no sideways edges except where shown):
 ```
 romail-app ──> romail-gmail ──> romail-core
      │              (dev: romail-store for tests)
+     ├────────> romail-imap ───> romail-core   (dev: romail-gmail[mock], romail-store)   (R3)
      ├────────> romail-store ──> romail-core
      ├────────> romail-ai ─────> romail-core
      ├────────> romail-mcp ────> romail-core   (dev: romail-store, romail-gmail[mock], rmcp client)
      ├────────> romail-platform > romail-core
      └────────> romail-core
 ```
+
+`romail-gmail` never depends on `romail-imap`: the engine reaches an IMAP
+account only as `Arc<dyn MailBackend>` obtained from an
+`Arc<dyn BackendProvider>` that the app registers
+(`GmailService::with_provider`). `romail-imap` depends on `romail-gmail` only
+in tests, to run the real engine against its mock servers.
 
 `romail-gmail` receives the store as `Arc<dyn MailStore>`; it never names
 `SqliteStore` outside tests. `romail-ai` knows nothing about mail storage.
@@ -63,7 +86,9 @@ one-time-code extractor reaches `romail-mcp`/`romail-ai` callers only as an
 | Contract | Module | Implemented by | Expected concrete type |
 |---|---|---|---|
 | `MailStore` | `store` | romail-store | `SqliteStore` (`open(path)`, `open_in_memory()`) |
-| `MailBackend` | `backend` | romail-gmail | `GmailClient` (one per account) |
+| `MailBackend` | `backend` | romail-gmail, romail-imap | `GmailClient`, `ImapBackend` (one per account) |
+| `BackendProvider` **(R3)** | `account` | romail-imap (and romail-gmail internally for the API kind) | `ImapProvider::new(secrets, sync_config)` |
+| `AccessTokenSource` **(R3)** | `account` | romail-gmail | OAuth access tokens for IMAP `XOAUTH2` |
 | `TokenStore` | `backend` | romail-gmail | `KeychainTokenStore`, `FileTokenStore`, `MemoryTokenStore` |
 | `MailService` | `service` | romail-gmail | `GmailService::new(store, config, token_store)` |
 | `AiEngine` | `ai` | romail-ai | `RoderEngine::new(AiConfig)` |
@@ -71,6 +96,7 @@ one-time-code extractor reaches `romail-mcp`/`romail-ai` callers only as an
 | `SecretStore` | `mcp` | romail-platform | `KeychainSecretStore`; `MemorySecretStore` (core, tests/demo) |
 | `OneTimeCodeScanner` | `otp` | romail-platform | `otp::Extractor` |
 | `Notifier`, `Clipboard`, `NotchPresenter`, `WidgetWriter` | `platform` | romail-platform | real AppKit types + recording fakes (`fake`) |
+| `Printer`, `AppearanceSource` **(R3)** | `platform` | romail-platform | `NSPrintOperation` printer; system appearance reader; fakes |
 
 Other shared pieces in core: ids (`ids`), model types (`model`), the outbox
 vocabulary (`mutation`: `MailAction` → `Mutation`, `LabelDelta`,
@@ -86,11 +112,23 @@ one-time-code types, freshness rule and redaction (`otp`), notch request,
 widget snapshot and platform events (`platform`), `romail://` links
 (`deeplink`).
 
+**(R3)** New core modules: `account` (connection kinds, capabilities,
+server settings, `AppPassword`, connection test + error taxonomy,
+`SyncCursor`, `BackendProvider`), `snooze`, `syncpolicy` (backfill policy and
+state, adaptive polling), `filters` (Gmail filters, vacation responder,
+blocked senders), `unsubscribe`, `richtext`, `contacts`, `keys` (shortcut
+overrides and conflict rules); `cancel::Supersede` (latest-request-wins
+cancellation for search-as-you-type); `labels::ReservedLabel`
+(`Romail/Snoozed`, `Romail/Muted`); in `platform`: `ClipboardWatch`,
+`SystemAppearance`, `PrintDocument`.
+
 **Default-bodied trait methods.** The `MailStore` and `MailService` methods
 added for A-I have default bodies returning `Error::unimplemented(..)` so
 existing implementations kept compiling. That is scaffolding, not a contract:
 `SqliteStore`, the mock `MemoryStore`, `GmailService` and the demo provider
 must override every one (lists in sections 3 and 13-15).
+
+The same holds for the round-3 methods (lists in sections 3, 17 and 18).
 
 If a contract must change: make the smallest change in `romail-core`, keep
 every crate compiling, and say so in your report.
@@ -101,7 +139,10 @@ every crate compiling, and say so in your report.
 let config = AppConfig::load()?;                       // + CLI overrides / demo
 let store: Arc<dyn MailStore> = Arc::new(SqliteStore::open(config.paths.database_file())?);
 let tokens: Arc<dyn TokenStore> = /* Keychain, or File in demo mode */;
-let service: Arc<dyn MailService> = Arc::new(GmailService::new(store.clone(), config.clone(), tokens));
+let secrets: Arc<dyn SecretStore> = /* Keychain, or romail_imap FileSecretStore in demo mode */;
+let imap = Arc::new(ImapProvider::new(secrets.clone(), config.sync.clone()));        // (R3)
+let service: Arc<dyn MailService> = Arc::new(
+    GmailService::new(store.clone(), config.clone(), tokens).with_provider(imap));
 let ai: Arc<dyn AiEngine> = Arc::new(RoderEngine::new(config.ai.clone()));
 // open the window (paints from the cache) and only then: service.start()
 ```
@@ -326,6 +367,98 @@ CREATE TABLE mcp_audit (
   summary TEXT NOT NULL, duration_ms INTEGER NOT NULL);
 ```
 
+#### Schema additions (R3)
+
+**v4 is applied (`schema::V4_CONNECTIONS_CURSOR`)** and implemented in
+`romail-store` by the foundation step:
+
+```sql
+ALTER TABLE accounts   ADD COLUMN connection TEXT;  -- serde_json(account::Connection); NULL = Gmail API. Never a secret.
+ALTER TABLE sync_state ADD COLUMN cursor TEXT;      -- account::SyncCursor (opaque per backend)
+ALTER TABLE sync_state ADD COLUMN backfill TEXT;    -- serde_json(syncpolicy::BackfillState)
+```
+
+`insert_account` / `update_account` / `list_accounts` round-trip
+`Account::connection`; `sync_state` / `set_sync_state` round-trip `cursor` and
+`backfill`; `apply_remote_batch` writes `RemoteBatch::{cursor, backfill}` in
+the batch's transaction.
+
+**v5 is reserved for the store owner** (one migration; names are
+suggestions, semantics are not):
+
+```sql
+-- Snooze wake times + resurfacing + mute (ThreadLocal). Keyed by thread, NOT a
+-- column of `threads`: clear_mailbox and a full resync must not lose a wake time.
+CREATE TABLE thread_local (
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  snoozed_until INTEGER,             -- wake time; NULL = not snoozed (or snoozed elsewhere)
+  snoozed_at INTEGER,
+  resurfaced_at INTEGER,             -- sort key boost after a wake; cleared by a newer message
+  PRIMARY KEY (account_id, thread_id)) WITHOUT ROWID;
+CREATE INDEX thread_local_due ON thread_local(account_id, snoozed_until) WHERE snoozed_until IS NOT NULL;
+-- thread_labels.last_date and threads' ordering use ThreadSummary::sort_date()
+-- = max(last_date, resurfaced_at). `muted` is derived: the thread carries the
+-- account's Romail/Muted label.
+
+ALTER TABLE messages ADD COLUMN unsubscribe TEXT;   -- serde_json(UnsubscribeInfo); NULL for ordinary mail
+
+CREATE TABLE filters (                              -- Gmail filters cache (Gmail API accounts)
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,                                 -- 'local:…' until rebind_filter
+  spec TEXT NOT NULL,                               -- serde_json(FilterSpec)
+  PRIMARY KEY (account_id, id)) WITHOUT ROWID;
+CREATE TABLE vacation (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  settings TEXT NOT NULL);                          -- serde_json(VacationSettings)
+CREATE TABLE blocked_senders (
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,                              -- lower-case
+  created_at INTEGER NOT NULL, filter_id TEXT,
+  PRIMARY KEY (account_id, email)) WITHOUT ROWID;   -- is_sender_blocked = PK lookup
+```
+
+The outbox table is unchanged: the new work rides in `mutation` JSON
+(`snooze_threads`, `unsnooze_threads`, `send_scheduled`, `create_filter`,
+`delete_filter`, `update_vacation`; shapes pinned by tests in core).
+`next_attempt_at` of a `SendScheduled` row is its `send_at`. The existing
+`contacts` table feeds the contacts view (aggregated across accounts by
+address). Backfill policy per account is a `settings` row
+(`syncpolicy::backfill_policy_key`). Keymap overrides, snooze presets and the
+polling policy are `config.toml` sections (`[keymap]`, `[snooze]`,
+`[sync.polling]`).
+
+New/changed `MailStore` obligations (R3), all default-bodied stubs today
+unless noted:
+
+* `apply_remote_batch`: apply `RemoteBatch::label_sets` (complete label set
+  per cached message; today refused with an error when non-empty); clear a
+  wake time when server data shows a snoozed thread back in the Inbox or
+  without the `Romail/Snoozed` label; clear `resurfaced_at` when a newer
+  message arrives; store `Message::unsubscribe`; store **cleaned snippets**
+  (`model::clean_snippet`) in `messages.snippet` and the thread summary, so
+  the search overlay, MCP, notifications and the widget stop showing the
+  "On … wrote:" header (M1).
+* `apply_local_mutation`: `SnoozeThreads` / `UnsnoozeThreads` (delta + wake
+  time + `resurfaced_at`), `CreateFilter` / `DeleteFilter` (filter row),
+  `UpdateVacation` (cached settings), `SendScheduled` (outbox row only).
+  Today these get the generic treatment only: the label delta is applied and
+  the outbox row written, nothing else.
+* `list_threads` / `count_threads`: `MailboxView::Reserved` and
+  `MailboxView::Contact` (today: error); fill `ThreadSummary::local`; order
+  by `sort_date`.
+* `list_threads_cancellable` (P2): interrupt the running statement on that
+  reader connection (`sqlite3_progress_handler` checking the `CancelToken`,
+  or `Connection::get_interrupt_handle`), return `Error::Cancelled`, leave the
+  connection usable; and bound one- and two-letter / very common prefix
+  queries (newest-first early termination) to the 30 ms budget.
+* `due_snoozes`, `list_snoozes`, `list_filters`, `replace_filters`,
+  `rebind_filter`, `vacation`, `put_vacation`, `list_blocked_senders`,
+  `block_sender`, `unblock_sender`, `is_sender_blocked`, `list_contacts`,
+  `get_contact`, `prune_mailbox`, `get_mutation` (default works; an indexed
+  override is welcome), `clear_mailbox` keeps wake times.
+* `reserved_label` has a complete default (lookup by name).
+
 A shared-label list is a `thread_labels` scan over the linked
 `(account_id, label_id)` pairs merged in the usual order (few pairs: a k-way
 merge of index-ordered scans, or `WHERE (account_id, label_id) IN (VALUES …)
@@ -375,6 +508,16 @@ names; plus the default-bodied methods to override: `set_label_prefs`,
 ---
 
 ## 4. Sync design
+
+**(R3)** The engine and the outbox are backend-neutral: they hold an
+`Arc<dyn MailBackend>` and never name `GmailClient`. Three things changed
+relative to the description below, each detailed in section 18: the position
+is an opaque `SyncCursor` (`current_cursor` / `changes_since`; `history_id`
+is the Gmail API's encoding of it), the initial sync stops at
+`SyncConfig::initial_sync_threads` and a **progressive backfill** continues
+in the background (the 5,000-conversation cap is gone), and the fixed poll
+interval is replaced by **adaptive polling** for API accounts and **IDLE
+push** for IMAP accounts.
 
 One worker thread per account (`romail-gmail::sync`). The loop:
 
@@ -435,6 +578,14 @@ sync makes the cache match the server again). Sends use
 `Mutation::SendDraft { not_before }` = undo-send window. Draft saves are
 coalesced: `SaveDraft` reads the draft's current content at replay time.
 `rebind_draft` renames `local:` ids once Gmail assigns one.
+
+**(R3)** `Mutation::SendScheduled { draft_id, send_at }` is `SendDraft` held
+until `send_at`; both are "send entries" (`Mutation::is_send`) and share the
+exactly-once rules below. When `MailBackend::send_draft` answers
+`Error::Unsupported` (IMAP), the engine builds the message itself, calls
+`send_message` and deletes the server draft. Every outbox change that alters
+what `PendingMutation::shows_in_outbox` selects publishes
+`ServiceEvent::OutboxChanged`.
 
 What counts as a failure: only an answer in which the server *refuses* the
 change (4xx). `Error::Network` and `RateLimited` never fail an entry however
@@ -497,6 +648,18 @@ the worker owns retry policy. Offline → `SyncPhase::Offline`, retry with
 backoff, UI keeps working from cache.
 
 ### OAuth
+
+**(R3)** OAuth is now the *advanced* way to connect (section 17). The
+scopes requested are `romail_gmail::oauth::DEFAULT_SCOPES` (`gmail.modify`,
+`gmail.send`, `userinfo.email`, `userinfo.profile`) **plus
+`gmail.settings.basic`** (`config::GMAIL_SETTINGS_SCOPE`; filters and vacation
+responder), which the gmail owner adds to that list and to the mock OAuth
+server. An account
+whose stored grant lacks it (`OAuthTokens::has_scope`) reports
+`Capabilities::gmail_api_without_settings()`; settings calls answer
+`Error::MissingScope` and the UI offers `MailService::begin_reauthorize`.
+`https://mail.google.com/` (`GMAIL_IMAP_SCOPE`) is requested only for an IMAP
+account that authenticates with XOAUTH2.
 
 Installed-app flow with PKCE (S256) and a loopback redirect
 `http://127.0.0.1:<random port>/callback`; `state` is checked; the **app**
@@ -563,6 +726,34 @@ Mail is hostile input. These rules are not negotiable.
     shown as plain text. The widget extension reads one JSON file and has no
     network, database or Keychain access.
 
+12. **(R3) App passwords** are full-access credentials. They exist in the
+    text field, in an `AppPassword` in memory (redacting `Debug`, no
+    `Serialize`/`Display`, zeroed on drop) and in the Keychain (`SecretStore`
+    item `imap-password:<email>`; a 0600 file store only for the mock server's
+    fake passwords in tests and demo mode). Never in SQLite, `config.toml`,
+    argv, the environment, a log or trace line, an error message, an event,
+    an MCP result, the widget snapshot or a panic message. The IMAP/SMTP
+    tracer redacts `LOGIN` / `AUTHENTICATE` / `AUTH` lines; a test greps a
+    whole mock session's logs and errors for the password.
+13. **(R3) No plaintext mail protocols, no unverified TLS.**
+    `TransportSecurity` has only `Tls` and `StartTls`; STARTTLS is mandatory
+    before any credential and a server that does not offer it is an error
+    (`TlsUnavailable`). There is no option, flag or environment variable that
+    disables certificate verification. Tests trust a throw-away CA through
+    `TrustRoots::PublicAnd`, which is not reachable from user configuration.
+14. **(R3) Unsubscribe is always user-initiated** and never follows
+    redirects or sends cookies/credentials (`romail_core::unsubscribe`). Not
+    exposed to AI or MCP.
+15. **(R3) Rich-text compose does not touch the reader's sanitiser.** The
+    composer edits a `RichText` document (no HTML is ever parsed from user
+    input; paste is plain text). Outgoing HTML is generated by
+    `RichText::to_html` from an allow-list (`richtext::ALLOWED_TAGS`), with
+    escaping and only `http`/`https`/`mailto` links. Incoming mail keeps
+    going through `render_body` unchanged; a round-trip test proves the
+    reader renders our own HTML to the same blocks.
+16. **(R3) The clipboard watchdog** receives a digest of the code, never the
+    code (section 18).
+
 ---
 
 ## 6. Performance budget
@@ -593,8 +784,21 @@ The reader is a virtualised `list` of rows (header, one row per body block,
 attachments, footer): a message of any length builds only the rows on
 screen, and text blocks are cut at 6,000 bytes so no single row is large.
 
-Not covered by any budget: accessibility. The pinned GPUI revision has no
-accessibility tree, so the window is opaque to VoiceOver.
+**(R3) open items against this table** (owners in section 20):
+
+* P1 cold start is 335-450 ms against 300 ms (about 130 ms before the window
+  is requested, about 120 ms between first frame and first page): integrator
+  (`main.rs`, `app.rs`, `integration/backend.rs`) with the store owner
+  (open + first page).
+* P2 one- and two-letter and very common search terms take 80-130 ms against
+  30 ms, and a running query could not be cancelled: store owner
+  (`list_threads_cancellable`, bounded prefix queries) and search owner
+  (`cancel::Supersede`, one generation per keystroke).
+
+Accessibility **(R3, corrected)**: the earlier statement that the pinned GPUI
+revision has no accessibility tree was wrong. It ships AccessKit with a macOS
+adapter; the app simply never annotated its elements. See section 18,
+"Accessibility".
 
 `romail-store` carries criterion benches for the SQLite rows of this table
 (seeded 100k-message database). Debug-build numbers are not meaningful for
@@ -926,6 +1130,30 @@ also palette entries):
 | `cmd-shift-v` | copy the most recent one-time code again (only while it is still fresh) | anywhere |
 | (palette only) | manage shared labels, new shared label, edit account tag, MCP settings, copy MCP token, copy MCP client config, notification settings, toggle quiet hours | anywhere |
 
+**(R3) Additions.** Defaults only; every binding can be changed by the user
+(section 18, "Shortcut customisation"), and the help overlay and palette show
+the *effective* keys.
+
+| Keys | Action | Context |
+|---|---|---|
+| `h` | snooze… (presets + custom time) | ThreadList, Reader |
+| `shift-h` | unsnooze | ThreadList, Reader |
+| `m` | mute / unmute thread | ThreadList, Reader |
+| `=` | toggle important (`ToggleImportant` had no key) | ThreadList, Reader |
+| `g z` | go to Snoozed | MailNav |
+| `g o` | go to Outbox (failed and waiting changes, scheduled sends) | MailNav |
+| `g c` | go to Contacts | MailNav |
+| `shift-r` | reply inline in the reader (the reply editor opens under the message) | Reader |
+| `cmd-p` | print / save as PDF | Reader, ThreadList |
+| `cmd-b`, `cmd-i`, `cmd-u` | bold, italic, underline | Composer |
+| `cmd-shift-x` | strikethrough | Composer |
+| `cmd-shift-7`, `cmd-shift-8` | numbered list, bulleted list | Composer |
+| `cmd-shift-9` | quote | Composer |
+| `cmd-e` | inline code | Composer |
+| `cmd-shift-u` | insert / edit link (`cmd-k` stays the palette) | Composer |
+| `cmd-shift-enter` | send later… | Composer |
+| (palette only) | unsubscribe, block sender, filters, vacation responder, keyboard shortcuts, how much mail to keep, pause/resume backfill, retry all failed, add account | anywhere |
+
 ---
 
 ## 10. Testing and demo mode
@@ -948,6 +1176,15 @@ also palette entries):
 * Tests are real: no stubbed assertions, no `#[ignore]` to hide failures. If
   something cannot be made to work, say so in the report.
 * `cargo build --workspace` and `cargo test --workspace` must stay green.
+* **(R3) Mock IMAP + SMTP servers** in `romail-imap` (feature `mock`):
+  in-process, TLS with a throw-away CA, faithful enough to drive the real
+  client code (section 17, "Testing"). `romail --demo` connects **at least
+  one account through the IMAP path** next to the Gmail API ones. There is
+  no local IMAP server on this machine (no dovecot); nothing may be
+  installed for the purpose.
+* **(R3) Every test run must end.** A `cargo test` you start finishes or is
+  killed by you; no test may wait without a deadline (T1: a `thread_list`
+  scrolling test was once found hung for hours; its owner finds the cause).
 * **(A-I)** Required coverage for the later requirements:
   * store: tags, label prefs surviving label sync, label mutations and
     `rebind_label` (including outbox rewriting), shared-label CRUD/links/merged
@@ -998,6 +1235,13 @@ also palette entries):
   `tempfile`, `criterion`. Several are newer major versions than you may
   remember (`rand` 0.10, `sha2` 0.11, `base64` 0.23, `ureq` 3, `rusqlite`
   0.44): check the docs in `~/.cargo/registry/src` before using them.
+* **(R3)** `romail-imap` adds no IMAP/SMTP client crate (the protocol layer
+  is ours; reasons in its `lib.rs`). TLS is `rustls` 0.23 with
+  `rustls-pki-types` and `webpki-roots`, the exact versions `ureq` already
+  resolves to (default crypto provider aws-lc-rs). `rcgen` 0.14 (feature
+  `aws_lc_rs`, no ring) creates the mock servers' CA and certificate and is
+  only compiled with the `mock` feature. `serde_json` is now a normal
+  dependency of `romail-core`.
 * Logging: `tracing`; level via `ROMAIL_LOG` (default `info`), to stderr.
 * Concurrent cargo invocations wait on the build lock. Wait; do not kill.
 
@@ -1366,3 +1610,501 @@ registration need the `.app` bundle; under `cargo run`
 (`romail_platform::running_from_app_bundle() == false`) they degrade to
 `NotificationAuthorization::Unavailable` and no-ops, and the notch popup and
 clipboard still work.
+
+---
+
+## 17. Connection kinds and the IMAP backend (R3, item I1)
+
+**Decision.** Requiring a Google Cloud OAuth project is the wrong default.
+An account is added with **an e-mail address and an app password** and is
+reached over IMAP + SMTP. The Gmail REST API stays as an optional, advanced
+connection kind; nothing about it may regress.
+
+### Account model (`romail_core::account`)
+
+* `Account::connection: Connection` = `GmailApi` | `ImapSmtp { settings }`
+  (`ServerSettings`: provider, IMAP and SMTP endpoints, user name, auth
+  method; never a secret). Stored as JSON in `accounts.connection`; rows
+  from before v4 read as `GmailApi`. `ConnectionKind` is the bare kind.
+  New accounts default to `ImapSmtp` **in the UI**; the serde default is
+  `GmailApi` only because that is what every old row is.
+* `Capabilities` (`MailService::account_capabilities`, `MailBackend::capabilities`,
+  `BackendProvider::capabilities`; no network): `server_filters`,
+  `vacation_responder`, `remote_label_colors`, `push`, `gmail_search`,
+  `multiple_labels`, `user_labels`, `needs_reauthorization`.
+  `Capabilities::availability(Feature)` yields `Available`,
+  `NeedsReauthorization` or `Unsupported { reason }`, where `reason` is a
+  complete sentence for the user. **The UI and MCP never let an unsupported
+  call fail: they ask first and show the reason.**
+
+  | Feature | Gmail API | IMAP, Gmail server | IMAP, other server |
+  |---|---|---|---|
+  | Server-side filters, vacation responder | yes (needs `gmail.settings.basic`; else "Re-authorise") | no: explained | no |
+  | Block sender | local rule + Gmail filter | **local rule only**, said plainly | local rule only |
+  | Label colour in Gmail | yes (palette) | no: colours stay local (`ColorTarget::Local`); the picker hides "also in Gmail" | no |
+  | New mail | adaptive polling | **IDLE push** + slow reconcile poll | IDLE if offered |
+  | Server search | Gmail syntax | Gmail syntax (`X-GM-RAW`) | translated subset; else local search |
+  | Several labels per message | yes | yes (`X-GM-LABELS`) | no: folders; "label" = move |
+  | Snooze, mute (`Romail/*` labels) | yes | yes | yes (folders), if folders can be created |
+
+* Errors: `Error::Unsupported(feature)` and `Error::MissingScope(scope)`
+  (`Error::is_unavailable`) are the safety net behind the capability check.
+  Neither is retried by the outbox.
+
+### Credentials
+
+* App password: `AppPassword` (cleaned by `from_user_input`: spaces of the
+  16-letter Google form removed) → `BackendProvider::store_credentials` →
+  `SecretStore` item `account::password_secret_name(email)` in the Keychain
+  service `sh.roder.romail`. Read back only by `ImapProvider::open`.
+* XOAUTH2 (optional): `AuthMethod::XOAuth2`; access tokens come from
+  `romail-gmail` through `AccessTokenSource` (same OAuth client as the API
+  kind, scope `https://mail.google.com/`).
+* Security rules 12 and 13 in section 5 apply.
+
+### Engine integration (owner: gmail)
+
+* `GmailService::with_provider(Arc<dyn BackendProvider>)` registers the
+  provider of a kind; `GmailService::provider(kind)` finds it. Today the
+  registry is stored but **not consulted**: every worker is still built on
+  `GmailClient`. The engine owner makes worker construction go through
+  `provider.open(account)` for non-API accounts and makes the engine
+  backend-neutral:
+  * position = `SyncState::effective_cursor()`; initial sync records
+    `backend.current_cursor()` **before** listing; incremental sync pages
+    `backend.changes_since(cursor, token)` and commits
+    `RemoteBatch::cursor` (plus `history_id` for API accounts) with the data;
+    `Error::HistoryExpired` (404 history, changed UIDVALIDITY, foreign
+    cursor) → `clear_mailbox` + full resync.
+  * `HistoryChange::LabelsReplaced` (IMAP reports state, not deltas) →
+    `RemoteBatch::label_sets` for cached messages, fetch otherwise. Today
+    the engine re-fetches such messages (correct, slower).
+  * `send_draft` answering `Unsupported` → build + `send_message` + delete
+    the server draft; `update_draft` may return a **new** id (rebind).
+  * push: when `capabilities().push`, a second thread per account loops on
+    `backend.wait_for_push(timeout, cancel)` and wakes the worker on
+    `PushSignal::Changed`; `SyncStatus::push_connected` reflects it; the
+    worker only keeps a slow reconcile poll (`PollingPolicy::push_reconcile`).
+    `backend.close()` when the worker stops.
+* `MailService` (trait, default-bodied stubs today): `test_connection`,
+  `connect_account`, `update_connection` (all three run the provider's
+  staged test and publish `ConnectionTestProgress` / `ConnectionTestFinished`
+  with the caller's `test_id`), `account_capabilities` (default derives it
+  from the stored connection), `begin_reauthorize`. `remove_account` calls
+  `provider.forget`. `ServiceEvent::CapabilitiesChanged` when the server's
+  `CAPABILITY` answer or a re-authorisation changes them.
+
+### Add-account flow (owner: settings/accounts/onboarding UI)
+
+1. Default screen: **"Email + app password"**. Fields: address, app password
+   (secure field, spaces tolerated), optional alias and colour. Inline
+   guidance for Google addresses, from constants in `account`:
+   2-Step Verification must be on (`GOOGLE_TWO_STEP_URL`); open
+   `GOOGLE_APP_PASSWORDS_URL`; paste the 16-character password. A warning
+   before testing when a Google login does not look like an app password
+   (`AppPassword::looks_like_google_app_password`).
+2. Servers are auto-filled (`ServerSettings::for_email`: Gmail for
+   gmail.com/googlemail.com **and for unknown domains**, since a Workspace
+   domain is the common case; iCloud, Fastmail, Yahoo by domain) and are
+   editable under **Advanced**, which also holds **"Sign in with Google
+   (OAuth client required)"** (the old flow, `begin_add_account`).
+3. "Connect" runs `MailService::connect_account` on a background task and
+   shows the five `ConnectionStage`s as a live checklist. A failure shows
+   `ConnectionErrorKind::message(provider)` (wrong password, app password
+   required, IMAP disabled, disabled by the organisation, web login
+   required, host not found, unreachable, timeout, certificate invalid, TLS
+   unavailable, not a mail server, SMTP rejected, …), the server's own words
+   (`ConnectionFailure::detail`, sanitised) and `guidance()` with links that
+   open only on click. `classify_login_failure` maps server text to kinds;
+   its phrases come from Google's documentation and are **not verified
+   against a live server**.
+4. First-run onboarding offers this screen; it does not mention OAuth
+   credentials unless the user opens Advanced.
+
+### `romail-imap` (owner: imap)
+
+Skeleton today (`ImapProvider` with real credential handling, `ImapBackend`
+answering `Error::unimplemented`, `ImapCursor` implemented and tested). The
+module plan is in `crates/romail-imap/src/lib.rs`. Design points:
+
+* **Protocol layer written here**, shared by client and mock server; no
+  IMAP/SMTP client crate (the maintained ones are pre-release, tied to a
+  runtime or to native-tls, and lack `X-GM-EXT-1` + QRESYNC + a server
+  side). Blocking sockets on the engine's threads, rustls for TLS.
+* **Gmail mapping** (priority; must be complete):
+  * work from the `\All` mailbox (`[Gmail]/All Mail`, located by
+    SPECIAL-USE, never by its localised name) so each message is fetched
+    once; Trash and Spam are separate mailboxes synced alongside;
+  * `MessageId` = `X-GM-MSGID`, `ThreadId` = `X-GM-THRID`, both printed as
+    lower-case hex exactly like the REST API prints them, so an account
+    could be switched between kinds without re-keying;
+  * labels = `X-GM-LABELS` + flags: `\Inbox`→`INBOX`, `\Sent`→`SENT`,
+    `\Starred`/`\Flagged`→`STARRED`, `\Important`→`IMPORTANT`,
+    `\Draft`→`DRAFT`, no `\Seen`→`UNREAD`, Trash/Spam by mailbox; user
+    labels by name (`LabelId` = the label's name for IMAP accounts);
+  * changes: `UID STORE ±X-GM-LABELS` / `±FLAGS`; trash = `UID MOVE` to the
+    `\Trash` mailbox; untrash the reverse; label create/rename/delete =
+    `CREATE` / `RENAME` / `DELETE`;
+  * search: `UID SEARCH X-GM-RAW "<gmail query>"`;
+  * drafts: `APPEND` to `\Drafts` with `\Draft` (id from `APPENDUID`);
+    update = append new + expunge old; **send = SMTP only; Gmail files the
+    Sent copy itself, so no `APPEND` to Sent**. The sent message is located
+    by `Message-ID` to return its ids.
+* **Incremental sync** (`changes_since`): `ENABLE QRESYNC` +
+  `SELECT (QRESYNC (uidvalidity modseq))` → `VANISHED (EARLIER)` and changed
+  `FETCH` → `MessageDeleted` / `LabelsReplaced`; `UID FETCH uidnext:*` →
+  `MessageAdded`. Fallbacks, each correct on its own: CONDSTORE without
+  QRESYNC (`CHANGEDSINCE` for flags, `UID SEARCH ALL` diff for deletions),
+  and neither (re-read flags of a bounded recent window, diff UIDs). A
+  changed UIDVALIDITY → `Error::HistoryExpired`. Cursor = `ImapCursor`
+  (per mailbox: UIDVALIDITY, HIGHESTMODSEQ, UIDNEXT), JSON inside
+  `SyncCursor`.
+* **Push**: IDLE on the Inbox on a dedicated connection, re-issued before
+  29 minutes, interrupted by `CancelToken`, reconnect with backoff by the
+  caller. Supersedes adaptive polling for IMAP accounts.
+* **Pool**: `SyncConfig::imap_pool_size()` connections per account (2..=5,
+  default 3, one reserved for IDLE); a connection the server dropped while
+  idle is reopened transparently, everything else is the engine's retry.
+* **Fetching**: `ENVELOPE` + `BODYSTRUCTURE` + flags + labels +
+  `BODY.PEEK[HEADER.FIELDS (References In-Reply-To List-Unsubscribe
+  List-Unsubscribe-Post)]` for `Metadata`; text parts and attachments by
+  section on demand (`Full`, `get_attachment`). Same newest-first initial
+  sync and progressive backfill as API accounts: `list_thread_ids` pages
+  down the UID range and its `next_page_token` is the resume point.
+* **Other servers** (provider-neutral underneath, lower priority): folders
+  as labels (SPECIAL-USE → system ids), `MessageId` =
+  `<folder-id>:<uidvalidity>:<uid>`, threading by `References` /
+  `In-Reply-To`, STARTTLS, `MOVE` or `COPY` + `UID EXPUNGE`, append the sent
+  copy to Sent, search translated from the Gmail-style query.
+* **Errors**: the mapping in `MailBackend`'s docs; login failures through
+  `classify_login_failure` → `ConnectionFailure::into_error`.
+
+### Testing (owner: imap)
+
+* Mock IMAP + SMTP servers (feature `mock`), in-process, **TLS with a
+  throw-away CA** trusted via `TrustRoots::PublicAnd` (verification stays
+  on): `X-GM-EXT-1`, CONDSTORE/QRESYNC, IDLE, APPEND/UIDPLUS, MOVE,
+  SPECIAL-USE, LITERAL+; personalities (Gmail; plain IMAP with and without
+  QRESYNC/CONDSTORE/IDLE); failure injection (each login failure wording,
+  `[UNAVAILABLE]`, dropped connection mid-FETCH and mid-IDLE, UIDVALIDITY
+  change, SMTP 4xx/5xx, a certificate for the wrong host, no STARTTLS);
+  seedable with the same demo mail as the Gmail mock; an API to deliver new
+  mail and change flags "from another client".
+* End-to-end tests run the **real engine and outbox** (`romail-gmail`)
+  against it into a real `SqliteStore`: initial sync, backfill, IDLE →
+  `NewMail`, every mutation kind, send exactly once, UIDVALIDITY change,
+  each fallback level, connection-test taxonomy, password never in logs.
+* `romail --demo` adds at least one IMAP account (integrator wires the mock
+  server and a file-backed secret store).
+* No real mailbox and no local IMAP server exist here; **no real-Gmail or
+  real-IMAP verification may be claimed**.
+
+---
+
+## 18. Round-3 features (R3)
+
+Each feature runs end to end: core contract → store → backend(s) + mock →
+outbox → UI → keyboard → tests. Contracts are in core today; the rest is
+stubbed (section 20 lists owners).
+
+### Snooze (`romail_core::snooze`)
+
+* Server state is a label: the thread gets the account's `Romail/Snoozed`
+  user label (`ReservedLabel::Snoozed`; created hidden on first use through
+  the outbox, found again by name) and loses `INBOX`. Other clients see an
+  archived, labelled conversation; un-snoozing there (removing the label or
+  moving it to the Inbox) un-snoozes here at the next sync.
+* The **wake time is local** (`thread_local.snoozed_until`). The account's
+  worker checks `MailStore::due_snoozes(account, now, limit)` each cycle and
+  sleeps no longer than the next wake time; due threads get
+  `Mutation::UnsnoozeThreads { resurfaced_at: Some(now) }` (−label +INBOX,
+  `ThreadLocal::resurfaced_at` set so the thread **sorts at the top**:
+  `ThreadSummary::sort_date`), then `ServiceEvent::SnoozeEnded`. Overdue
+  snoozes are woken at the next start. Stated in the UI: a snooze wakes on
+  the Mac that set it.
+* `MailAction::Snooze { threads, wake_at }` (validated by
+  `snooze::validate_wake_time`), `MailAction::Unsnooze`; presets
+  (`SnoozePreset::available/resolve` with a `LocalClock` from the app,
+  `[snooze]` config) plus a custom date and time. Sidebar row "Snoozed" =
+  `MailboxView::Reserved(Snoozed)`; rows show the wake time
+  (`MailStore::list_snoozes`).
+
+### Mute
+
+`MailAction::SetMuted` = `±Romail/Muted −INBOX` as a plain `ModifyThreads`
+(Gmail's own mute is not settable through its API). The worker archives new
+mail that arrives in a thread carrying the label and does not raise
+`NewMail` for it. `ThreadLocal::muted` for the row indicator.
+
+### Send later (scheduled send)
+
+`MailService::schedule_send(draft, send_at)` (`validate_send_time`: 1 minute
+to 2 years ahead) queues `Mutation::SendScheduled` with
+`next_attempt_at = send_at`. It is **held locally in the outbox**: survives
+restarts, leaves when Romail runs at or after the time (the dialog says
+so), an overdue message goes at the next start. `cancel_scheduled_send`
+(also what opening a scheduled draft for editing does), `reschedule_send`,
+`list_scheduled`. Exactly-once rules are those of `SendDraft`.
+
+### Progressive backfill (S1; `romail_core::syncpolicy`)
+
+Initial sync = Inbox page, then the newest `SyncConfig::initial_sync_threads`
+(500) conversations → `initial_sync_done`. Then the worker backfills older
+mail: newest first, `backfill_pages_per_cycle` pages then
+`backfill_pause_ms`, after the outbox and the incremental sync in each
+cycle, never while offline or rate-limited, resumable
+(`BackfillState` in `sync_state.backfill`, committed with each page via
+`RemoteBatch::backfill`), pausable (`set_backfill_paused`), until
+`BackfillPolicy::satisfied_by`. Policy per account (`set_backfill_policy`:
+last N months / newest N conversations / everything; default one year;
+`SyncConfig::backfill` is the default for accounts without their own).
+Narrowing prunes the cache only (`MailStore::prune_mailbox`; starred,
+drafts, snoozed and pending threads are kept). Progress:
+`SyncStatus::backfill` (`BackfillProgress`, `SyncPhase::Backfill`) in the
+status bar and Settings > Accounts. Backfill never raises `NewMail`.
+`SyncConfig::initial_sync_max_threads` is ignored.
+
+### Near-real-time new mail (adaptive polling, and push)
+
+Gmail API push needs Cloud Pub/Sub, which a desktop client cannot assume.
+API accounts are polled with one `history.list` at
+`PollingPolicy::interval(ActivityState)`: 15 s while focused and in use,
+45 s when used recently, then 2 min doubling to 15 min while idle; at once
+on `ActivityEvent::{Focused, Woke, NetworkChanged}`
+(`MailService::note_activity`; the platform crate emits
+`PlatformEvent::SystemActivity` for wake and network changes, the shell
+reports focus and input). **Trade-off:** new mail on an API account appears
+within 15 s at best and up to 15 min on an idle background app. IMAP
+accounts have real push (section 17). `SyncStatus::next_poll_at` /
+`push_connected` are shown in the account status.
+
+### Outbox view (O1)
+
+`g o` opens "Outbox": entries `PendingMutation::shows_in_outbox` selects
+(failures, sends in their undo window, scheduled sends, changes waiting for
+a retry), with `Mutation::title()`, the thread or draft subject, the error,
+and **Retry** (`MailService::retry_mutation`), **Retry all**
+(`retry_all_failed`), **Discard** (`cancel_mutation`). Thread rows and the
+reader show a failure badge for `mutation::failed_threads` (click → that
+entry). `SyncStatus::failed_mutations` drives the sidebar badge;
+`ServiceEvent::OutboxChanged` refreshes all of it.
+
+### Filters, vacation responder, block sender (`romail_core::filters`)
+
+Gmail API accounts only for filters and vacation (capability-gated,
+scope-gated). Server is the source of truth (`refresh_mail_settings`); edits
+are optimistic and queued (`CreateFilter` with a `local:` id rebound by
+`MailStore::rebind_filter`, `DeleteFilter`, `UpdateVacation`); edit =
+delete + create. **Block sender works everywhere** as a local rule
+(`BlockedSender`; the worker trashes new mail from the address through the
+outbox and does not announce it); on API accounts the service also queues
+`FilterSpec::block_sender` and `BlockOutcome::server_filter` says so.
+
+### Unsubscribe (`romail_core::unsubscribe`)
+
+Backends parse `List-Unsubscribe` / `List-Unsubscribe-Post` into
+`Message::unsubscribe` at sync time. The reader shows "Unsubscribe" only
+when `UnsubscribeInfo::method()` is some; clicking asks for confirmation
+showing the target host; `MailService::unsubscribe` then does RFC 8058
+one-click `POST` (https only, no cookies/credentials, no redirects), else
+queues a `mailto:` message, else returns the page for the app to open.
+
+### Rich-text compose and inline reply (`romail_core::richtext`)
+
+`Draft::rich: Option<RichText>` (blocks and spans, the reader's own types);
+`Draft::body` is always its plain mirror. Unformatted documents are sent as
+`text/plain` exactly as before; otherwise `multipart/alternative` with
+`draft_html` (allow-listed tags, escaped, safe links only). The editor
+(`ui/composer`, `ui/text_input`) applies `InlineStyle` / `BlockStyle` to the
+selection; paste is plain text. **Inline reply**: the reader hosts the same
+composer view under the message (`shift-r`), backed by an ordinary reply
+draft (`new_reply` / `save_draft` / `send_draft`). A reopened draft is
+titled by `Draft::title()` (M1).
+
+### Print
+
+`cmd-p`: the reader builds a `PrintDocument` (subject, account, per message
+sender/recipients/date/`RenderedBody`/attachment names) and hands it to
+`platform::Printer`, which lays it out as an attributed string and runs
+`NSPrintOperation` (the standard panel provides "Save as PDF"). No web view,
+nothing remote is loaded.
+
+### Contacts (`romail_core::contacts`)
+
+Derived from mail only (the `contacts` table maintained on message upsert),
+aggregated by address across accounts, ranked by `Contact::score` (sent to >
+received from, recency boost; `is_automated` sinks no-reply senders).
+`MailStore::list_contacts(ContactQuery)` / `get_contact`; a contact's
+conversations are `MailboxView::Contact(email)`, an ordinary thread list.
+
+### Shortcut customisation (`romail_core::keys`)
+
+Action id = GPUI action name. `[keymap]` (`KeymapOverrides`: action id →
+keystrokes replacing all defaults; empty list = unbound).
+`keys::effective_bindings(defaults, overrides)` is the single source for
+GPUI (`cx.clear_key_bindings()` + `cx.bind_keys`), the help overlay and the
+palette. The editor in Settings records a keystroke, normalises it
+(`normalize_keys`), checks `validate_binding` (single printable keys only in
+`MailNav`-scoped contexts) and `conflicts_with` (`ConflictKind::blocks`),
+saves the config and rebinds live. "Reset" per action and "Reset all".
+
+### Clipboard watchdog and termination (C1)
+
+* `SIGTERM` / `SIGINT` / quit: the platform crate installs handlers that set
+  a flag and wake the main loop; the app then runs
+  `Clipboard::clear_on_exit(token)` for an outstanding code, emits
+  `PlatformEvent::Terminating`, flushes and exits. No clipboard call is made
+  inside the signal handler itself.
+* A crash or `SIGKILL` cannot be handled in-process, hence the **watchdog**:
+  right after `copy_concealed` the pipeline calls
+  `Clipboard::arm_watchdog(token, clear_at)`, which spawns the app's own
+  binary with `--clipboard-watchdog` (`platform::CLIPBOARD_WATCHDOG_FLAG`,
+  handled first in `main`, before config, database or window), detached in
+  its own session, and writes one JSON line (`ClipboardWatch`: parent pid,
+  `changeCount`, **SHA-256 of the code**, deadline) to its stdin. The helper
+  polls about once a second and follows `ClipboardWatch::step` (pure, tested
+  in core): parent gone or deadline reached → clear **only if** the change
+  count and the digest of the current pasteboard string still match → exit.
+  The code is never in argv, the environment, a file or a log.
+  `disarm_watchdog` when the in-process timer cleared first.
+
+### Accessibility (A1) — approach
+
+The pinned GPUI revision **does** build an AccessKit tree and has a macOS
+adapter (`gpui_platform_macos/src/window.rs`, `a11y_init`); the app never
+annotated its elements, which is why VoiceOver saw nothing useful. The work
+is per view, by its owner, with the API in
+`crates/gpui/src/elements/interactivity.rs` at the pinned rev (read it;
+`docs/src/app/` has the accessibility guide): `.role(Role::…)`,
+`.aria_label(..)`, `.aria_description(..)`, `.aria_selected(..)`,
+`.aria_expanded(..)`, `.aria_toggled(..)`, `.aria_value(..)`,
+`.aria_level(..)`, `.aria_position_in_set(..)` / `.aria_size_of_set(..)`,
+`.aria_row_index(..)` / `.aria_row_count(..)`, `.aria_keyshortcuts(..)`,
+`.aria_active_descendant()`, `.on_a11y_action(..)`;
+`window.is_a11y_active()` to skip work when no assistive client is
+connected, and `window.debug_a11y_tree_json()` to assert on the tree in
+`#[gpui::test]`s. Requirements:
+
+* every pane is a labelled group/landmark; the thread list is a list whose
+  rows expose sender, subject, snippet, date, unread/starred/attachment
+  state and position in set (virtualised rows report set size and index);
+* reader: headings per message, body text readable in order, links and
+  attachments as actionable elements; composer fields labelled; buttons and
+  icon buttons named; modals/overlays announce themselves and trap focus;
+* the shared components (`ui/components/*`) carry roles by default so
+  views get most of it for free;
+* verification is real: read the tree with an accessibility inspector
+  (`get_accessibility_tree` of the cua-driver tooling, or Accessibility
+  Inspector) on the running demo app, and with VoiceOver if a human is
+  available. If the adapter turns out not to deliver the tree in the
+  bundle, that is reported with what was observed, not papered over.
+
+### Minor fixes (M1)
+
+`model::accounts_sharing_color` → hint in account settings / add-account
+when two accounts share a colour; `=` bound to `ToggleImportant`;
+`Draft::title()` for the composer title; `model::clean_snippet` applied by
+the store so no consumer shows the "On … wrote:" header.
+
+---
+
+## 19. Visual design and brand assets (R3, items G1 and B1)
+
+### Theme (G1)
+
+The app should read as a first-party app on current macOS: glass chrome,
+calm content.
+
+* **Window**: `WindowOptions::window_background =
+  WindowBackgroundAppearance::Blurred` (exists at the pinned rev) so the
+  desktop shows softly through the **sidebar and toolbar**; the list and
+  reader sit on a calmer, nearly opaque content surface for legibility.
+  Transparent titlebar with the traffic lights integrated into a unified
+  toolbar.
+* **Tokens only.** Every colour, radius, shadow, blur tint and duration is a
+  `Theme` token (`theme.rs`). No view may contain a colour literal
+  (`rgb(..)`, `hsla(..)`, hex); the design owner adds a test in
+  `romail-app` that scans `src/ui` for them. Tokens to provide at least: `glass_sidebar`, `glass_chrome`,
+  `glass_panel` (palette, popovers, toasts, composer, notch) each with a
+  **solid fallback**; `surface_content`, `surface_raised`; hairline
+  `border_subtle` / `border_strong`; `highlight_inner`; `shadow_panel`;
+  text primary/secondary/tertiary; `accent` and `accent_text`; selection
+  and focus ring; radii matching the OS (window, panel, control, chip);
+  motion durations.
+* **Neutral greys**, no blue-tinted surfaces. Colour is used sparingly: the
+  **system accent** (`SystemAppearance::accent`, read by
+  `platform::AppearanceSource`) for selection, focus and primary actions;
+  account and label colours only as small markers.
+* **Follows the system**: light and dark variants from
+  `SystemAppearance::dark` (unless forced), rebuilt on
+  `PlatformEvent::AppearanceChanged`. **Reduce Transparency** → every glass
+  token switches to its solid fallback and the window opens opaque
+  (`SystemAppearance::translucent(UiConfig::translucency)`); **Increase
+  Contrast** → stronger borders, no low-contrast text
+  (`high_contrast(UiConfig::high_contrast)`); **Reduce Motion** → no
+  transitions.
+* SF Pro / system font metrics, restrained motion, floating rounded glass
+  panels with hairline borders, a subtle inner highlight and a soft shadow.
+* The notch popup and the widget (platform owner) follow the same language.
+
+### Brand and imagery (B1)
+
+App icon (current macOS layered-glass style; legible at 16 px and 1024 px;
+light/dark/tinted variants where the OS supports them), logo mark +
+wordmark, and one coherent illustration set: onboarding steps, add-account,
+empty states (inbox zero, no results, no account, offline), feature
+callouts (AI, MCP for agents, 2FA codes, shared labels), widget. One visual
+language matching G1: calm, neutral, glassy, one restrained accent; no
+stock-art look, **no text baked into illustrations**, nothing resembling
+another company's marks.
+
+Images are generated with the Codex plugin (authorised by the user for
+this). `assets/README.md` defines the layout (`assets/brand`, `assets/icon`,
+`assets/illustrations`, each with `source/`, `prompts/` and exported
+sizes), naming and how the app loads them: **bundled resources only, never
+fetched at runtime**. Prompts must not contain anything about the user or
+this machine. UI owners reference assets by the names in that file and
+place them once they exist; a missing asset degrades to no image, never to
+an error.
+
+---
+
+## 20. Ownership for the round-3 phases
+
+One owner per file. Do not edit files you do not own; if you need a change
+elsewhere, keep it minimal and report it. `romail-core` is shared: contract
+changes are the smallest possible, keep every crate compiling, and are
+reported. Stubs are marked `STUB (<owner>)`.
+
+### Engine
+
+| Owner | Files | Replaces / delivers |
+|---|---|---|
+| **store** | `crates/romail-store/**` | migration **v5** (section 3); every R3 `MailStore` obligation listed there; P2 (cancellable + bounded search, criterion bench for 1-2 letter prefixes); `clean_snippet` on write (M1); its share of P1 (open + first page) |
+| **gmail** | `crates/romail-gmail/**` (client, oauth, mime, sync engine, service, mock Gmail server, in-memory mock store) | backend-neutral engine + provider registry + push thread (section 17); every R3 `MailService` method; outbox replay of the new mutations; snooze wake-ups, mute and blocked-sender handling in the worker; backfill; adaptive polling; scheduled send; `gmail.settings.basic` + re-authorise; filters/vacation in client **and mock**; `List-Unsubscribe` parsing; `multipart/alternative` building with a reader round-trip test; `AccessTokenSource` for XOAUTH2; `OutboxChanged` & co. |
+| **imap** | `crates/romail-imap/**` | everything in section 17 "romail-imap" and "Testing"; `FileSecretStore` |
+| **platform** | `crates/romail-platform/**`, `apple/**`, `scripts/**` | clipboard watchdog helper + signal handling (C1); `Printer`; `AppearanceSource` + `AppearanceChanged`; `SystemActivity` (wake, network); notch and widget restyle (G1); app icon into the bundle (B1); V1 items on its side (notifications with the signed bundle, widget with real data, notch focus) |
+| **mcp** | `crates/romail-mcp/**`, and **only** the `tools` module + tool docs of `crates/romail-core/src/mcp.rs` | `list_accounts` reports `connection_kind` and capabilities; unsupported calls answer with the capability's reason; new tools where sensible (`snooze`, `unsnooze`, `mute`, `schedule_send` as guarded Send, `list_outbox`, `list_contacts`, `list_filters`); cleaned snippets; **no** unsubscribe tool, no secrets or app passwords in any result; V1: stdio bridge end to end |
+
+### UI (`crates/romail-app/src/ui/`)
+
+| Owner | Files | Delivers |
+|---|---|---|
+| **composer** | `ui/composer.rs`, `ui/composer/*`, `ui/text_input.rs`, `tests/composer.rs`, `tests/text_input.rs` | rich-text editing and its keys; send later (picker, cancel/edit); `Draft::title()`; the inline-reply editor as an embeddable view; accessibility of fields |
+| **mail views** | `ui/thread_list.rs`, `ui/thread_list/*`, `ui/reader.rs`, `ui/reader/*`, `ui/sidebar.rs`, `tests/thread_list.rs`, `tests/reader.rs` | snooze/mute actions and pickers, Snoozed/Outbox/Contacts/Scheduled rows in the sidebar and their lists, failure badges, unsubscribe + block in the reader, print, hosting inline reply, backfill/push status in the sidebar footer, accessibility of list and reader; **T1** (find why the `thread_list` scrolling test could hang, fix the cause) |
+| **settings & chrome** | `ui/settings.rs`, `ui/settings/*`, `ui/accounts.rs`, `ui/onboarding.rs`, `ui/help.rs`, `ui/help/*`, `ui/command_palette.rs`, `ui/command_palette/*`, `ui/search.rs`, `ui/search/*`, `keymap.rs`, `tests/settings.rs`, `tests/palette_search.rs` | add-account flow and onboarding (section 17); capability-aware settings (filters, vacation, blocked senders, label colours, re-authorise); "how much mail to keep" + backfill progress; shortcut editor, effective keymap in help and palette; all new actions and default bindings in `keymap.rs` (section 9); search with `Supersede` (P2); colour-clash hint (M1) |
+
+### Shared and integrator-only
+
+| Files | Owner |
+|---|---|
+| `crates/romail-app/src/app.rs`, `state.rs`, `main.rs`, `demo.rs`, `lib.rs`, `ui/mod.rs`, `ui/shell.rs`, `integration/**`, `persist.rs`, `format.rs`, `tests/shell.rs`, `tests/e2e_*.rs`, `tests/stack/**`, `tests/support/**`, `crates/romail-app/Cargo.toml`, workspace `Cargo.toml` / `Cargo.lock`, `README.md`, `docs/**` | **integrator only**. UI owners needing a new shell overlay slot, `AppState` field, action routing or a sample-provider method describe it in their report; the integrator wires it. (`demo.rs` is the fake behind view tests: UI owners may add the *minimum* their tests need to it and report it.) |
+| `theme.rs`, `ui/components/**`, `assets/**` | **design** (G1/B1) phase; other UI owners use tokens and components, never colour literals. If no separate design agent runs, the integrator owns them. |
+| `ui/ai_panel.rs`, `ui/ai_panel/*`, `crates/romail-ai/**` | unassigned this round (theme tokens only; integrator for fixes) |
+| `crates/romail-core/**` | shared contract; smallest change, reported |
+| `ARCHITECTURE.md` | integrator; owners append corrections to their own sections |
+
+The integrator also owns: registering `ImapProvider` and the demo IMAP
+account, `--clipboard-watchdog` dispatch in `main.rs`, forwarding
+`note_activity`, P1 (startup), V1 live verification and screenshots, and the
+final README "verified / not verified" statement.

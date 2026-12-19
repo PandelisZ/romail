@@ -316,6 +316,7 @@ fn pasteboard_cleanup(pasteboard: &Pasteboard, private: bool) {
 
 fn sample_snapshot() -> romail_core::platform::WidgetSnapshot {
     let account = |id: i64, email: &str, alias: &str, color: &str| Account {
+        connection: Default::default(),
         id: AccountId(id),
         email: email.into(),
         display_name: "Ada Lovelace".into(),
@@ -337,6 +338,7 @@ fn sample_snapshot() -> romail_core::platform::WidgetSnapshot {
                   age_min: u64,
                   unread: bool| {
         ThreadSummary {
+            local: Default::default(),
             key: ThreadKey::new(AccountId(account), id),
             subject: subject.into(),
             snippet: snippet.into(),

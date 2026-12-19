@@ -30,13 +30,18 @@
 //! `ROMAIL_ALL` (All Mail) = threads with at least one non-trash, non-spam
 //! message.
 
+use crate::account::SyncCursor;
 use crate::backend::{RemoteLabel, RemoteMessage, RemoteThread};
+use crate::cancel::CancelToken;
+use crate::contacts::{Contact, ContactQuery};
 use crate::error::Error;
 use crate::error::Result;
+use crate::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
 use crate::ids::{
-    AccountId, DraftId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId,
-    ThreadKey,
+    AccountId, DraftId, FilterId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId,
+    ThreadId, ThreadKey,
 };
+use crate::labels::ReservedLabel;
 use crate::mcp::McpAuditEntry;
 use crate::model::{
     Account, Address, Draft, Label, LabelPrefs, Message, MessageBody, NewAccount, SyncState,
@@ -45,6 +50,8 @@ use crate::model::{
 use crate::mutation::{LabelDelta, Mutation, PendingMutation};
 use crate::query::{AccountScope, PageRequest, ThreadPage, ThreadQuery};
 use crate::shared::{SharedLabel, SharedLabelSpec};
+use crate::snooze::SnoozedThread;
+use crate::syncpolicy::{BackfillPolicy, BackfillState};
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +75,22 @@ pub struct RemoteBatch {
     /// If set, `SyncState::history_id` is advanced to this value in the same
     /// transaction (never moved backwards).
     pub history_id: Option<HistoryId>,
+    /// Complete label sets for messages already in the cache
+    /// (`HistoryChange::LabelsReplaced`, i.e. IMAP flag/label state): the
+    /// message's labels become exactly this set, then pending outbox deltas
+    /// are re-overlaid as for everything else. Unknown ids are ignored.
+    #[serde(default)]
+    pub label_sets: Vec<(MessageId, Vec<LabelId>)>,
+    /// If set, `SyncState::cursor` becomes this value in the same
+    /// transaction (the opaque counterpart of `history_id`; an engine
+    /// driving a Gmail API account sets both).
+    #[serde(default)]
+    pub cursor: Option<SyncCursor>,
+    /// If set, `SyncState::backfill` becomes this value in the same
+    /// transaction, so a backfill page and its resume point are never out of
+    /// step.
+    #[serde(default)]
+    pub backfill: Option<BackfillState>,
 }
 
 impl RemoteBatch {
@@ -78,6 +101,9 @@ impl RemoteBatch {
             && self.deleted_messages.is_empty()
             && self.deleted_threads.is_empty()
             && self.history_id.is_none()
+            && self.label_sets.is_empty()
+            && self.cursor.is_none()
+            && self.backfill.is_none()
     }
 }
 
@@ -172,7 +198,8 @@ pub trait MailStore: Send + Sync + 'static {
     /// Lookup by e-mail, case-insensitive.
     fn find_account_by_email(&self, email: &str) -> Result<Option<Account>>;
 
-    /// Create an account. The e-mail is lower-cased; `position` is appended
+    /// Create an account with `new.connection` (kind and, for IMAP, server
+    /// settings; no secrets). The e-mail is lower-cased; `position` is appended
     /// at the end; `color_index` is the lowest index not in use; `alias` and
     /// `color` start `None`; `notify` starts at its default;
     /// `authenticated` starts true. Fails with `Error::Invalid` if an account
@@ -180,7 +207,8 @@ pub trait MailStore: Send + Sync + 'static {
     fn insert_account(&self, new: &NewAccount) -> Result<Account>;
 
     /// Update the mutable fields (`display_name`, `position`, `color_index`,
-    /// `alias`, `color`, `notify`, `signature`, `authenticated`). `alias` is
+    /// `alias`, `color`, `notify`, `signature`, `authenticated`,
+    /// `connection`). `alias` is
     /// stored as given (callers clean it with `Account::normalize_alias`);
     /// `color` must be `None` or a valid `#rrggbb` (`Error::Invalid`
     /// otherwise). `Error::NotFound` if the account does not exist.
@@ -329,6 +357,132 @@ pub trait MailStore: Send + Sync + 'static {
         Err(Error::unimplemented("MailStore::prune_mcp_audit"))
     }
 
+    // ----- snooze (see `crate::snooze`) --------------------------------------
+    //
+    // Wake times are written only by `apply_local_mutation`
+    // (`SnoozeThreads` sets, `UnsnoozeThreads` clears) and cleared by
+    // `apply_remote_batch` when server data shows a snoozed thread without
+    // the `Romail/Snoozed` label or back in the Inbox (un-snoozed in another
+    // client). `ThreadSummary::local` is filled from them on every read.
+
+    /// The account's label for a Romail feature, found **by name** among its
+    /// user labels (`None` until it has been created on first use). The
+    /// default implementation is complete.
+    fn reserved_label(&self, account: AccountId, which: ReservedLabel) -> Result<Option<Label>> {
+        let labels = self.list_labels(account)?;
+        Ok(which.find_in(&labels).cloned())
+    }
+
+    /// Snoozed threads of the account whose wake time is `<= now`, soonest
+    /// first, at most `limit`. Threads with a **pending** `UnsnoozeThreads`
+    /// entry are excluded (they are already on their way back).
+    fn due_snoozes(
+        &self,
+        account: AccountId,
+        now: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<SnoozedThread>> {
+        let _ = (account, now, limit);
+        Err(Error::unimplemented("MailStore::due_snoozes"))
+    }
+
+    /// Every snoozed thread with a known wake time in the scope, soonest
+    /// first (the Snoozed view's "wakes at" column; the worker's next
+    /// timer).
+    fn list_snoozes(&self, scope: AccountScope) -> Result<Vec<SnoozedThread>> {
+        let _ = scope;
+        Err(Error::unimplemented("MailStore::list_snoozes"))
+    }
+
+    // ----- filters, vacation responder, blocked senders (`crate::filters`) ---
+
+    /// The account's cached Gmail filters (including `local:` ones whose
+    /// creation is queued), in a stable order (by id).
+    fn list_filters(&self, account: AccountId) -> Result<Vec<Filter>> {
+        let _ = account;
+        Err(Error::unimplemented("MailStore::list_filters"))
+    }
+
+    /// Make the cached filters equal to the server's list, keeping `local:`
+    /// filters and re-applying pending `CreateFilter`/`DeleteFilter` entries
+    /// on top (as `replace_labels` does for labels). Blocked-sender rows
+    /// whose filter disappeared lose their `filter_id` link but stay (the
+    /// local rule is the user's intent). Returns whether anything changed.
+    fn replace_filters(&self, account: AccountId, filters: &[RemoteFilter]) -> Result<bool> {
+        let _ = (account, filters);
+        Err(Error::unimplemented("MailStore::replace_filters"))
+    }
+
+    /// Gmail assigned `remote_id` to the locally created filter: rename the
+    /// row, blocked-sender links and **pending outbox entries**
+    /// (`Mutation::rebind_filter`), atomically. A missing `local_id` is `Ok`.
+    fn rebind_filter(
+        &self,
+        account: AccountId,
+        local_id: &FilterId,
+        remote_id: &FilterId,
+    ) -> Result<()> {
+        let _ = (account, local_id, remote_id);
+        Err(Error::unimplemented("MailStore::rebind_filter"))
+    }
+
+    /// The cached vacation responder settings; `None` until first fetched.
+    fn vacation(&self, account: AccountId) -> Result<Option<VacationSettings>> {
+        let _ = account;
+        Err(Error::unimplemented("MailStore::vacation"))
+    }
+
+    /// Replace the cached vacation settings with what the server reported.
+    /// A pending `UpdateVacation` entry is re-applied on top.
+    fn put_vacation(&self, account: AccountId, settings: &VacationSettings) -> Result<()> {
+        let _ = (account, settings);
+        Err(Error::unimplemented("MailStore::put_vacation"))
+    }
+
+    /// Senders blocked in the scope, by address.
+    fn list_blocked_senders(&self, scope: AccountScope) -> Result<Vec<BlockedSender>> {
+        let _ = scope;
+        Err(Error::unimplemented("MailStore::list_blocked_senders"))
+    }
+
+    /// Add (or update the filter link of) a blocked sender. The address is
+    /// lower-cased. Returns whether the row is new.
+    fn block_sender(&self, sender: &BlockedSender) -> Result<bool> {
+        let _ = sender;
+        Err(Error::unimplemented("MailStore::block_sender"))
+    }
+
+    /// Remove a blocked sender; returns the row that was removed (its
+    /// `filter_id` tells the service which Gmail filter to delete).
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<Option<BlockedSender>> {
+        let _ = (account, email);
+        Err(Error::unimplemented("MailStore::unblock_sender"))
+    }
+
+    /// Whether mail from `email` is blocked in `account` (exact address,
+    /// case-insensitive). Called by the sync worker for every newly arrived
+    /// message, so it must be an indexed lookup.
+    fn is_sender_blocked(&self, account: AccountId, email: &str) -> Result<bool> {
+        let _ = (account, email);
+        Err(Error::unimplemented("MailStore::is_sender_blocked"))
+    }
+
+    // ----- contacts view (see `crate::contacts`) -----------------------------
+
+    /// Correspondents aggregated by address across the scope's accounts,
+    /// filtered, ordered (`contacts::sort_contacts`) and paged as the query
+    /// says.
+    fn list_contacts(&self, query: &ContactQuery) -> Result<Vec<Contact>> {
+        let _ = query;
+        Err(Error::unimplemented("MailStore::list_contacts"))
+    }
+
+    /// One correspondent by address (case-insensitive) within the scope.
+    fn get_contact(&self, scope: AccountScope, email: &str) -> Result<Option<Contact>> {
+        let _ = (scope, email);
+        Err(Error::unimplemented("MailStore::get_contact"))
+    }
+
     // ----- threads: reads --------------------------------------------------
 
     /// One window of the thread list. See [`crate::query`] for ordering and
@@ -350,6 +504,33 @@ pub trait MailStore: Send + Sync + 'static {
     /// Performance budget: <= 2 ms for a 100-row label page and <= 30 ms for
     /// a search page on a 100k-message cache.
     fn list_threads(&self, query: &ThreadQuery, page: &PageRequest) -> Result<ThreadPage>;
+
+    /// [`MailStore::list_threads`] that can be abandoned: search-as-you-type
+    /// starts a query per keystroke and cancels the previous one
+    /// ([`crate::cancel::Supersede`]). When `cancel` is set the running
+    /// SQLite statement is interrupted (progress handler /
+    /// `sqlite3_interrupt` on that reader connection only) and the call
+    /// returns `Error::Cancelled` promptly (target: within 5 ms), leaving the
+    /// connection usable.
+    ///
+    /// Budget: <= 30 ms for a first page of any query on a 100k-message
+    /// cache, **including one- and two-letter prefixes and very common
+    /// words**; the implementation bounds the work (e.g. newest-first early
+    /// termination) instead of materialising every match.
+    ///
+    /// The default implementation only checks the token before and after an
+    /// uninterruptible `list_threads`; real stores override it.
+    fn list_threads_cancellable(
+        &self,
+        query: &ThreadQuery,
+        page: &PageRequest,
+        cancel: &CancelToken,
+    ) -> Result<ThreadPage> {
+        cancel.check()?;
+        let result = self.list_threads(query, page)?;
+        cancel.check()?;
+        Ok(result)
+    }
 
     /// Number of threads `list_threads` would return in total for `query`.
     /// Must be cheap for label views (maintained counter or index-only scan).
@@ -392,8 +573,27 @@ pub trait MailStore: Send + Sync + 'static {
 
     /// Drop every cached thread/message/body of the account (labels, drafts,
     /// outbox and the account row stay) and reset its `SyncState`. Used when
-    /// the history id expired and a full resync starts.
+    /// the sync cursor expired and a full resync starts. Snooze wake times
+    /// are **kept** (the threads come back with the resync and must still
+    /// wake on time).
     fn clear_mailbox(&self, account: AccountId) -> Result<()>;
+
+    /// Narrow the cache to `policy` ("how much mail to keep" was reduced):
+    /// delete cached threads that fall outside it (older than its cut-off /
+    /// beyond its newest-N), except threads that are starred, contain a
+    /// draft, are snoozed, or are targeted by a pending outbox entry.
+    /// Nothing on the server is touched. Resets `SyncState::backfill` so the
+    /// walk's bookkeeping matches what is left. Runs in bounded batches so
+    /// readers are never blocked for long.
+    fn prune_mailbox(
+        &self,
+        account: AccountId,
+        policy: BackfillPolicy,
+        now: Timestamp,
+    ) -> Result<ChangeSet> {
+        let _ = (account, policy, now);
+        Err(Error::unimplemented("MailStore::prune_mailbox"))
+    }
 
     // ----- optimistic local mutations + outbox ------------------------------
 
@@ -405,8 +605,14 @@ pub trait MailStore: Send + Sync + 'static {
     /// updated (`UpdateLabel`: name, Gmail colour, visibility) or deleted
     /// (`DeleteLabel`: as [`MailStore::delete_label`]), with the label
     /// reported in `ChangeSet::labels_changed`.
-    /// `next_attempt_at` is when the outbox may first replay it (now, or the
-    /// end of the undo-send window for `SendDraft`).
+    /// `SnoozeThreads` / `UnsnoozeThreads` additionally record / forget the
+    /// wake time and set `ThreadLocal::resurfaced_at` (see the variants);
+    /// `CreateFilter` / `DeleteFilter` insert / delete the filter row;
+    /// `UpdateVacation` replaces the cached settings; `SendScheduled` has no
+    /// local effect.
+    /// `next_attempt_at` is when the outbox may first replay it (now, the
+    /// end of the undo-send window for `SendDraft`, or the scheduled time
+    /// for `SendScheduled`).
     fn apply_local_mutation(
         &self,
         account: AccountId,
@@ -425,6 +631,14 @@ pub trait MailStore: Send + Sync + 'static {
 
     /// Every outbox entry (pending and failed) of the scope, oldest first.
     fn list_mutations(&self, scope: AccountScope) -> Result<Vec<PendingMutation>>;
+
+    /// One outbox entry by id. The default scans `list_mutations`.
+    fn get_mutation(&self, id: MutationId) -> Result<Option<PendingMutation>> {
+        Ok(self
+            .list_mutations(AccountScope::All)?
+            .into_iter()
+            .find(|m| m.id == id))
+    }
 
     /// The server accepted the mutation: delete the entry.
     fn complete_mutation(&self, id: MutationId) -> Result<()>;
@@ -534,6 +748,20 @@ mod tests {
         assert!(b.is_empty());
         b.history_id = Some(HistoryId(7));
         assert!(!b.is_empty());
+        let b = RemoteBatch {
+            label_sets: vec![(MessageId::new("m"), vec![])],
+            ..RemoteBatch::default()
+        };
+        assert!(!b.is_empty());
+        let b = RemoteBatch {
+            cursor: Some(SyncCursor("x".into())),
+            ..RemoteBatch::default()
+        };
+        assert!(!b.is_empty());
+        // Batches serialised before the new fields existed still load.
+        let old = r#"{"threads":[],"messages":[],"label_changes":[],"deleted_messages":[],
+            "deleted_threads":[],"history_id":null}"#;
+        assert!(serde_json::from_str::<RemoteBatch>(old).unwrap().is_empty());
     }
 
     /// The trait must stay object-safe: the app holds `Arc<dyn MailStore>`.

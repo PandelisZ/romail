@@ -64,6 +64,7 @@ impl App {
             tokens.save(email, &mock.issue_tokens(email)).unwrap();
             let account = store
                 .insert_account(&NewAccount {
+                    connection: Default::default(),
                     email: (*email).into(),
                     display_name: (*name).into(),
                 })

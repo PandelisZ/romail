@@ -143,6 +143,7 @@ impl Box_ {
         }
         let any = |label: &str| set.iter().any(|s| s.message.has_label(label));
         Some(ThreadSummary {
+            local: Default::default(),
             key: ThreadKey::new(account, thread.clone()),
             subject: first.message.subject.clone(),
             snippet: newest.message.snippet.clone(),
@@ -472,6 +473,9 @@ impl Inner {
                 Some(parsed)
             }
             MailboxView::Label(_) | MailboxView::SharedLabel(_) => None,
+            // STUB (engine owner): the in-memory test store does not model
+            // reserved labels or the contacts view yet.
+            MailboxView::Reserved(_) | MailboxView::Contact(_) => return Vec::new(),
         };
         let shared_view = match &query.view {
             MailboxView::SharedLabel(id) => match self.shared.iter().find(|s| s.id == *id) {
@@ -682,6 +686,7 @@ impl MailStore for MemoryStore {
             .find(|i| !inner.accounts.iter().any(|a| a.color_index == *i))
             .unwrap_or(0);
         let account = Account {
+            connection: Default::default(),
             id: AccountId(inner.next_account),
             email,
             display_name: new.display_name.clone(),
@@ -1640,6 +1645,7 @@ mod tests {
     fn message(id: &str, thread: &str, labels: &[&str], secs: i64) -> RemoteMessage {
         RemoteMessage {
             message: Message {
+                unsubscribe: None,
                 account_id: AccountId(1),
                 id: MessageId::new(id),
                 thread_id: ThreadId::new(thread),
@@ -1668,6 +1674,7 @@ mod tests {
         let store = MemoryStore::new();
         let account = store
             .insert_account(&NewAccount {
+                connection: Default::default(),
                 email: "Me@Example.org".into(),
                 display_name: "Me".into(),
             })

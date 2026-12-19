@@ -40,6 +40,7 @@ fn fixture() -> Fixture {
     for (i, share) in [(0usize, 70usize), (1, 30)] {
         let account = store
             .insert_account(&NewAccount {
+                connection: Default::default(),
                 email: format!("bench{i}@example.com"),
                 display_name: "Bench".into(),
             })

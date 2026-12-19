@@ -5,6 +5,15 @@
 //! [`crate::backend::TokenStore`]. It owns one sync worker thread per account
 //! plus a small pool for on-demand fetches.
 //!
+//! The service is **backend-neutral**: every account is driven by the same
+//! engine and outbox through [`crate::backend::MailBackend`], obtained from
+//! the [`crate::account::BackendProvider`] registered for the account's
+//! [`crate::account::ConnectionKind`] (`GmailService::with_provider`; the
+//! Gmail API provider is built in, `romail-app` registers
+//! `romail_imap::ImapProvider`). What an account cannot do is described by
+//! [`MailService::account_capabilities`]; methods for such features answer
+//! `Error::Unsupported` / `Error::MissingScope` (see `Error::is_unavailable`).
+//!
 //! ## How the UI uses it
 //!
 //! * **Reads** go straight to [`MailService::store`] (list pages, threads,
@@ -16,18 +25,26 @@
 //! Every method may block (disk; some also network, marked **[network]**).
 //! Call them from `cx.background_spawn`, never from the UI thread.
 
+use crate::account::{Capabilities, ConnectionReport, ConnectionRequest};
 use crate::backend::LabelSpec;
 use crate::cancel::CancelToken;
 use crate::error::{Error, Result};
 use crate::event::{ServiceEvent, SyncStatus};
-use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey};
+use crate::filters::{BlockedSender, Filter, FilterSpec, VacationSettings};
+use crate::ids::{
+    AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
+};
 use crate::model::MessageBody;
 use crate::model::{Account, Draft, Label, LabelColor, LabelPrefs, RenderedBody, ThreadDetail};
+use crate::mutation::Mutation;
 use crate::mutation::{ActionReceipt, MailAction};
+use crate::query::AccountScope;
 use crate::query::{PageRequest, ThreadPage};
 use crate::shared::{SharedLabel, SharedLabelSpec, SharedLabelSuggestion};
 use crate::store::MailStore;
+use crate::syncpolicy::{ActivityEvent, BackfillPolicy};
 use crate::time::Timestamp;
+use crate::unsubscribe::UnsubscribeOutcome;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,6 +69,56 @@ pub struct SendReceipt {
     pub mutation_id: MutationId,
     /// The message leaves at this time (end of the undo window).
     pub sends_at: Timestamp,
+}
+
+/// Result of [`MailService::connect_account`] / `update_connection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionOutcome {
+    /// What the live test found. `report.ok()` iff `account` is `Some`.
+    pub report: ConnectionReport,
+    /// The account that was added (or updated), already syncing.
+    pub account: Option<Account>,
+}
+
+/// A message waiting for its scheduled time ("Send later").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledSend {
+    pub account_id: AccountId,
+    pub draft_id: DraftId,
+    /// The outbox entry (`Mutation::SendScheduled`).
+    pub mutation_id: MutationId,
+    pub send_at: Timestamp,
+}
+
+/// Earliest and latest accepted distance of a scheduled send from now.
+pub const MIN_SCHEDULE_AHEAD: std::time::Duration = std::time::Duration::from_secs(60);
+pub const MAX_SCHEDULE_AHEAD: std::time::Duration =
+    std::time::Duration::from_secs(366 * 24 * 3600 * 2);
+
+/// `Error::Invalid` (user-presentable) unless `send_at` is between one
+/// minute and two years from `now`.
+pub fn validate_send_time(send_at: Timestamp, now: Timestamp) -> Result<()> {
+    if send_at < now.plus(MIN_SCHEDULE_AHEAD) {
+        return Err(Error::Invalid(
+            "Choose a time at least a minute from now.".into(),
+        ));
+    }
+    if send_at > now.plus(MAX_SCHEDULE_AHEAD) {
+        return Err(Error::Invalid(
+            "Choose a time within the next two years.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What [`MailService::block_sender`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockOutcome {
+    pub sender: BlockedSender,
+    /// A Gmail filter was queued as well (Gmail API accounts). `false`
+    /// means the block is a rule kept on this Mac only; the UI says so
+    /// (`Capabilities::availability(Feature::ServerFilters)`).
+    pub server_filter: bool,
 }
 
 /// Where a label colour change goes.
@@ -103,6 +170,89 @@ pub trait MailService: Send + Sync + 'static {
     /// Abort a pending flow (closes the listener). Emits `AuthFailed`.
     fn cancel_add_account(&self, flow_id: u64);
 
+    /// Try a connection without storing anything: the live test behind the
+    /// add-account screen's checklist. **[network]**, bounded by a timeout
+    /// per stage and by `cancel`. Each passed stage is also published as
+    /// `ConnectionTestProgress { test_id, .. }`, the end as
+    /// `ConnectionTestFinished`. `test_id` is chosen by the caller (any
+    /// number unique among its running tests).
+    ///
+    /// `Err` only for a request that cannot be tried at all
+    /// (`ConnectionRequest::validate`, or no provider for the kind);
+    /// everything the servers say is in the report. The password in
+    /// `request` is never logged or included in any error or event.
+    fn test_connection(
+        &self,
+        test_id: u64,
+        request: &ConnectionRequest,
+        cancel: &CancelToken,
+    ) -> Result<ConnectionReport> {
+        let _ = (test_id, request, cancel);
+        Err(Error::unimplemented("MailService::test_connection"))
+    }
+
+    /// Add an IMAP/SMTP account: run the same test as
+    /// [`MailService::test_connection`] and, only if it passes, store the
+    /// credential in the secret store, insert the account
+    /// (`Connection::ImapSmtp`) and start its worker. This is the **default
+    /// way to add an account** (e-mail + app password). **[network]**
+    ///
+    /// If the address is already an account of the same kind, its
+    /// credential and server settings are replaced instead and the account
+    /// is marked authenticated again ("sign in again" for IMAP). An address
+    /// that exists with the *other* connection kind is `Error::Invalid`
+    /// (remove it first).
+    ///
+    /// Emits the test events, then `AccountsChanged`.
+    fn connect_account(
+        &self,
+        test_id: u64,
+        request: &ConnectionRequest,
+        cancel: &CancelToken,
+    ) -> Result<ConnectionOutcome> {
+        let _ = (test_id, request, cancel);
+        Err(Error::unimplemented("MailService::connect_account"))
+    }
+
+    /// Change an IMAP account's server settings and/or password ("Advanced"
+    /// in the account's settings): tested first, applied only when the test
+    /// passes; the worker is restarted on the new connection. **[network]**
+    /// `Error::Invalid` for a Gmail API account or a different address.
+    fn update_connection(
+        &self,
+        account: AccountId,
+        test_id: u64,
+        request: &ConnectionRequest,
+        cancel: &CancelToken,
+    ) -> Result<ConnectionOutcome> {
+        let _ = (account, test_id, request, cancel);
+        Err(Error::unimplemented("MailService::update_connection"))
+    }
+
+    /// What the account's backend can do (kind, push, filters, …). No
+    /// network. `Error::NotFound` for an unknown account. The default
+    /// derives it from the stored connection alone.
+    fn account_capabilities(&self, account: AccountId) -> Result<Capabilities> {
+        let found = self
+            .store()
+            .list_accounts()?
+            .into_iter()
+            .find(|a| a.id == account)
+            .ok_or_else(|| Error::NotFound(format!("account {}", account.0)))?;
+        Ok(Capabilities::of(&found.connection))
+    }
+
+    /// Start an OAuth flow that re-authorises an existing **Gmail API**
+    /// account with the scopes this build needs (an account authorised
+    /// before `gmail.settings.basic` was requested). Same flow and events
+    /// as [`MailService::begin_add_account`]; on success the account's
+    /// capabilities gain filters and the vacation responder
+    /// (`CapabilitiesChanged`). `Error::Invalid` for an IMAP account.
+    fn begin_reauthorize(&self, account: AccountId) -> Result<AuthFlow> {
+        let _ = account;
+        Err(Error::unimplemented("MailService::begin_reauthorize"))
+    }
+
     /// Sign out: stop its worker, revoke/delete tokens, delete cached data.
     /// **[network]** (token revocation is best-effort).
     fn remove_account(&self, account: AccountId) -> Result<()>;
@@ -122,6 +272,46 @@ pub trait MailService: Send + Sync + 'static {
 
     /// Current status of an account's worker.
     fn sync_status(&self, account: AccountId) -> SyncStatus;
+
+    /// Tell the service what the app is doing (focus, input, wake, network
+    /// change) so polled accounts are checked at a sensible rate
+    /// (`syncpolicy::PollingPolicy`) and push connections are re-established
+    /// after sleep. Non-blocking and cheap; safe to call often. The default
+    /// ignores it.
+    fn note_activity(&self, event: ActivityEvent) {
+        let _ = event;
+    }
+
+    /// The account's "how much mail to keep" policy: its own
+    /// (`syncpolicy::backfill_policy_key` in the store's settings), else
+    /// `SyncConfig::backfill`. The default reads the setting and falls back
+    /// to [`BackfillPolicy::default`].
+    fn backfill_policy(&self, account: AccountId) -> Result<BackfillPolicy> {
+        let key = crate::syncpolicy::backfill_policy_key(account);
+        Ok(self
+            .store()
+            .get_setting(&key)?
+            .and_then(|json| serde_json::from_str::<BackfillPolicy>(&json).ok())
+            .map(BackfillPolicy::normalized)
+            .unwrap_or_default())
+    }
+
+    /// Set the account's policy. Widening it makes the worker resume the
+    /// backfill; narrowing it prunes the cache (`MailStore::prune_mailbox`,
+    /// on the worker, never on the caller's thread) — nothing on the server
+    /// is touched. Emits `SyncStatusChanged` (and `ThreadsChanged` when
+    /// mail was pruned).
+    fn set_backfill_policy(&self, account: AccountId, policy: BackfillPolicy) -> Result<()> {
+        let _ = (account, policy);
+        Err(Error::unimplemented("MailService::set_backfill_policy"))
+    }
+
+    /// Pause or resume the account's backfill (survives restarts).
+    /// New mail keeps arriving while paused.
+    fn set_backfill_paused(&self, account: AccountId, paused: bool) -> Result<()> {
+        let _ = (account, paused);
+        Err(Error::unimplemented("MailService::set_backfill_paused"))
+    }
 
     // ----- reading ---------------------------------------------------------
 
@@ -187,6 +377,91 @@ pub trait MailService: Send + Sync + 'static {
         Err(Error::Invalid(
             "retrying a failed change is not supported here".into(),
         ))
+    }
+
+    /// Retry every failed entry of the scope ("Retry all" in the Outbox),
+    /// oldest first; returns how many were queued again. The default calls
+    /// [`MailService::retry_mutation`] for each.
+    fn retry_all_failed(&self, scope: AccountScope) -> Result<u32> {
+        let mut retried = 0;
+        for entry in self.store().list_mutations(scope)? {
+            if entry.is_failed() && self.retry_mutation(entry.id)? {
+                retried += 1;
+            }
+        }
+        Ok(retried)
+    }
+
+    // ----- unsubscribe, block (see `crate::unsubscribe`, `crate::filters`) ----
+
+    /// Unsubscribe using what `message` offers (`Message::unsubscribe`),
+    /// best method first: RFC 8058 one-click `POST` (**[network]**, no
+    /// cookies or credentials, redirects not followed), else a queued
+    /// `mailto:` message, else the page is returned for the app to open.
+    /// **Only ever called from an explicit user action** (the reader's
+    /// Unsubscribe button after its confirmation); never by sync, AI or
+    /// MCP. `Error::Invalid` when the message offers nothing.
+    fn unsubscribe(
+        &self,
+        thread: &ThreadKey,
+        message: &MessageId,
+        cancel: &CancelToken,
+    ) -> Result<UnsubscribeOutcome> {
+        let _ = (thread, message, cancel);
+        Err(Error::unimplemented("MailService::unsubscribe"))
+    }
+
+    /// Block `email` in `account`: records the local rule
+    /// (`MailStore::block_sender`; the worker trashes new mail from the
+    /// address) and, where the backend has server-side filters, also queues
+    /// the Gmail filter. Works on every account; never fails for lack of
+    /// filters. Existing mail is not touched. Emits `MailSettingsChanged`.
+    fn block_sender(&self, account: AccountId, email: &str) -> Result<BlockOutcome> {
+        let _ = (account, email);
+        Err(Error::unimplemented("MailService::block_sender"))
+    }
+
+    /// Remove a block (and queue deletion of its Gmail filter, if any).
+    /// Returns whether the sender was blocked.
+    fn unblock_sender(&self, account: AccountId, email: &str) -> Result<bool> {
+        let _ = (account, email);
+        Err(Error::unimplemented("MailService::unblock_sender"))
+    }
+
+    // ----- Gmail filters and vacation responder (Gmail API accounts) ---------
+    //
+    // Reads go to the store (`list_filters`, `vacation`). All of these
+    // answer `Error::Unsupported` on IMAP accounts and `Error::MissingScope`
+    // on API accounts authorised without `gmail.settings.basic`; check
+    // `account_capabilities` first and show its explanation instead.
+
+    /// Download filters and vacation settings into the store.
+    /// **[network]** Emits `MailSettingsChanged` when something changed.
+    fn refresh_mail_settings(&self, account: AccountId) -> Result<()> {
+        let _ = account;
+        Err(Error::unimplemented("MailService::refresh_mail_settings"))
+    }
+
+    /// Create a filter (validated with `FilterSpec::validate`; optimistic,
+    /// queued). The returned filter has a `local:` id until Gmail assigns
+    /// one. Editing a filter is `delete_filter` + `create_filter`.
+    fn create_filter(&self, account: AccountId, spec: &FilterSpec) -> Result<Filter> {
+        let _ = (account, spec);
+        Err(Error::unimplemented("MailService::create_filter"))
+    }
+
+    /// Delete a filter (optimistic, queued). A blocked sender enforced by
+    /// it keeps its local rule.
+    fn delete_filter(&self, account: AccountId, id: &FilterId) -> Result<()> {
+        let _ = (account, id);
+        Err(Error::unimplemented("MailService::delete_filter"))
+    }
+
+    /// Replace the vacation responder settings (validated; optimistic,
+    /// queued as `Mutation::UpdateVacation`).
+    fn set_vacation(&self, account: AccountId, settings: &VacationSettings) -> Result<()> {
+        let _ = (account, settings);
+        Err(Error::unimplemented("MailService::set_vacation"))
     }
 
     // ----- labels ----------------------------------------------------------
@@ -395,6 +670,60 @@ pub trait MailService: Send + Sync + 'static {
     /// Cancel a queued send within the undo window; the draft stays.
     /// Returns false if it has already been sent.
     fn undo_send(&self, receipt: &SendReceipt) -> Result<bool>;
+
+    /// "Send later": validate like [`MailService::send_draft`] plus
+    /// [`validate_send_time`], save, and queue `Mutation::SendScheduled`
+    /// due at `send_at`. The draft stays in Drafts (and is listed under
+    /// "Scheduled") until it leaves. The entry lives in the local outbox:
+    /// it survives restarts and is sent when Romail is running at or after
+    /// `send_at`. Scheduling an already scheduled draft reschedules it.
+    /// Emits `OutboxChanged` and `DraftsChanged`.
+    fn schedule_send(&self, draft: &Draft, send_at: Timestamp) -> Result<SendReceipt> {
+        let _ = (draft, send_at);
+        Err(Error::unimplemented("MailService::schedule_send"))
+    }
+
+    /// Cancel a scheduled send; the draft stays and can be edited (opening
+    /// a scheduled draft in the composer calls this first). Returns false
+    /// if it was not scheduled or has already been sent.
+    fn cancel_scheduled_send(&self, account: AccountId, draft: &DraftId) -> Result<bool> {
+        let _ = (account, draft);
+        Err(Error::unimplemented("MailService::cancel_scheduled_send"))
+    }
+
+    /// Move a scheduled send to another time (atomic: never both, never
+    /// neither). `Error::NotFound` if the draft is not scheduled.
+    fn reschedule_send(
+        &self,
+        account: AccountId,
+        draft: &DraftId,
+        send_at: Timestamp,
+    ) -> Result<SendReceipt> {
+        let _ = (account, draft, send_at);
+        Err(Error::unimplemented("MailService::reschedule_send"))
+    }
+
+    /// Scheduled sends of the scope, soonest first. Pure store read; the
+    /// default implementation is complete.
+    fn list_scheduled(&self, scope: AccountScope) -> Result<Vec<ScheduledSend>> {
+        let mut out: Vec<ScheduledSend> = self
+            .store()
+            .list_mutations(scope)?
+            .into_iter()
+            .filter(|entry| !entry.is_failed())
+            .filter_map(|entry| match &entry.mutation {
+                Mutation::SendScheduled { draft_id, send_at } => Some(ScheduledSend {
+                    account_id: entry.account_id,
+                    draft_id: draft_id.clone(),
+                    mutation_id: entry.id,
+                    send_at: *send_at,
+                }),
+                _ => None,
+            })
+            .collect();
+        out.sort_by_key(|s| (s.send_at, s.mutation_id));
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -405,5 +734,21 @@ mod tests {
     #[test]
     fn mail_service_is_object_safe() {
         fn _takes(_: &dyn MailService) {}
+    }
+
+    #[test]
+    fn scheduled_send_times_are_bounded() {
+        let now = Timestamp(1_000_000);
+        assert!(validate_send_time(now, now).is_err());
+        assert!(validate_send_time(Timestamp(now.0 + 59_000), now).is_err());
+        assert!(validate_send_time(Timestamp(now.0 + 60_000), now).is_ok());
+        assert!(validate_send_time(now.plus(MAX_SCHEDULE_AHEAD), now).is_ok());
+        let too_far = now
+            .plus(MAX_SCHEDULE_AHEAD)
+            .plus(std::time::Duration::from_secs(1));
+        assert!(matches!(
+            validate_send_time(too_far, now),
+            Err(Error::Invalid(_))
+        ));
     }
 }

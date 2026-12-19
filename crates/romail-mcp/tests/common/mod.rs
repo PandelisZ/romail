@@ -111,6 +111,7 @@ fn user_label(account: AccountId, id: &str, name: &str) -> Label {
 
 fn account(id: AccountId, email: &str, alias: Option<&str>, signature: &str) -> Account {
     Account {
+        connection: Default::default(),
         id,
         email: email.to_owned(),
         display_name: "Ada Lovelace".to_owned(),
@@ -155,6 +156,7 @@ impl State {
         });
         self.messages.push(StoredMessage {
             message: Message {
+                unsubscribe: None,
                 account_id: m.account,
                 id: MessageId::new(m.id),
                 thread_id: ThreadId::new(m.thread),
@@ -211,6 +213,7 @@ impl State {
         }
         let has = |id: &str| label_ids.iter().any(|l| l.as_str() == id);
         Some(ThreadSummary {
+            local: Default::default(),
             key: key.clone(),
             subject: first.message.subject.clone(),
             snippet: last.message.snippet.clone(),
@@ -255,6 +258,8 @@ impl State {
                 system_labels::ALL_MAIL => !hidden,
                 other => !hidden && has(other),
             },
+            // The test host models neither reserved labels nor contacts yet.
+            MailboxView::Reserved(_) | MailboxView::Contact(_) => false,
             MailboxView::SharedLabel(id) => {
                 !hidden
                     && self

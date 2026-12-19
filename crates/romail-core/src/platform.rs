@@ -129,6 +129,208 @@ pub trait Clipboard: Send + Sync {
     /// Clear the pasteboard iff nothing has been copied since `token`.
     /// Returns whether it was cleared.
     fn clear_if_unchanged(&self, token: ClipboardToken) -> Result<bool>;
+
+    /// Hand the concealed copy identified by `token` to the **clipboard
+    /// watchdog**, so the code is cleared at `clear_at` even if the app has
+    /// been killed or has crashed by then (see [`ClipboardWatch`]). Called
+    /// right after `copy_concealed`; replaces the watch of an earlier copy.
+    /// The in-process timer (`clear_if_unchanged`) stays the normal path;
+    /// when it clears first, the watchdog finds nothing to do.
+    ///
+    /// The default is for fakes and for running outside the app bundle
+    /// where no helper can be spawned: nothing is armed.
+    fn arm_watchdog(&self, token: ClipboardToken, clear_at: Timestamp) -> Result<()> {
+        let _ = (token, clear_at);
+        Ok(())
+    }
+
+    /// Stop watching (the code was cleared in-process, or the user copied
+    /// something else). Idempotent.
+    fn disarm_watchdog(&self) {}
+
+    /// Clear `token`'s copy **now** if it is still on the pasteboard, and
+    /// disarm the watchdog. Called from the termination path (SIGTERM,
+    /// SIGINT, normal quit): must be quick and must not need the main run
+    /// loop.
+    fn clear_on_exit(&self, token: ClipboardToken) -> Result<bool> {
+        self.disarm_watchdog();
+        self.clear_if_unchanged(token)
+    }
+}
+
+/// What the clipboard watchdog is told. It is a tiny detached helper
+/// process (the app's own binary started with [`CLIPBOARD_WATCHDOG_FLAG`],
+/// in its own session so it survives the app) that receives exactly one
+/// line of JSON of this type on **stdin** and then:
+///
+/// 1. sleeps until `clear_at`, waking early when the process `parent_pid`
+///    no longer exists (polled; about once a second) or when stdin reports
+///    a `disarm` line / EOF **after** a disarm;
+/// 2. clears the general pasteboard **only if** its `changeCount` still
+///    equals `change_count` *and* the SHA-256 of its current string equals
+///    `content_sha256` (so something the user copied meanwhile is never
+///    touched, even if another app reset the counter);
+/// 3. exits. It never outlives `clear_at` by more than a second.
+///
+/// The code itself is never given to the watchdog: not in argv, not in the
+/// environment, not on stdin. Only this digest is, and a one-time code's
+/// digest is useless after the code expired. Nothing is logged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardWatch {
+    /// The app's pid; the watchdog acts as soon as it is gone.
+    pub parent_pid: u32,
+    /// `NSPasteboard.changeCount` right after the concealed copy.
+    pub change_count: i64,
+    /// Lower-case hex SHA-256 of the copied string.
+    pub content_sha256: String,
+    /// Clear no later than this (the copy's `auto_clear_secs` deadline).
+    pub clear_at: Timestamp,
+}
+
+/// Hidden command-line flag that makes the `romail` binary run as the
+/// clipboard watchdog instead of starting the app (handled first thing in
+/// `main`, before any window, config or database is touched).
+pub const CLIPBOARD_WATCHDOG_FLAG: &str = "--clipboard-watchdog";
+/// The line that disarms a running watchdog (written to its stdin).
+pub const CLIPBOARD_WATCHDOG_DISARM: &str = "disarm";
+
+/// What the watchdog does at one poll. Pure, so the decision table is
+/// tested here and the helper itself is a few lines of pasteboard calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WatchdogStep {
+    /// Keep waiting.
+    Wait,
+    /// Clear the pasteboard (subject to the content check) and exit.
+    ClearAndExit,
+    /// Exit without touching the pasteboard.
+    Exit,
+}
+
+impl ClipboardWatch {
+    /// Decide the next step from what the helper observes.
+    ///
+    /// * the pasteboard no longer holds our copy -> exit, hands off;
+    /// * disarmed while the app is alive -> exit;
+    /// * the app is gone, or the deadline passed -> clear and exit
+    ///   (a disarm cannot be trusted once the parent is dead: a crashing
+    ///   app closes the pipe exactly like a disarming one does not).
+    pub fn step(
+        &self,
+        now: Timestamp,
+        parent_alive: bool,
+        disarmed: bool,
+        current_change_count: i64,
+    ) -> WatchdogStep {
+        if current_change_count != self.change_count {
+            return WatchdogStep::Exit;
+        }
+        if disarmed && parent_alive {
+            return WatchdogStep::Exit;
+        }
+        if !parent_alive || now >= self.clear_at {
+            return WatchdogStep::ClearAndExit;
+        }
+        WatchdogStep::Wait
+    }
+}
+
+// ---------------------------------------------------------------------------
+// System appearance (theme inputs)
+// ---------------------------------------------------------------------------
+
+/// What the theme needs to know about the system, read by `romail-platform`
+/// (`NSApp.effectiveAppearance`, `NSColor.controlAccentColor`,
+/// `NSWorkspace.accessibilityDisplayShouldReduceTransparency` /
+/// `…ShouldIncreaseContrast` / `…ShouldReduceMotion`) and re-read when the
+/// system posts a change ([`PlatformEvent::AppearanceChanged`]).
+///
+/// The theme (`romail-app/src/theme.rs`) is a pure function of this plus
+/// `UiConfig`; views use theme tokens only.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SystemAppearance {
+    pub dark: bool,
+    /// The user's accent colour as `#rrggbb`; `None` when it cannot be read
+    /// (tests, non-bundle runs): the theme then uses its own neutral accent.
+    pub accent: Option<String>,
+    /// "Reduce transparency": the theme switches every glass surface to its
+    /// solid fallback and the window is opened opaque.
+    pub reduce_transparency: bool,
+    /// "Increase contrast": stronger borders, no low-contrast text tokens.
+    pub increase_contrast: bool,
+    /// "Reduce motion": transitions are replaced by cross-fades or nothing.
+    pub reduce_motion: bool,
+}
+
+impl Default for SystemAppearance {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            accent: None,
+            reduce_transparency: false,
+            increase_contrast: false,
+            reduce_motion: false,
+        }
+    }
+}
+
+impl SystemAppearance {
+    /// Whether the window should be translucent, after the user's override
+    /// (`UiConfig::translucency`).
+    pub fn translucent(&self, override_: Option<bool>) -> bool {
+        override_.unwrap_or(!self.reduce_transparency)
+    }
+    /// Whether the high-contrast variant applies (`UiConfig::high_contrast`).
+    pub fn high_contrast(&self, override_: Option<bool>) -> bool {
+        override_.unwrap_or(self.increase_contrast)
+    }
+}
+
+/// Reads the system appearance. Implemented by `romail-platform`; the fake
+/// returns a settable value.
+pub trait AppearanceSource: Send + Sync {
+    /// Current values. Cheap (cached; refreshed on the system notification).
+    fn appearance(&self) -> SystemAppearance;
+}
+
+// ---------------------------------------------------------------------------
+// Printing
+// ---------------------------------------------------------------------------
+
+/// One message of a [`PrintDocument`]. All text is untrusted e-mail text,
+/// already reduced to display-safe blocks by `MailService::render_body`;
+/// the printer lays it out as text and never loads anything remote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintMessage {
+    /// "Ada Lovelace <ada@example.com>".
+    pub from: String,
+    /// "To: …" / "Cc: …" lines, already formatted.
+    pub recipients: Vec<String>,
+    /// Formatted local date and time.
+    pub date: String,
+    pub body: crate::model::RenderedBody,
+    /// Attachment names with sizes ("plan.pdf (120 KB)"); listed, not
+    /// embedded.
+    pub attachments: Vec<String>,
+}
+
+/// A conversation prepared for printing / "Save as PDF" (`cmd-p`). Built by
+/// the reader from the thread it shows (expanded messages only, or all).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintDocument {
+    /// The subject; also the print job's name and the PDF's default file
+    /// name (the printer sanitises it for the file system).
+    pub title: String,
+    /// The account the mail belongs to (header line).
+    pub account: String,
+    pub messages: Vec<PrintMessage>,
+}
+
+/// Prints through AppKit: builds an attributed string in an off-screen
+/// text view and runs `NSPrintOperation` with the standard print panel
+/// (which provides "Save as PDF"). Implemented by `romail-platform`; hops to
+/// the main thread itself and returns once the panel has been shown.
+pub trait Printer: Send + Sync {
+    fn print(&self, document: &PrintDocument) -> Result<()>;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +444,20 @@ pub trait WidgetWriter: Send + Sync {
 /// No variant carries a code in a form that `Debug` would print.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformEvent {
+    /// Dark/light, accent colour or an accessibility display setting
+    /// changed; the app rebuilds its theme from the new values.
+    AppearanceChanged {
+        appearance: SystemAppearance,
+    },
+    /// The Mac woke from sleep or the network path changed; the app forwards
+    /// it as `MailService::note_activity`.
+    SystemActivity {
+        activity: crate::syncpolicy::ActivityEvent,
+    },
+    /// The process was asked to terminate (SIGTERM / SIGINT / quit). The
+    /// platform crate has already run `Clipboard::clear_on_exit` for an
+    /// outstanding code; the app flushes what it must and exits.
+    Terminating,
     /// A one-time code was detected in newly arrived mail and passed the
     /// `OtpConfig::should_act` gate.
     CodeDetected {
@@ -299,6 +515,55 @@ pub enum PlatformEvent {
     DeepLinkOpened {
         link: DeepLink,
     },
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_decisions() {
+        let watch = ClipboardWatch {
+            parent_pid: 4242,
+            change_count: 17,
+            content_sha256: "ab".repeat(32),
+            clear_at: Timestamp(10_000),
+        };
+        use WatchdogStep::*;
+        // (now, parent alive, disarmed, change count) -> step
+        for (now, alive, disarmed, count, want) in [
+            (1_000, true, false, 17, Wait),
+            (10_000, true, false, 17, ClearAndExit),
+            (1_000, false, false, 17, ClearAndExit), // app killed or crashed
+            (1_000, true, true, 17, Exit),           // cleared in-process
+            (1_000, false, true, 17, ClearAndExit),  // died right after a disarm line
+            (1_000, true, false, 18, Exit),          // the user copied something else
+            (20_000, false, false, 18, Exit),
+        ] {
+            assert_eq!(
+                watch.step(Timestamp(now), alive, disarmed, count),
+                want,
+                "now={now} alive={alive} disarmed={disarmed} count={count}"
+            );
+        }
+        // The request carries a digest, never the code.
+        let json = serde_json::to_string(&watch).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ClipboardWatch>(&json).unwrap(),
+            watch
+        );
+        assert!(json.contains("content_sha256"));
+    }
+
+    #[test]
+    fn appearance_overrides() {
+        let mut a = SystemAppearance::default();
+        assert!(a.translucent(None) && !a.high_contrast(None));
+        a.reduce_transparency = true;
+        a.increase_contrast = true;
+        assert!(!a.translucent(None) && a.high_contrast(None));
+        assert!(a.translucent(Some(true)) && !a.high_contrast(Some(false)));
+    }
 }
 
 #[cfg(test)]

@@ -214,6 +214,7 @@ fn summarize(key: ThreadKey, messages: &[(Message, MessageBody)]) -> ThreadSumma
     }
     let newest = view.iter().max_by_key(|m| m.date);
     ThreadSummary {
+        local: Default::default(),
         key,
         subject: view.first().map(|m| m.subject.clone()).unwrap_or_default(),
         snippet: newest.map(|m| m.snippet.clone()).unwrap_or_default(),
@@ -256,6 +257,9 @@ impl Data {
             return false;
         }
         match &query.view {
+            // STUB (integrator): the offline demo provider has no reserved
+            // labels or contacts view yet.
+            MailboxView::Reserved(_) | MailboxView::Contact(_) => false,
             MailboxView::Label(label) => thread_in_label(thread, label.as_str()),
             MailboxView::SharedLabel(id) => self
                 .shared
@@ -290,7 +294,10 @@ impl Data {
                 let needle = text.trim().to_lowercase();
                 (!needle.is_empty()).then_some(needle)
             }
-            MailboxView::Label(_) | MailboxView::SharedLabel(_) => None,
+            MailboxView::Label(_)
+            | MailboxView::SharedLabel(_)
+            | MailboxView::Reserved(_)
+            | MailboxView::Contact(_) => None,
         };
         self.threads
             .iter()
@@ -445,6 +452,7 @@ impl MailStore for DemoProvider {
             .find(|ix| !data.accounts.iter().any(|a| a.color_index == *ix))
             .unwrap_or(0);
         let account = Account {
+            connection: Default::default(),
             id: AccountId(self.inner.next_id()),
             email,
             display_name: new.display_name.clone(),
@@ -1249,6 +1257,10 @@ impl DemoProvider {
             // Translated into per-account `ModifyLabels` by `apply` before
             // it gets here.
             MailAction::ModifySharedLabels { .. } => {}
+            // Refused by `apply` before it gets here (see the stub there).
+            MailAction::Snooze { .. }
+            | MailAction::Unsnooze { .. }
+            | MailAction::SetMuted { .. } => {}
         }
 
         let mut per_account: Vec<ChangeSet> = Vec::new();
@@ -1518,6 +1530,14 @@ impl MailService for DemoProvider {
         } = action
         {
             return self.apply_shared(action, threads, add, remove);
+        }
+        // STUB (integrator): the offline demo provider does not model
+        // snooze or mute yet.
+        if matches!(
+            action,
+            MailAction::Snooze { .. } | MailAction::Unsnooze { .. } | MailAction::SetMuted { .. }
+        ) {
+            return Err(Error::unimplemented("DemoProvider::apply(snooze / mute)"));
         }
         let (undo, changes, affected) = self.apply_action(action);
         self.publish_changes(changes);
@@ -1922,6 +1942,7 @@ impl MailService for DemoProvider {
             let key = ThreadKey::new(draft.account_id, thread_id.clone());
             let text = draft.full_text();
             let message = Message {
+                unsubscribe: None,
                 account_id: draft.account_id,
                 id: message_id.clone(),
                 thread_id,
@@ -2500,6 +2521,7 @@ fn seed(data: &mut Data, threads_per_account: usize, now: Timestamp) {
     for (index, (email, name, conversations, bulk)) in accounts.into_iter().enumerate() {
         let id = AccountId(index as i64 + 1);
         data.accounts.push(Account {
+            connection: Default::default(),
             id,
             email: email.to_owned(),
             display_name: name.to_owned(),
@@ -2582,6 +2604,7 @@ fn seed_account(
         serial += 1;
         let id = MessageId::new(format!("m{:x}{:06x}", account.0, serial));
         let message = Message {
+            unsubscribe: None,
             account_id: account,
             id: id.clone(),
             thread_id: thread.clone(),
@@ -3702,6 +3725,7 @@ mod tests {
         assert!(p.list_accounts().unwrap().is_empty());
         let a = p
             .insert_account(&NewAccount {
+                connection: Default::default(),
                 email: "New@Example.com".into(),
                 display_name: "New".into(),
             })
@@ -3709,6 +3733,7 @@ mod tests {
         assert_eq!(a.email, "new@example.com");
         assert!(
             p.insert_account(&NewAccount {
+                connection: Default::default(),
                 email: "new@example.com".into(),
                 display_name: "Dup".into(),
             })

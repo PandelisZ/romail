@@ -279,6 +279,7 @@ mod tests {
 
     fn thread(labels: &[&str]) -> ThreadSummary {
         ThreadSummary {
+            local: Default::default(),
             key: ThreadKey::new(AccountId(1), "t1"),
             subject: "Quarterly\n  numbers".into(),
             snippet: "Line one\r\nline two\tend".into(),

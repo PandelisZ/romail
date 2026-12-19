@@ -702,6 +702,16 @@ impl SyncEngine {
                         fetch.push(message_id);
                     }
                 }
+                // STUB (engine owner, I1): a complete label set (IMAP).
+                // Re-fetching the message is correct but costs a round
+                // trip; the engine should pass the set on through
+                // `RemoteBatch::label_sets` when the message is cached.
+                HistoryChange::LabelsReplaced { message_id, .. } => {
+                    label_changes.retain(|(id, _)| id != &message_id);
+                    if fetch_set.insert(message_id.clone()) {
+                        fetch.push(message_id);
+                    }
+                }
             }
         }
         // A message queued for fetching must not also get stale label deltas.
@@ -1093,6 +1103,21 @@ impl SyncEngine {
                 }
                 gone_is_fine(self.backend.delete_label(&id))
             }
+            // STUB (engine owner, F1): replay of the round-3 mutations.
+            // `MailService` does not queue any of them yet, so these arms
+            // are only reached by an entry written by a newer build.
+            Mutation::SnoozeThreads { .. } | Mutation::UnsnoozeThreads { .. } => {
+                Err(Error::unimplemented("outbox replay: snooze"))
+            }
+            Mutation::SendScheduled { .. } => {
+                Err(Error::unimplemented("outbox replay: scheduled send"))
+            }
+            Mutation::CreateFilter { .. } | Mutation::DeleteFilter { .. } => {
+                Err(Error::unimplemented("outbox replay: filters"))
+            }
+            Mutation::UpdateVacation { .. } => {
+                Err(Error::unimplemented("outbox replay: vacation responder"))
+            }
         }
     }
 
@@ -1475,6 +1500,12 @@ fn user_message(mutation: &Mutation, error: &Error) -> String {
         Mutation::CreateLabel { .. } => "create the label",
         Mutation::UpdateLabel { .. } => "update the label",
         Mutation::DeleteLabel { .. } => "delete the label",
+        Mutation::SnoozeThreads { .. } => "snooze the conversation",
+        Mutation::UnsnoozeThreads { .. } => "return the conversation to the Inbox",
+        Mutation::SendScheduled { .. } => "send the scheduled message",
+        Mutation::CreateFilter { .. } => "create the filter",
+        Mutation::DeleteFilter { .. } => "delete the filter",
+        Mutation::UpdateVacation { .. } => "update the vacation responder",
     };
     let why = match error {
         Error::Invalid(m) | Error::Config(m) => m.clone(),

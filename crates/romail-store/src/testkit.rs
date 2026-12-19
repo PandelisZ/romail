@@ -38,6 +38,7 @@ pub fn message(
             references: Vec::new(),
             attachments: Vec::new(),
             history_id: None,
+            unsubscribe: None,
         },
         body: None,
         attachments_known: false,
@@ -352,6 +353,7 @@ pub fn synthetic_threads(account: AccountId, spec: &MailboxSpec) -> Vec<RemoteTh
                         Vec::new()
                     },
                     history_id: None,
+                    unsubscribe: None,
                 },
                 attachments_known: has_attachment || body.is_some(),
                 body,

@@ -20,8 +20,10 @@
 //!    back (see `MailStore::apply_remote_batch`).
 
 use crate::backend::LabelSpec;
+use crate::filters::{FilterSpec, VacationSettings};
 use crate::ids::{
-    AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId, ThreadKey,
+    AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId,
+    ThreadKey,
 };
 use crate::model::system_labels;
 use crate::time::Timestamp;
@@ -76,8 +78,14 @@ impl LabelDelta {
 
 /// A durable unit of server-side work, persisted in the outbox as JSON.
 ///
-/// The variants map 1:1 onto Gmail API calls. All ids are within the account
-/// the outbox entry belongs to.
+/// The variants map 1:1 onto backend calls (named here after the Gmail API
+/// call; an IMAP backend performs the equivalent). All ids are within the
+/// account the outbox entry belongs to.
+///
+/// **Every replay must be idempotent**: the worker may repeat an entry whose
+/// answer was lost. Label changes are idempotent by nature; creates look the
+/// object up when the server says it exists; sends are guarded by the
+/// `Message-ID` check described in ARCHITECTURE.md.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Mutation {
@@ -125,9 +133,180 @@ pub enum Mutation {
     /// removed. If the label still has a `local:` id when this is replayed
     /// (its creation never reached Gmail), the server call is skipped.
     DeleteLabel { label_id: LabelId },
+    /// Snooze: `threads.modify` with `+label_id −INBOX`, where `label_id` is
+    /// the account's `Romail/Snoozed` label (`ReservedLabel::Snoozed`; still
+    /// `local:` if its `CreateLabel` is queued ahead of this entry).
+    /// Local effect, same transaction: the delta, plus the wake time is
+    /// recorded for each thread (`ThreadLocal::snoozed_until`,
+    /// `MailStore::due_snoozes`). See [`crate::snooze`].
+    SnoozeThreads {
+        thread_ids: Vec<ThreadId>,
+        label_id: LabelId,
+        wake_at: Timestamp,
+    },
+    /// End a snooze: `threads.modify` with `−label_id +INBOX`. Queued by the
+    /// worker when a wake time passes (`resurfaced_at = Some(now)`: the
+    /// thread also sorts at the top of its lists) and by the user's
+    /// "Unsnooze" (`None`: back to its normal position).
+    /// Local effect: the delta, the wake time is forgotten, and
+    /// `ThreadLocal::resurfaced_at` is set.
+    UnsnoozeThreads {
+        thread_ids: Vec<ThreadId>,
+        label_id: LabelId,
+        resurfaced_at: Option<Timestamp>,
+    },
+    /// Scheduled send ("send later"): exactly [`Mutation::SendDraft`], but
+    /// held until `send_at` instead of the undo window, shown under
+    /// "Scheduled" and in the Outbox, and cancellable/reschedulable until it
+    /// leaves (`MailService::cancel_scheduled_send`, `reschedule_send`).
+    /// The entry lives in the local outbox, so it survives restarts and
+    /// leaves when Romail is running at or after `send_at` (stated in the
+    /// UI: the Mac must be on; an overdue message is sent at the next
+    /// start). No local effect; the draft stays a draft until sent.
+    SendScheduled {
+        draft_id: DraftId,
+        send_at: Timestamp,
+    },
+    /// `settings.filters.create`. `filter_id` is the `local:` id the filter
+    /// has in the cache until Gmail assigns one
+    /// (`MailStore::rebind_filter`). Local effect: the filter row is
+    /// inserted. Gmail API accounts only.
+    CreateFilter {
+        filter_id: FilterId,
+        spec: FilterSpec,
+    },
+    /// `settings.filters.delete`. Local effect: the filter row is deleted.
+    /// Skipped on the server while the id is still `local:`.
+    DeleteFilter { filter_id: FilterId },
+    /// `settings.updateVacation`. Local effect: the cached settings are
+    /// replaced. Several queued updates collapse: only the newest pending
+    /// one is sent.
+    UpdateVacation { settings: VacationSettings },
+}
+
+/// Coarse classification of a [`Mutation`] for the Outbox view (icon,
+/// grouping, wording).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MutationKind {
+    /// Archive, read state, stars, labels, move, spam, mute.
+    Labels,
+    Trash,
+    Snooze,
+    DraftSave,
+    DraftDelete,
+    Send,
+    ScheduledSend,
+    LabelDefinition,
+    Filter,
+    Vacation,
 }
 
 impl Mutation {
+    pub fn kind(&self) -> MutationKind {
+        match self {
+            Mutation::ModifyThreads { .. } | Mutation::ModifyMessages { .. } => {
+                MutationKind::Labels
+            }
+            Mutation::TrashThreads { .. } | Mutation::UntrashThreads { .. } => MutationKind::Trash,
+            Mutation::SnoozeThreads { .. } | Mutation::UnsnoozeThreads { .. } => {
+                MutationKind::Snooze
+            }
+            Mutation::SaveDraft { .. } => MutationKind::DraftSave,
+            Mutation::DeleteDraft { .. } => MutationKind::DraftDelete,
+            Mutation::SendDraft { .. } => MutationKind::Send,
+            Mutation::SendScheduled { .. } => MutationKind::ScheduledSend,
+            Mutation::CreateLabel { .. }
+            | Mutation::UpdateLabel { .. }
+            | Mutation::DeleteLabel { .. } => MutationKind::LabelDefinition,
+            Mutation::CreateFilter { .. } | Mutation::DeleteFilter { .. } => MutationKind::Filter,
+            Mutation::UpdateVacation { .. } => MutationKind::Vacation,
+        }
+    }
+
+    /// What the Outbox row says the entry will do, without mail content
+    /// (the view adds the subject of the thread/draft it looks up).
+    pub fn title(&self) -> String {
+        fn threads(verb: &str, n: usize) -> String {
+            match n {
+                1 => format!("{verb} 1 conversation"),
+                n => format!("{verb} {n} conversations"),
+            }
+        }
+        match self {
+            Mutation::ModifyThreads { thread_ids, .. } => threads("Update", thread_ids.len()),
+            Mutation::ModifyMessages { message_ids, .. } => match message_ids.len() {
+                1 => "Update 1 message".into(),
+                n => format!("Update {n} messages"),
+            },
+            Mutation::TrashThreads { thread_ids } => threads("Move to Trash:", thread_ids.len()),
+            Mutation::UntrashThreads { thread_ids } => {
+                threads("Restore from Trash:", thread_ids.len())
+            }
+            Mutation::SnoozeThreads { thread_ids, .. } => threads("Snooze", thread_ids.len()),
+            Mutation::UnsnoozeThreads { thread_ids, .. } => {
+                threads("Return to Inbox:", thread_ids.len())
+            }
+            Mutation::SaveDraft { .. } => "Save draft".into(),
+            Mutation::DeleteDraft { .. } => "Discard draft".into(),
+            Mutation::SendDraft { .. } => "Send message".into(),
+            Mutation::SendScheduled { .. } => "Send scheduled message".into(),
+            Mutation::CreateLabel { spec, .. } => format!("Create label \"{}\"", spec.name),
+            Mutation::UpdateLabel { spec, .. } => format!("Update label \"{}\"", spec.name),
+            Mutation::DeleteLabel { .. } => "Delete label".into(),
+            Mutation::CreateFilter { spec, .. } => match spec.blocked_sender() {
+                Some(sender) => format!("Block {sender}"),
+                None => "Create filter".into(),
+            },
+            Mutation::DeleteFilter { .. } => "Delete filter".into(),
+            Mutation::UpdateVacation { settings } if settings.enabled => {
+                "Turn on vacation responder".into()
+            }
+            Mutation::UpdateVacation { .. } => "Turn off vacation responder".into(),
+        }
+    }
+
+    /// When a send-type entry is due (end of the undo window, or the
+    /// scheduled time); `None` for everything else.
+    pub fn sends_at(&self) -> Option<Timestamp> {
+        match self {
+            Mutation::SendDraft { not_before, .. } => Some(*not_before),
+            Mutation::SendScheduled { send_at, .. } => Some(*send_at),
+            _ => None,
+        }
+    }
+
+    /// Whether this entry sends mail (`SendDraft` or `SendScheduled`). The
+    /// engine applies the same exactly-once rules to both.
+    pub fn is_send(&self) -> bool {
+        self.sends_at().is_some()
+    }
+
+    /// The filter this mutation creates or deletes.
+    pub fn filter_id(&self) -> Option<&FilterId> {
+        match self {
+            Mutation::CreateFilter { filter_id, .. } | Mutation::DeleteFilter { filter_id } => {
+                Some(filter_id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Replace filter id `from` by `to` (after `filters.create` assigned a
+    /// real id). Returns whether anything changed. Used by
+    /// `MailStore::rebind_filter` on pending outbox entries.
+    pub fn rebind_filter(&mut self, from: &FilterId, to: &FilterId) -> bool {
+        match self {
+            Mutation::CreateFilter { filter_id, .. } | Mutation::DeleteFilter { filter_id }
+                if filter_id == from =>
+            {
+                *filter_id = to.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The effect on message labels in the local cache, if this mutation is a
     /// label change. Trash and untrash are modelled as label deltas locally:
     /// trash = +TRASH −INBOX, untrash = −TRASH +INBOX. The mock server
@@ -146,12 +325,24 @@ impl Mutation {
                 &[system_labels::INBOX],
                 &[system_labels::TRASH],
             )),
+            Mutation::SnoozeThreads { label_id, .. } => Some(LabelDelta {
+                add: vec![label_id.clone()],
+                remove: vec![LabelId::new(system_labels::INBOX)],
+            }),
+            Mutation::UnsnoozeThreads { label_id, .. } => Some(LabelDelta {
+                add: vec![LabelId::new(system_labels::INBOX)],
+                remove: vec![label_id.clone()],
+            }),
             Mutation::SaveDraft { .. }
             | Mutation::DeleteDraft { .. }
             | Mutation::SendDraft { .. }
+            | Mutation::SendScheduled { .. }
             | Mutation::CreateLabel { .. }
             | Mutation::UpdateLabel { .. }
-            | Mutation::DeleteLabel { .. } => None,
+            | Mutation::DeleteLabel { .. }
+            | Mutation::CreateFilter { .. }
+            | Mutation::DeleteFilter { .. }
+            | Mutation::UpdateVacation { .. } => None,
         }
     }
 
@@ -193,12 +384,18 @@ impl Mutation {
             }
             Mutation::CreateLabel { label_id, .. }
             | Mutation::UpdateLabel { label_id, .. }
-            | Mutation::DeleteLabel { label_id } => swap(label_id, from, to),
+            | Mutation::DeleteLabel { label_id }
+            | Mutation::SnoozeThreads { label_id, .. }
+            | Mutation::UnsnoozeThreads { label_id, .. } => swap(label_id, from, to),
+            Mutation::CreateFilter { spec, .. } => spec.rebind_label(from, to),
             Mutation::TrashThreads { .. }
             | Mutation::UntrashThreads { .. }
             | Mutation::SaveDraft { .. }
             | Mutation::DeleteDraft { .. }
-            | Mutation::SendDraft { .. } => false,
+            | Mutation::SendDraft { .. }
+            | Mutation::SendScheduled { .. }
+            | Mutation::DeleteFilter { .. }
+            | Mutation::UpdateVacation { .. } => false,
         }
     }
 
@@ -207,7 +404,9 @@ impl Mutation {
         match self {
             Mutation::ModifyThreads { thread_ids, .. }
             | Mutation::TrashThreads { thread_ids }
-            | Mutation::UntrashThreads { thread_ids } => thread_ids,
+            | Mutation::UntrashThreads { thread_ids }
+            | Mutation::SnoozeThreads { thread_ids, .. }
+            | Mutation::UnsnoozeThreads { thread_ids, .. } => thread_ids,
             _ => &[],
         }
     }
@@ -225,7 +424,8 @@ impl Mutation {
         match self {
             Mutation::SaveDraft { draft_id }
             | Mutation::DeleteDraft { draft_id }
-            | Mutation::SendDraft { draft_id, .. } => Some(draft_id),
+            | Mutation::SendDraft { draft_id, .. }
+            | Mutation::SendScheduled { draft_id, .. } => Some(draft_id),
             _ => None,
         }
     }
@@ -253,6 +453,44 @@ pub struct PendingMutation {
     /// Earliest time of the next attempt (backoff / undo-send window).
     pub next_attempt_at: Timestamp,
     pub last_error: Option<String>,
+}
+
+impl PendingMutation {
+    pub fn is_failed(&self) -> bool {
+        self.state == MutationState::Failed
+    }
+
+    /// Whether the Outbox view lists this entry. Failures always; pending
+    /// sends and scheduled sends always; other pending work only once it
+    /// has been tried and is waiting to be retried (a healthy queue drains
+    /// in well under a second and would only flicker).
+    pub fn shows_in_outbox(&self) -> bool {
+        self.is_failed() || self.mutation.is_send() || self.attempts > 0
+    }
+
+    /// The threads this entry changes, as keys (for per-thread indicators).
+    pub fn thread_keys(&self) -> impl Iterator<Item = ThreadKey> + '_ {
+        self.mutation
+            .thread_ids()
+            .iter()
+            .map(|id| ThreadKey::new(self.account_id, id.clone()))
+    }
+}
+
+/// The threads with a **failed** change, each with the id of its oldest
+/// failed entry: what the thread list and reader mark with a failure badge
+/// (click: open the Outbox at that entry). Computed from
+/// `MailStore::list_mutations`.
+pub fn failed_threads(outbox: &[PendingMutation]) -> Vec<(ThreadKey, MutationId)> {
+    let mut out: Vec<(ThreadKey, MutationId)> = Vec::new();
+    for entry in outbox.iter().filter(|e| e.is_failed()) {
+        for key in entry.thread_keys() {
+            if !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, entry.id));
+            }
+        }
+    }
+    out
 }
 
 /// A user intent on one or more threads. Threads may belong to different
@@ -307,6 +545,28 @@ pub enum MailAction {
         add: Vec<SharedLabelId>,
         remove: Vec<SharedLabelId>,
     },
+    /// Hide until `wake_at` (`h`): the service validates the time
+    /// (`snooze::validate_wake_time`), makes sure each account has its
+    /// `Romail/Snoozed` label (queueing `CreateLabel` on first use) and
+    /// queues `Mutation::SnoozeThreads`. Re-snoozing a snoozed thread just
+    /// changes its wake time. Undo: [`MailAction::Unsnooze`] (or `Snooze`
+    /// with the previous time).
+    Snooze {
+        threads: Vec<ThreadKey>,
+        wake_at: Timestamp,
+    },
+    /// Bring snoozed threads back to the Inbox now, at their normal
+    /// position. Threads that are not snoozed are skipped.
+    Unsnooze { threads: Vec<ThreadKey> },
+    /// Mute (`m`): `+Romail/Muted −INBOX`, queued as an ordinary
+    /// `Mutation::ModifyThreads` (mute is nothing but a label; the sync
+    /// worker archives new mail arriving in a thread that carries it and
+    /// does not announce it). Unmute removes the label and leaves the thread
+    /// where it is.
+    SetMuted {
+        threads: Vec<ThreadKey>,
+        muted: bool,
+    },
 }
 
 impl MailAction {
@@ -323,7 +583,10 @@ impl MailAction {
             | MailAction::SetImportant { threads, .. }
             | MailAction::ModifyLabels { threads, .. }
             | MailAction::Move { threads, .. }
-            | MailAction::ModifySharedLabels { threads, .. } => threads,
+            | MailAction::ModifySharedLabels { threads, .. }
+            | MailAction::Snooze { threads, .. }
+            | MailAction::Unsnooze { threads }
+            | MailAction::SetMuted { threads, .. } => threads,
         }
     }
 
@@ -350,6 +613,10 @@ impl MailAction {
                 "Labels changed"
             }
             MailAction::Move { .. } => "Moved",
+            MailAction::Snooze { .. } => "Snoozed",
+            MailAction::Unsnooze { .. } => "Moved back to Inbox",
+            MailAction::SetMuted { muted: true, .. } => "Muted",
+            MailAction::SetMuted { muted: false, .. } => "Unmuted",
         }
     }
 
@@ -359,8 +626,9 @@ impl MailAction {
     /// `None` for [`MailAction::Trash`]/[`MailAction::Untrash`] (they map to
     /// `Mutation::TrashThreads`/`UntrashThreads`), for
     /// `SetStarred { starred: true }` (message-level: only the newest message
-    /// is starred, via `Mutation::ModifyMessages`) and for
-    /// [`MailAction::ModifySharedLabels`] (the delta differs per account).
+    /// is starred, via `Mutation::ModifyMessages`), for
+    /// [`MailAction::ModifySharedLabels`] and for snooze/mute (the label id
+    /// differs per account).
     pub fn thread_delta(&self) -> Option<LabelDelta> {
         use system_labels::*;
         Some(match self {
@@ -385,7 +653,10 @@ impl MailAction {
             MailAction::Trash { .. }
             | MailAction::Untrash { .. }
             | MailAction::SetStarred { starred: true, .. }
-            | MailAction::ModifySharedLabels { .. } => return None,
+            | MailAction::ModifySharedLabels { .. }
+            | MailAction::Snooze { .. }
+            | MailAction::Unsnooze { .. }
+            | MailAction::SetMuted { .. } => return None,
         })
     }
 }
@@ -511,6 +782,174 @@ mod tests {
         assert!(!update.rebind_label(&local, &remote));
         let mut trash = Mutation::TrashThreads { thread_ids: vec![] };
         assert!(!trash.rebind_label(&local, &remote));
+    }
+
+    #[test]
+    fn snooze_and_schedule_mutations() {
+        let snoozed = LabelId::new("local:s");
+        let mut snooze = Mutation::SnoozeThreads {
+            thread_ids: vec![ThreadId::new("t1")],
+            label_id: snoozed.clone(),
+            wake_at: Timestamp(9_000),
+        };
+        assert_eq!(
+            serde_json::to_string(&snooze).unwrap(),
+            r#"{"op":"snooze_threads","thread_ids":["t1"],"label_id":"local:s","wake_at":9000}"#
+        );
+        assert_eq!(
+            snooze.label_delta(),
+            Some(LabelDelta::new(&["local:s"], &["INBOX"]))
+        );
+        assert_eq!(snooze.thread_ids(), &[ThreadId::new("t1")]);
+        assert_eq!(snooze.kind(), MutationKind::Snooze);
+        // The reserved label gets its Gmail id while the snooze is queued.
+        assert!(snooze.rebind_label(&snoozed, &LabelId::new("Label_5")));
+        let wake = Mutation::UnsnoozeThreads {
+            thread_ids: vec![ThreadId::new("t1")],
+            label_id: LabelId::new("Label_5"),
+            resurfaced_at: Some(Timestamp(9_000)),
+        };
+        assert_eq!(
+            wake.label_delta(),
+            snooze.label_delta().map(|d| d.inverse())
+        );
+        assert_eq!(wake.title(), "Return to Inbox: 1 conversation");
+
+        let later = Mutation::SendScheduled {
+            draft_id: DraftId::new("local:9"),
+            send_at: Timestamp(77),
+        };
+        assert_eq!(
+            serde_json::to_string(&later).unwrap(),
+            r#"{"op":"send_scheduled","draft_id":"local:9","send_at":77}"#
+        );
+        assert!(later.is_send());
+        assert_eq!(later.sends_at(), Some(Timestamp(77)));
+        assert_eq!(later.draft_id(), Some(&DraftId::new("local:9")));
+        assert_eq!(later.label_delta(), None);
+        let now = Mutation::SendDraft {
+            draft_id: DraftId::new("local:9"),
+            not_before: Timestamp(5),
+        };
+        assert!(now.is_send() && now.kind() == MutationKind::Send);
+        assert!(!snooze.is_send());
+
+        let threads = vec![ThreadKey::new(AccountId(1), "t1")];
+        let action = MailAction::Snooze {
+            threads: threads.clone(),
+            wake_at: Timestamp(9_000),
+        };
+        assert_eq!(action.thread_delta(), None);
+        assert_eq!(action.describe(), "Snoozed");
+        assert_eq!(action.threads(), threads.as_slice());
+        assert_eq!(
+            MailAction::SetMuted {
+                threads,
+                muted: true
+            }
+            .describe(),
+            "Muted"
+        );
+    }
+
+    #[test]
+    fn filter_and_vacation_mutations() {
+        let spec = FilterSpec::block_sender("loud@example.com").unwrap();
+        let mut create = Mutation::CreateFilter {
+            filter_id: FilterId::new("local:f1"),
+            spec,
+        };
+        assert_eq!(create.title(), "Block loud@example.com");
+        assert_eq!(create.kind(), MutationKind::Filter);
+        let json = serde_json::to_string(&create).unwrap();
+        assert!(json.starts_with(r#"{"op":"create_filter","filter_id":"local:f1","spec":{"#));
+        assert_eq!(serde_json::from_str::<Mutation>(&json).unwrap(), create);
+        let (local, remote) = (FilterId::new("local:f1"), FilterId::new("ANe1Bmg"));
+        let mut delete = Mutation::DeleteFilter {
+            filter_id: local.clone(),
+        };
+        assert!(create.rebind_filter(&local, &remote));
+        assert!(delete.rebind_filter(&local, &remote));
+        assert_eq!(delete.filter_id(), Some(&remote));
+        assert!(!delete.rebind_filter(&local, &remote));
+
+        // A filter that applies a label follows the label's rebind.
+        let mut labelled = Mutation::CreateFilter {
+            filter_id: FilterId::new("local:f2"),
+            spec: FilterSpec {
+                criteria: crate::filters::FilterCriteria {
+                    from: Some("a@b.c".into()),
+                    ..Default::default()
+                },
+                action: crate::filters::FilterAction {
+                    add_label_ids: vec![LabelId::new("local:7")],
+                    ..Default::default()
+                },
+            },
+        };
+        assert!(labelled.rebind_label(&LabelId::new("local:7"), &LabelId::new("Label_40")));
+        assert_eq!(labelled.title(), "Create filter");
+
+        let vacation = Mutation::UpdateVacation {
+            settings: VacationSettings {
+                enabled: true,
+                subject: "Away".into(),
+                ..Default::default()
+            },
+        };
+        assert_eq!(vacation.title(), "Turn on vacation responder");
+        assert_eq!(vacation.kind(), MutationKind::Vacation);
+        let json = serde_json::to_string(&vacation).unwrap();
+        assert_eq!(serde_json::from_str::<Mutation>(&json).unwrap(), vacation);
+    }
+
+    #[test]
+    fn outbox_view_rules() {
+        let entry =
+            |id: i64, mutation: Mutation, state: MutationState, attempts: u32| PendingMutation {
+                id: MutationId(id),
+                account_id: AccountId(2),
+                mutation,
+                state,
+                created_at: Timestamp(0),
+                attempts,
+                next_attempt_at: Timestamp(0),
+                last_error: None,
+            };
+        let archive = |threads: &[&str]| Mutation::ModifyThreads {
+            thread_ids: threads.iter().map(|t| ThreadId::new(*t)).collect(),
+            delta: LabelDelta::new(&[], &["INBOX"]),
+        };
+        let outbox = vec![
+            entry(1, archive(&["t1"]), MutationState::Pending, 0),
+            entry(2, archive(&["t2", "t3"]), MutationState::Failed, 4),
+            entry(3, archive(&["t3"]), MutationState::Failed, 1),
+            entry(4, archive(&["t4"]), MutationState::Pending, 2),
+            entry(
+                5,
+                Mutation::SendDraft {
+                    draft_id: DraftId::new("local:1"),
+                    not_before: Timestamp(0),
+                },
+                MutationState::Pending,
+                0,
+            ),
+        ];
+        let shown: Vec<i64> = outbox
+            .iter()
+            .filter(|e| e.shows_in_outbox())
+            .map(|e| e.id.0)
+            .collect();
+        assert_eq!(shown, [2, 3, 4, 5], "a fresh label change is not listed");
+        assert_eq!(
+            failed_threads(&outbox),
+            vec![
+                (ThreadKey::new(AccountId(2), "t2"), MutationId(2)),
+                (ThreadKey::new(AccountId(2), "t3"), MutationId(2)),
+            ]
+        );
+        assert_eq!(outbox[1].mutation.title(), "Update 2 conversations");
+        assert_eq!(outbox[4].mutation.title(), "Send message");
     }
 
     #[test]

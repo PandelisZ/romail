@@ -11,7 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Forward-only migrations; index `i` upgrades `user_version` from `i` to
 /// `i + 1`. Never edit a shipped migration: append a new one.
@@ -19,6 +19,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     crate::schema::V1_SETTINGS,
     crate::schema::V2_MAIL,
     crate::schema::V3_TAGS_SHARED_AUDIT,
+    crate::schema::V4_CONNECTIONS_CURSOR,
+    // v5: reserved for the store owner (see schema.rs).
 ];
 
 /// Tunables that are not part of the on-disk format.

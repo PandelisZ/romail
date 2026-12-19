@@ -4,6 +4,7 @@ members = [
     "crates/romail-core",
     "crates/romail-store",
     "crates/romail-gmail",
+    "crates/romail-imap",
     "crates/romail-ai",
     "crates/romail-mcp",
     "crates/romail-platform",
@@ -21,6 +22,7 @@ license = "MIT"
 romail-core = { path = "crates/romail-core" }
 romail-store = { path = "crates/romail-store" }
 romail-gmail = { path = "crates/romail-gmail" }
+romail-imap = { path = "crates/romail-imap" }
 romail-ai = { path = "crates/romail-ai" }
 romail-mcp = { path = "crates/romail-mcp" }
 romail-platform = { path = "crates/romail-platform" }
@@ -50,6 +52,16 @@ url = "2.5"
 percent-encoding = "2.3"
 # Mock Gmail server (romail-gmail feature "mock") and the OAuth loopback listener.
 tiny_http = "0.12"
+
+# TLS for the IMAP/SMTP backend (romail-imap). These are the versions `ureq`
+# already resolves to, so nothing new is compiled; rustls keeps its default
+# crypto provider (aws-lc-rs), the same one ureq uses.
+rustls = "0.23"
+rustls-pki-types = "1"
+webpki-roots = "1"
+# Test CA and server certificate for the mock IMAP/SMTP servers
+# (romail-imap feature "mock"); aws-lc-rs so no second crypto library is built.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # ---- mail -------------------------------------------------------------------
 mail-parser = "1.0"

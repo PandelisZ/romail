@@ -87,6 +87,14 @@ pub fn sync_text(account: &Account, status: Option<&SyncStatus>) -> String {
         ),
         SyncPhase::Initial => format!("Downloading mail: {}", status.threads_done),
         SyncPhase::Incremental => "Checking for new mail".to_owned(),
+        SyncPhase::Backfill => format!(
+            "Downloading older mail: {} so far",
+            format::count_noun(
+                status.backfill.threads_synced,
+                "conversation",
+                "conversations"
+            )
+        ),
         SyncPhase::Outbox => format!(
             "Sending {}",
             format::count_noun(u64::from(status.pending_mutations), "change", "changes")
@@ -919,6 +927,7 @@ mod tests {
 
     fn account(authenticated: bool) -> Account {
         Account {
+            connection: Default::default(),
             id: AccountId(1),
             email: "ada@example.com".into(),
             display_name: "Ada".into(),

@@ -238,3 +238,23 @@ CREATE TABLE mcp_audit (
     duration_ms INTEGER NOT NULL
 );
 ";
+
+/// v4: connection kinds and backend-neutral sync positions (foundation for
+/// IMAP accounts and progressive backfill).
+///
+/// * `accounts.connection`: `serde_json(account::Connection)`; NULL = Gmail
+///   API (every account that existed before this migration). Never a secret.
+/// * `sync_state.cursor`: the backend's opaque incremental-sync position
+///   (`account::SyncCursor`); `history_id` stays for Gmail API accounts.
+/// * `sync_state.backfill`: `serde_json(syncpolicy::BackfillState)`.
+pub(crate) const V4_CONNECTIONS_CURSOR: &str = "
+ALTER TABLE accounts ADD COLUMN connection TEXT;
+ALTER TABLE sync_state ADD COLUMN cursor TEXT;
+ALTER TABLE sync_state ADD COLUMN backfill TEXT;
+";
+
+// v5 is RESERVED for the store owner's work of this round (snooze wake
+// times and resurfacing, mute, filters, vacation settings, blocked senders,
+// List-Unsubscribe data, contacts view, search bounds): one migration,
+// `V5_…`, appended to `db::MIGRATIONS`. See ARCHITECTURE.md section 3,
+// "Schema additions (round 3)".

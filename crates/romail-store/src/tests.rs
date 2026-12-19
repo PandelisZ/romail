@@ -41,6 +41,7 @@ fn file_store() -> (tempfile::TempDir, SqliteStore) {
 fn account(store: &SqliteStore, email: &str) -> AccountId {
     store
         .insert_account(&NewAccount {
+            connection: Default::default(),
             email: email.to_owned(),
             display_name: "Me Myself".to_owned(),
         })
@@ -314,6 +315,7 @@ fn accounts_are_created_ordered_updated_and_deleted() {
     let s = store();
     let a = s
         .insert_account(&NewAccount {
+            connection: Default::default(),
             email: "  Ada@Example.COM ".into(),
             display_name: "Ada".into(),
         })
@@ -336,6 +338,7 @@ fn accounts_are_created_ordered_updated_and_deleted() {
     for email in ["ADA@example.com", "  "] {
         let err = s
             .insert_account(&NewAccount {
+                connection: Default::default(),
                 email: email.into(),
                 display_name: String::new(),
             })
@@ -380,6 +383,7 @@ fn accounts_are_created_ordered_updated_and_deleted() {
     assert_eq!(positions, vec![(b, 0), (c, 1)]);
     let d = s
         .insert_account(&NewAccount {
+            connection: Default::default(),
             email: "dee@example.com".into(),
             display_name: "Dee".into(),
         })
@@ -394,6 +398,8 @@ fn sync_state_round_trips_and_history_id_only_moves_forward() {
     let a = account(&s, "a@example.com");
     assert_eq!(s.sync_state(a).unwrap(), SyncState::default());
     let state = SyncState {
+        backfill: Default::default(),
+        cursor: None,
         history_id: Some(HistoryId(500)),
         initial_sync_done: false,
         initial_page_token: Some("page-3".into()),
@@ -903,6 +909,9 @@ fn remote_batches_replace_delete_and_report_changes() {
     assert!(again.is_empty(), "{again:?}");
 
     let v2 = RemoteBatch {
+        backfill: None,
+        cursor: None,
+        label_sets: Vec::new(),
         // t1 lost m2 on the server; the local queued message must survive.
         threads: vec![
             thread(
@@ -2716,3 +2725,104 @@ fn derived_data_stays_consistent_under_random_operations() {
 /// Account tags, label preferences and edits, shared labels, the MCP audit
 /// trail and the v3 migration.
 mod tags_and_shared;
+
+#[test]
+fn connections_cursors_and_backfill_state_are_persisted() {
+    use romail_core::account::{Connection, ConnectionKind, ServerSettings, SyncCursor};
+    use romail_core::syncpolicy::BackfillState;
+
+    let s = store();
+    // The default kind of a stored account is the Gmail API...
+    let api = account(&s, "api@example.com");
+    assert_eq!(
+        s.get_account(api).unwrap().unwrap().connection,
+        Connection::GmailApi
+    );
+    // ...and an IMAP account keeps its (non-secret) server settings.
+    let settings = ServerSettings::gmail("imap@example.com");
+    let mut imap = s
+        .insert_account(&NewAccount {
+            email: "imap@example.com".into(),
+            display_name: "Imap".into(),
+            connection: Connection::ImapSmtp {
+                settings: settings.clone(),
+            },
+        })
+        .unwrap();
+    assert_eq!(imap.connection_kind(), ConnectionKind::ImapSmtp);
+    assert_eq!(imap.connection.settings(), Some(&settings));
+    let listed = s.list_accounts().unwrap();
+    assert_eq!(listed[1].connection, imap.connection);
+
+    // Editing the server settings goes through `update_account`.
+    let mut edited = settings;
+    edited.smtp.port = 587;
+    imap.connection = Connection::ImapSmtp {
+        settings: edited.clone(),
+    };
+    s.update_account(&imap).unwrap();
+    assert_eq!(
+        s.find_account_by_email("IMAP@example.com")
+            .unwrap()
+            .unwrap()
+            .connection
+            .settings(),
+        Some(&edited)
+    );
+
+    // The opaque cursor and the backfill state round-trip through
+    // `set_sync_state`...
+    let backfill = BackfillState {
+        page_token: Some("older-2".into()),
+        threads_synced: 700,
+        oldest_synced: Some(Timestamp(T0)),
+        complete: false,
+        paused: true,
+        estimated_total: 12_000,
+    };
+    let state = SyncState {
+        cursor: Some(SyncCursor("{\"v\":1,\"mailboxes\":[]}".into())),
+        backfill: backfill.clone(),
+        initial_sync_done: true,
+        ..SyncState::default()
+    };
+    s.set_sync_state(imap.id, &state).unwrap();
+    assert_eq!(s.sync_state(imap.id).unwrap(), state);
+
+    // ...and are advanced by a remote batch, in its transaction, without
+    // disturbing the rest of the state.
+    let next = BackfillState {
+        page_token: None,
+        threads_synced: 800,
+        complete: true,
+        ..backfill
+    };
+    s.apply_remote_batch(
+        imap.id,
+        &RemoteBatch {
+            cursor: Some(SyncCursor("next".into())),
+            backfill: Some(next.clone()),
+            ..RemoteBatch::default()
+        },
+    )
+    .unwrap();
+    let after = s.sync_state(imap.id).unwrap();
+    assert_eq!(after.cursor, Some(SyncCursor("next".into())));
+    assert_eq!(after.backfill, next);
+    assert!(after.initial_sync_done);
+    assert_eq!(after.effective_cursor(), Some(SyncCursor("next".into())));
+
+    // A Gmail API account's cursor still follows its history id.
+    s.apply_remote_batch(
+        api,
+        &RemoteBatch {
+            history_id: Some(HistoryId(77)),
+            ..RemoteBatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.sync_state(api).unwrap().effective_cursor(),
+        Some(SyncCursor::gmail_history(HistoryId(77)))
+    );
+}

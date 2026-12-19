@@ -466,7 +466,10 @@ impl Mailbox {
     pub fn current_label_id(&self) -> Option<&str> {
         match &self.query.view {
             MailboxView::Label(id) => Some(id.as_str()),
-            MailboxView::Search(_) | MailboxView::SharedLabel(_) => None,
+            MailboxView::Search(_)
+            | MailboxView::SharedLabel(_)
+            | MailboxView::Reserved(_)
+            | MailboxView::Contact(_) => None,
         }
     }
 
@@ -479,6 +482,8 @@ impl Mailbox {
             MailboxView::SharedLabel(id) => self
                 .shared_label(*id)
                 .map_or_else(|| "Shared label".to_owned(), |s| s.name.clone()),
+            MailboxView::Reserved(which) => which.title().to_owned(),
+            MailboxView::Contact(email) => email.clone(),
         }
     }
 
@@ -548,6 +553,10 @@ impl Mailbox {
             MailboxView::Search(text) => MailboxView::Search(text.clone()),
             // A shared label spans accounts, so it survives a scope change.
             MailboxView::SharedLabel(id) => MailboxView::SharedLabel(*id),
+            // Snoozed/Muted and a correspondent's conversations exist in
+            // every account, so they survive a scope change too.
+            MailboxView::Reserved(which) => MailboxView::Reserved(*which),
+            MailboxView::Contact(email) => MailboxView::Contact(email.clone()),
             MailboxView::Label(_) => MailboxView::inbox(),
         };
         self.set_query(ThreadQuery::new(scope, view), cx);

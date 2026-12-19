@@ -25,7 +25,7 @@ use crate::write::Tracker;
 // ---------------------------------------------------------------------------
 
 const ACCOUNT_COLS: &str = "id, email, display_name, position, color_index, signature, \
-     authenticated, created_at, alias, color, notify";
+     authenticated, created_at, alias, color, notify, connection";
 
 /// `NotifyRule` as stored in `accounts.notify` / `labels.notify`.
 pub(crate) fn notify_code(rule: NotifyRule) -> i64 {
@@ -78,7 +78,20 @@ fn row_to_account(r: &Row<'_>) -> rusqlite::Result<Account> {
         signature: r.get(5)?,
         authenticated: r.get(6)?,
         created_at: Timestamp(r.get(7)?),
+        // NULL (accounts created before v4) and unreadable values are Gmail
+        // API accounts: that was the only kind.
+        connection: r
+            .get::<_, Option<String>>(11)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
     })
+}
+
+/// `Account::connection` as stored in `accounts.connection` (JSON; no
+/// secrets: `Connection` cannot hold one).
+fn connection_json(connection: &romail_core::account::Connection) -> R<String> {
+    serde_json::to_string(connection)
+        .map_err(|e| Error::internal(format!("connection settings: {e}")).into())
 }
 
 pub(crate) fn list_accounts(conn: &Connection) -> R<Vec<Account>> {
@@ -122,14 +135,15 @@ pub(crate) fn insert_account(conn: &Connection, new: &NewAccount) -> R<Account> 
         .unwrap_or(0);
     let created_at = Timestamp::now();
     conn.execute(
-        "INSERT INTO accounts (email, display_name, position, color_index, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO accounts (email, display_name, position, color_index, created_at, connection)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             email,
             new.display_name,
             position,
             i64::from(color_index),
-            created_at.0
+            created_at.0,
+            connection_json(&new.connection)?
         ],
     )?;
     let id = AccountId(conn.last_insert_rowid());
@@ -144,7 +158,8 @@ pub(crate) fn update_account(conn: &Connection, account: &Account) -> R<()> {
         .transpose()?;
     let changed = conn.execute(
         "UPDATE accounts SET display_name = ?2, position = ?3, color_index = ?4,
-             signature = ?5, authenticated = ?6, alias = ?7, color = ?8, notify = ?9
+             signature = ?5, authenticated = ?6, alias = ?7, color = ?8, notify = ?9,
+             connection = ?10
          WHERE id = ?1",
         params![
             account.id.0,
@@ -156,6 +171,7 @@ pub(crate) fn update_account(conn: &Connection, account: &Account) -> R<()> {
             account.alias,
             color,
             notify_code(account.notify),
+            connection_json(&account.connection)?,
         ],
     )?;
     if changed == 0 {
@@ -193,7 +209,7 @@ pub(crate) fn sync_state(conn: &Connection, account: AccountId) -> R<SyncState> 
     let state = conn
         .prepare_cached(
             "SELECT history_id, initial_sync_done, initial_page_token, initial_threads_synced,
-                    last_synced_at, last_error
+                    last_synced_at, last_error, cursor, backfill
              FROM sync_state WHERE account_id = ?1",
         )?
         .query_row([account.0], |r| {
@@ -204,6 +220,13 @@ pub(crate) fn sync_state(conn: &Connection, account: AccountId) -> R<SyncState> 
                 initial_threads_synced: r.get::<_, i64>(3)?.max(0) as u64,
                 last_synced_at: r.get::<_, Option<i64>>(4)?.map(Timestamp),
                 last_error: r.get(5)?,
+                cursor: r
+                    .get::<_, Option<String>>(6)?
+                    .map(romail_core::account::SyncCursor),
+                backfill: r
+                    .get::<_, Option<String>>(7)?
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
             })
         })
         .optional()?;
@@ -213,15 +236,17 @@ pub(crate) fn sync_state(conn: &Connection, account: AccountId) -> R<SyncState> 
 pub(crate) fn set_sync_state(conn: &Connection, account: AccountId, state: &SyncState) -> R<()> {
     conn.prepare_cached(
         "INSERT INTO sync_state (account_id, history_id, initial_sync_done, initial_page_token,
-             initial_threads_synced, last_synced_at, last_error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             initial_threads_synced, last_synced_at, last_error, cursor, backfill)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (account_id) DO UPDATE SET
              history_id = excluded.history_id,
              initial_sync_done = excluded.initial_sync_done,
              initial_page_token = excluded.initial_page_token,
              initial_threads_synced = excluded.initial_threads_synced,
              last_synced_at = excluded.last_synced_at,
-             last_error = excluded.last_error",
+             last_error = excluded.last_error,
+             cursor = excluded.cursor,
+             backfill = excluded.backfill",
     )?
     .execute(params![
         account.0,
@@ -231,7 +256,43 @@ pub(crate) fn set_sync_state(conn: &Connection, account: AccountId, state: &Sync
         state.initial_threads_synced.min(i64::MAX as u64) as i64,
         state.last_synced_at.map(|t| t.0),
         state.last_error,
+        state.cursor.as_ref().map(|c| c.as_str()),
+        backfill_json(&state.backfill)?,
     ])?;
+    Ok(())
+}
+
+fn backfill_json(state: &romail_core::syncpolicy::BackfillState) -> R<String> {
+    serde_json::to_string(state).map_err(|e| Error::internal(format!("backfill state: {e}")).into())
+}
+
+/// `RemoteBatch::cursor`: the opaque sync position, written in the batch's
+/// transaction.
+pub(crate) fn set_sync_cursor(
+    conn: &Connection,
+    account: AccountId,
+    cursor: &romail_core::account::SyncCursor,
+) -> R<()> {
+    conn.prepare_cached(
+        "INSERT INTO sync_state (account_id, cursor) VALUES (?1, ?2)
+         ON CONFLICT (account_id) DO UPDATE SET cursor = excluded.cursor",
+    )?
+    .execute(params![account.0, cursor.as_str()])?;
+    Ok(())
+}
+
+/// `RemoteBatch::backfill`: the backfill resume point, written in the
+/// batch's transaction.
+pub(crate) fn set_backfill_state(
+    conn: &Connection,
+    account: AccountId,
+    state: &romail_core::syncpolicy::BackfillState,
+) -> R<()> {
+    conn.prepare_cached(
+        "INSERT INTO sync_state (account_id, backfill) VALUES (?1, ?2)
+         ON CONFLICT (account_id) DO UPDATE SET backfill = excluded.backfill",
+    )?
+    .execute(params![account.0, backfill_json(state)?])?;
     Ok(())
 }
 

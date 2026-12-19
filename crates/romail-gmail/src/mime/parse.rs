@@ -450,6 +450,7 @@ pub fn parse_gmail_message(
         };
 
     let message = Message {
+        unsubscribe: None,
         account_id,
         id: MessageId::new(id),
         thread_id: ThreadId::new(thread_id),

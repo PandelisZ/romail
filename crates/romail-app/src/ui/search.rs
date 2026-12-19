@@ -1290,6 +1290,7 @@ mod tests {
 
     fn thread(account: i64, id: &str, date_secs: i64) -> ThreadSummary {
         ThreadSummary {
+            local: Default::default(),
             key: ThreadKey::new(AccountId(account), ThreadId::new(id)),
             subject: format!("Subject {id}"),
             snippet: String::new(),

@@ -1427,8 +1427,14 @@ fn a_v2_database_is_upgraded_in_place_without_losing_data() {
     }
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
     let old = s.get_account(AccountId(1)).unwrap().unwrap();
+    // v4: an account that existed before connection kinds is a Gmail API
+    // account, and has no sync cursor or backfill state yet.
+    assert_eq!(old.connection, romail_core::account::Connection::GmailApi);
+    let state = s.sync_state(AccountId(1)).unwrap();
+    assert_eq!(state.cursor, None);
+    assert_eq!(state.backfill, Default::default());
     assert_eq!(
         (old.email.as_str(), old.color_index),
         ("old@example.com", 3)
@@ -1484,7 +1490,7 @@ fn a_v2_database_is_upgraded_in_place_without_losing_data() {
     drop(s);
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.list_shared_labels().unwrap().len(), 1);
-    assert_eq!(s.stats().unwrap().schema_version, 3);
+    assert_eq!(s.stats().unwrap().schema_version, SCHEMA_VERSION);
 }
 
 // ---------------------------------------------------------------------------

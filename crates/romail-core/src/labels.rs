@@ -23,6 +23,79 @@ pub const LABEL_SEPARATOR: char = '/';
 /// Gmail's limit on a label's full name, in characters.
 pub const MAX_LABEL_NAME_CHARS: usize = 225;
 
+/// Gmail user labels Romail creates for its own features, so the state they
+/// carry is visible to (and survives in) every other mail client.
+///
+/// They are ordinary user labels as far as Gmail is concerned: created on
+/// first use through the outbox (`Mutation::CreateLabel`, hidden from the
+/// label list: [`ReservedLabel::spec`]), found again **by name** after a
+/// reinstall or on a second Mac, and resolved per account
+/// (`MailStore::reserved_label`). Views hide them from label chips, the label
+/// pickers and the label manager; the sidebar shows "Snoozed" as a system
+/// row instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReservedLabel {
+    /// Threads hidden until a wake time; see [`crate::snooze`].
+    Snoozed,
+    /// Muted threads: new replies skip the Inbox. Gmail's own mute state is
+    /// not settable through its API, so Romail keeps mute as this label and
+    /// the sync worker archives new mail in a thread that carries it (and
+    /// does not announce it as new mail).
+    Muted,
+}
+
+impl ReservedLabel {
+    pub const ALL: [ReservedLabel; 2] = [ReservedLabel::Snoozed, ReservedLabel::Muted];
+
+    /// The label's full Gmail name.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReservedLabel::Snoozed => "Romail/Snoozed",
+            ReservedLabel::Muted => "Romail/Muted",
+        }
+    }
+
+    /// What the UI calls the view.
+    pub fn title(self) -> &'static str {
+        match self {
+            ReservedLabel::Snoozed => "Snoozed",
+            ReservedLabel::Muted => "Muted",
+        }
+    }
+
+    /// The reserved label a Gmail label name denotes, if any (names compare
+    /// like all label names: case-insensitively).
+    pub fn from_name(name: &str) -> Option<ReservedLabel> {
+        Self::ALL
+            .into_iter()
+            .find(|r| label_names_match(r.name(), name))
+    }
+
+    /// Whether `name` is a reserved label or the `Romail` parent that only
+    /// exists to group them.
+    pub fn is_reserved_name(name: &str) -> bool {
+        Self::from_name(name).is_some() || label_names_match(name, "Romail")
+    }
+
+    /// The spec the label is created with: hidden from Gmail's label list,
+    /// no colour.
+    pub fn spec(self) -> crate::backend::LabelSpec {
+        crate::backend::LabelSpec {
+            name: self.name().to_owned(),
+            color: None,
+            show_in_sidebar: false,
+        }
+    }
+
+    /// This reserved label among an account's labels.
+    pub fn find_in(self, labels: &[Label]) -> Option<&Label> {
+        labels
+            .iter()
+            .find(|l| !l.is_system() && label_names_match(&l.name, self.name()))
+    }
+}
+
 /// The segments of a label name: `"a/b/c"` -> `["a", "b", "c"]`.
 pub fn label_segments(name: &str) -> Vec<&str> {
     name.split(LABEL_SEPARATOR).collect()

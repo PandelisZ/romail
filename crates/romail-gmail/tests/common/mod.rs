@@ -129,6 +129,7 @@ impl Rig {
         let store = Arc::new(MemoryStore::new());
         let account = store
             .insert_account(&NewAccount {
+                connection: Default::default(),
                 email: EMAIL.into(),
                 display_name: NAME.into(),
             })

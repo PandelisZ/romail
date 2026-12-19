@@ -1,9 +1,12 @@
 //! Events pushed from the service to the UI, and the fan-out bus that
 //! carries them.
 
+use crate::account::{ConnectionReport, ConnectionStage};
 use crate::ids::{AccountId, DraftId, LabelId, MessageId, MutationId, SharedLabelId, ThreadId};
 use crate::model::Account;
 use crate::store::ChangeSet;
+use crate::syncpolicy::BackfillProgress;
+use crate::time::Timestamp;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +23,9 @@ pub enum SyncPhase {
     Incremental,
     /// Sending queued local changes.
     Outbox,
+    /// Downloading older mail in the background (progress in
+    /// `SyncStatus::backfill`). The account is fully usable meanwhile.
+    Backfill,
     /// The last attempt failed with a transient error; will retry.
     Backoff,
     /// No usable network; will retry.
@@ -40,8 +46,24 @@ pub struct SyncStatus {
     pub threads_total: u64,
     /// Outbox entries still waiting.
     pub pending_mutations: u32,
+    /// Outbox entries the server refused (shown as a badge on the Outbox
+    /// row; see `mutation::failed_threads`).
+    #[serde(default)]
+    pub failed_mutations: u32,
     /// Last error, user-presentable; `None` when healthy.
     pub error: Option<String>,
+    /// Progressive backfill of older mail (see `crate::syncpolicy`).
+    #[serde(default)]
+    pub backfill: BackfillProgress,
+    /// The account has server push and the push connection (IMAP IDLE) is
+    /// currently established. `false` for polled accounts and while the
+    /// push connection is being re-established.
+    #[serde(default)]
+    pub push_connected: bool,
+    /// When the worker will next look for new mail on its own (polled
+    /// accounts; `None` while a sync is running or with push connected).
+    #[serde(default)]
+    pub next_poll_at: Option<Timestamp>,
 }
 
 /// Everything the service tells the UI. Delivered in order per subscriber.
@@ -119,6 +141,44 @@ pub enum ServiceEvent {
         local_id: LabelId,
         label_id: LabelId,
     },
+    /// The outbox of an account changed: an entry was queued, completed,
+    /// failed, retried, discarded or rescheduled. The Outbox view, the
+    /// "Scheduled" list and per-thread failure indicators re-read
+    /// `MailStore::list_mutations`. (Not sent for every healthy label
+    /// change: only when the set `PendingMutation::shows_in_outbox` selects,
+    /// or the failed set, changed.)
+    OutboxChanged { account_id: AccountId },
+    /// Snoozed threads returned to the Inbox because their wake time passed
+    /// (not when the user un-snoozed them). `ThreadsChanged` is published as
+    /// well; this one lets the integration pipeline announce them
+    /// (notification "Back in your Inbox", respecting `notify` rules).
+    SnoozeEnded {
+        account_id: AccountId,
+        thread_ids: Vec<ThreadId>,
+    },
+    /// Filters, the vacation responder or blocked senders of an account
+    /// changed (edited here, or refreshed from the server). Re-read with
+    /// `MailStore::{list_filters, vacation, list_blocked_senders}`.
+    MailSettingsChanged { account_id: AccountId },
+    /// A step of a connection test (`MailService::test_connection` /
+    /// `connect_account` with this `test_id`) passed. The add-account screen
+    /// ticks its checklist.
+    ConnectionTestProgress {
+        test_id: u64,
+        stage: ConnectionStage,
+    },
+    /// A connection test finished; `report.ok()` says whether the account
+    /// can be (or, for `connect_account`, was) added. The same report is the
+    /// return value of the call; the event exists for views that did not
+    /// make it.
+    ConnectionTestFinished {
+        test_id: u64,
+        report: ConnectionReport,
+    },
+    /// An account's capabilities changed (the server's `CAPABILITY` answer
+    /// became known, or a re-authorisation granted the settings scope).
+    /// Re-read `MailService::account_capabilities`.
+    CapabilitiesChanged { account_id: AccountId },
     /// Shared labels changed: created, renamed, recoloured, reordered,
     /// deleted, or their links changed. `id` is `None` when several may have
     /// changed (e.g. an account was removed). Re-read with
@@ -207,6 +267,27 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 100);
+    }
+
+    #[test]
+    fn status_from_an_older_build_still_loads() {
+        let old = r#"{"phase":"idle","threads_done":1,"threads_total":2,
+            "pending_mutations":0,"error":null}"#;
+        let status: SyncStatus = serde_json::from_str(old).unwrap();
+        assert_eq!(status.backfill, BackfillProgress::default());
+        assert!(!status.push_connected && status.next_poll_at.is_none());
+        assert_eq!(
+            serde_json::to_string(&SyncPhase::Backfill).unwrap(),
+            "\"backfill\""
+        );
+        let e = ServiceEvent::ConnectionTestProgress {
+            test_id: 3,
+            stage: ConnectionStage::ImapLogin,
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"event":"connection_test_progress","test_id":3,"stage":"imap_login"}"#
+        );
     }
 
     #[test]

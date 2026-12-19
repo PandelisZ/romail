@@ -691,6 +691,15 @@ pub(crate) fn apply_remote_batch(
 ) -> R<ChangeSet> {
     let mut t = Tracker::new(account);
 
+    // STUB (store owner): `RemoteBatch::label_sets` (IMAP reports complete
+    // label sets, not deltas) is not applied yet. Refuse rather than drop
+    // the change silently.
+    if !batch.label_sets.is_empty() {
+        return Err(
+            romail_core::Error::unimplemented("MailStore::apply_remote_batch(label_sets)").into(),
+        );
+    }
+
     for thread in &batch.threads {
         // The cached message set is replaced: drop what the server no longer
         // has, except local messages that are not sent yet.
@@ -727,6 +736,12 @@ pub(crate) fn apply_remote_batch(
 
     if let Some(history_id) = batch.history_id {
         advance_history_id(conn, account, history_id)?;
+    }
+    if let Some(cursor) = &batch.cursor {
+        crate::accounts::set_sync_cursor(conn, account, cursor)?;
+    }
+    if let Some(backfill) = &batch.backfill {
+        crate::accounts::set_backfill_state(conn, account, backfill)?;
     }
     t.finish(conn)
 }

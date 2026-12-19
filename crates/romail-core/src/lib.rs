@@ -35,15 +35,19 @@
 //! executor and read with `recv_blocking()` in plain tests.
 //! See `ARCHITECTURE.md`, "Threading model".
 
+pub mod account;
 pub mod ai;
 pub mod backend;
 pub mod cancel;
 pub mod color;
 pub mod config;
+pub mod contacts;
 pub mod deeplink;
 pub mod error;
 pub mod event;
+pub mod filters;
 pub mod ids;
+pub mod keys;
 pub mod labels;
 pub mod mcp;
 pub mod model;
@@ -52,11 +56,15 @@ pub mod notify;
 pub mod otp;
 pub mod platform;
 pub mod query;
+pub mod richtext;
 pub mod search;
 pub mod service;
 pub mod shared;
+pub mod snooze;
 pub mod store;
+pub mod syncpolicy;
 pub mod time;
+pub mod unsubscribe;
 
 pub use cancel::CancelToken;
 pub use error::{Error, Result};

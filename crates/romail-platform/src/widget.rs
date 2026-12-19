@@ -387,6 +387,7 @@ mod tests {
 
     fn account(id: i64, email: &str, alias: Option<&str>) -> Account {
         Account {
+            connection: Default::default(),
             id: AccountId(id),
             email: email.into(),
             display_name: "Ada".into(),
@@ -409,6 +410,7 @@ mod tests {
         snippet: &str,
     ) -> ThreadSummary {
         ThreadSummary {
+            local: Default::default(),
             key: ThreadKey::new(AccountId(account), id),
             subject: subject.into(),
             snippet: snippet.into(),

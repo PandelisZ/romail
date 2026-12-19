@@ -32,6 +32,8 @@ romail-core.workspace = true
 romail-store.workspace = true
 # `mock`: the in-process Gmail server behind `romail --demo` and the tests.
 romail-gmail = { workspace = true, features = ["mock"] }
+# IMAP + SMTP backend; `mock` brings the in-process mock servers `--demo` uses.
+romail-imap = { workspace = true, features = ["mock"] }
 romail-ai.workspace = true
 romail-mcp.workspace = true
 romail-platform.workspace = true

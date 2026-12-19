@@ -164,6 +164,18 @@ which also shows them. The essentials:
 
 ## What was verified, and what was not
 
+**Round 3 is in progress.** Its contracts are in `romail-core` and its design
+is in `ARCHITECTURE.md` (sections 17-20), but most of it is not implemented
+yet: connecting with an e-mail address and an app password over IMAP/SMTP
+(`crates/romail-imap` is a skeleton whose connection test always reports
+"not implemented"), snooze, mute, send later, filters, the vacation
+responder, unsubscribe, block sender, rich-text compose, contacts, shortcut
+customisation, progressive backfill and adaptive polling all answer "not
+implemented" for now. What exists and is tested from this round: the
+account connection kind and the opaque sync cursor / backfill state in the
+database (schema v4), and the pure rules in core. Everything below describes
+the state before round 3.
+
 State at the last full check (Apple silicon, release build, mock Gmail
 server; **no real Google account was ever used**):
 

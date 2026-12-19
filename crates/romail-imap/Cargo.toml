@@ -1,0 +1,55 @@
+[package]
+name = "romail-imap"
+description = "Romail's IMAP + SMTP backend (app-password and XOAUTH2 accounts) and its mock servers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# The in-process mock IMAP + SMTP servers (TLS with a throw-away test CA)
+# used by tests and `romail --demo`.
+mock = ["dep:rcgen"]
+
+[lints]
+workspace = true
+
+# Dependencies are pre-declared (see the workspace manifest's note on
+# `unused_dependencies`). There is deliberately no IMAP or SMTP client crate
+# here: see "Why the protocol layer is ours" in src/lib.rs.
+[dependencies]
+romail-core.workspace = true
+async-channel.workspace = true
+base64.workspace = true
+chrono.workspace = true
+# RFC 5322 parsing of fetched messages / building of sent ones (the same
+# crates romail-gmail uses).
+mail-builder.workspace = true
+mail-parser.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+# TLS for IMAP (993 / STARTTLS on 143) and SMTP (465 / STARTTLS on 587).
+# Same rustls as `ureq` already brings in; certificates are verified against
+# the same root set (`webpki-roots`). There is no code path without
+# verification.
+rustls.workspace = true
+rustls-pki-types.workspace = true
+webpki-roots.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+# Test CA + server certificate of the mock servers.
+rcgen = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Self dev-dependency: turns the `mock` feature on for this crate's own tests.
+romail-imap = { workspace = true, features = ["mock"] }
+# End-to-end: the shared sync engine and outbox (romail-gmail) drive
+# `ImapBackend` against the mock servers into a real SQLite store.
+romail-gmail = { workspace = true, features = ["mock"] }
+romail-store.workspace = true
+tempfile.workspace = true

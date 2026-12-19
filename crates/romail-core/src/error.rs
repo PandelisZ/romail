@@ -68,6 +68,20 @@ pub enum Error {
     #[error("AI error: {0}")]
     Ai(String),
 
+    /// The account's backend cannot do this at all (e.g. server-side filters
+    /// on an IMAP account). The payload names the feature ("server-side
+    /// filters"); callers normally avoid the call by checking
+    /// `Capabilities` first, so this is the safety net. Never retried.
+    #[error("{0} is not available for this account")]
+    Unsupported(String),
+
+    /// The account's OAuth grant lacks a scope the call needs (an account
+    /// authorised before `gmail.settings.basic` was requested). The user
+    /// must re-authorise (`MailService::begin_reauthorize`); the payload is
+    /// the missing scope.
+    #[error("this account must be re-authorised to grant {0}")]
+    MissingScope(String),
+
     /// The operation was cancelled via a [`crate::CancelToken`].
     #[error("cancelled")]
     Cancelled,
@@ -119,6 +133,15 @@ impl Error {
     pub fn unimplemented(method: &str) -> Self {
         Error::Internal(format!("not implemented: {method}"))
     }
+    /// `feature` reads naturally before "is not available for this account".
+    pub fn unsupported(feature: &str) -> Self {
+        Error::Unsupported(feature.to_owned())
+    }
+    /// Whether the feature is simply absent for this account (hide/disable
+    /// it) as opposed to having failed.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Error::Unsupported(_) | Error::MissingScope(_))
+    }
 }
 
 impl From<std::io::Error> for Error {
@@ -156,6 +179,14 @@ mod tests {
         };
         assert!(!auth.is_transient());
         assert!(auth.needs_reauth());
+        let unsupported = Error::unsupported("server-side filters");
+        assert!(!unsupported.is_transient() && unsupported.is_unavailable());
+        assert_eq!(
+            unsupported.to_string(),
+            "server-side filters is not available for this account"
+        );
+        assert!(Error::MissingScope("x".into()).is_unavailable());
+        assert!(!Error::HistoryExpired.is_unavailable());
     }
 
     #[test]

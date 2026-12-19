@@ -49,10 +49,13 @@
 //! ```
 
 use crate::error::{Error, Result};
+use crate::keys::KeymapOverrides;
 use crate::mcp::McpConfig;
 use crate::notify::NotificationConfig;
 use crate::otp::OtpConfig;
 use crate::platform::NotchConfig;
+use crate::snooze::SnoozeConfig;
+use crate::syncpolicy::{BackfillPolicy, PollingPolicy};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -87,6 +90,16 @@ pub const DEFAULT_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 /// Read, send, drafts, label changes, trash. Excludes permanent deletion.
 pub const DEFAULT_GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+/// Filters and the vacation responder (`users.settings.*`). `romail-gmail`
+/// requests it together with its other default scopes
+/// (`oauth::DEFAULT_SCOPES`, used whenever `GoogleConfig::scopes` is left at
+/// its built-in value); accounts authorised before that lack it (see
+/// `account::Capabilities::needs_reauthorization`).
+pub const GMAIL_SETTINGS_SCOPE: &str = "https://www.googleapis.com/auth/gmail.settings.basic";
+/// Full mailbox access over IMAP/SMTP with `XOAUTH2`. Only requested when an
+/// account is connected as IMAP **with OAuth** (`account::AuthMethod::XOAuth2`);
+/// never needed for app passwords.
+pub const GMAIL_IMAP_SCOPE: &str = "https://mail.google.com/";
 /// Keychain service name for stored tokens.
 pub const KEYCHAIN_SERVICE: &str = "sh.roder.romail";
 
@@ -139,6 +152,12 @@ impl Paths {
     /// File-backed token store used by tests and demo mode only.
     pub fn tokens_file(&self) -> PathBuf {
         self.data_dir.join("tokens.json")
+    }
+    /// File-backed secret store (app passwords of the **mock** IMAP server)
+    /// used by tests and demo mode only; 0600. Real passwords only ever go
+    /// to the Keychain.
+    pub fn secrets_file(&self) -> PathBuf {
+        self.data_dir.join("secrets.json")
     }
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
@@ -251,15 +270,36 @@ impl Default for AiConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncConfig {
-    /// Seconds between incremental syncs while idle.
+    /// Fixed poll interval of the first releases. **No longer used by the
+    /// worker**, which takes its interval from [`SyncConfig::polling`]
+    /// (`syncpolicy::PollingPolicy`); kept so existing config files load.
     pub poll_interval_secs: u64,
-    /// Threads per `threads.list` page during the initial sync.
+    /// Threads per `threads.list` page during the initial sync and backfill.
     pub page_size: u32,
-    /// The initial sync downloads at most this many of the newest threads
-    /// (0 = whole mailbox); older mail is reachable through remote search.
+    /// The cap of the first releases (5,000 conversations). **No longer a
+    /// limit**: how much mail is kept is [`SyncConfig::backfill`] / the
+    /// per-account policy. Kept so existing config files load; a non-default
+    /// value is ignored.
     pub initial_sync_max_threads: u32,
-    /// Concurrent HTTP requests per account.
+    /// How many of the newest conversations the initial sync downloads
+    /// before it declares the account usable (`initial_sync_done`) and hands
+    /// over to the background backfill.
+    pub initial_sync_threads: u32,
+    /// Default "how much mail to keep" for accounts without their own policy
+    /// (`MailService::set_backfill_policy`).
+    pub backfill: BackfillPolicy,
+    /// Backfill pages (of `page_size` conversations) per worker cycle.
+    pub backfill_pages_per_cycle: u32,
+    /// Pause between backfill cycles, so the backfill never competes with
+    /// the outbox, incremental sync or on-demand fetches.
+    pub backfill_pause_ms: u64,
+    /// Adaptive polling for accounts without push; see `syncpolicy`.
+    pub polling: PollingPolicy,
+    /// Concurrent HTTP requests per account (Gmail API).
     pub max_concurrency: u32,
+    /// IMAP connections per account, **including** the one held in IDLE
+    /// (2..=5; Gmail allows 15 per account across all clients).
+    pub imap_connections: u32,
     /// Delay before a queued send actually leaves ("Undo send").
     pub undo_send_secs: u64,
 }
@@ -270,9 +310,22 @@ impl Default for SyncConfig {
             poll_interval_secs: 30,
             page_size: 100,
             initial_sync_max_threads: 5000,
+            initial_sync_threads: 500,
+            backfill: BackfillPolicy::default(),
+            backfill_pages_per_cycle: 2,
+            backfill_pause_ms: 1500,
+            polling: PollingPolicy::default(),
             max_concurrency: 8,
+            imap_connections: 3,
             undo_send_secs: 5,
         }
+    }
+}
+
+impl SyncConfig {
+    /// `imap_connections` forced into its accepted range.
+    pub fn imap_pool_size(&self) -> usize {
+        self.imap_connections.clamp(2, 5) as usize
     }
 }
 
@@ -283,6 +336,12 @@ pub struct UiConfig {
     pub theme: String,
     /// Base UI font size in pixels.
     pub font_size: u32,
+    /// Window translucency (the glass sidebar and chrome): `None` follows
+    /// the system's "Reduce transparency" setting, `Some(false)` forces the
+    /// solid fallback, `Some(true)` forces glass.
+    pub translucency: Option<bool>,
+    /// `None` follows the system's "Increase contrast" setting.
+    pub high_contrast: Option<bool>,
 }
 
 impl Default for UiConfig {
@@ -290,6 +349,8 @@ impl Default for UiConfig {
         Self {
             theme: "system".into(),
             font_size: 14,
+            translucency: None,
+            high_contrast: None,
         }
     }
 }
@@ -307,6 +368,11 @@ pub struct AppConfig {
     pub notifications: NotificationConfig,
     pub otp: OtpConfig,
     pub notch: NotchConfig,
+    /// `[snooze]`: what the snooze presets mean.
+    pub snooze: SnoozeConfig,
+    /// `[keymap]`: user key bindings (action id -> keystrokes); see
+    /// `crate::keys`.
+    pub keymap: KeymapOverrides,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.
@@ -595,6 +661,60 @@ mod tests {
             c.paths.widget_snapshot_fallback(),
             dir.path().join("widget-snapshot.json")
         );
+    }
+
+    #[test]
+    fn sync_policy_keymap_and_snooze_sections_round_trip() {
+        let c = AppConfig::default();
+        assert_eq!(c.sync.backfill, BackfillPolicy::Months(12));
+        assert_eq!(c.sync.imap_pool_size(), 3);
+        assert!(c.keymap.is_empty());
+        assert_eq!(c.ui.translucency, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        // A config file written by the previous release still loads.
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+            [sync]
+            poll_interval_secs = 30
+            page_size = 50
+            initial_sync_max_threads = 5000
+            max_concurrency = 4
+            undo_send_secs = 10
+            "#,
+        )
+        .unwrap();
+        let mut c = AppConfig::load_from(Paths::at(dir.path()), |_| None).unwrap();
+        assert_eq!(c.sync.page_size, 50);
+        assert_eq!(c.sync.backfill, BackfillPolicy::default());
+        assert_eq!(c.sync.polling, PollingPolicy::default());
+
+        c.sync.backfill = BackfillPolicy::Everything;
+        c.sync.polling.active_secs = 20;
+        c.sync.imap_connections = 99;
+        c.snooze.morning_minute = 9 * 60;
+        c.ui.translucency = Some(false);
+        c.keymap.set("romail::Archive", vec!["y".into()]);
+        c.keymap.set("romail::ToggleImportant", vec![]);
+        c.save().unwrap();
+        let reloaded = AppConfig::load_from(c.paths.clone(), |_| None).unwrap();
+        assert_eq!(reloaded, c);
+        assert_eq!(reloaded.sync.imap_pool_size(), 5);
+        assert_eq!(
+            reloaded.keymap.get("romail::Archive"),
+            Some(&["y".to_string()][..])
+        );
+        assert_eq!(
+            reloaded.keymap.get("romail::ToggleImportant"),
+            Some(&[][..])
+        );
+
+        c.sync.backfill = BackfillPolicy::Conversations(5_000);
+        c.save().unwrap();
+        let reloaded = AppConfig::load_from(c.paths.clone(), |_| None).unwrap();
+        assert_eq!(reloaded.sync.backfill, BackfillPolicy::Conversations(5_000));
+        assert_eq!(c.paths.secrets_file(), dir.path().join("secrets.json"));
     }
 
     #[test]
