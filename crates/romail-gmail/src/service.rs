@@ -1247,6 +1247,14 @@ impl MailService for GmailService {
         mime::render_body(body)
     }
 
+    fn render_body_with(
+        &self,
+        body: &MessageBody,
+        options: &romail_core::model::RenderOptions,
+    ) -> RenderedBody {
+        mime::render_body_with(body, options)
+    }
+
     fn fetch_attachment(
         &self,
         account: AccountId,

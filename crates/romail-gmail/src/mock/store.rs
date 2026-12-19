@@ -549,7 +549,8 @@ impl Inner {
             MailboxView::Label(_)
             | MailboxView::SharedLabel(_)
             | MailboxView::Reserved(_)
-            | MailboxView::Contact(_) => None,
+            | MailboxView::Contact(_)
+            | MailboxView::Waiting { .. } => None,
         };
         let shared_view = match &query.view {
             MailboxView::SharedLabel(id) => match self.shared.iter().find(|s| s.id == *id) {
@@ -1760,6 +1761,7 @@ impl MailStore for MemoryStore {
             attempts: 0,
             next_attempt_at,
             last_error: None,
+            failure: None,
         });
         Ok(LocalMutationResult {
             mutation_id: id,

@@ -461,6 +461,10 @@ impl PreparedBody {
     pub fn new(body: &RenderedBody) -> Self {
         let mut blocks = Vec::with_capacity(body.blocks.len());
         for block in &body.blocks {
+            // STUB (reader): round-4 presentation attributes (rtl, small,
+            // muted, signature, history, pull-quote, quote depth) are
+            // ignored until R8/R10/R13/R16/R18 draw them.
+            let (_attrs, block) = block.parts();
             let prepared = match block {
                 BodyBlock::Paragraph { spans } => {
                     PreparedBlock::Paragraph(PreparedText::new(spans))
@@ -498,6 +502,31 @@ impl PreparedBody {
                         format!("Image not loaded: {}", alt.trim()).into()
                     })
                 }
+                // STUB (reader): round-4 blocks drawn as their text until
+                // R4 (tables), R6/R7/R19 (images), R11 (forwarded cards) and
+                // R14 (buttons) give them real rows.
+                BodyBlock::Image(image) => {
+                    let alt: String = image
+                        .alt
+                        .chars()
+                        .filter(|c| !is_hidden_control(*c))
+                        .collect();
+                    PreparedBlock::Image(if alt.trim().is_empty() {
+                        "Image not loaded".into()
+                    } else {
+                        format!("Image not loaded: {}", alt.trim()).into()
+                    })
+                }
+                BodyBlock::Button { label, link } => {
+                    PreparedBlock::Paragraph(PreparedText::new(&[TextSpan {
+                        text: label.clone(),
+                        link: Some(link.clone()),
+                        ..TextSpan::default()
+                    }]))
+                }
+                other => PreparedBlock::Paragraph(PreparedText::new(&[TextSpan::plain(
+                    other.plain_text(),
+                )])),
             };
             let blank = match &prepared {
                 PreparedBlock::Paragraph(text) | PreparedBlock::Heading { text, .. } => {

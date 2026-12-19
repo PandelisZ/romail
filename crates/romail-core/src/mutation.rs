@@ -453,9 +453,62 @@ pub struct PendingMutation {
     /// Earliest time of the next attempt (backoff / undo-send window).
     pub next_attempt_at: Timestamp,
     pub last_error: Option<String>,
+    /// **(Round 4: A10 and the SMTP / UIDVALIDITY leftovers)** Why a
+    /// `Failed` entry failed, so the Outbox can offer the right default
+    /// ("Try again" for transient, "Edit message" for permanent, a clear
+    /// choice for "may have been sent"). `None` for pending entries and for
+    /// rows written before round 4 (treated as `Permanent`). Stored in the
+    /// v7 `outbox.failure` column (engine-items).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureKind>,
+}
+
+/// **(Round 4)** Classification of a failed outbox entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// Retries ran out on network / 4xx-rate-limit / 5xx-transient errors:
+    /// trying again may work ("Try again" is the primary button).
+    Transient,
+    /// The server refused it (SMTP 5xx, Gmail 4xx other than 429): the
+    /// message must change ("Edit message" is the primary button).
+    Permanent,
+    /// Plain SMTP: the connection dropped after `DATA` but before the final
+    /// reply. The message **may have been sent**; it is never retried
+    /// automatically and the user chooses (check Sent, send again, discard).
+    MaybeSent,
+    /// IMAP: the target's UIDs went stale after a UIDVALIDITY change and the
+    /// entry could not be remapped by Message-ID. `last_error` says which
+    /// mailbox; nothing is dropped silently.
+    StaleTarget,
+}
+
+/// **(A14, round 4)** What the caller of [`MailAction::toast_text`] knows
+/// about the targets, taken from what is on screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToastContext {
+    /// Subject of the single target conversation (ignored for bulk).
+    pub subject: Option<String>,
+    /// Display names of the labels the action adds / moves to, in order.
+    pub label_names: Vec<String>,
+    /// The snooze time as the user reads it ("Mon 08:00"), local time.
+    pub until: Option<String>,
+}
+
+impl FailureKind {
+    /// Whether "Try again" is the primary action.
+    pub fn retry_is_default(self) -> bool {
+        matches!(self, FailureKind::Transient)
+    }
 }
 
 impl PendingMutation {
+    /// The failure class of a failed entry (`Permanent` when unknown).
+    pub fn failure_kind(&self) -> Option<FailureKind> {
+        self.is_failed()
+            .then(|| self.failure.unwrap_or(FailureKind::Permanent))
+    }
+
     pub fn is_failed(&self) -> bool {
         self.state == MutationState::Failed
     }
@@ -618,6 +671,16 @@ impl MailAction {
             MailAction::SetMuted { muted: true, .. } => "Muted",
             MailAction::SetMuted { muted: false, .. } => "Unmuted",
         }
+    }
+
+    /// **(A14, round 4)** The specific toast text: `Archived "Hiring
+    /// loop…"`, "Archived 3 conversations", "Moved to Projects/Atlas",
+    /// "Labelled Travel", "Snoozed until Mon 08:00", "Marked 12 as read".
+    /// The caller fills [`ToastContext`] from what it already shows (no
+    /// store reads). STUB (engine-items): returns [`Self::describe`].
+    pub fn toast_text(&self, context: &ToastContext) -> String {
+        let _ = context;
+        self.describe().to_owned()
     }
 
     /// The thread-level label delta this action applies, for the actions that
@@ -915,6 +978,7 @@ mod tests {
                 attempts,
                 next_attempt_at: Timestamp(0),
                 last_error: None,
+                failure: None,
             };
         let archive = |threads: &[&str]| Mutation::ModifyThreads {
             thread_ids: threads.iter().map(|t| ThreadId::new(*t)).collect(),

@@ -491,7 +491,8 @@ impl Mailbox {
             MailboxView::Search(_)
             | MailboxView::SharedLabel(_)
             | MailboxView::Reserved(_)
-            | MailboxView::Contact(_) => None,
+            | MailboxView::Contact(_)
+            | MailboxView::Waiting { .. } => None,
         }
     }
 
@@ -506,6 +507,7 @@ impl Mailbox {
                 .map_or_else(|| "Shared label".to_owned(), |s| s.name.clone()),
             MailboxView::Reserved(which) => which.title().to_owned(),
             MailboxView::Contact(email) => email.clone(),
+            MailboxView::Waiting { .. } => "Waiting".to_owned(),
         }
     }
 
@@ -579,6 +581,9 @@ impl Mailbox {
             // every account, so they survive a scope change too.
             MailboxView::Reserved(which) => MailboxView::Reserved(*which),
             MailboxView::Contact(email) => MailboxView::Contact(email.clone()),
+            MailboxView::Waiting { older_than_days } => MailboxView::Waiting {
+                older_than_days: *older_than_days,
+            },
             MailboxView::Label(_) => MailboxView::inbox(),
         };
         self.set_query(ThreadQuery::new(scope, view), cx);

@@ -29,6 +29,10 @@
 //! | [`appearance`]    | mostly| [`appearance::SystemAppearanceSource`]`: AppearanceSource`, `AppearanceChanged` |
 //! | [`print`]         | mixed | [`print::layout`] (pure), [`print::AppKitPrinter`]`: Printer` (print panel, PDF) |
 //! | [`fake`]          | yes   | recording fakes of every trait, for the app's end-to-end tests |
+//! | [`updater`]       | no    | **(Round 4)** Sparkle 2 facade `SparkleUpdater: romail_core::update::Updater` + `FakeUpdater` (owner updater) |
+//! | [`effects`]       | no    | **(Round 4)** Metal / vibrancy effects behind GPUI (owner motion) |
+//! | [`login_item`]    | no    | **(Round 4, A2)** open at login, `SMAppService` (owner engine-items) |
+//! | [`mail_handler`]  | no    | **(Round 4, A3)** default `mailto:` handler (owner app-items) |
 //!
 //! Signing, entitlements and what `scripts/bundle.sh` must do: see
 //! `PLATFORM.md` next to this crate's manifest.
@@ -60,8 +64,11 @@
 pub mod activity;
 pub mod appearance;
 pub mod clipboard;
+pub mod effects;
 pub mod fake;
 pub mod keychain;
+pub mod login_item;
+pub mod mail_handler;
 #[cfg(target_os = "macos")]
 mod main_thread;
 pub mod notch;
@@ -70,6 +77,7 @@ pub mod otp;
 pub mod print;
 #[cfg(unix)]
 pub mod signals;
+pub mod updater;
 pub mod urls;
 pub mod watchdog;
 pub mod widget;

@@ -185,7 +185,7 @@ pub fn validate_binding(keys: &str, context: Option<&str>) -> Result<()> {
         idents(Some(c)).iter().all(|i| {
             matches!(
                 *i,
-                "MailNav" | "ThreadList" | "Reader" | "Sidebar" | "Modal"
+                "MailNav" | "ThreadList" | "Reader" | "Sidebar" | "Modal" | "Canvas"
             )
         })
     });
@@ -270,8 +270,9 @@ pub struct KeyConflict {
     pub second: usize,
 }
 
-/// Panes nested inside the `MailNav` context.
-const MAIL_NAV_CHILDREN: [&str; 3] = ["ThreadList", "Reader", "Sidebar"];
+/// Panes nested inside the `MailNav` context (round 4: the Canvas block
+/// list, which never contains a text field while it has focus).
+const MAIL_NAV_CHILDREN: [&str; 4] = ["ThreadList", "Reader", "Sidebar", "Canvas"];
 
 fn idents(context: Option<&str>) -> Vec<&str> {
     context

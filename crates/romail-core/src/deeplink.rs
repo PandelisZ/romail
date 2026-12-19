@@ -65,6 +65,20 @@ impl DeepLink {
         }
     }
 
+    /// **(A3, round 4)** Parse an RFC 6068 `mailto:` URL into a
+    /// [`DeepLink::Compose`] (pre-fill only, never sends). Same caps and
+    /// header-injection rules as `romail://compose`: only `to`, `cc`, `bcc`,
+    /// `subject` and `body` hfields are accepted (others are ignored), CR/LF
+    /// in any hfield other than `body` rejects the link, sizes are capped,
+    /// and the recipient count is capped. The composer adds `bcc` to
+    /// `DeepLink::Compose` when it implements this.
+    ///
+    /// STUB (app-items: composer): returns `None` (refused) until then.
+    pub fn parse_mailto(url: &str) -> Option<DeepLink> {
+        let _ = url;
+        None
+    }
+
     /// Parse a link. `None` for anything that is not a well-formed Romail
     /// link (wrong scheme, unknown host, missing parts, bad encoding,
     /// oversized fields, control characters in ids).

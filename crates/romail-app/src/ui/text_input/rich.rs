@@ -467,7 +467,10 @@ pub fn from_document(document: &RichText) -> Content {
     let mut first = true;
     let mut after_paragraph = false;
     for block in &document.blocks {
-        if matches!(block, BodyBlock::ImagePlaceholder { .. }) {
+        if matches!(
+            block,
+            BodyBlock::ImagePlaceholder { .. } | BodyBlock::Image(_)
+        ) {
             continue;
         }
         let kind = match block {
@@ -523,6 +526,9 @@ pub fn from_document(document: &RichText) -> Content {
             }
             BodyBlock::Rule => out.push("---", &plain, kind),
             BodyBlock::ImagePlaceholder { .. } => {}
+            // Round-4 reader blocks never come from the composer; if one
+            // arrives (a pasted fragment), it is its text.
+            other => out.push(&other.plain_text(), &plain, kind),
         }
     }
     out

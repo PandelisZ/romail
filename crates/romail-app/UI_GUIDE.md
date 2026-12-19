@@ -38,8 +38,8 @@ directory is the best documentation there is).
   icon and label bounds in a button and in a list row share the same centre
   (within 0.5 px).
 
-- **Playful GPU motion on the command surface (planned for the round after
-  the current one; do not start it unless it is in your task).** The command
+- **Playful GPU motion on the command surface (round 4; owner motion; API
+  in `ui/components/motion`, contract ARCHITECTURE.md section 21.5).** The command
   palette (cmd-k), action feedback (archive, send, snooze, star, undo, code
   copied) and similar "delight" moments get glass-like shader effects and
   animations that show off the GPU renderer: e.g. a refractive/liquid glass
@@ -54,8 +54,8 @@ directory is the best documentation there is).
   shaders are not reachable through GPUI, whether a Metal layer composited
   through AppKit behind/above the GPUI content is robust enough.
 
-- **Email bodies must be a pleasure to read (planned for the round after the
-  current one; do not start it unless it is in your task).** The user, reading
+- **Email bodies must be a pleasure to read (round 4; owner reader; block
+  model in ARCHITECTURE.md section 21.3).** The user, reading
   real mail in the reader, finds message rendering and links hard to read.
   Goals: a proper reading column (comfortable measure of roughly 60–80
   characters, generous line height, clear paragraph spacing, a reading-size
@@ -77,8 +77,8 @@ directory is the best documentation there is).
   marketing mail with heavy tables) with before/after screenshots in light
   and dark, and keep the sanitiser's guarantees intact.
 
-- **Real profile images (planned for the round after the current one; do not
-  start it unless it is in your task).** Avatars show real pictures where one
+- **Real profile images (round 4; owner avatars; crate `romail-avatars`,
+  ARCHITECTURE.md section 21.4).** Avatars show real pictures where one
   can be found, falling back to the existing initials avatar. The user's own
   accounts: the Google profile picture when the account is connected through
   OAuth (userinfo `picture`); for app-password accounts, the user's card in
@@ -498,6 +498,9 @@ All in `crate::ui::components` (re-exported from the module root).
 | `ScrollArea::new(id, &scroll_handle)` | vertical scrolling with an overlay scrollbar; parent needs a definite height (`flex_1().min_h_0()`); `scroll::scroll_by(&handle, px)` for keys |
 | `SplitPane::new(id, &split_state, FixedSide::Start, a, b)` | draggable divider; `SplitState::new(size, min, max)` lives in an entity |
 | `PerfMonitor` | the `cmd-alt-p` overlay; owned by the shell |
+| `motion::Spring::new(v, SpringConfig::SNAPPY)` | **(Round 4)** `.set_target(t)`, `.step(dt, theme.reduce_motion)` each frame while it returns `true` (call `window.request_animation_frame()` from `render` only then), `.value()`; snaps under Reduce Motion |
+| `motion::Tween::new(from, to, start, theme.duration(d), Easing::EaseOut)` | **(Round 4)** `.value_at(now)`, `.is_done(now)` |
+| `motion::IdleFade::SCROLLBAR` | **(Round 4)** the hidden-when-idle scrollbar rule: `.poke(now)` on scroll/hover, `.opacity(now)`, frames only while `.animating(now)`; `.fade_starts_at()` for a one-shot wake-up |
 
 Long lists use `gpui::uniform_list` with fixed-height rows (see
 `thread_list.rs`); the row builder must return `AnyElement` (edition 2024

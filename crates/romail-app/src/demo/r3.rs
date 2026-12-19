@@ -110,6 +110,20 @@ impl Data {
                             || message.cc.iter().any(|a| a.same_mailbox(email))
                     })
             }
+            // (A16) Waiting for a reply: the newest message is the account's
+            // own and older than the cut-off. The demo uses the wall clock.
+            MailboxView::Waiting { older_than_days } => {
+                let account = thread.summary.key.account_id;
+                let Some(own) = self.accounts.iter().find(|a| a.id == account) else {
+                    return false;
+                };
+                let cutoff = romail_core::Timestamp::now().0
+                    - i64::from(*older_than_days) * 24 * 60 * 60 * 1000;
+                super::thread_in_label(thread, system_labels::ALL_MAIL)
+                    && thread.messages.last().is_some_and(|(message, _)| {
+                        message.from.same_mailbox(&own.email) && message.date.0 < cutoff
+                    })
+            }
             _ => false,
         }
     }
@@ -551,6 +565,7 @@ impl DemoProvider {
             attempts: 0,
             next_attempt_at: send_at,
             last_error: None,
+            failure: None,
         });
         scheduled
     }

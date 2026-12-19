@@ -1324,6 +1324,7 @@ fn a_failed_change_is_shown_in_the_reader_and_alt_r_retries_it(cx: &mut TestAppC
         attempts: 5,
         next_attempt_at: romail_core::Timestamp::now(),
         last_error: Some("The label no longer exists".into()),
+        failure: None,
     });
     cx.run_until_parked();
     assert_eq!(

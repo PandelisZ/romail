@@ -61,7 +61,17 @@ pub enum MailboxView {
     /// Spam in which some message is from, to or cc the address (lower-case;
     /// see [`crate::contacts`]).
     Contact(String),
+    /// **(A16, round 4)** "Waiting for a reply": threads outside Trash and
+    /// Spam whose newest message is from one of the account's own addresses
+    /// and is older than `older_than_days` days (default
+    /// [`WAITING_DEFAULT_DAYS`]). One indexed, keyset-paged query in the
+    /// usual order. STUB (engine-items): the stores answer
+    /// `Error::unimplemented` until then.
+    Waiting { older_than_days: u32 },
 }
+
+/// Default age for [`MailboxView::Waiting`].
+pub const WAITING_DEFAULT_DAYS: u32 = 3;
 
 impl MailboxView {
     pub fn inbox() -> Self {
@@ -72,6 +82,12 @@ impl MailboxView {
     }
     pub fn shared(id: SharedLabelId) -> Self {
         MailboxView::SharedLabel(id)
+    }
+    /// **(A16)** The Waiting view with the default age.
+    pub fn waiting() -> Self {
+        MailboxView::Waiting {
+            older_than_days: WAITING_DEFAULT_DAYS,
+        }
     }
 }
 

@@ -22,6 +22,7 @@
 //! | Transient message | [`toast::show`] |
 //! | Scrolling column | [`ScrollArea`], or [`scroll::scrollbar`] next to a list |
 //! | Resizable panes | [`SplitPane`] |
+//! | **(Round 4)** Springs, tweens, idle fades, effects | [`motion`] |
 
 pub mod avatar;
 pub mod badge;
@@ -32,6 +33,7 @@ pub mod icon;
 pub mod key_hint;
 pub mod list_row;
 pub mod modal;
+pub mod motion;
 pub mod perf;
 pub mod scroll;
 pub mod split;

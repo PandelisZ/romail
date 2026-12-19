@@ -233,7 +233,9 @@ pub fn layout(document: &PrintDocument) -> Vec<Paragraph> {
         for block in &message.body.blocks {
             let space = if first { 10.0 } else { 6.0 };
             first = false;
-            match block {
+            // Round-4 presentation attributes do not change print layout
+            // (yet); print the block they wrap. Owner this round: reader.
+            match block.parts().1 {
                 BodyBlock::Paragraph { spans } => {
                     let mut runs = Vec::new();
                     span_runs(spans, false, &mut runs);
@@ -309,6 +311,17 @@ pub fn layout(document: &PrintDocument) -> Vec<Paragraph> {
                         space_before: space,
                         ..Paragraph::text(vec![Run::secondary(text)])
                     });
+                }
+                // Round-4 blocks (tables, buttons, images, forwarded cards):
+                // their plain text until the reader gives them a layout.
+                other => {
+                    let text = clean(&other.plain_text());
+                    if !text.trim().is_empty() {
+                        out.push(Paragraph {
+                            space_before: space,
+                            ..Paragraph::text(vec![Run::plain(text)])
+                        });
+                    }
                 }
             }
         }

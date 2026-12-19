@@ -327,6 +327,19 @@ pub trait MailService: Send + Sync + 'static {
     /// allow-list of text styles). Never fetches anything.
     fn render_body(&self, body: &MessageBody) -> RenderedBody;
 
+    /// **(Round 4, R1)** [`MailService::render_body`] with options ("Prefer
+    /// plain text"). The default ignores the options; `GmailService` and the
+    /// demo provider forward to `romail_gmail::mime::render_body_with`,
+    /// which the reader owns.
+    fn render_body_with(
+        &self,
+        body: &MessageBody,
+        options: &crate::model::RenderOptions,
+    ) -> RenderedBody {
+        let _ = options;
+        self.render_body(body)
+    }
+
     /// Make sure an attachment is on disk and return its path (inside the
     /// app's attachments directory, filename sanitised). **[network]** on
     /// first use. Honour `cancel` between chunks.

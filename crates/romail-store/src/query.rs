@@ -177,6 +177,11 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
             }
         }
         MailboxView::Contact(email) => plan_contact(email),
+        // STUB (engine-items): the A16 Waiting view (one indexed,
+        // keyset-paged query; ARCHITECTURE.md section 21.2).
+        MailboxView::Waiting { .. } => {
+            return Err(romail_core::Error::unimplemented("the Waiting view").into());
+        }
     };
     Ok(Plan {
         scope: query.scope,

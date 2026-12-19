@@ -698,9 +698,276 @@ pub enum BodyBlock {
     /// A horizontal rule.
     Rule,
     /// Placeholder for an image that was not loaded. `alt` may be empty.
+    /// Kept for bodies rendered before round 4 and for the simplest case;
+    /// the round-4 converter emits [`BodyBlock::Image`], which carries the
+    /// source kind, a link and the declared size.
     ImagePlaceholder {
         alt: String,
     },
+    // ---- round 4 (readable mail; ARCHITECTURE.md section 21.3) ----
+    /// **(R4)** A real data table (has `th`, a border, or 2..=8 mostly-text
+    /// columns and no nested tables). Layout tables never become this: they
+    /// are flattened into block flow. Bounded by the `TABLE_MAX_*` caps.
+    Table(Box<TableBlock>),
+    /// **(R14)** A call-to-action link drawn as a button ("Track package").
+    /// `link` has passed `sanitize_url` (http, https, mailto only) and is
+    /// opened only on click, through the reader's `is_safe_link`.
+    Button {
+        label: String,
+        link: String,
+    },
+    /// **(R6, R7, R19)** An image. Nothing is ever fetched because of it:
+    /// remote images stay placeholders; `cid:` images are drawn from the
+    /// message's own attachment bytes, decoded off the UI thread.
+    Image(Box<ImageBlock>),
+    /// **(R11)** A "Forwarded message" header block turned into a card.
+    Forwarded(Box<ForwardedHeader>),
+    /// **(R8, R10, R13, R16, R18)** Presentation attributes for one inner
+    /// block. Never nested (use [`BodyBlock::styled`], which flattens), and
+    /// never wraps a block whose attributes are all default.
+    Styled {
+        attrs: BlockAttrs,
+        inner: Box<BodyBlock>,
+    },
+}
+
+/// Caps that keep table conversion linear in the input (R4). A table over
+/// a cap keeps its first rows/columns and sets [`TableBlock::truncated`].
+pub const TABLE_MAX_COLUMNS: usize = 8;
+pub const TABLE_MAX_ROWS: usize = 200;
+pub const TABLE_MAX_CELL_CHARS: usize = 500;
+
+/// **(R4)** A data table. `header` may be empty; every row has at most
+/// [`TABLE_MAX_COLUMNS`] cells (short rows are padded by the reader).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableBlock {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header: Vec<TableCell>,
+    pub rows: Vec<Vec<TableCell>>,
+    /// Per column; numeric columns are `End` (right-aligned).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub align: Vec<CellAlign>,
+    /// Rows or columns were dropped by the caps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableCell {
+    pub spans: Vec<TextSpan>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// **(R6, R7, R19)** An image in a body.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageBlock {
+    /// Alt text (may be empty).
+    #[serde(default)]
+    pub alt: String,
+    pub source: ImageSource,
+    /// The enclosing `<a href>`, sanitised (http, https, mailto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// Declared size in CSS pixels, if any (capped by the converter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// Where an image's pixels would come from. **Nothing is fetched**: a
+/// `Remote` image is never loaded (decision D2 is open), an `Inline` one is
+/// drawn from the message's own attachment with this `Content-ID`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImageSource {
+    /// An `http(s)` image; `url` has passed `sanitize_url`. Shown as a
+    /// "remote image" placeholder.
+    Remote { url: String },
+    /// `cid:<content_id>` (angle brackets removed).
+    Inline { content_id: String },
+    /// No usable source (data: URIs, unknown schemes, missing `src`).
+    #[default]
+    Unknown,
+}
+
+/// **(R11)** The parsed header of a forwarded message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedHeader {
+    /// "Name <address>" as written in the forwarded header.
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// **(R8, R10, R13, R16, R18)** How a block is presented. All default =
+/// an ordinary block (and then no [`BodyBlock::Styled`] wrapper exists).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BlockAttrs {
+    /// Right-to-left paragraph (R8): wrapped in logical order and
+    /// right-aligned; list markers and quote bars mirrored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rtl: bool,
+    /// Fine print (R18): drawn one step smaller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub small: bool,
+    /// De-emphasised colour (footers, signatures).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// Part of the sender's signature (after `-- `, R10).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signature: bool,
+    /// Part of quoted reply history (R13, R16): the reader may fold it.
+    /// Only blocks with this flag (or legacy `Quote` blocks without any
+    /// attributes) are folded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
+    /// A `Quote` that is a pull-quote, never folded (R13).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull_quote: bool,
+    /// A non-`Quote` block (list item, heading, table) that sits inside a
+    /// quote of this depth (R13); 0 = not quoted.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub quote_depth: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+impl BlockAttrs {
+    pub fn is_default(&self) -> bool {
+        *self == BlockAttrs::default()
+    }
+}
+
+impl BodyBlock {
+    /// `self` with presentation attributes. Flattens: styling a `Styled`
+    /// block replaces its attributes; default attributes return the plain
+    /// block.
+    pub fn styled(self, attrs: BlockAttrs) -> BodyBlock {
+        let inner = match self {
+            BodyBlock::Styled { inner, .. } => *inner,
+            other => other,
+        };
+        if attrs.is_default() {
+            inner
+        } else {
+            BodyBlock::Styled {
+                attrs,
+                inner: Box::new(inner),
+            }
+        }
+    }
+
+    /// The attributes and the block they apply to (`self` and defaults for
+    /// an unstyled block). Every consumer that matches on blocks should
+    /// match on the second element.
+    pub fn parts(&self) -> (BlockAttrs, &BodyBlock) {
+        match self {
+            BodyBlock::Styled { attrs, inner } => (*attrs, inner.as_ref()),
+            other => (BlockAttrs::default(), other),
+        }
+    }
+
+    /// The text runs of a text block (paragraph, heading, quote, list item).
+    pub fn spans(&self) -> Option<&[TextSpan]> {
+        match self.parts().1 {
+            BodyBlock::Paragraph { spans }
+            | BodyBlock::Heading { spans, .. }
+            | BodyBlock::Quote { spans, .. }
+            | BodyBlock::ListItem { spans, .. } => Some(spans),
+            _ => None,
+        }
+    }
+
+    /// One block as plain text (no trailing newline): quoting in replies,
+    /// AI context, MCP bodies, print fallbacks and tests.
+    pub fn plain_text(&self) -> String {
+        let join = |spans: &[TextSpan]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        match self.parts().1 {
+            BodyBlock::Paragraph { spans }
+            | BodyBlock::Heading { spans, .. }
+            | BodyBlock::ListItem { spans, .. } => join(spans),
+            BodyBlock::Quote { depth, spans } => {
+                let mut out = "> ".repeat(usize::from(*depth));
+                out.push_str(&join(spans));
+                out
+            }
+            BodyBlock::Preformatted { text } => text.clone(),
+            BodyBlock::Rule => "---".into(),
+            BodyBlock::ImagePlaceholder { alt } => {
+                if alt.is_empty() {
+                    String::new()
+                } else {
+                    format!("[image: {alt}]")
+                }
+            }
+            BodyBlock::Image(image) => {
+                if image.alt.is_empty() {
+                    String::new()
+                } else {
+                    format!("[image: {}]", image.alt)
+                }
+            }
+            BodyBlock::Button { label, link } => format!("[{label}]({link})"),
+            BodyBlock::Table(table) => {
+                let row = |cells: &[TableCell]| {
+                    cells
+                        .iter()
+                        .map(|c| join(&c.spans))
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                };
+                let mut lines = Vec::with_capacity(table.rows.len() + 1);
+                if !table.header.is_empty() {
+                    lines.push(row(&table.header));
+                }
+                lines.extend(table.rows.iter().map(|r| row(r)));
+                lines.join("\n")
+            }
+            BodyBlock::Forwarded(fwd) => {
+                let mut out = format!(
+                    "---------- Forwarded message ----------\nFrom: {}",
+                    fwd.from
+                );
+                for (name, value) in [
+                    ("Date", &fwd.date),
+                    ("Subject", &fwd.subject),
+                    ("To", &fwd.to),
+                ] {
+                    if let Some(value) = value {
+                        out.push_str(&format!("\n{name}: {value}"));
+                    }
+                }
+                out
+            }
+            // `parts()` never returns a `Styled` block.
+            BodyBlock::Styled { inner, .. } => inner.plain_text(),
+        }
+    }
+}
+
+/// **(R1)** Options for turning a [`MessageBody`] into a [`RenderedBody`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RenderOptions {
+    /// Settings > Reading "Prefer plain text": use the `text/plain` part
+    /// whenever there is one. Default `false`: the HTML part wins unless its
+    /// conversion is degenerate (no text blocks, only image placeholders, or
+    /// the bounded parser's fallback fired).
+    pub prefer_plain: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -737,36 +1004,7 @@ impl RenderedBody {
     pub fn to_plain_text(&self) -> String {
         let mut out = String::new();
         for block in &self.blocks {
-            let spans = match block {
-                BodyBlock::Paragraph { spans }
-                | BodyBlock::Heading { spans, .. }
-                | BodyBlock::Quote { spans, .. }
-                | BodyBlock::ListItem { spans, .. } => Some(spans),
-                BodyBlock::Preformatted { text } => {
-                    out.push_str(text);
-                    None
-                }
-                BodyBlock::Rule => {
-                    out.push_str("---");
-                    None
-                }
-                BodyBlock::ImagePlaceholder { alt } => {
-                    if !alt.is_empty() {
-                        out.push_str(&format!("[image: {alt}]"));
-                    }
-                    None
-                }
-            };
-            if let Some(spans) = spans {
-                if let BodyBlock::Quote { depth, .. } = block {
-                    for _ in 0..*depth {
-                        out.push_str("> ");
-                    }
-                }
-                for span in spans {
-                    out.push_str(&span.text);
-                }
-            }
+            out.push_str(&block.plain_text());
             out.push('\n');
         }
         out
@@ -1579,5 +1817,92 @@ mod tests {
         // Style flags that are false are omitted from the serialised form.
         let json = serde_json::to_string(&TextSpan::plain("x")).unwrap();
         assert_eq!(json, r#"{"text":"x"}"#);
+    }
+
+    #[test]
+    fn round4_blocks_round_trip_flatten_and_read_as_text() {
+        let quoted_list = BodyBlock::ListItem {
+            depth: 1,
+            ordinal: None,
+            spans: vec![TextSpan::plain("a charger")],
+        }
+        .styled(BlockAttrs {
+            quote_depth: 1,
+            history: true,
+            ..Default::default()
+        });
+        // Styling twice replaces, never nests; default attributes unwrap.
+        let restyled = quoted_list.clone().styled(BlockAttrs {
+            muted: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            &restyled,
+            BodyBlock::Styled { inner, attrs } if !matches!(**inner, BodyBlock::Styled { .. }) && attrs.muted && !attrs.history
+        ));
+        assert!(matches!(
+            restyled.clone().styled(BlockAttrs::default()),
+            BodyBlock::ListItem { .. }
+        ));
+        let (attrs, inner) = quoted_list.parts();
+        assert_eq!(attrs.quote_depth, 1);
+        assert!(matches!(inner, BodyBlock::ListItem { .. }));
+        assert_eq!(quoted_list.spans().map(|s| s.len()), Some(1));
+
+        let body = RenderedBody {
+            blocks: vec![
+                quoted_list,
+                BodyBlock::Table(Box::new(TableBlock {
+                    header: vec![
+                        TableCell {
+                            spans: vec![TextSpan::plain("Date")],
+                        },
+                        TableCell {
+                            spans: vec![TextSpan::plain("Amount")],
+                        },
+                    ],
+                    rows: vec![vec![
+                        TableCell {
+                            spans: vec![TextSpan::plain("Dec 01")],
+                        },
+                        TableCell {
+                            spans: vec![TextSpan::plain("24.90")],
+                        },
+                    ]],
+                    align: vec![CellAlign::Start, CellAlign::End],
+                    truncated: false,
+                })),
+                BodyBlock::Button {
+                    label: "Track package".into(),
+                    link: "https://example.com/t".into(),
+                },
+                BodyBlock::Image(Box::new(ImageBlock {
+                    alt: "chart".into(),
+                    source: ImageSource::Inline {
+                        content_id: "c1@x".into(),
+                    },
+                    ..Default::default()
+                })),
+                BodyBlock::Forwarded(Box::new(ForwardedHeader {
+                    from: "Ada <ada@example.com>".into(),
+                    subject: Some("Plans".into()),
+                    ..Default::default()
+                })),
+            ],
+            blocked_remote_images: 0,
+        };
+        let json = serde_json::to_string(&body).unwrap();
+        let back: RenderedBody = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, body);
+        assert_eq!(
+            body.to_plain_text(),
+            "a charger\nDate\tAmount\nDec 01\t24.90\n[Track package](https://example.com/t)\n[image: chart]\n---------- Forwarded message ----------\nFrom: Ada <ada@example.com>\nSubject: Plans\n"
+        );
+        // Bodies stored before round 4 still deserialise.
+        let old: RenderedBody = serde_json::from_str(
+            r#"{"blocks":[{"type":"image_placeholder","alt":"x"},{"type":"rule"}],"blocked_remote_images":2}"#,
+        )
+        .unwrap();
+        assert_eq!(old.blocks.len(), 2);
     }
 }

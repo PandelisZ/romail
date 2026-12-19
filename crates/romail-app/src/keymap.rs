@@ -21,6 +21,8 @@
 //! | `TextInput`    | every text field               | letters type text; no `MailNav` shortcuts |
 //! | `Modal`        | palette, search, pickers, help | `escape` closes, `enter` confirms         |
 //! | `AiPanel`      | AI panel                       |                                           |
+//! | `Canvas`       | canvas, block navigation mode  | **(Round 4)** block keys; a block being   |
+//! |                |                                | edited is a `TextInput` (no `Canvas`)     |
 //!
 //! Single-letter bindings are scoped to `MailNav` so they can never fire
 //! while a text field has focus (a text field must not be inside a `MailNav`
@@ -48,6 +50,16 @@ pub mod context {
     /// deliberately does not (the dialog must not also set `Modal`'s
     /// `Confirm` to approve).
     pub const MCP_CONFIRM: &str = "McpConfirm";
+    /// **(Round 4)** The canvas in block-navigation mode (owner canvas-ui).
+    /// The canvas root element sets `MailNav` (so `j`/`k`/`g g`/`space`, `c`
+    /// and the go-to keys keep working) and the block list **inside it** sets
+    /// `Canvas`, so the deeper `Canvas` bindings (`i`, `/`, `enter`, `x`, `z`,
+    /// …) win over `MailNav`'s; the thread actions (`e`, `#`, `r`, `a`, `s`,
+    /// `h`, …) are bound to `ThreadList || Reader || Canvas` and act on the
+    /// focused thread embed. While a block is edited its text field
+    /// has focus and is a sibling overlay of the block list, not a child of
+    /// a `MailNav` element.
+    pub const CANVAS: &str = "Canvas";
 }
 
 actions!(
@@ -203,6 +215,59 @@ actions!(
         ToggleBackfillPaused,
         /// Change the app password or server settings of the current account.
         EditConnection,
+        // ---- round 4 (ARCHITECTURE.md section 21; handlers by the owners
+        // in section 22, wired by the integrator) ----
+        /// `g b`: the Canvas (today's briefing). Owner canvas-ui.
+        GoToCanvas,
+        /// `g w`: the Waiting-for-reply view (audit A16). Owner app-items.
+        GoToWaiting,
+        /// `cmd-ctrl-s`: show / hide the sidebar (audit A8). Owner app-items.
+        ToggleSidebar,
+        /// Romail > Check for Updates… (Sparkle). Owner updater + integrator.
+        CheckForUpdates,
+        /// Romail > About Romail (audit A4). Owner app-items.
+        ShowAbout,
+        /// `cmd-h` / `cmd-alt-h` / Show All (audit A4). Owner app-items.
+        HideApp,
+        HideOthers,
+        ShowAll,
+        /// Window menu (audit A4). Owner app-items.
+        Minimize,
+        Zoom,
+        BringAllToFront,
+        /// Copy a `romail://` link to the selected conversation (A6).
+        CopyThreadLink,
+        /// Open at login on / off (audit A2). Owner engine-items.
+        ToggleOpenAtLogin,
+        /// Make Romail the default mail app (audit A3). Owner app-items.
+        MakeDefaultMailApp,
+        // ---- round 4: canvas (owner canvas-ui; context `Canvas`) ----
+        /// `i`: ask the agent here (inserts an Ask block after the focused
+        /// block). `a` stays Reply all, as on a thread embed.
+        CanvasAsk,
+        /// `/`: the insert-block menu (slash menu) after the focused block.
+        CanvasInsertBlock,
+        /// `enter` on a block: edit it (text blocks) or open it (thread embeds).
+        CanvasActivate,
+        /// `x`: tick / untick the focused to-do.
+        CanvasToggleTodo,
+        /// `alt-up` / `alt-down`: move the focused block.
+        CanvasMoveBlockUp,
+        CanvasMoveBlockDown,
+        /// `cmd-backspace`: delete the focused block.
+        CanvasDeleteBlock,
+        /// `z` on an "actions taken" entry: undo what the agent did.
+        CanvasUndoAction,
+        /// `cmd-.`: stop the running agent.
+        CanvasStop,
+        /// `[` / `]` / `t`: previous day, next day, today.
+        CanvasPrevDay,
+        CanvasNextDay,
+        CanvasToday,
+        /// Palette: regenerate today's briefing.
+        CanvasRegenerate,
+        /// Palette: a new blank canvas page.
+        CanvasNewPage,
     ]
 );
 
@@ -377,11 +442,14 @@ macro_rules! shortcut {
 /// The default keymap (Gmail / Superhuman style).
 pub fn default_shortcuts() -> Vec<Shortcut> {
     const NAV: Option<&str> = Some(context::MAIL_NAV);
-    const LIST_OR_READER: Option<&str> = Some("ThreadList || Reader");
+    // Round 4: thread actions also work on a focused thread embed in the
+    // Canvas (same bindings, so the user's rebinding applies there too).
+    const LIST_OR_READER: Option<&str> = Some("ThreadList || Reader || Canvas");
     const READER: Option<&str> = Some(context::READER);
     const COMPOSER: Option<&str> = Some(context::COMPOSER);
     const MODAL: Option<&str> = Some(context::MODAL);
     const ROOT: Option<&str> = Some(context::ROOT);
+    const CANVAS: Option<&str> = Some(context::CANVAS);
     vec![
         // ---- application (work everywhere, including inside text fields) ----
         shortcut!("cmd-q", None, Quit, "Quit Romail", Application),
@@ -602,6 +670,44 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             "Copy last one-time code",
             Integrations
         ),
+        // ---- round 4 ----
+        shortcut!("g b", NAV, GoToCanvas, "Go to Canvas", Navigation),
+        shortcut!("g w", NAV, GoToWaiting, "Go to Waiting", Navigation),
+        shortcut!(
+            "cmd-ctrl-s",
+            None,
+            ToggleSidebar,
+            "Show / hide sidebar",
+            Application
+        ),
+        shortcut!("cmd-h", None, HideApp, "Hide Romail", Application),
+        shortcut!("cmd-alt-h", None, HideOthers, "Hide others", Application),
+        shortcut!("cmd-m", None, Minimize, "Minimize", Application),
+        // ---- round 4: canvas ----
+        shortcut!("i", CANVAS, CanvasAsk, "Ask here…", Ai),
+        shortcut!("/", CANVAS, CanvasInsertBlock, "Insert block…", Ai),
+        shortcut!("enter", CANVAS, CanvasActivate, "Edit / open block", Ai),
+        shortcut!("x", CANVAS, CanvasToggleTodo, "Tick / untick to-do", Ai),
+        shortcut!("alt-up", CANVAS, CanvasMoveBlockUp, "Move block up", Ai),
+        shortcut!(
+            "alt-down",
+            CANVAS,
+            CanvasMoveBlockDown,
+            "Move block down",
+            Ai
+        ),
+        shortcut!(
+            "cmd-backspace",
+            CANVAS,
+            CanvasDeleteBlock,
+            "Delete block",
+            Ai
+        ),
+        shortcut!("z", CANVAS, CanvasUndoAction, "Undo agent action", Ai),
+        shortcut!("cmd-.", CANVAS, CanvasStop, "Stop the agent", Ai),
+        shortcut!("[", CANVAS, CanvasPrevDay, "Previous day", Ai),
+        shortcut!("]", CANVAS, CanvasNextDay, "Next day", Ai),
+        shortcut!("t", CANVAS, CanvasToday, "Today", Ai),
     ]
 }
 
@@ -694,6 +800,41 @@ pub fn palette_commands() -> Vec<Shortcut> {
             "Toggle quiet hours",
             Integrations
         ),
+        // ---- round 4 ----
+        shortcut!("", None, CheckForUpdates, "Check for updates…", Application),
+        shortcut!("", None, ShowAbout, "About Romail", Application),
+        shortcut!("", None, ShowAll, "Show all", Application),
+        shortcut!("", None, Zoom, "Zoom window", Application),
+        shortcut!("", None, BringAllToFront, "Bring all to front", Application),
+        shortcut!(
+            "",
+            None,
+            CopyThreadLink,
+            "Copy link to conversation",
+            Actions
+        ),
+        shortcut!(
+            "",
+            None,
+            ToggleOpenAtLogin,
+            "Open at login on / off",
+            Application
+        ),
+        shortcut!(
+            "",
+            None,
+            MakeDefaultMailApp,
+            "Make Romail the default mail app",
+            Application
+        ),
+        shortcut!(
+            "",
+            None,
+            CanvasRegenerate,
+            "Regenerate today's briefing",
+            Ai
+        ),
+        shortcut!("", None, CanvasNewPage, "New canvas page", Ai),
     ]
 }
 

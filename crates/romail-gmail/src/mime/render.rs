@@ -10,7 +10,7 @@
 //! asks.
 
 use html5ever::tendril::{StrTendril, TendrilSink};
-use romail_core::{BodyBlock, MessageBody, RenderedBody, TextSpan};
+use romail_core::{BodyBlock, MessageBody, RenderOptions, RenderedBody, TextSpan};
 use scraper::{Html, HtmlTreeSink, Node};
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,17 @@ pub fn render_body(body: &MessageBody) -> RenderedBody {
         (_, Some(html)) if !html.trim().is_empty() => html_to_blocks(html),
         _ => RenderedBody::default(),
     }
+}
+
+/// **(Round 4, R1)** [`render_body`] with options. Owner: reader.
+///
+/// STUB (reader): ignores `options` and keeps the round-3 preference for the
+/// plain part. R1 flips it: the HTML part wins unless its conversion is
+/// degenerate (no text blocks, only image placeholders, or the bounded
+/// parser's fallback fired) or `options.prefer_plain` is set.
+pub fn render_body_with(body: &MessageBody, options: &RenderOptions) -> RenderedBody {
+    let _ = options;
+    render_body(body)
 }
 
 /// Validate a link target. Only absolute `http:`, `https:` and `mailto:`

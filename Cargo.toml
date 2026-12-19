@@ -8,6 +8,8 @@ members = [
     "crates/romail-ai",
     "crates/romail-mcp",
     "crates/romail-platform",
+    "crates/romail-canvas",
+    "crates/romail-avatars",
     "crates/romail-app",
 ]
 
@@ -26,6 +28,10 @@ romail-imap = { path = "crates/romail-imap" }
 romail-ai = { path = "crates/romail-ai" }
 romail-mcp = { path = "crates/romail-mcp" }
 romail-platform = { path = "crates/romail-platform" }
+# Round 4: the Canvas engine (block documents, Roder app-server agent) and the
+# avatar resolver/cache. See ARCHITECTURE.md section 21.
+romail-canvas = { path = "crates/romail-canvas" }
+romail-avatars = { path = "crates/romail-avatars" }
 
 # ---- UI ---------------------------------------------------------------------
 # GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the
@@ -64,7 +70,10 @@ webpki-roots = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # ---- mail -------------------------------------------------------------------
-mail-parser = "1.0"
+# `full_encoding` (encoding_rs): legacy charsets such as ISO-2022-JP,
+# Shift_JIS, EUC-KR, Big5 and GBK decode instead of falling back to UTF-8
+# (round 4, R9).
+mail-parser = { version = "1.0", features = ["full_encoding"] }
 mail-builder = "2.0"
 # HTML -> safe styled text: parse to a DOM and walk it with an allow-list.
 scraper = "0.29"
@@ -104,6 +113,13 @@ rmcp = { version = "1.4", default-features = false, features = [
     "reqwest",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util"] }
+
+# ---- images (round 4: avatars, inline cid: images) --------------------------
+# Both already in the lock file through GPUI (same versions), so nothing new
+# is compiled. Decoding untrusted bytes always goes through the bounded
+# decoders in `romail-avatars::decode` (size and pixel caps, no panics).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
+resvg = { version = "0.51", default-features = false }
 
 # ---- misc -------------------------------------------------------------------
 anyhow = "1"

@@ -1141,6 +1141,7 @@ fn failed_entry(id: i64, thread: &ThreadSummary, error: &str) -> PendingMutation
         attempts: 5,
         next_attempt_at: Timestamp::now(),
         last_error: Some(error.to_owned()),
+        failure: None,
     }
 }
 

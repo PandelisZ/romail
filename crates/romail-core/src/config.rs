@@ -167,6 +167,26 @@ impl Paths {
     pub fn widget_snapshot_fallback(&self) -> PathBuf {
         self.data_dir.join(crate::platform::WIDGET_SNAPSHOT_FILE)
     }
+    /// **(Round 4)** Canvas files: `canvas/`.
+    pub fn canvas_dir(&self) -> PathBuf {
+        self.data_dir.join("canvas")
+    }
+    /// **(Round 4)** The canvas engine's own SQLite file (block documents,
+    /// runs, the actions log). Separate from `romail.db` so the mail cache
+    /// can be cleared or rebuilt without touching the user's canvases.
+    pub fn canvas_database_file(&self) -> PathBuf {
+        self.canvas_dir().join("canvas.db")
+    }
+    /// **(Round 4)** Parent of the per-canvas shell workspaces
+    /// (`canvas/workspaces/<doc-id>/`), the Roder app-server's root.
+    pub fn canvas_workspaces_dir(&self) -> PathBuf {
+        self.canvas_dir().join("workspaces")
+    }
+    /// **(Round 4)** The avatar cache (`romail-avatars`): an index database
+    /// plus ready-to-draw bitmaps per slot size.
+    pub fn avatar_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("avatars")
+    }
 
     /// Create `data_dir` (and parents) if needed.
     pub fn ensure(&self) -> Result<()> {
@@ -355,6 +375,47 @@ impl Default for UiConfig {
     }
 }
 
+/// **(Round 4, R1/R2)** `[reading]`: how message bodies are shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingConfig {
+    /// "Prefer plain text": render the `text/plain` part whenever a message
+    /// has one (default off: the HTML part wins unless degenerate).
+    pub prefer_plain_text: bool,
+}
+
+impl ReadingConfig {
+    pub fn render_options(&self) -> crate::model::RenderOptions {
+        crate::model::RenderOptions {
+            prefer_plain: self.prefer_plain_text,
+        }
+    }
+}
+
+/// **(Round 4)** `[avatars]`: profile pictures (`romail-avatars`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AvatarConfig {
+    /// Look pictures up on the network (BIMI over DNS + HTTPS, Gravatar,
+    /// sender-domain icons, the Google profile photo). **On by default**
+    /// (user decision, 2026-12-19); one clearly worded switch turns it off.
+    /// Pictures found in the mail itself and in macOS Contacts do not
+    /// depend on it.
+    pub remote_lookups: bool,
+    /// Read the macOS Contacts card for an address (asks for the system
+    /// permission the first time it is needed).
+    pub contacts: bool,
+}
+
+impl Default for AvatarConfig {
+    fn default() -> Self {
+        Self {
+            remote_lookups: true,
+            contacts: true,
+        }
+    }
+}
+
 /// The whole configuration. `Serialize` writes exactly what `config.toml`
 /// holds; `paths` and `demo` are runtime-only.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,6 +434,14 @@ pub struct AppConfig {
     /// `[keymap]`: user key bindings (action id -> keystrokes); see
     /// `crate::keys`.
     pub keymap: KeymapOverrides,
+    /// **(Round 4)** `[reading]`: body rendering preferences.
+    pub reading: ReadingConfig,
+    /// **(Round 4)** `[avatars]`: profile pictures.
+    pub avatars: AvatarConfig,
+    /// **(Round 4)** `[canvas]`: Canvas and its agent.
+    pub canvas: crate::canvas::CanvasConfig,
+    /// **(Round 4)** `[updates]`: Sparkle.
+    pub updates: crate::update::UpdateConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.

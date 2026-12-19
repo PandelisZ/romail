@@ -1,7 +1,12 @@
 # Release plan (from the user, 2026-12-19)
 
-Status: **planned for the release round, after the Canvas/Opus round.** Do
-not start it unless it is in your task.
+Status: **round 4 prepares and dry-runs the release** (owner updater,
+ARCHITECTURE.md sections 21.6 and 22). This round must **not** create a
+GitHub release, push tags, change the repository's visibility, submit for
+notarization or upload anything: `scripts/release.sh` defaults to a dry run
+and the main session publishes after review. Local update tests use a copy
+of the bundle in a scratch directory with `--demo` and an appcast served
+from 127.0.0.1, never the user's running `dist/Romail.app` or their data.
 
 ## Goals
 

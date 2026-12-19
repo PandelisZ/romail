@@ -300,6 +300,8 @@ impl State {
                             .any(|a| a.same_mailbox(email))
                     })
             }
+            // STUB (engine-items): the A16 Waiting view in this test store.
+            MailboxView::Waiting { .. } => false,
             MailboxView::SharedLabel(id) => {
                 !hidden
                     && self
@@ -522,6 +524,7 @@ impl State {
             attempts: u32::from(failed.is_some()),
             next_attempt_at: now,
             last_error: failed.map(str::to_owned),
+            failure: None,
         });
         id
     }

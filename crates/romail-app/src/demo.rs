@@ -262,7 +262,7 @@ impl Data {
             return false;
         }
         match &query.view {
-            MailboxView::Reserved(_) | MailboxView::Contact(_) => {
+            MailboxView::Reserved(_) | MailboxView::Contact(_) | MailboxView::Waiting { .. } => {
                 self.matches_r3(thread, &query.view)
             }
             MailboxView::Label(label) => thread_in_label(thread, label.as_str()),
@@ -302,7 +302,8 @@ impl Data {
             MailboxView::Label(_)
             | MailboxView::SharedLabel(_)
             | MailboxView::Reserved(_)
-            | MailboxView::Contact(_) => None,
+            | MailboxView::Contact(_)
+            | MailboxView::Waiting { .. } => None,
         };
         self.threads
             .iter()
@@ -980,6 +981,7 @@ impl MailStore for DemoProvider {
                 attempts: 0,
                 next_attempt_at: draft.updated_at,
                 last_error: None,
+                failure: None,
             })
             .collect();
         pending.extend(

@@ -137,7 +137,10 @@ impl RichText {
             | BodyBlock::ListItem { spans, .. } => spans.iter().all(|s| s.text.trim().is_empty()),
             BodyBlock::Preformatted { text } => text.trim().is_empty(),
             BodyBlock::Rule => false,
-            BodyBlock::ImagePlaceholder { .. } => true,
+            BodyBlock::ImagePlaceholder { .. } | BodyBlock::Image(_) => true,
+            // Round-4 reader blocks are not edited in the composer; they
+            // only arrive here from outside and read as their text.
+            other => other.plain_text().trim().is_empty(),
         })
     }
 
@@ -204,7 +207,19 @@ impl RichText {
                         text: clean_text(text),
                     },
                     BodyBlock::Rule => BodyBlock::Rule,
-                    BodyBlock::ImagePlaceholder { .. } => return None,
+                    BodyBlock::ImagePlaceholder { .. } | BodyBlock::Image(_) => return None,
+                    // Round-4 reader blocks (tables, buttons, forwarded
+                    // cards, styled blocks) are flattened to a paragraph of
+                    // their text: the composer's model stays the round-3 set.
+                    other => {
+                        let text = clean_text(&other.plain_text());
+                        if text.trim().is_empty() {
+                            return None;
+                        }
+                        BodyBlock::Paragraph {
+                            spans: vec![TextSpan::plain(text)],
+                        }
+                    }
                 })
             })
             .collect();
@@ -218,7 +233,10 @@ impl RichText {
         let mut out = String::new();
         let mut previous: Option<&BodyBlock> = None;
         for block in &self.blocks {
-            if matches!(block, BodyBlock::ImagePlaceholder { .. }) {
+            if matches!(
+                block,
+                BodyBlock::ImagePlaceholder { .. } | BodyBlock::Image(_)
+            ) {
                 continue;
             }
             if let Some(prev) = previous {
@@ -262,6 +280,7 @@ impl RichText {
                 BodyBlock::Preformatted { text } => out.push_str(text),
                 BodyBlock::Rule => out.push_str("---"),
                 BodyBlock::ImagePlaceholder { .. } => {}
+                other => out.push_str(&other.plain_text()),
             }
             previous = Some(block);
         }
@@ -354,6 +373,12 @@ impl RichText {
                 }
                 BodyBlock::Rule => out.push_str("<hr>"),
                 BodyBlock::ImagePlaceholder { .. } => {}
+                // `sanitized()` has already flattened round-4 blocks.
+                other => {
+                    out.push_str("<p>");
+                    out.push_str(&escape(&other.plain_text()));
+                    out.push_str("</p>");
+                }
             }
         }
         close_lists(&mut out, &mut lists, 0);

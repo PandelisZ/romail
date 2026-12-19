@@ -40,6 +40,7 @@ fn row_to_pending(r: &Row<'_>) -> rusqlite::Result<Option<PendingMutation>> {
         attempts: r.get::<_, i64>(5)?.max(0) as u32,
         next_attempt_at: Timestamp(r.get(6)?),
         last_error: r.get(7)?,
+        failure: None, // STUB (engine-items): read the v7 `outbox.failure` column
     }))
 }
 

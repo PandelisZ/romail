@@ -785,6 +785,32 @@ pub trait McpHost: Send + Sync + 'static {
     /// the server must withhold nothing *and* the app must not claim codes
     /// are protected; the real app always provides one.
     fn code_scanner(&self) -> Option<Arc<dyn OneTimeCodeScanner>>;
+
+    // ---- round 4: the canvas agent's profile (engine-items implements the
+    // server side in `romail-mcp`; the app implements these two) ----
+
+    /// **(Round 4)** Resolve a presented bearer token that is not
+    /// [`McpHost::bearer_token`]: a canvas session token minted by the
+    /// canvas engine. `Some` = the request is the canvas agent, which gets
+    /// the canvas profile: only [`crate::canvas::CANVAS_MAIL_TOOLS`] (per
+    /// [`crate::canvas::canvas_verdict`]) plus the `canvas_*` tools,
+    /// **no confirmation prompts** (allow or refuse, never ask), one-time
+    /// codes always withheld whatever `expose_one_time_codes` says, every
+    /// call audited with client "Romail Canvas" and reported to
+    /// [`crate::canvas::CanvasToolHost::record_mail_action`]. The canvas
+    /// profile works whenever the canvas is enabled, even with
+    /// `McpConfig::enabled` off (then the external token is refused as
+    /// today). Compare in constant time. Default: no canvas sessions.
+    fn canvas_principal(&self, presented_token: &str) -> Option<crate::canvas::CanvasPrincipal> {
+        let _ = presented_token;
+        None
+    }
+
+    /// **(Round 4)** The canvas engine's tools; `None` when the canvas is
+    /// off or not wired.
+    fn canvas_tools(&self) -> Option<Arc<dyn crate::canvas::CanvasToolHost>> {
+        None
+    }
 }
 
 #[cfg(test)]

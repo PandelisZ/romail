@@ -1,0 +1,40 @@
+[package]
+name = "romail-avatars"
+description = "Romail avatars: profile pictures from mail, Contacts and (opt-out) remote lookups, heavily cached"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Owner this round: avatars (ARCHITECTURE.md section 22). No GPUI: this crate
+# hands out ready-to-draw BGRA bitmaps; `romail-app::ui::components::avatar*`
+# turns them into textures and keeps the in-memory LRU.
+[dependencies]
+romail-core.workspace = true
+async-channel.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+# The on-disk index (`Paths::avatar_cache_dir()/index.db`).
+rusqlite.workspace = true
+# Cookieless, redirect-limited HTTPS fetches (BIMI, Gravatar, domain icons,
+# the Google profile photo).
+ureq.workspace = true
+url.workspace = true
+base64.workspace = true
+# Bounded decoding of untrusted image bytes (also used by the reader for
+# inline cid: images, R7) and BIMI SVG rasterisation.
+image.workspace = true
+resvg.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+# Loopback mock servers for the remote sources (endpoints are overridable).
+tiny_http.workspace = true
