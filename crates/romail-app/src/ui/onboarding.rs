@@ -16,10 +16,12 @@
 use crate::brand::{self, Illustration};
 use crate::keymap::{self, AddAccount, OpenSettings, context, display_keys};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::{Button, KeyHint};
 use crate::ui::settings::prefs;
 use gpui::{
-    App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Window, div, prelude::*, px,
+    App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role, Window, div, prelude::*,
+    px,
 };
 
 /// One page of the introduction.
@@ -158,7 +160,17 @@ impl Render for Onboarding {
         let at = Step::ALL.iter().position(|s| *s == step).unwrap_or(0);
         let last = at + 1 == Step::ALL.len();
         div()
-            .id("onboarding")
+            .a11y(
+                "onboarding",
+                Role::Group,
+                format!(
+                    "Welcome, step {} of {}: {}. {}",
+                    at + 1,
+                    Step::ALL.len(),
+                    step.title(),
+                    step.body()
+                ),
+            )
             .key_context(context::ROOT)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -177,6 +189,7 @@ impl Render for Onboarding {
                 div()
                     .text_size(text::XL)
                     .font_weight(FontWeight::SEMIBOLD)
+                    .a11y_heading("onboarding-title", 1, step.title())
                     .child(step.title()),
             )
             .child(
@@ -185,7 +198,7 @@ impl Render for Onboarding {
                     .text_center()
                     .text_size(text::BASE)
                     .text_color(theme.text_muted)
-                    .child(step.body()),
+                    .child(a11y::text("onboarding-body", step.body())),
             )
             .when(step == Step::Keyboard, |el| {
                 el.child(
@@ -195,22 +208,30 @@ impl Render for Onboarding {
                         .justify_center()
                         .max_w(px(560.))
                         .gap(space::S3)
-                        .children(taught_keys().into_iter().map(|(keys, what)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .text_size(text::SM)
-                                .text_color(theme.text_muted)
-                                .child(KeyHint::new(keys))
-                                .child(what)
-                        })),
+                        .children(taught_keys().into_iter().enumerate().map(
+                            |(n, (keys, what))| {
+                                div()
+                                    .a11y_text(("onboarding-key", n), format!("{keys}: {what}"))
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S2)
+                                    .text_size(text::SM)
+                                    .text_color(theme.text_muted)
+                                    .child(KeyHint::new(keys))
+                                    .child(what)
+                            },
+                        )),
                 )
             })
             .child(div().flex().items_center().gap(space::S2).children(
                 Step::ALL.iter().enumerate().map(|(index, _)| {
                     div()
-                        .id(("onboarding-step", index))
+                        .a11y(
+                            ("onboarding-step", index),
+                            Role::Button,
+                            format!("Step {}", index + 1),
+                        )
+                        .aria_selected(index == at)
                         .size(px(7.))
                         .rounded(radius::FULL)
                         .bg(if index == at {

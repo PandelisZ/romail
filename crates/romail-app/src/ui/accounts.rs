@@ -38,13 +38,14 @@ use crate::brand::Illustration;
 use crate::keymap::{Cancel, Confirm, display_keys};
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, hex_color, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{Button, Icon, IconName, KeyHint, ModalFrame};
 use crate::ui::settings::prefs;
 use crate::ui::text_input::{self as ti, TextField, TextInput, TextInputEvent};
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Global, KeyDownEvent, Subscription, Window, div, img, prelude::*, px,
+    FontWeight, Global, KeyDownEvent, Role, Subscription, Window, div, img, prelude::*, px,
 };
 use romail_core::account::{
     AppPassword, AuthMethod, Connection, ConnectionErrorKind, ConnectionFailure, ConnectionRequest,
@@ -1109,6 +1110,7 @@ fn numbered(steps: &[&'static str], cx: &App) -> impl IntoElement + use<> {
         .text_color(theme.text_muted)
         .children(steps.iter().enumerate().map(|(index, step)| {
             div()
+                .a11y_text(("step", index), format!("{}. {step}", index + 1))
                 .flex()
                 .gap(space::S2)
                 .child(
@@ -1167,7 +1169,8 @@ impl AddAccountFlow {
         div().flex().flex_col().gap(space::S1).children(
             stage_marks(&self.passed, failed, running)
                 .into_iter()
-                .map(|(stage, mark)| {
+                .enumerate()
+                .map(|(index, (stage, mark))| {
                     let (icon, color) = match mark {
                         StageMark::Passed => (IconName::Check, theme.success),
                         StageMark::Running => (IconName::Refresh, theme.accent),
@@ -1175,6 +1178,19 @@ impl AddAccountFlow {
                         StageMark::Waiting => (IconName::Dot, theme.text_faint),
                     };
                     div()
+                        .a11y_text(
+                            ("stage", index),
+                            format!(
+                                "{}: {}",
+                                stage.title(),
+                                match mark {
+                                    StageMark::Passed => "done",
+                                    StageMark::Running => "in progress",
+                                    StageMark::Failed => "failed",
+                                    StageMark::Waiting => "not started",
+                                }
+                            ),
+                        )
                         .flex()
                         .items_center()
                         .gap(space::S2)
@@ -1198,7 +1214,12 @@ impl AddAccountFlow {
     ) -> impl IntoElement + use<> {
         let guidance = failure.kind.guidance(self.provider);
         let first_link = guidance.iter().position(|g| g.url.is_some());
-        div()
+        // Spoken when the test ends: what went wrong, in the same words.
+        let mut spoken = failure.kind.message(self.provider).to_string();
+        if !failure.detail.is_empty() {
+            spoken.push_str(&format!(" The server said: {}", failure.detail));
+        }
+        a11y::live(div().a11y("add-account-failure", Role::Alert, spoken), true)
             .flex()
             .flex_col()
             .gap(space::S2)
@@ -1229,7 +1250,12 @@ impl AddAccountFlow {
                     .gap(space::S2)
                     .text_size(text::SM)
                     .text_color(theme.text_muted)
-                    .child(div().flex_1().min_w_0().child(item.text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(a11y::text(("guidance", index), item.text)),
+                    )
                     .when_some(item.url, |el, url| {
                         let button = Button::new(("add-account-guidance", index), "Open")
                             .small()
@@ -1276,7 +1302,11 @@ impl AddAccountFlow {
                             .flex_1()
                             .min_w_0()
                             .gap(space::S2)
-                            .child(div().text_color(theme.text_muted).child(intro))
+                            .child(
+                                div()
+                                    .text_color(theme.text_muted)
+                                    .child(a11y::text("add-account-intro", intro)),
+                            )
                             .child(numbered(app_password_steps(provider), cx)),
                     )
                     // Decorative: the meaning is in the text beside it.
@@ -1293,7 +1323,9 @@ impl AddAccountFlow {
                 div()
                     .text_size(text::SM)
                     .text_color(theme.text_muted)
-                    .child("Signing in with Google's OAuth instead of a password (Advanced)."),
+                    .child(gpui::text!(
+                        "Signing in with Google's OAuth instead of a password (Advanced)."
+                    )),
             );
         }
         if let Some(warning) = warning {
@@ -1309,7 +1341,12 @@ impl AddAccountFlow {
                             .size(px(13.))
                             .color(theme.warning),
                     )
-                    .child(div().flex_1().min_w_0().child(warning)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(a11y::text("add-account-warning", warning)),
+                    ),
             );
         }
         if !updating && provider == MailProvider::Gmail {
@@ -1317,10 +1354,10 @@ impl AddAccountFlow {
                 div()
                     .text_size(text::XS)
                     .text_color(theme.text_faint)
-                    .child(
+                    .child(gpui::text!(
                         "Addresses on your own domain are treated as Google Workspace. \
-                         Using another provider? Set its servers under Advanced.",
-                    ),
+                         Using another provider? Set its servers under Advanced."
+                    )),
             );
         }
         if self.advanced {
@@ -1350,7 +1387,7 @@ impl AddAccountFlow {
                                 .text_size(text::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_faint)
-                                .child("SERVERS"),
+                                .child(gpui::text!("SERVERS")),
                         )
                         .child(
                             div()
@@ -1387,12 +1424,12 @@ impl AddAccountFlow {
                             div()
                                 .text_size(text::XS)
                                 .text_color(theme.text_faint)
-                                .child(
+                                .child(gpui::text!(
                                     "Ports 993 and 465 use TLS from the first byte; any other port \
                                  is upgraded with STARTTLS before the password is sent. Romail \
                                  never connects without encryption and never skips the \
-                                 certificate check.",
-                                ),
+                                 certificate check."
+                                )),
                         )
                         .child(
                             div()
@@ -1401,7 +1438,7 @@ impl AddAccountFlow {
                                 .gap(space::S2)
                                 .text_size(text::SM)
                                 .text_color(theme.text_muted)
-                                .child("Sign in with")
+                                .child(gpui::text!("Sign in with"))
                                 .child(method(
                                     "add-account-auth-password",
                                     "Password",
@@ -1436,10 +1473,10 @@ impl AddAccountFlow {
                                         .min_w_0()
                                         .text_size(text::XS)
                                         .text_color(theme.text_faint)
-                                        .child(
+                                        .child(gpui::text!(
                                             "Uses the Gmail API. Needed only for Gmail filters, \
-                                             the vacation responder and label colours in Gmail.",
-                                        ),
+                                             the vacation responder and label colours in Gmail."
+                                        )),
                                 ),
                         )
                         }),
@@ -1449,7 +1486,13 @@ impl AddAccountFlow {
             form = form.child(self.render_failure(failure, &theme, cx));
         }
         if let Some(problem) = self.problem.clone() {
-            form = form.child(div().text_color(theme.danger).child(problem));
+            form = form.child(a11y::live(
+                div()
+                    .a11y("add-account-problem", Role::Alert, problem.clone())
+                    .text_color(theme.danger)
+                    .child(problem),
+                true,
+            ));
         }
         form
     }
@@ -1477,10 +1520,13 @@ impl AddAccountFlow {
             .flex()
             .flex_col()
             .gap(space::S3)
-            .child(div().text_color(theme.text_muted).child(format!(
-                "{} is syncing. Give it a short name and a colour so its mail is easy to tell \
-                 apart.",
-                account.email
+            .child(div().text_color(theme.text_muted).child(a11y::text(
+                "add-account-syncing",
+                format!(
+                    "{} is syncing. Give it a short name and a colour so its mail is easy to \
+                     tell apart.",
+                    account.email
+                ),
             )))
             .child(TextField::new(&self.alias).label("Alias"))
             .child(
@@ -1493,12 +1539,25 @@ impl AddAccountFlow {
                             .w(px(52.))
                             .text_size(text::SM)
                             .text_color(theme.text_muted)
-                            .child("Colour"),
+                            .child(gpui::text!("Colour")),
                     )
                     .children(ACCOUNT_COLORS.iter().enumerate().map(|(index, color)| {
                         let active = self.color == Some(index);
                         div()
-                            .id(("account-color", index))
+                            .a11y(
+                                ("account-color", index),
+                                Role::RadioButton,
+                                format!(
+                                    "Colour {} of {}, {color}",
+                                    index + 1,
+                                    ACCOUNT_COLORS.len()
+                                ),
+                            )
+                            .aria_toggled(if active {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1525,7 +1584,12 @@ impl AddAccountFlow {
                     .child(KeyHint::new(display_keys("ctrl-n")).subtle()),
             )
             .when_some(hint, |el, (hint, color)| {
-                el.child(div().text_size(text::SM).text_color(color).child(hint))
+                el.child(
+                    div()
+                        .text_size(text::SM)
+                        .text_color(color)
+                        .child(a11y::text("add-account-color-hint", hint)),
+                )
             })
     }
 }
@@ -1553,10 +1617,10 @@ impl Render for AddAccountFlow {
                 .flex()
                 .flex_col()
                 .gap(space::S3)
-                .child(div().text_color(theme.text_muted).child(
+                .child(div().text_color(theme.text_muted).child(gpui::text!(
                     "Signing in with Google uses an OAuth client that belongs to you. It takes \
-                     a few minutes to create one, once. (An app password needs none of this.)",
-                ))
+                     a few minutes to create one, once. (An app password needs none of this.)"
+                )))
                 .child(credential_steps(cx))
                 .child(TextField::new(&self.client_id).label("Client ID"))
                 .child(TextField::new(&self.client_secret).label("Client secret"))
@@ -1564,18 +1628,24 @@ impl Render for AddAccountFlow {
                     div()
                         .text_size(text::XS)
                         .text_color(theme.text_faint)
-                        .child(
+                        .child(gpui::text!(
                             "Saved in ~/Library/Application Support/Romail/config.toml, \
                              readable only by you. ROMAIL_GOOGLE_CLIENT_ID and \
-                             ROMAIL_GOOGLE_CLIENT_SECRET work too.",
-                        ),
+                             ROMAIL_GOOGLE_CLIENT_SECRET work too."
+                        )),
                 )
                 .when_some(self.problem.clone(), |el, problem| {
-                    el.child(div().text_color(theme.danger).child(problem))
+                    el.child(a11y::live(
+                        div()
+                            .a11y("add-account-problem", Role::Alert, problem.clone())
+                            .text_color(theme.danger)
+                            .child(problem),
+                        true,
+                    ))
                 }),
             FlowState::Starting => div()
                 .text_color(theme.text_muted)
-                .child("Starting sign-in…"),
+                .child(gpui::text!("Starting sign-in…")),
             FlowState::Waiting(_) => {
                 let elapsed = self
                     .waiting_since
@@ -1595,7 +1665,9 @@ impl Render for AddAccountFlow {
                                     .size(px(14.))
                                     .color(theme.accent),
                             )
-                            .child("Finish signing in with Google in your browser.")
+                            .child(gpui::text!(
+                                "Finish signing in with Google in your browser."
+                            ))
                             .child(div().flex_1())
                             .child(
                                 div()
@@ -1608,16 +1680,18 @@ impl Render for AddAccountFlow {
                         div()
                             .text_size(text::SM)
                             .text_color(theme.text_muted)
-                            .child(
+                            .child(gpui::text!(
                                 "Romail asks for access to read, send and organise your mail, \
                                  and to manage filters and the vacation responder. This window \
-                                 updates when you are done.",
-                            ),
+                                 updates when you are done."
+                            )),
                     )
                     .when(elapsed >= SLOW_AFTER, |el| {
                         el.child(div().text_size(text::SM).text_color(theme.warning).child(
-                            "Still waiting. If the browser tab is gone, open the page again \
-                             or copy the link.",
+                            gpui::text!(
+                                "Still waiting. If the browser tab is gone, open the page again \
+                             or copy the link."
+                            ),
                         ))
                     })
             }
@@ -1629,9 +1703,13 @@ impl Render for AddAccountFlow {
                     div()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.danger)
-                        .child("Sign-in did not finish"),
+                        .child(gpui::text!("Sign-in did not finish")),
                 )
-                .child(div().text_color(theme.text_muted).child(message.clone())),
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child(a11y::text("add-account-failed", message.clone())),
+                ),
             FlowState::Added(account) => {
                 let account = (**account).clone();
                 self.render_naming(&account, cx)
@@ -1709,7 +1787,7 @@ impl Render for AddAccountFlow {
                 .child(primary("Done", cx)),
         };
         div()
-            .id("add-account")
+            .a11y("add-account", Role::Group, self.title())
             .key_context("AddAccount Modal")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))

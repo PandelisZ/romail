@@ -218,6 +218,71 @@ pub struct Row {
 }
 
 impl Row {
+    /// The row as a screen reader says it: label, current value, help.
+    /// A secret is "set" or "not set", never its value.
+    pub fn spoken(&self) -> String {
+        let value = match &self.control {
+            Control::Header | Control::Note | Control::Button { .. } | Control::Toggle(_) => {
+                String::new()
+            }
+            Control::Info(value) => value.clone(),
+            Control::Choice { options, selected } => {
+                options.get(*selected).cloned().unwrap_or_default()
+            }
+            Control::Swatches { colors, selected } => {
+                match selected.and_then(|at| colors.get(at)) {
+                    Some(Some(color)) => format!("colour {color}"),
+                    Some(None) => "no colour".to_owned(),
+                    None => "no colour chosen".to_owned(),
+                }
+            }
+            Control::Text {
+                value,
+                placeholder,
+                kind,
+            } => match kind {
+                TextKind::Secret if value.is_empty() => "not set".to_owned(),
+                TextKind::Secret => "set, hidden".to_owned(),
+                _ if value.is_empty() => format!("empty, {placeholder}"),
+                TextKind::Multiline => value.lines().next().unwrap_or_default().to_owned(),
+                _ => value.clone(),
+            },
+            Control::Keys {
+                keys,
+                customized,
+                recording,
+            } => {
+                let mut text = if *recording {
+                    "recording a shortcut".to_owned()
+                } else if keys.is_empty() {
+                    "no shortcut".to_owned()
+                } else {
+                    format!("shortcut {keys}")
+                };
+                if *customized {
+                    text.push_str(", changed");
+                }
+                text
+            }
+            Control::Disclosure { open, detail, .. } => {
+                let state = if *open { "expanded" } else { "collapsed" };
+                if detail.is_empty() {
+                    state.to_owned()
+                } else {
+                    format!("{detail}, {state}")
+                }
+            }
+        };
+        let mut text = self.label.clone();
+        if !value.is_empty() {
+            text.push_str(&format!(", {value}"));
+        }
+        if let Some(help) = self.help.as_deref().filter(|help| !help.is_empty()) {
+            text.push_str(&format!(". {help}"));
+        }
+        text
+    }
+
     fn new(id: RowId, label: impl Into<String>, control: Control) -> Self {
         Self {
             id,

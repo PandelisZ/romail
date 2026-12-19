@@ -21,11 +21,12 @@ use crate::keymap::{
 };
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
+use crate::ui::a11y::Accessible as _;
 use crate::ui::components::{Avatar, Badge, BadgeTone, Icon, IconName, ListRow, ScrollArea};
 use crate::ui::thread_list::views::{self, AuxKind, MailViews};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, ScrollHandle, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, Role, ScrollHandle,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use romail_core::labels::{LabelTreeNode, ReservedLabel, build_label_tree};
 use romail_core::query::{AccountScope, MailboxView};
@@ -119,6 +120,86 @@ pub enum SidebarRow {
     },
 }
 
+impl SidebarRow {
+    /// What a screen reader says for the row: its name, what kind of entry
+    /// it is where the name alone does not tell, and its count.
+    pub fn spoken(&self, current: bool) -> SharedString {
+        fn counted(mut text: String, count: u32, noun: &str) -> String {
+            if count > 0 {
+                text.push_str(&format!(", {count} {noun}"));
+                text.truncate(text.trim_end().len());
+            }
+            text
+        }
+        let text = match self {
+            SidebarRow::Header(title) => title.to_string(),
+            SidebarRow::Scope {
+                title,
+                subtitle,
+                unread,
+                ..
+            } => {
+                let mut text = title.to_string();
+                if !subtitle.is_empty() && subtitle != title {
+                    text.push_str(&format!(", {subtitle}"));
+                }
+                counted(text, *unread, "unread")
+            }
+            SidebarRow::Mailbox { title, count, .. } | SidebarRow::View { title, count, .. } => {
+                let mut text = counted(title.to_string(), *count, "");
+                if let SidebarRow::View { alert: true, .. } = self {
+                    text.push_str(", needs attention");
+                }
+                text.trim_end().to_owned()
+            }
+            SidebarRow::Shared { title, unread, .. } => {
+                counted(format!("{title}, shared label"), *unread, "unread")
+            }
+            SidebarRow::Label {
+                path,
+                unread,
+                account_tag,
+                expanded,
+                ..
+            } => {
+                let mut text = format!("{path}, label");
+                if let Some(tag) = account_tag {
+                    text.push_str(&format!(", {tag}"));
+                }
+                match expanded {
+                    Some(true) => text.push_str(", expanded"),
+                    Some(false) => text.push_str(", collapsed"),
+                    None => {}
+                }
+                counted(text, *unread, "unread")
+            }
+            SidebarRow::Folder {
+                path,
+                expanded,
+                unread,
+                account_tag,
+                ..
+            } => {
+                let mut text = format!("{path}, label group");
+                if let Some(tag) = account_tag {
+                    text.push_str(&format!(", {tag}"));
+                }
+                text.push_str(if *expanded {
+                    ", expanded"
+                } else {
+                    ", collapsed"
+                });
+                counted(text, *unread, "unread")
+            }
+        };
+        if current {
+            format!("{text}, current view").into()
+        } else {
+            text.into()
+        }
+    }
+}
+
 /// The sidebar's entries that are not labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SideView {
@@ -164,6 +245,17 @@ pub struct SyncFooter {
     pub push: bool,
     /// "Live" / "Checks every few minutes".
     pub push_text: SharedString,
+}
+
+impl SyncFooter {
+    /// The footer as one sentence for a screen reader.
+    pub fn spoken(&self) -> SharedString {
+        if self.backfill.is_empty() {
+            self.push_text.clone()
+        } else {
+            format!("{}. {}", self.backfill, self.push_text).into()
+        }
+    }
 }
 
 /// What the footer says for the accounts in view; `None` when there is
@@ -747,6 +839,8 @@ impl Sidebar {
         let base = ListRow::new(("sidebar-row", selectable_ix))
             .selected(current || on_cursor)
             .pane_focused(on_cursor)
+            .label(row.spoken(current))
+            .active(on_cursor)
             .on_click(cx.listener({
                 let row = row.clone();
                 move |this, _, window, cx| {
@@ -1002,10 +1096,11 @@ impl Render for Sidebar {
         let focused = self.focus_handle.contains_focused(window, cx);
         let mut selectable_ix = 0;
         let mut children = Vec::new();
-        for row in self.rows(cx) {
+        for (position, row) in self.rows(cx).into_iter().enumerate() {
             if let SidebarRow::Header(title) = &row {
                 children.push(
                     div()
+                        .a11y_heading(("sidebar-header", position), 2, title.clone())
                         .flex_none()
                         .px(space::S5)
                         .pt(space::S4)
@@ -1029,6 +1124,8 @@ impl Render for Sidebar {
         }
         let frame = div()
             .id("sidebar")
+            .role(Role::ListBox)
+            .aria_label("Mailboxes")
             .key_context(format!("{} {}", context::MAIL_NAV, context::SIDEBAR).as_str())
             .track_focus(&self.focus_handle);
         views::navigation(frame, &self.mailbox)
@@ -1061,7 +1158,7 @@ impl Render for Sidebar {
                     theme.text_faint
                 };
                 div()
-                    .id("sidebar-status")
+                    .a11y("sidebar-status", Role::Status, footer.spoken())
                     .flex_none()
                     .flex()
                     .flex_col()

@@ -109,6 +109,7 @@ pub struct ModalFrame {
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
+    label: Option<SharedString>,
 }
 
 impl ModalFrame {
@@ -122,7 +123,13 @@ impl ModalFrame {
             header: None,
             footer: None,
             children: SmallVec::new(),
+            label: None,
         }
+    }
+    /// The accessible name of a dialog without a visible title.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
@@ -177,7 +184,14 @@ impl RenderOnce for ModalFrame {
         // Never larger than the window, whatever size was asked for: the
         // limits are in pixels so they hold wherever the panel is nested.
         let limit = modal_max_size(window.viewport_size(), self.reserve);
+        let name = self
+            .label
+            .or_else(|| self.title.clone())
+            .unwrap_or_else(|| "Dialog".into());
         div()
+            .id("modal")
+            .role(gpui::Role::Dialog)
+            .aria_label(name)
             .key_context(context::MODAL)
             .flex()
             .flex_col()

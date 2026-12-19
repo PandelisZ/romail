@@ -697,6 +697,7 @@ pub type RowClick = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
 fn row_frame(
     ix: usize,
+    spoken: String,
     selected: bool,
     focused: bool,
     on_click: &RowClick,
@@ -706,6 +707,11 @@ fn row_frame(
     let on_click = on_click.clone();
     div()
         .id(("aux-row", ix))
+        .role(gpui::Role::ListBoxOption)
+        .aria_label(spoken)
+        .aria_selected(selected)
+        .aria_position_in_set(ix + 1)
+        .when(selected, |el| el.aria_active_descendant())
         .h(theme.row_height)
         .w_full()
         .flex_none()
@@ -756,7 +762,11 @@ fn outbox_row(
     } else {
         row.subject.clone()
     };
-    row_frame(ix, selected, focused, on_click, theme)
+    let mut spoken = format!("{first}, {}, {second}", row.state);
+    if !row.account.is_empty() {
+        spoken.push_str(&format!(", Account {}", row.account));
+    }
+    row_frame(ix, spoken, selected, focused, on_click, theme)
         .child(Icon::new(icon).size(px(15.)).color(color))
         .child(
             div()
@@ -833,7 +843,13 @@ fn contact_row(
     if contact.received_count > 0 {
         counts.push(format!("{} received", contact.received_count));
     }
-    row_frame(ix, selected, focused, on_click, theme)
+    let spoken = format!(
+        "{name}, {}, {}, last mail {}",
+        contact.email,
+        counts.join(", "),
+        format::list_date(contact.last_seen, now)
+    );
+    row_frame(ix, spoken, selected, focused, on_click, theme)
         .child(Avatar::new(name.clone()).size(px(26.)))
         .child(
             div()

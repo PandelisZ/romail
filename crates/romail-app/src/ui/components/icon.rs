@@ -56,6 +56,46 @@ pub enum IconName {
 }
 
 impl IconName {
+    /// What an icon-only control is called when nothing better was given.
+    pub fn spoken(self) -> &'static str {
+        match self {
+            IconName::Inbox => "Inbox",
+            IconName::Star | IconName::StarFilled => "Star",
+            IconName::Send => "Send",
+            IconName::File => "File",
+            IconName::Mail => "Mail",
+            IconName::MailOpen => "Read",
+            IconName::Trash => "Trash",
+            IconName::Archive => "Archive",
+            IconName::Spam => "Spam",
+            IconName::Tag => "Label",
+            IconName::Search => "Search",
+            IconName::Compose => "Compose",
+            IconName::Reply => "Reply",
+            IconName::ReplyAll => "Reply all",
+            IconName::Forward => "Forward",
+            IconName::Paperclip => "Attachment",
+            IconName::Close => "Close",
+            IconName::Check => "Done",
+            IconName::ChevronDown => "Collapse",
+            IconName::ChevronRight => "Expand",
+            IconName::Settings => "Settings",
+            IconName::Sparkles => "Assistant",
+            IconName::Command => "Commands",
+            IconName::Refresh => "Refresh",
+            IconName::Plus => "Add",
+            IconName::Clock => "Snooze",
+            IconName::Dot => "Marker",
+            IconName::Keyboard => "Keyboard",
+            IconName::Layers => "Move",
+            IconName::Undo => "Undo",
+            IconName::Info => "Information",
+            IconName::Warning => "Warning",
+            IconName::User => "Contact",
+            IconName::More => "More",
+        }
+    }
+
     pub const ALL: [IconName; 35] = [
         IconName::Inbox,
         IconName::Star,

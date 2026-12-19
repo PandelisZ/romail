@@ -528,6 +528,12 @@ impl SendLaterPicker {
         }
         let count = self.presets.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
+        if let Some((preset, at)) = self.presets.get(self.selected) {
+            crate::ui::a11y::announce(
+                format!("{}, {}", preset.title(), describe(*at, self.clock)),
+                cx,
+            );
+        }
         cx.notify();
     }
 }
@@ -546,6 +552,7 @@ impl Render for SendLaterPicker {
                     let at = *at;
                     ListRow::new(("send-later-preset", ix))
                         .selected(ix == self.selected)
+                        .label(format!("{}, {}", preset.title(), describe(at, clock)))
                         .pane_focused(true)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked(at))))
                         .child(div().flex_1().child(preset.title()))
@@ -563,6 +570,7 @@ impl Render for SendLaterPicker {
                 vec![
                     ListRow::new("send-later-typed")
                         .selected(true)
+                        .label(format!("Send {}", describe(at, clock)))
                         .pane_focused(true)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked(at))))
                         .leading(Icon::new(IconName::Clock).size(px(14.)).color(theme.accent))
@@ -581,7 +589,7 @@ impl Render for SendLaterPicker {
                     .py(space::S1_5)
                     .text_size(text::SM)
                     .text_color(theme.text_muted)
-                    .child(problem.clone())
+                    .child(crate::ui::a11y::text("send-later-problem", problem.clone()))
                     .into_any_element(),
             ],
         };

@@ -21,6 +21,7 @@ pub mod local;
 
 use crate::keymap::{self, Section, SelectNext, SelectPrev, display_keys};
 use crate::theme::{Theme, space, text};
+use crate::ui::a11y::Accessible as _;
 use crate::ui::components::scroll::scroll_by;
 use crate::ui::components::{IconName, KeyHint, ModalFrame, ScrollArea};
 use crate::ui::text_input::{self, TextField, TextInput, TextInputEvent};
@@ -328,21 +329,37 @@ impl Render for HelpOverlay {
                 .min_w_0()
                 .children(sections.into_iter().map(move |section| {
                     let muted = theme.text_muted;
+                    let section_title = section.title.clone();
                     div()
+                        .a11y(
+                            gpui::ElementId::Name(format!("help-{}", section.title).into()),
+                            gpui::Role::List,
+                            section.title.clone(),
+                        )
                         .flex()
                         .flex_col()
                         .flex_none()
                         .pb(space::S4)
                         .child(
                             div()
+                                .a11y_heading("help-section", 2, section_title)
                                 .pb(space::S1)
                                 .text_size(text::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_faint)
                                 .child(section.title.to_uppercase()),
                         )
-                        .children(section.rows.into_iter().map(move |row| {
+                        .children(section.rows.into_iter().enumerate().map(move |(n, row)| {
                             div()
+                                .a11y(
+                                    ("help-row", n),
+                                    gpui::Role::ListItem,
+                                    if row.keys.is_empty() {
+                                        format!("{}, no shortcut", row.title)
+                                    } else {
+                                        format!("{}, {}", row.title, row.keys.join(" or "))
+                                    },
+                                )
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -373,6 +390,7 @@ impl Render for HelpOverlay {
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 ModalFrame::new()
+                    .label("Keyboard shortcuts")
                     .width(px(780.))
                     .max_height(px(620.))
                     .flush()
@@ -402,10 +420,13 @@ impl Render for HelpOverlay {
                                     .pr(space::S2)
                                     .text_size(text::XS)
                                     .text_color(theme.text_faint)
-                                    .child(crate::format::count_noun(
-                                        count as u64,
-                                        "shortcut",
-                                        "shortcuts",
+                                    .child(crate::ui::a11y::text(
+                                        "help-count",
+                                        crate::format::count_noun(
+                                            count as u64,
+                                            "shortcut",
+                                            "shortcuts",
+                                        ),
                                     )),
                             ),
                     )
@@ -413,7 +434,7 @@ impl Render for HelpOverlay {
                         div()
                             .p(space::S5)
                             .text_color(theme.text_faint)
-                            .child("No shortcut matches")
+                            .child(crate::ui::a11y::text("help-empty", "No shortcut matches"))
                             .into_any_element()
                     } else {
                         div()

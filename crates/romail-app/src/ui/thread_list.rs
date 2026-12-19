@@ -70,12 +70,13 @@ use crate::keymap::{
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{Button, Icon, IconButton, IconName, scroll, tooltip};
 use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyBinding, ScrollStrategy, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+    Focusable, FontWeight, Global, KeyBinding, Role, ScrollStrategy, SharedString, Subscription,
+    Task, UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use label_picker::{LabelPicker, PickerKind};
 use romail_core::labels::ReservedLabel;
@@ -1434,8 +1435,32 @@ impl ThreadList {
                 .child(div().min_w_0().truncate().child(chip.text.clone()))
                 .tooltip(tooltip::text(chip.tooltip.clone(), None))
         });
+        // One node per conversation; the cursor row is what assistive
+        // technology treats as focused while the list has the keyboard.
+        let spoken: SharedString = match (&failure, waiting, checked) {
+            (None, false, false) => row.spoken.clone(),
+            (failure, waiting, checked) => {
+                let mut text = String::new();
+                if checked {
+                    text.push_str("Checked, ");
+                }
+                text.push_str(&row.spoken);
+                if let Some((_, error)) = failure {
+                    text.push_str(&format!(", A change failed: {error}"));
+                } else if waiting {
+                    text.push_str(", A change is waiting to be saved");
+                }
+                text.into()
+            }
+        };
         div()
             .id(ix)
+            .role(Role::ListBoxOption)
+            .aria_label(spoken)
+            .aria_selected(is_cursor || checked)
+            .aria_position_in_set(ix + 1)
+            .aria_size_of_set(self.total)
+            .when(is_cursor, |el| el.aria_active_descendant())
             .h(theme.row_height)
             .w_full()
             .flex()
@@ -1738,7 +1763,7 @@ impl ThreadList {
                         .text_size(text::BASE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.accent)
-                        .child(format!("{selected} selected")),
+                        .child(a11y::text("bulk-count", format!("{selected} selected"))),
                 )
                 .child(
                     div()
@@ -1835,7 +1860,8 @@ impl ThreadList {
                             .text_size(text::BASE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(title),
+                            .child(title.clone())
+                            .a11y_heading("list-title", 1, title),
                     )
                     .when_some(account, |el, (tag, color)| {
                         el.child(
@@ -1857,7 +1883,7 @@ impl ThreadList {
                     .pr(space::S2)
                     .text_size(text::XS)
                     .text_color(theme.text_faint)
-                    .child(detail),
+                    .child(a11y::text("list-detail", detail)),
             )
             .into_any_element()
     }
@@ -1925,13 +1951,13 @@ impl ThreadList {
                 .text_size(text::BASE)
                 .text_color(theme.text_muted)
                 .child(art.element(theme.dark, window))
-                .child(title)
+                .child(a11y::text("aux-empty-title", title))
                 .child(
                     div()
                         .max_w(px(320.))
                         .text_size(text::SM)
                         .text_color(theme.text_faint)
-                        .child(hint),
+                        .child(a11y::text("aux-empty-hint", hint)),
                 )
                 .into_any_element();
         }
@@ -2067,14 +2093,14 @@ impl ThreadList {
                     theme.text_faint
                 }))
             })
-            .child(title)
+            .child(a11y::text("list-empty-title", title))
             .when(!hint.is_empty(), |el| {
                 el.child(
                     div()
                         .max_w(px(320.))
                         .text_size(text::SM)
                         .text_color(theme.text_faint)
-                        .child(hint),
+                        .child(a11y::text("list-empty-hint", hint)),
                 )
             })
             .when(is_error, |el| {
@@ -2205,8 +2231,16 @@ impl Render for ThreadList {
         });
         // The outer element carries no key context: the picker's text field
         // must not sit inside `MailNav`.
+        // The pane is the list box: it holds keyboard focus and its rows
+        // are the options.
+        let list_name: SharedString = match self.aux {
+            Some(kind) => kind.title().into(),
+            None => self.mailbox.read(cx).title().into(),
+        };
         let frame = div()
             .id("thread-list")
+            .role(Role::ListBox)
+            .aria_label(list_name)
             .key_context(format!("{} {}", context::MAIL_NAV, context::THREAD_LIST).as_str())
             .track_focus(&self.focus_handle);
         div()

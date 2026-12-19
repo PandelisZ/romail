@@ -670,6 +670,8 @@ impl Reader {
         let notice = |id: &'static str, color: gpui::Hsla, icon: IconName, text: SharedString| {
             div()
                 .id(id)
+                .role(gpui::Role::Note)
+                .aria_label(text.clone())
                 .flex()
                 .items_center()
                 .gap(space::S2)

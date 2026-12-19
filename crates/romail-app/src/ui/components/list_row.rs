@@ -17,8 +17,8 @@
 use super::ClickHandler;
 use crate::theme::{Theme, radius, space, text};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, Pixels, RenderOnce, Window, div,
-    prelude::*,
+    AnyElement, App, ClickEvent, ElementId, IntoElement, Pixels, RenderOnce, Role, SharedString,
+    Window, div, prelude::*,
 };
 use smallvec::SmallVec;
 
@@ -35,6 +35,10 @@ pub struct ListRow {
     trailing: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
     on_click: Option<ClickHandler>,
+    label: Option<SharedString>,
+    role: Role,
+    set: Option<(usize, usize)>,
+    active: Option<bool>,
 }
 
 impl ListRow {
@@ -51,6 +55,10 @@ impl ListRow {
             trailing: None,
             children: SmallVec::new(),
             on_click: None,
+            label: None,
+            role: Role::ListBoxOption,
+            set: None,
+            active: None,
         }
     }
 
@@ -98,6 +106,31 @@ impl ListRow {
         self.on_click = Some(Box::new(handler));
         self
     }
+    /// What a screen reader says for this row. A row without a label is
+    /// not in the accessibility tree: its children are plain drawings.
+    /// The selected row is reported as the focused item of the pane that
+    /// has keyboard focus.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+    /// Whether this row is where the keyboard cursor of the focused pane
+    /// is, when that differs from `selected` (the sidebar highlights the
+    /// current mailbox as well as the cursor).
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = Some(active);
+        self
+    }
+    /// The accessible role; an option of a list box unless set.
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+    /// One-based position and the size of the list (virtualised lists).
+    pub fn position(mut self, position: usize, of: usize) -> Self {
+        self.set = Some((position, of));
+        self
+    }
 }
 
 impl ParentElement for ListRow {
@@ -117,8 +150,21 @@ impl RenderOnce for ListRow {
         let hover = theme.surface_hover;
         let disabled = self.disabled;
         let selected = self.selected;
+        let role = self.role;
+        let set = self.set;
+        let active = self.active.unwrap_or(selected);
         div()
             .id(self.id)
+            .when_some(self.label, |el, label| {
+                el.role(role)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .aria_disabled(disabled)
+                    .when(active, |el| el.aria_active_descendant())
+                    .when_some(set, |el, (position, of)| {
+                        el.aria_position_in_set(position).aria_size_of_set(of)
+                    })
+            })
             .flex()
             .flex_none()
             .items_center()

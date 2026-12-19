@@ -296,7 +296,27 @@ impl Picker {
         let count = self.matches.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
         self.reveal_selected();
+        // Keyboard focus stays in the text field; say where the cursor is.
+        crate::ui::a11y::announce(self.spoken_row(self.selected), cx);
         cx.notify();
+    }
+
+    /// A row as a screen reader says it, with its check state.
+    fn spoken_row(&self, row: usize) -> SharedString {
+        let Some(item) = self.matches.get(row).and_then(|ix| self.items.get(*ix)) else {
+            return SharedString::default();
+        };
+        let mut text = item.title.to_string();
+        if !item.detail.is_empty() {
+            text.push_str(&format!(", {}", item.detail));
+        }
+        text.push_str(match item.mark {
+            Mark::Hidden => "",
+            Mark::None => ", not applied",
+            Mark::Some => ", applied to some",
+            Mark::All => ", applied",
+        });
+        text.into()
     }
 
     fn choose(&mut self, keep_open: bool, cx: &mut Context<Self>) {
@@ -332,6 +352,8 @@ impl Picker {
         };
         ListRow::new(("picker-row", row))
             .selected(row == self.selected)
+            .label(self.spoken_row(row))
+            .position(row + 1, self.matches.len())
             .height(px(ROW_HEIGHT))
             .when_some(mark, |el, mark| {
                 el.leading(
@@ -400,6 +422,7 @@ impl Render for Picker {
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
             .child(
                 ModalFrame::new()
+                    .label(self.confirm_hint.clone())
                     .width(px(460.))
                     .max_height(px(420.))
                     .flush()
@@ -414,7 +437,10 @@ impl Render for Picker {
                         div()
                             .p(space::S5)
                             .text_color(theme.text_faint)
-                            .child(self.empty_text.clone())
+                            .child(crate::ui::a11y::text(
+                                "picker-empty",
+                                self.empty_text.clone(),
+                            ))
                             .into_any_element()
                     } else {
                         div()

@@ -48,6 +48,75 @@ pub struct RowDisplay {
     /// The thread came back from a snooze and is at the top because of it.
     pub resurfaced: bool,
     pub muted: bool,
+    /// The whole row as a screen reader says it: state first (unread,
+    /// starred), then who, what and when. Prepared here so that drawing a
+    /// row costs one reference count for it.
+    pub spoken: SharedString,
+}
+
+impl RowDisplay {
+    fn speak(&self) -> SharedString {
+        let mut parts: Vec<&str> = Vec::with_capacity(16);
+        if self.unread {
+            parts.push("Unread");
+        }
+        if self.starred {
+            parts.push("Starred");
+        }
+        if self.important {
+            parts.push("Important");
+        }
+        parts.push(&self.who);
+        let count = (!self.count.is_empty()).then(|| format!("{} messages", self.count));
+        if let Some(count) = &count {
+            parts.push(count);
+        }
+        parts.push(&self.subject);
+        if !self.snippet.is_empty() {
+            parts.push(&self.snippet);
+        }
+        parts.push(&self.date);
+        if self.has_attachments {
+            parts.push("Has attachments");
+        }
+        if self.has_draft {
+            parts.push("Has a draft");
+        }
+        let snoozed = (!self.snoozed.is_empty()).then(|| format!("Snoozed {}", self.snoozed));
+        if let Some(snoozed) = &snoozed {
+            parts.push(snoozed);
+        }
+        if self.resurfaced {
+            parts.push("Back from snooze");
+        }
+        if self.muted {
+            parts.push("Muted");
+        }
+        let labels = (!self.chips.is_empty()).then(|| {
+            let names: Vec<&str> = self
+                .chips
+                .iter()
+                .map(|chip| chip.tooltip.as_ref())
+                .collect();
+            let more = if self.more_chips.is_empty() {
+                String::new()
+            } else {
+                format!(" and {} more", self.more_chips.trim_start_matches('+'))
+            };
+            format!("Labels: {}{more}", names.join(", "))
+        });
+        if let Some(labels) = &labels {
+            parts.push(labels);
+        }
+        let account = self
+            .account
+            .as_ref()
+            .map(|(tag, _)| format!("Account {tag}"));
+        if let Some(account) = &account {
+            parts.push(account);
+        }
+        parts.join(", ").into()
+    }
 }
 
 /// What a row is drawn against. Borrowed from the mailbox while a page is
@@ -201,7 +270,7 @@ impl RowDisplay {
         let more = all.len().saturating_sub(MAX_CHIPS);
         all.truncate(MAX_CHIPS);
         let chips: SmallVec<[ChipDisplay; MAX_CHIPS]> = all.into_iter().collect();
-        Self {
+        let mut row = Self {
             who: who.into(),
             count: count.into(),
             subject,
@@ -240,7 +309,10 @@ impl RowDisplay {
                 .resurfaced_at
                 .is_some_and(|at| at >= thread.last_date),
             muted: thread.local.muted,
-        }
+            spoken: SharedString::default(),
+        };
+        row.spoken = row.speak();
+        row
     }
 }
 
@@ -372,6 +444,15 @@ mod tests {
         assert!(row.unread && row.starred && row.has_attachments && !row.has_draft);
         assert!(row.chips.is_empty(), "system labels are not chips");
         assert!(row.account.is_none());
+        // What a screen reader says: state, people, subject, snippet, date.
+        assert!(
+            row.spoken.starts_with(
+                "Unread, Starred, Maya, Ada, 4 messages, Quarterly numbers, Line one line two end, "
+            ),
+            "{}",
+            row.spoken
+        );
+        assert!(row.spoken.ends_with(", Has attachments"), "{}", row.spoken);
         assert!(row.snoozed.is_empty() && !row.resurfaced && !row.muted);
 
         // Snoozed with a wake time, muted, and back from a snooze.

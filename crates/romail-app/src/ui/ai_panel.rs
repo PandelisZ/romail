@@ -45,6 +45,7 @@ use crate::keymap::{
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::command_palette::open_thread;
 use crate::ui::components::scroll::scroll_by;
 use crate::ui::components::{Badge, BadgeTone, Button, Chip, Icon, IconName, KeyHint, ScrollArea};
@@ -878,7 +879,11 @@ impl AiPanel {
         };
         Some(
             div()
-                .id("ai-unavailable")
+                .a11y(
+                    "ai-unavailable",
+                    gpui::Role::Note,
+                    format!("{headline}. {detail}"),
+                )
                 .flex()
                 .flex_col()
                 .gap(space::S2)
@@ -945,7 +950,8 @@ impl AiPanel {
         let theme = Theme::get(cx).clone();
         self.conversation
             .iter()
-            .map(|exchange| {
+            .enumerate()
+            .map(|(turn, exchange)| {
                 let (note, color) = match &exchange.state {
                     AiRunState::Running if exchange.answer.is_empty() => {
                         (Some("Thinking…".to_owned()), theme.text_faint)
@@ -963,11 +969,14 @@ impl AiPanel {
                             .text_size(text::SM)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_muted)
-                            .child(exchange.question.clone()),
+                            .child(a11y::text(("ai-question", turn), exchange.question.clone())),
                     )
                     .when(!exchange.answer.is_empty(), |el| {
                         el.child(
                             div()
+                                // The answer as one piece of text (it is
+                                // drawn line by line from its Markdown).
+                                .a11y_text(("ai-answer", turn), exchange.answer.clone())
                                 .p(space::S3)
                                 .rounded(radius::LG)
                                 .border_1()
@@ -980,7 +989,12 @@ impl AiPanel {
                         )
                     })
                     .when_some(note, |el, note| {
-                        el.child(div().text_size(text::SM).text_color(color).child(note))
+                        el.child(
+                            div()
+                                .text_size(text::SM)
+                                .text_color(color)
+                                .child(a11y::text(("ai-note", turn), note)),
+                        )
                     })
                     .into_any_element()
             })
@@ -1068,8 +1082,30 @@ impl AiPanel {
                     )
                     .into_any_element(),
             };
+            let spoken = format!(
+                "{subject}: {}",
+                match &item.state {
+                    TriageItemState::Waiting => "waiting".to_owned(),
+                    TriageItemState::Running => "reading".to_owned(),
+                    TriageItemState::Failed(message) => message.clone(),
+                    TriageItemState::Applied(done) => (*done).to_owned(),
+                    TriageItemState::Suggested(suggestion) => format!(
+                        "{} priority, suggestion: {}{}. {}",
+                        priority_label(suggestion.priority),
+                        action_labels(suggestion.action).0,
+                        if suggestion.labels.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", labels {}", suggestion.labels.join(", "))
+                        },
+                        suggestion.reason
+                    ),
+                }
+            );
             div()
-                .id(("triage-item", index))
+                .a11y(("triage-item", index), gpui::Role::ListBoxOption, spoken)
+                .aria_selected(selected)
+                .when(selected, |el| el.aria_active_descendant())
                 .flex()
                 .flex_col()
                 .gap(space::S1)
@@ -1222,7 +1258,7 @@ impl Render for AiPanel {
             button.on_click(cx.listener(move |this, _, _, cx| this.run(command.clone(), cx)))
         };
         div()
-            .id("ai-panel")
+            .a11y("ai-panel", gpui::Role::Complementary, "Assistant")
             .key_context(kctx::AI_PANEL)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_cancel))
@@ -1263,6 +1299,7 @@ impl Render for AiPanel {
                                     .text_size(text::BASE)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
+                                    .a11y_heading("ai-title", 1, "Assistant")
                                     .child("Assistant"),
                             ),
                     )
@@ -1270,7 +1307,7 @@ impl Render for AiPanel {
                         div()
                             .text_size(text::XS)
                             .text_color(theme.text_faint)
-                            .child(status_text),
+                            .child(a11y::text("ai-status", status_text)),
                     ),
             )
             .child(

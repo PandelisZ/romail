@@ -37,6 +37,7 @@ use crate::keymap::{self as km, context};
 use crate::persist;
 use crate::state::{AppState, Mailbox, ThreadOp};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _, Announcer};
 use crate::ui::accounts::AddAccountFlow;
 use crate::ui::ai_panel::{AiCommand, AiPanel};
 use crate::ui::command_palette::CommandPalette;
@@ -58,7 +59,7 @@ use crate::ui::sidebar::Sidebar;
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, MouseButton, Render, SharedString, Subscription, Window, WindowBounds,
+    FontWeight, MouseButton, Render, Role, SharedString, Subscription, Window, WindowBounds,
     WindowControlArea, deferred, div, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
@@ -193,6 +194,8 @@ pub struct Shell {
     ai_shown: bool,
     overlay: Option<ActiveOverlay>,
     toasts: Entity<ToastStack>,
+    /// The live region spoken announcements go through (`a11y::announce`).
+    announcer: Entity<Announcer>,
     perf: PerfMonitor,
     perf_visible: bool,
     /// Keys of a multi-key sequence typed so far (`g` of `g i`).
@@ -218,6 +221,7 @@ impl Shell {
         let saved = persist::get(cx);
         let mailbox = AppState::mailbox(cx);
         let toasts = toast::stack(cx).unwrap_or_else(|| ToastStack::install(cx));
+        let announcer = a11y::announcer(cx).unwrap_or_else(|| Announcer::install(cx));
 
         let sidebar = cx.new(Sidebar::new);
         let thread_list = cx.new(ThreadList::new);
@@ -277,6 +281,7 @@ impl Shell {
             ai_shown: false,
             overlay: None,
             toasts,
+            announcer,
             perf: PerfMonitor::new(),
             perf_visible: false,
             pending_keys: SharedString::default(),
@@ -1028,6 +1033,8 @@ impl Shell {
         let key = |keys: &str| km::display_keys(keys);
         div()
             .id("titlebar")
+            .role(Role::Toolbar)
+            .aria_label("Window toolbar")
             .h(theme.titlebar_height)
             .flex_none()
             .flex()
@@ -1060,7 +1067,7 @@ impl Shell {
                             .text_size(text::BASE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(title),
+                            .child(a11y::text("titlebar-title", title)),
                     )
                     .child(
                         div()
@@ -1068,13 +1075,23 @@ impl Shell {
                             .truncate()
                             .text_size(text::SM)
                             .text_color(theme.text_faint)
-                            .child(scope),
+                            .child(a11y::text("titlebar-scope", scope)),
                     ),
             )
             // The search "field" is a button: the real input lives in the overlay.
             .child(
                 div()
-                    .id("titlebar-search")
+                    .a11y(
+                        "titlebar-search",
+                        Role::Button,
+                        match &searched {
+                            Some(text) => {
+                                SharedString::from(format!("Search mail, showing {text}"))
+                            }
+                            None => "Search mail".into(),
+                        },
+                    )
+                    .aria_keyshortcuts("/")
                     .flex()
                     .flex_shrink_1()
                     .min_w(px(96.))
@@ -1191,8 +1208,15 @@ impl Shell {
             None => &[("cmd-k", "commands")],
         };
         let busy = mailbox.loading().actions > 0;
+        let spoken_status: SharedString = if busy {
+            format!("{summary}, saving").into()
+        } else {
+            summary.clone().into()
+        };
         div()
             .id("statusbar")
+            .role(Role::Status)
+            .aria_label(spoken_status)
             .h(theme.statusbar_height)
             .flex_none()
             .flex()
@@ -1674,6 +1698,7 @@ impl Render for Shell {
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
             .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
+            .child(self.announcer.clone())
             .children(overlay)
             // Toasts float above everything, centred over the status bar.
             .child(

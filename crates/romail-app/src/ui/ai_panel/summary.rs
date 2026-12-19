@@ -13,6 +13,7 @@ use super::run::{self, AiRunState, RunHandle};
 use crate::keymap::display_keys;
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::Accessible as _;
 use crate::ui::components::{Icon, IconButton, IconName};
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, Global, Subscription, Window, div,
@@ -282,7 +283,15 @@ impl Render for SummaryBanner {
         let dismiss_key = key.clone();
         div().p(space::S3).child(
             div()
-                .id("thread-summary")
+                .a11y(
+                    "thread-summary",
+                    gpui::Role::Note,
+                    match (&note, entry.text.is_empty()) {
+                        (Some(note), true) => format!("Summary: {note}"),
+                        (Some(note), false) => format!("Summary: {} {note}", entry.text),
+                        (None, _) => format!("Summary: {}", entry.text),
+                    },
+                )
                 .flex()
                 .flex_col()
                 .gap(space::S1_5)

@@ -4,6 +4,7 @@
 //! |-------------------|----------------------------------------|----------------|
 //! | `shell`           | root view, layout, focus, overlays     | shell          |
 //! | `components`      | the reusable kit                       | shell          |
+//! | `a11y`            | roles, names and announcements         | shell          |
 //! | `text_input`      | single- and multi-line text editing    | shell          |
 //! | `sidebar`         | accounts, mailboxes, labels            | accounts       |
 //! | `thread_list`     | virtualised conversation list          | thread list    |
@@ -15,6 +16,7 @@
 //! | `settings`, `onboarding`, `accounts` | settings and sign-in | accounts      |
 //! | `help`            | `?`                                    | keymap         |
 
+pub mod a11y;
 pub mod accounts;
 pub mod ai_panel;
 pub mod command_palette;

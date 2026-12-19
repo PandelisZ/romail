@@ -667,6 +667,8 @@ impl SearchBar {
         }
         let count = rows.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
+        // Keyboard focus stays in the text field; say where the cursor is.
+        crate::ui::a11y::announce(self.spoken_row(&rows[self.selected], cx), cx);
         // Scroll just enough to show the selected row.
         let height = |row: &SearchRow| match row {
             SearchRow::Thread(_) => ROW_THREAD,
@@ -906,6 +908,7 @@ impl SearchBar {
         };
         ListRow::new(("search-row", row_ix))
             .selected(selected)
+            .label(self.spoken_row(&SearchRow::Thread(self.result_index(result)), cx))
             .height(px(ROW_THREAD))
             .when(several, |row| {
                 row.leading(
@@ -998,6 +1001,63 @@ impl SearchBar {
             .into_any_element()
     }
 
+    fn result_index(&self, result: &SearchResult) -> usize {
+        self.results
+            .iter()
+            .position(|other| std::ptr::eq(other, result))
+            .unwrap_or(usize::MAX)
+    }
+
+    /// A row as a screen reader says it.
+    fn spoken_row(&self, row: &SearchRow, cx: &App) -> gpui::SharedString {
+        match row {
+            SearchRow::ShowAll => match self.total {
+                Some(total) if self.total_is_floor => {
+                    format!("Show all {total}+ results in the list").into()
+                }
+                Some(total) => format!(
+                    "Show all {} in the list",
+                    format::count_noun(total, "result", "results")
+                )
+                .into(),
+                None => "Show results in the list".into(),
+            },
+            SearchRow::History(index) => match self.history.get(*index) {
+                Some(text) => format!("Recent search: {text}").into(),
+                None => gpui::SharedString::default(),
+            },
+            SearchRow::ClearHistory => "Clear search history".into(),
+            SearchRow::Thread(index) => {
+                let Some(result) = self.results.get(*index) else {
+                    return gpui::SharedString::default();
+                };
+                let summary = &result.summary;
+                let mailbox = self.mailbox.read(cx);
+                let account = mailbox.account(summary.key.account_id);
+                let people = format::participants(
+                    &summary.participants,
+                    summary.message_count,
+                    account.map(|a| a.email.as_str()),
+                );
+                let subject = if summary.subject.trim().is_empty() {
+                    "(no subject)"
+                } else {
+                    summary.subject.as_str()
+                };
+                let mut text = format!(
+                    "{}{people}, {subject}, {}, {}",
+                    if summary.unread { "Unread, " } else { "" },
+                    summary.snippet,
+                    format::list_date(summary.last_date, Timestamp::now())
+                );
+                if let Some(account) = account.filter(|_| mailbox.accounts().len() > 1) {
+                    text.push_str(&format!(", Account {}", account.tag()));
+                }
+                text.into()
+            }
+        }
+    }
+
     fn render_rows(&self, rows: &[SearchRow], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = Theme::get(cx).clone();
         let text = self.input.read(cx).text().trim().to_owned();
@@ -1018,6 +1078,7 @@ impl SearchBar {
                     SearchRow::ShowAll => {
                         ListRow::new(("search-row", row_ix))
                             .selected(selected)
+                            .label(self.spoken_row(row, cx))
                             .height(px(ROW_PLAIN))
                             .leading(
                                 Icon::new(IconName::Search)
@@ -1042,6 +1103,7 @@ impl SearchBar {
                     }
                     SearchRow::History(index) => ListRow::new(("search-row", row_ix))
                         .selected(selected)
+                        .label(self.spoken_row(row, cx))
                         .height(px(ROW_PLAIN))
                         .leading(
                             Icon::new(IconName::Clock)
@@ -1053,6 +1115,7 @@ impl SearchBar {
                         .into_any_element(),
                     SearchRow::ClearHistory => ListRow::new(("search-row", row_ix))
                         .selected(selected)
+                        .label(self.spoken_row(row, cx))
                         .height(px(ROW_PLAIN))
                         .leading(
                             Icon::new(IconName::Trash)
@@ -1260,7 +1323,10 @@ impl Render for SearchBar {
                             div()
                                 .text_size(text::SM)
                                 .text_color(theme.text_muted)
-                                .child("No conversations match."),
+                                .child(crate::ui::a11y::text(
+                                    "search-empty",
+                                    "No conversations match.",
+                                )),
                         )
                         .child(
                             div()
@@ -1295,6 +1361,7 @@ impl Render for SearchBar {
             }))
             .child(
                 ModalFrame::new()
+                    .label("Search mail")
                     .width(px(660.))
                     .max_height(px(560.))
                     .flush()
@@ -1321,11 +1388,14 @@ impl Render for SearchBar {
                             .gap(space::S3)
                             .text_size(text::XS)
                             .text_color(theme.text_faint)
-                            .child(div().min_w_0().truncate().child(if natural {
-                                "The assistant only writes the query".to_owned()
-                            } else {
-                                self.status_line(cx)
-                            }))
+                            .child(div().min_w_0().truncate().child(crate::ui::a11y::text(
+                                "search-status",
+                                if natural {
+                                    "The assistant only writes the query".to_owned()
+                                } else {
+                                    self.status_line(cx)
+                                },
+                            )))
                             .child(
                                 div()
                                     .flex()

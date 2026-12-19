@@ -52,6 +52,7 @@ use crate::keymap::{
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::scroll::list_scrollbar;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{Avatar, Button, Chip, Icon, IconButton, IconName, KeyHint, tooltip};
@@ -62,7 +63,7 @@ use attachments::{AttachmentDisplay, AttachmentOpener, SystemOpener};
 use body::{BodyRow, PreparedBody, ToggleQuotes, body_text_style, render_body_row};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable,
-    FontWeight, Global, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, SharedString,
+    FontWeight, Global, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, Role, SharedString,
     Subscription, Window, actions, div, list, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
@@ -1367,6 +1368,7 @@ impl Reader {
         // `l` and `v`.
         let narrow = self.is_narrow();
         div()
+            .a11y("reader-toolbar", Role::Toolbar, "Conversation actions")
             .flex()
             .flex_none()
             .items_center()
@@ -1474,6 +1476,19 @@ impl Reader {
             .filter(|_| mailbox.accounts().len() > 1)
             .map(|account| (account.tag().to_owned(), theme.account_tag(account)));
         let count = thread.detail.messages.len();
+        // The line under the subject, as one sentence.
+        let mut meta = format::count_noun(count as u64, "message", "messages");
+        if let Some((tag, _)) = &account {
+            meta = format!("Account {tag}, {meta}");
+        }
+        if !self.header_chips.is_empty() {
+            let names: Vec<&str> = self
+                .header_chips
+                .iter()
+                .map(|chip| chip.tooltip.as_ref())
+                .collect();
+            meta.push_str(&format!(", Labels: {}", names.join(", ")));
+        }
         let chips = self.header_chips.iter().enumerate().map(|(n, chip)| {
             let pill = match chip.color {
                 Some(color) => Chip::new(chip.text.clone()).color(color),
@@ -1494,6 +1509,7 @@ impl Reader {
             .pb(space::S3)
             .child(
                 div()
+                    .a11y_heading("reader-subject", 1, subject.clone())
                     .text_size(text::XL)
                     .line_height(px(26.))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -1502,6 +1518,7 @@ impl Reader {
             )
             .child(
                 div()
+                    .a11y_text("reader-meta", meta)
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -1548,7 +1565,21 @@ impl Reader {
                 });
             let hover = theme.surface_hover;
             div()
-                .id(("attachment", index * 1_000 + chip))
+                .a11y(
+                    ("attachment", index * 1_000 + chip),
+                    Role::Button,
+                    format!(
+                        "Attachment {}, {}{}",
+                        item.name,
+                        item.detail,
+                        if item.risky {
+                            ", can run code when opened"
+                        } else {
+                            ""
+                        }
+                    ),
+                )
+                .aria_selected(selected)
                 .flex()
                 .items_center()
                 .gap(space::S2)
@@ -1622,6 +1653,7 @@ impl Reader {
                 .child(
                     IconButton::new(("attachment-save", index * 1_000 + chip), IconName::Archive)
                         .small()
+                        .label(format!("Save {} as…", item.name))
                         .tooltip("Save as…", Some("d"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             window.focus(&this.focus_handle, cx);
@@ -1642,10 +1674,13 @@ impl Reader {
                 div()
                     .text_size(text::XS)
                     .text_color(theme.text_faint)
-                    .child(format::count_noun(
-                        display.attachments.len() as u64,
-                        "attachment",
-                        "attachments",
+                    .child(a11y::text(
+                        ("attachment-count", index),
+                        format::count_noun(
+                            display.attachments.len() as u64,
+                            "attachment",
+                            "attachments",
+                        ),
                     )),
             )
             .child(div().flex().flex_wrap().gap(space::S2).children(chips))
@@ -1800,7 +1835,18 @@ impl Reader {
                 .border_1()
                 .child(
                     div()
-                        .id(("message-collapsed", index))
+                        .a11y(
+                            ("message-collapsed", index),
+                            Role::Button,
+                            format!(
+                                "{}{}, {}, {}, collapsed message",
+                                if display.draft { "Draft, " } else { "" },
+                                display.from_name,
+                                display.snippet,
+                                display.date_full
+                            ),
+                        )
+                        .aria_expanded(false)
                         .flex()
                         .items_center()
                         .gap(space::S3)
@@ -1852,8 +1898,23 @@ impl Reader {
                 .into_any_element();
         }
         let details_open = self.details_open.contains(&index);
+        // A heading per message: screen readers move between messages by
+        // heading, and activating it collapses the message.
         let header = div()
-            .id(("message-header", index))
+            .a11y_heading(
+                ("message-header", index),
+                2,
+                format!(
+                    "{}{}{} <{}>, {}, {}",
+                    if display.unread { "Unread, " } else { "" },
+                    if display.draft { "Draft, " } else { "" },
+                    display.from_name,
+                    display.from_email,
+                    display.recipients,
+                    display.date_full
+                ),
+            )
+            .aria_expanded(true)
             .flex()
             .items_center()
             .gap(space::S3)
@@ -1906,7 +1967,13 @@ impl Reader {
                     .child(
                         div().flex().child(
                             div()
-                                .id(("message-recipients", index))
+                                .a11y(
+                                    ("message-recipients", index),
+                                    Role::Button,
+                                    "Recipient details",
+                                )
+                                .aria_expanded(details_open)
+                                .aria_keyshortcuts("i")
                                 .flex()
                                 .items_center()
                                 .gap(space::S1)
@@ -1956,25 +2023,35 @@ impl Reader {
                 .rounded(radius::MD)
                 .bg(theme.surface_hover)
                 .text_size(text::SM)
-                .children(display.details.iter().map(|(label, value)| {
-                    div()
-                        .flex()
-                        .gap(space::S3)
-                        .child(
+                .children(
+                    display
+                        .details
+                        .iter()
+                        .enumerate()
+                        .map(|(n, (label, value))| {
                             div()
-                                .flex_none()
-                                .w(px(64.))
-                                .text_color(theme.text_faint)
-                                .child(label.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(theme.text_muted)
-                                .child(value.clone()),
-                        )
-                }))
+                                .a11y_text(
+                                    ("message-detail", index * 100 + n),
+                                    format!("{label}: {value}"),
+                                )
+                                .flex()
+                                .gap(space::S3)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(64.))
+                                        .text_color(theme.text_faint)
+                                        .child(label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(theme.text_muted)
+                                        .child(value.clone()),
+                                )
+                        }),
+                )
         });
         let blocked = (display.body.blocked_remote_images > 0).then(|| {
             div()
@@ -1988,13 +2065,16 @@ impl Reader {
                         .size(px(12.))
                         .color(theme.text_faint),
                 )
-                .child(format!(
-                    "{} not loaded. Romail never loads remote content.",
-                    format::count_noun(
-                        u64::from(display.body.blocked_remote_images),
-                        "remote image",
-                        "remote images"
-                    )
+                .child(a11y::text(
+                    ("message-blocked", index),
+                    format!(
+                        "{} not loaded. Romail never loads remote content.",
+                        format::count_noun(
+                            u64::from(display.body.blocked_remote_images),
+                            "remote image",
+                            "remote images"
+                        )
+                    ),
                 ))
         });
         // The body follows as list rows of its own; only the note that
@@ -2003,11 +2083,14 @@ impl Reader {
             div()
                 .text_size(text::BODY)
                 .text_color(theme.text_faint)
-                .child(if display.body_missing {
-                    "This message has not been downloaded yet."
-                } else {
-                    "(empty message)"
-                })
+                .child(a11y::text(
+                    ("message-no-body", index),
+                    if display.body_missing {
+                        "This message has not been downloaded yet."
+                    } else {
+                        "(empty message)"
+                    },
+                ))
         });
         card.rounded_t(radius::LG)
             .border_t_1()
@@ -2106,16 +2189,15 @@ impl Reader {
                         .size(px(26.))
                         .color(theme.danger),
                 )
-                .child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child("Could not load this conversation"),
-                )
+                .child(div().text_color(theme.text_muted).child(a11y::text(
+                    "reader-error-title",
+                    "Could not load this conversation",
+                )))
                 .child(
                     div()
                         .max_w(px(380.))
                         .text_size(text::SM)
-                        .child(error.clone()),
+                        .child(a11y::text("reader-error-detail", error.clone())),
                 )
                 .child(
                     Button::new("reader-retry", "Retry")
@@ -2130,11 +2212,14 @@ impl Reader {
                     .size(px(28.))
                     .color(theme.text_faint),
             )
-            .child(if self.loading {
-                "Loading…"
-            } else {
-                "No conversation selected"
-            })
+            .child(a11y::text(
+                "reader-empty",
+                if self.loading {
+                    "Loading…"
+                } else {
+                    "No conversation selected"
+                },
+            ))
             .child(
                 div()
                     .flex()
@@ -2239,13 +2324,16 @@ impl Render for Reader {
                                     } else {
                                         theme.text_faint
                                     })
-                                    .child(if self.error.is_some() {
-                                        "Could not refresh"
-                                    } else if self.loading {
-                                        "Loading…"
-                                    } else {
-                                        ""
-                                    }),
+                                    .children(
+                                        if self.error.is_some() {
+                                            Some("Could not refresh")
+                                        } else if self.loading {
+                                            Some("Loading…")
+                                        } else {
+                                            None
+                                        }
+                                        .map(|status| a11y::text("reader-status", status)),
+                                    ),
                             ),
                     )
                     .child(div().flex_1().min_h_0().child(area))
@@ -2275,8 +2363,19 @@ impl Render for Reader {
         };
         // The outer element carries no key context: a picker's text field
         // must not sit inside `MailNav`.
+        let reader_name: SharedString = match &self.thread {
+            Some(thread) if thread.detail.summary.subject.trim().is_empty() => {
+                "Conversation".into()
+            }
+            Some(thread) => {
+                format!("Conversation: {}", one_line(&thread.detail.summary.subject)).into()
+            }
+            None => "Conversation".into(),
+        };
         let frame = div()
             .id("reader")
+            .role(Role::Document)
+            .aria_label(reader_name)
             .key_context(format!("{} {}", context::MAIL_NAV, context::READER).as_str())
             .track_focus(&self.focus_handle);
         // The inline reply sits under the conversation, outside `MailNav`:

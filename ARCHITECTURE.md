@@ -1974,36 +1974,91 @@ saves the config and rebinds live. "Reset" per action and "Reset all".
   The code is never in argv, the environment, a file or a log.
   `disarm_watchdog` when the in-process timer cleared first.
 
-### Accessibility (A1) — approach
+### Accessibility (A1)
 
-The pinned GPUI revision **does** build an AccessKit tree and has a macOS
-adapter (`gpui_platform_macos/src/window.rs`, `a11y_init`); the app never
-annotated its elements, which is why VoiceOver saw nothing useful. The work
-is per view, by its owner, with the API in
-`crates/gpui/src/elements/interactivity.rs` at the pinned rev (read it;
-`docs/src/app/` has the accessibility guide): `.role(Role::…)`,
-`.aria_label(..)`, `.aria_description(..)`, `.aria_selected(..)`,
-`.aria_expanded(..)`, `.aria_toggled(..)`, `.aria_value(..)`,
-`.aria_level(..)`, `.aria_position_in_set(..)` / `.aria_size_of_set(..)`,
-`.aria_row_index(..)` / `.aria_row_count(..)`, `.aria_keyshortcuts(..)`,
-`.aria_active_descendant()`, `.on_a11y_action(..)`;
-`window.is_a11y_active()` to skip work when no assistive client is
-connected, and `window.debug_a11y_tree_json()` to assert on the tree in
-`#[gpui::test]`s. Requirements:
+The pinned GPUI revision builds an AccessKit tree and has a macOS adapter
+(`accesskit_macos::SubclassingAdapter`, `gpui_platform_macos/src/window.rs`),
+so there is no bridge of our own: the app annotates its elements and GPUI
+mirrors them into NSAccessibility. Upstream `main` has the same code, so the
+pin did not move.
 
-* every pane is a labelled group/landmark; the thread list is a list whose
-  rows expose sender, subject, snippet, date, unread/starred/attachment
-  state and position in set (virtualised rows report set size and index);
-* reader: headings per message, body text readable in order, links and
-  attachments as actionable elements; composer fields labelled; buttons and
-  icon buttons named; modals/overlays announce themselves and trap focus;
-* the shared components (`ui/components/*`) carry roles by default so
-  views get most of it for free;
-* verification is real: read the tree with an accessibility inspector
-  (`get_accessibility_tree` of the cua-driver tooling, or Accessibility
-  Inspector) on the running demo app, and with VoiceOver if a human is
-  available. If the adapter turns out not to deliver the tree in the
-  bundle, that is reported with what was observed, not papered over.
+**How it is wired.** An element is in the tree only when it has an id *and*
+a role. `ui/a11y.rs` is the vocabulary every view uses:
+
+* `div().a11y(id, role, label)`, `.a11y_text(id, text)`,
+  `.a11y_heading(id, level, text)` (trait `Accessible`), and
+  `a11y::text(id, text)` for a readable string. A plain string child is
+  drawn but **not** in the tree, so text that must be read is wrapped.
+* `a11y::live(element, assertive)` marks a live region; `a11y::announce`
+  speaks a sentence that has no element of its own through the `Announcer`
+  entity the shell renders (one zero-size `Status` node, a new node id per
+  sentence so repeats are spoken, removed after 8 s).
+* The shared components carry roles themselves: `Button`/`IconButton`
+  (name = label, else tooltip, else the icon's spoken name; shortcut,
+  disabled, selected), `ListRow` (`.label()`, `.position()`, `.active()`),
+  `ModalFrame` (dialog named by its title), `Toast` (live status; errors
+  assertive), `EmptyState`/`Callout`, `Chip` remove buttons, `TextField`
+  (its visible label names the input; masked inputs are `PasswordInput`
+  and expose no value).
+
+**The tree.** Window → `Mailboxes` list (accounts, mailboxes, labels with
+counts, section headings, sync status) → window toolbar → the thread list
+(a list named after the mailbox; each row is one option whose name is the
+precomputed `RowDisplay::spoken`: unread, starred, important, people,
+message count, subject, snippet, date, attachments, draft, snooze, mute,
+labels, account; with position and size of the set, although only the rows
+on screen exist) → the reader (a document named after the conversation:
+toolbar, subject heading, one level-2 heading per open message with
+sender/recipients/date, body paragraphs as text in reading order, links,
+attachments, collapsed messages as buttons, notices) → status bar. Overlays
+are dialogs: composer (From choices, To/Cc/Bcc groups that list the entered
+addresses, Subject, formatting toolbar, Message), command palette, search,
+pickers, help, settings (rows say name and value; switches and choices have
+state), add account, onboarding, assistant panel.
+
+**Focus and selection.** A pane that holds keyboard focus and moves a
+cursor (thread list, sidebar, settings, triage list) marks its cursor row
+with `aria_active_descendant()`: the focused accessibility node is the row,
+and it moves with `j`/`k`. Overlays whose focus stays in a text field
+(palette, search, pickers, recipient suggestions, send later) keep focus on
+the field and `announce` the row the selection moved to.
+
+**Actions.** AXPress is GPUI's click at the node: it runs the same
+`on_click` handler as the mouse, so no action has a second implementation.
+Body links are separate `Link` nodes with an explicit action handler that
+goes through the reader's `is_safe_link` check.
+
+**Announcements.** New mail ("3 new messages in Work": count and account,
+never sender or subject), every toast, and the one-time-code event: the
+toast says "One-time code copied"; the code itself is in no label, value or
+announcement, and there is no setting that changes that. Passwords and
+other secret settings are never in the tree (masked fields have no value;
+settings rows say "set, hidden").
+
+**Cost.** GPUI builds nothing until an assistive client asks
+(`nothing_is_built_until_a_client_attaches`); the labels are strings the
+views already hold, and the thread row's sentence is built with the row's
+other display strings, off the paint path.
+
+**Rules for new UI.** Ids must be unique under their parent (a duplicate
+panics in debug builds once a client is attached, and the node is dropped
+in release); `tests/accessibility.rs` walks the main views with a client
+attached. Text someone must be able to read goes through `a11y::text` or a
+labelled parent. Never put a secret in a label.
+
+**Not covered.** No AXShowMenu (the adapter has no such action; everything
+a context menu offers is in the palette). Body links are link nodes that
+cover their paragraph, not the exact words, and at most 32 per paragraph.
+Text fields expose label, value and placeholder; caret and selection
+ranges are whatever the composer's `TextInput` reports, and formatting
+(bold, lists) inside the editor is not described. Key hints, badges and
+chips are part of their row's name, not separate nodes. Inline images are
+named by their alt text or file name only. The notch popup, the widget,
+the menu-bar item and printed output are not part of this tree (the widget
+and menu bar are system UI with their own). The help overlay speaks keys
+as their glyphs. Verified by reading the tree through the macOS
+accessibility API and pressing elements through it; a session with
+VoiceOver by a person has not been done.
 
 ### Minor fixes (M1)
 

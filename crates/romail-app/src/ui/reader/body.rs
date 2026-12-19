@@ -14,9 +14,10 @@
 //! different site ([`link_mismatch`]).
 
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::{Icon, IconName, tooltip};
 use gpui::{
-    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveText,
+    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveText, Role,
     SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, prelude::*, px,
 };
 use romail_core::{BodyBlock, RenderedBody, TextSpan};
@@ -607,11 +608,16 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
         styled = styled.with_font_family_overrides(mono);
     }
     if prepared.links.is_empty() {
-        return styled.into_any_element();
+        // Text without an id is drawn but not read: the wrapper is the
+        // paragraph's static-text node.
+        return div()
+            .a11y_text(("body-text", id), prepared.text.clone())
+            .child(styled)
+            .into_any_element();
     }
     let ranges: Vec<Range<usize>> = prepared.links.iter().map(|l| l.range.clone()).collect();
     let (click_links, hover_links) = (prepared.links.clone(), prepared.links.clone());
-    InteractiveText::new(("body-text", id), styled)
+    let text = InteractiveText::new(("body-text", id), styled)
         .on_click(ranges, move |index, _window, cx| {
             // An explicit click on a link that the sanitiser and
             // `is_safe_link` both accepted: hand it to the system.
@@ -624,9 +630,39 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
                 .iter()
                 .find(|link| link.range.contains(&index))
                 .map(|link| tooltip::text(link.tooltip.clone(), None)(window, cx))
-        })
+        });
+    // The links of the paragraph as elements of their own, for assistive
+    // technology only: they cover the paragraph, draw nothing and take no
+    // mouse input. Activating one is the same explicit, user-made click as
+    // above, with the same safety check.
+    let links = prepared.links.iter().enumerate().map(|(n, link)| {
+        let visible = prepared.text.get(link.range.clone()).unwrap_or_default();
+        let url = link.url.clone();
+        div()
+            .a11y(
+                ("body-link", id * MAX_SPOKEN_LINKS + n),
+                Role::Link,
+                visible.to_owned(),
+            )
+            .aria_description(link.tooltip.clone())
+            .absolute()
+            .inset_0()
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                if is_safe_link(&url) {
+                    cx.open_url(&url);
+                }
+            })
+    });
+    div()
+        .relative()
+        .child(text)
+        .children(links.take(MAX_SPOKEN_LINKS))
         .into_any_element()
 }
+
+/// Links of one paragraph exposed to assistive technology (a paragraph
+/// with more is a link farm; the text itself is still read in full).
+const MAX_SPOKEN_LINKS: usize = 32;
 
 fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
     let theme = Theme::get(cx);
@@ -690,7 +726,7 @@ fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
             .font_family(theme.font_mono.clone())
             .text_size(text::SM)
             .line_height(px(18.))
-            .child(text.clone())
+            .child(a11y::text(("body-pre", id), text.clone()))
             .into_any_element(),
         PreparedBlock::Rule => div()
             .h(px(1.))
@@ -708,7 +744,7 @@ fn render_block(block: &PreparedBlock, id: usize, cx: &App) -> AnyElement {
                     .size(px(12.))
                     .color(theme.text_faint),
             )
-            .child(label.clone())
+            .child(a11y::text(("body-image", id), label.clone()))
             .into_any_element(),
     }
 }
@@ -757,6 +793,9 @@ pub fn render_body_row(
                 .child(
                     div()
                         .id(("quote-toggle", message_index * 1_000 + fold_ix))
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .aria_expanded(show_quotes)
                         .flex()
                         .items_center()
                         .gap(space::S1_5)

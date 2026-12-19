@@ -13,8 +13,8 @@
 use super::{ClickHandler, Icon, IconName, KeyHint, tooltip};
 use crate::theme::{Theme, radius, space, text};
 use gpui::{
-    Action, App, ClickEvent, ElementId, FontWeight, IntoElement, RenderOnce, SharedString, Window,
-    div, prelude::*, px,
+    Action, App, ClickEvent, ElementId, FontWeight, IntoElement, RenderOnce, Role, SharedString,
+    Window, div, prelude::*, px,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,9 +171,23 @@ impl RenderOnce for Button {
         let disabled = self.disabled;
         let on_click = self.on_click;
         let action = self.action;
+        // Read as its label; an icon-only button as its tooltip.
+        let name = match (&self.tooltip, self.label.is_empty()) {
+            (Some((tooltip, _)), true) => tooltip.clone(),
+            _ => self.label.clone(),
+        };
+        let shortcut = self
+            .key
+            .clone()
+            .or_else(|| self.tooltip.as_ref().and_then(|(_, key)| key.clone()));
 
         div()
             .id(self.id)
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_disabled(disabled)
+            .when_some(shortcut, |el, keys| el.aria_keyshortcuts(keys))
+            .when(self.selected, |el| el.aria_selected(true))
             .flex()
             .flex_none()
             .items_center()
@@ -239,6 +253,7 @@ pub struct IconButton {
     selected: bool,
     small: bool,
     color: Option<gpui::Hsla>,
+    label: Option<SharedString>,
     on_click: Option<ClickHandler>,
     action: Option<Box<dyn Action>>,
 }
@@ -253,6 +268,7 @@ impl IconButton {
             selected: false,
             small: false,
             color: None,
+            label: None,
             on_click: None,
             action: None,
         }
@@ -278,6 +294,12 @@ impl IconButton {
     }
     pub fn color(mut self, color: gpui::Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+    /// The accessible name, when it should differ from the tooltip (or
+    /// there is none). Without either, the icon's name is read.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
         self
     }
     pub fn on_click(
@@ -312,8 +334,18 @@ impl RenderOnce for IconButton {
         let disabled = self.disabled;
         let on_click = self.on_click;
         let action = self.action;
+        let name = self
+            .label
+            .or_else(|| self.tooltip.as_ref().map(|(label, _)| label.clone()))
+            .unwrap_or_else(|| self.icon.spoken().into());
+        let shortcut = self.tooltip.as_ref().and_then(|(_, key)| key.clone());
         div()
             .id(self.id)
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_disabled(disabled)
+            .when_some(shortcut, |el, keys| el.aria_keyshortcuts(keys))
+            .when(self.selected, |el| el.aria_selected(true))
             .flex()
             .flex_none()
             .items_center()

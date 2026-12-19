@@ -357,9 +357,21 @@ the widget, `apple/` holds the Swift sources of the widget.
   (`mail-parser`) and the same header rules in `romail-core`. Building
   outgoing mail and sanitising and rendering HTML exist once
   (`romail-gmail`) and serve both.
-- No accessibility tree: the pinned GPUI revision does not expose one, so
-  VoiceOver cannot read the window. Everything is reachable from the
-  keyboard, but the app is not usable with a screen reader.
+- Accessibility: the window has a macOS accessibility tree (VoiceOver,
+  Accessibility Inspector, Voice Control). Readable and operable: the
+  sidebar, the conversation list (each row says unread/starred state,
+  people, subject, snippet, date and labels), the reader (subject, one
+  heading per message, the text, links, attachments), the composer's
+  fields and buttons, search, the command palette, pickers, settings,
+  the shortcuts list, adding an account and the first-run screens. New
+  mail and every notice in the window are spoken; when a one-time code is
+  copied, Romail says that a code was copied, never the code. Limits: no
+  context menus through accessibility (use the palette, `cmd-k`); a link
+  in a message is offered as a link for its whole paragraph; formatting
+  inside the message editor is not described; the notch popup is not in
+  the tree. This was checked by reading the tree and pressing elements
+  through the accessibility API, not yet in a full VoiceOver session by a
+  person.
 - Drafts made in another Gmail client can be edited and sent (`Edit draft`
   in the conversation, or `enter` in Drafts); their formatting is reduced to
   plain text when they are saved from Romail.

@@ -951,9 +951,39 @@ impl Mailbox {
             ServiceEvent::AuthFailed { message, .. } => {
                 toast::show(Toast::error(format!("Sign-in failed: {message}")), cx);
             }
+            ServiceEvent::NewMail {
+                account_id,
+                message_ids,
+            } => {
+                // Spoken, not shown: the list and the notification show it.
+                // Only the count and the account, never content.
+                crate::ui::a11y::announce(
+                    new_mail_announcement(
+                        message_ids.len(),
+                        self.account(*account_id)
+                            .filter(|_| self.accounts.len() > 1)
+                            .map(Account::tag),
+                    ),
+                    cx,
+                );
+            }
             _ => {}
         }
         cx.emit(MailboxEvent::Service(event));
+    }
+}
+
+/// What a screen reader says when mail arrives: the count and, with more
+/// than one account, whose it is. Nothing from the messages themselves.
+pub fn new_mail_announcement(count: usize, account: Option<&str>) -> String {
+    let what = if count == 1 {
+        "1 new message".to_owned()
+    } else {
+        format!("{count} new messages")
+    };
+    match account {
+        Some(tag) => format!("{what} in {tag}"),
+        None => what,
     }
 }
 

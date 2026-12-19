@@ -1841,6 +1841,13 @@ impl Composer {
                     let active = Some(id) == current;
                     div()
                         .id(("composer-from", id.0 as usize))
+                        .role(Role::RadioButton)
+                        .aria_label(format!("Send from {}", account.tag()))
+                        .aria_toggled(if active {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
                         .flex()
                         .flex_none()
                         .items_center()

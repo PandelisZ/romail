@@ -57,6 +57,14 @@ pub struct RecipientField {
     _subscriptions: Vec<Subscription>,
 }
 
+/// `Name <address>`, or the bare address.
+fn spoken_address(address: &Address) -> String {
+    match &address.name {
+        Some(name) if !name.is_empty() => format!("{name} <{}>", address.email),
+        _ => address.email.clone(),
+    }
+}
+
 impl EventEmitter<RecipientEvent> for RecipientField {}
 
 impl Focusable for RecipientField {
@@ -71,10 +79,11 @@ impl RecipientField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::single_line(window, cx));
+        let label: SharedString = label.into();
+        let input = cx.new(|cx| TextInput::single_line(window, cx).labelled(label.clone()));
         let subscription = cx.subscribe(&input, Self::on_input_event);
         Self {
-            label: label.into(),
+            label,
             chips: Vec::new(),
             input,
             suggestions: Vec::new(),
@@ -226,6 +235,10 @@ impl RecipientField {
         }
         let count = self.suggestions.len() as isize;
         self.highlighted = (self.highlighted as isize + delta).rem_euclid(count) as usize;
+        // Keyboard focus stays in the field; say which suggestion is marked.
+        if let Some(address) = self.suggestions.get(self.highlighted) {
+            crate::ui::a11y::announce(spoken_address(address), cx);
+        }
         cx.notify();
         true
     }
@@ -406,6 +419,7 @@ impl Render for RecipientField {
                 let entity = entity.clone();
                 ListRow::new(("recipient-suggestion", index))
                     .selected(index == self.highlighted)
+                    .label(spoken_address(address))
                     .pane_focused(true)
                     .leading(Avatar::new(address.display().to_owned()).size(px(18.)))
                     .on_click(move |_, _, cx| {
@@ -440,8 +454,25 @@ impl Render for RecipientField {
                     .children(rows),
             ))
         });
+        // The addresses already entered are drawn as chips; the group's
+        // name lists them.
+        let entered = if self.chips.is_empty() {
+            format!("{} recipients, none yet", self.label)
+        } else {
+            format!(
+                "{} recipients: {}",
+                self.label,
+                self.chips
+                    .iter()
+                    .map(spoken_address)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         div()
             .id(("recipient-field", cx.entity_id()))
+            .role(gpui::Role::Group)
+            .aria_label(entered)
             .relative()
             .flex()
             .flex_wrap()

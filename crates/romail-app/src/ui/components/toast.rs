@@ -196,67 +196,78 @@ impl Render for ToastStack {
                     ToastTone::Error => (IconName::Warning, theme.danger),
                 };
                 let hover = theme.surface_hover;
-                div()
-                    .id(("toast", id as usize))
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .min_h(px(36.))
-                    .max_w(px(520.))
-                    .pl(space::S4)
-                    .pr(space::S2)
-                    .py(space::S1_5)
-                    // 36 px tall with the sheet radius: all but a capsule.
-                    .rounded(radius::SHEET)
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .bg(theme.glass_panel)
-                    .shadow(theme.shadow_panel())
-                    .font_family(theme.font_ui.clone())
-                    .text_size(text::BASE)
-                    .text_color(theme.text)
-                    .occlude()
-                    .child(Icon::new(icon).size(px(14.)).color(tint))
-                    .child(div().flex_1().min_w_0().child(entry.toast.message.clone()))
-                    .when_some(entry.toast.action.as_ref(), |el, (label, key, action)| {
-                        let action = action.boxed_clone();
-                        el.child(
-                            div()
-                                .id(("toast-action", id as usize))
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(space::S1_5)
-                                .h(px(24.))
-                                .px(space::S2)
-                                .rounded(radius::FULL)
-                                .cursor_pointer()
-                                .text_color(theme.accent_text)
-                                .font_weight(FontWeight::MEDIUM)
-                                .hover(move |style| style.bg(hover))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    window.dispatch_action(action.boxed_clone(), cx);
-                                    this.dismiss(id, cx);
-                                }))
-                                .child(label.clone())
-                                .when(!key.is_empty(), |el| el.child(KeyHint::new(key.clone()))),
-                        )
-                    })
-                    .child(
+                // A live region: spoken when it appears. Failures interrupt.
+                crate::ui::a11y::live(
+                    div()
+                        .id(("toast", id as usize))
+                        .role(gpui::Role::Status)
+                        .aria_label(entry.toast.message.clone()),
+                    entry.toast.tone == ToastTone::Error,
+                )
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .min_h(px(36.))
+                .max_w(px(520.))
+                .pl(space::S4)
+                .pr(space::S2)
+                .py(space::S1_5)
+                // 36 px tall with the sheet radius: all but a capsule.
+                .rounded(radius::SHEET)
+                .border_1()
+                .border_color(theme.border_strong)
+                .bg(theme.glass_panel)
+                .shadow(theme.shadow_panel())
+                .font_family(theme.font_ui.clone())
+                .text_size(text::BASE)
+                .text_color(theme.text)
+                .occlude()
+                .child(Icon::new(icon).size(px(14.)).color(tint))
+                .child(div().flex_1().min_w_0().child(entry.toast.message.clone()))
+                .when_some(entry.toast.action.as_ref(), |el, (label, key, action)| {
+                    let action = action.boxed_clone();
+                    el.child(
                         div()
-                            .id(("toast-close", id as usize))
+                            .id(("toast-action", id as usize))
+                            .role(gpui::Role::Button)
+                            .aria_label(label.clone())
+                            .when(!key.is_empty(), |el| el.aria_keyshortcuts(key.clone()))
                             .flex()
                             .flex_none()
                             .items_center()
-                            .justify_center()
-                            .size(px(22.))
+                            .gap(space::S1_5)
+                            .h(px(24.))
+                            .px(space::S2)
                             .rounded(radius::FULL)
                             .cursor_pointer()
-                            .text_color(theme.text_faint)
+                            .text_color(theme.accent_text)
+                            .font_weight(FontWeight::MEDIUM)
                             .hover(move |style| style.bg(hover))
-                            .on_click(cx.listener(move |this, _, _, cx| this.dismiss(id, cx)))
-                            .child(Icon::new(IconName::Close).size(px(12.))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.dispatch_action(action.boxed_clone(), cx);
+                                this.dismiss(id, cx);
+                            }))
+                            .child(label.clone())
+                            .when(!key.is_empty(), |el| el.child(KeyHint::new(key.clone()))),
                     )
+                })
+                .child(
+                    div()
+                        .id(("toast-close", id as usize))
+                        .role(gpui::Role::Button)
+                        .aria_label("Dismiss")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.))
+                        .rounded(radius::FULL)
+                        .cursor_pointer()
+                        .text_color(theme.text_faint)
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.dismiss(id, cx)))
+                        .child(Icon::new(IconName::Close).size(px(12.))),
+                )
             }))
     }
 }

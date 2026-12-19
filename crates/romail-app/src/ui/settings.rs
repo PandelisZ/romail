@@ -42,13 +42,14 @@ use crate::keymap::{AddAccount, Cancel, Confirm, SelectNext, SelectPrev, display
 use crate::persist;
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, ThemeMode, hex_color, radius, space, text};
+use crate::ui::a11y::Accessible as _;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{Button, Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
 use crate::ui::text_input::{self as ti, TextField, TextInput, TextInputEvent};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyDownEvent, ScrollHandle, Subscription, Window, div,
-    prelude::*, px,
+    Focusable, FontWeight, Global, KeyDownEvent, Role, ScrollHandle, Subscription, Toggled, Window,
+    div, prelude::*, px,
 };
 use pages::{
     CLEAR_DELAYS, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, UNDO_WINDOWS, account_swatches,
@@ -1294,7 +1295,16 @@ impl Settings {
                             let id = id.clone();
                             let active = option == *at;
                             div()
-                                .id(("settings-choice", index * 64 + option))
+                                .a11y(
+                                    ("settings-choice", index * 64 + option),
+                                    Role::RadioButton,
+                                    label.clone(),
+                                )
+                                .aria_toggled(if active {
+                                    Toggled::True
+                                } else {
+                                    Toggled::False
+                                })
                                 .px(space::S2)
                                 .h(px(22.))
                                 .flex()
@@ -1347,7 +1357,19 @@ impl Settings {
                     let active = Some(swatch) == *at;
                     let fill = color.as_deref().and_then(hex_color);
                     div()
-                        .id(("settings-swatch", index * 64 + swatch))
+                        .a11y(
+                            ("settings-swatch", index * 64 + swatch),
+                            Role::RadioButton,
+                            match color {
+                                Some(color) => format!("Colour {color}"),
+                                None => "No colour".to_owned(),
+                            },
+                        )
+                        .aria_toggled(if active {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1485,6 +1507,7 @@ impl Settings {
         match &row.control {
             Control::Header => {
                 return div()
+                    .a11y_heading(("settings-header", index), 2, row.label.clone())
                     .flex_none()
                     .px(space::S4)
                     .pt(if index == 0 { space::S3 } else { space::S5 })
@@ -1497,6 +1520,7 @@ impl Settings {
             }
             Control::Note => {
                 return div()
+                    .a11y_text(("settings-note", index), row.label.clone())
                     .flex_none()
                     .px(space::S4)
                     .pb(space::S1_5)
@@ -1534,8 +1558,22 @@ impl Settings {
             _ => None,
         };
         let control = self.render_control(index, row, selected, theme, cx);
+        // The cursor row is what a screen reader treats as focused while
+        // the settings list has the keyboard.
+        let role = match row.control {
+            Control::Toggle(_) => Role::Switch,
+            Control::Button { .. } => Role::Button,
+            _ => Role::ListBoxOption,
+        };
         div()
-            .id(("settings-row", index))
+            .a11y(("settings-row", index), role, row.spoken())
+            .aria_selected(selected)
+            .when(selected, |el| el.aria_active_descendant())
+            .map(|el| match row.control {
+                Control::Toggle(true) => el.aria_toggled(Toggled::True),
+                Control::Toggle(false) => el.aria_toggled(Toggled::False),
+                _ => el,
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -1607,6 +1645,9 @@ impl Render for Settings {
             ListRow::new(("settings-page", index))
                 .selected(target == page)
                 .pane_focused(false)
+                .label(format!("{} settings", target.title()))
+                .role(Role::Tab)
+                .active(false)
                 .leading(
                     Icon::new(target.icon())
                         .size(px(14.))
@@ -1633,7 +1674,11 @@ impl Render for Settings {
                 .child(label)
         };
         div()
-            .id("settings")
+            .a11y(
+                "settings",
+                Role::Group,
+                format!("Settings, {}", page.title()),
+            )
             .key_context("Settings Modal")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_cursor(1, cx)))

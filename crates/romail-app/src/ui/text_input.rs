@@ -1964,6 +1964,8 @@ impl Render for TextInput {
         };
         let role = if self.multiline {
             Role::MultilineTextInput
+        } else if self.masked {
+            Role::PasswordInput
         } else {
             Role::TextInput
         };
@@ -2673,6 +2675,13 @@ impl TextField {
 
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The visible label names the field for assistive technology too,
+        // unless the input was given a name of its own.
+        if let Some(label) = self.label.clone()
+            && self.input.read(cx).label.is_empty()
+        {
+            self.input.update(cx, |input, _| input.label = label);
+        }
         let theme = Theme::get(cx);
         let input = self.input.read(cx);
         let focus_handle = input.focus_handle.clone();
@@ -2687,6 +2696,8 @@ impl RenderOnce for TextField {
             theme.border_strong
         };
         let (label_color, icon_color) = (theme.text_faint, theme.text_faint);
+        // The visible label names the field for assistive technology too,
+        // unless the input was given a name of its own.
         div()
             .id(("text-field", self.input.entity_id()))
             .flex()

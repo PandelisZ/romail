@@ -94,7 +94,7 @@ impl RenderOnce for EmptyState {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .text_center()
-                            .child(self.title),
+                            .child(gpui::text!(self.title)),
                     )
                     .when_some(self.body, |el, body| {
                         el.child(
@@ -102,7 +102,7 @@ impl RenderOnce for EmptyState {
                                 .text_size(text::BASE)
                                 .text_color(theme.text_muted)
                                 .text_center()
-                                .child(body),
+                                .child(gpui::text!(body)),
                         )
                     })
                     .when(!self.actions.is_empty(), |el| {
@@ -178,14 +178,14 @@ impl RenderOnce for Callout {
                             .text_size(text::BASE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(self.title),
+                            .child(gpui::text!(self.title)),
                     )
                     .when_some(self.body, |el, body| {
                         el.child(
                             div()
                                 .text_size(text::SM)
                                 .text_color(theme.text_muted)
-                                .child(body),
+                                .child(gpui::text!(body)),
                         )
                     }),
             )

@@ -649,7 +649,24 @@ impl CommandPalette {
         self.selected = (self.selected as isize + delta).rem_euclid(count) as usize;
         self.moved = true;
         self.reveal_selected();
+        // Keyboard focus stays in the text field; say where the cursor is.
+        crate::ui::a11y::announce(self.spoken_row(self.selected), cx);
         cx.notify();
+    }
+
+    /// A result row as a screen reader says it.
+    fn spoken_row(&self, row_ix: usize) -> gpui::SharedString {
+        let Some(item) = self.rows.get(row_ix).map(|row| &self.items[row.item]) else {
+            return gpui::SharedString::default();
+        };
+        let mut text = item.title.to_string();
+        if !item.detail.is_empty() {
+            text.push_str(&format!(", {}", item.detail));
+        }
+        if !item.keys.is_empty() {
+            text.push_str(&format!(", shortcut {}", item.keys));
+        }
+        text.into()
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -790,6 +807,8 @@ impl Render for CommandPalette {
                 });
                 ListRow::new(("palette-row", row_ix))
                     .selected(selected)
+                    .label(self.spoken_row(row_ix))
+                    .position(row_ix + 1, self.rows.len())
                     .height(px(ROW_HEIGHT))
                     .leading(Icon::new(item.icon).size(px(14.)).color(icon_color))
                     .child(
@@ -835,6 +854,11 @@ impl Render for CommandPalette {
             .on_action(cx.listener(Self::confirm))
             .child(
                 ModalFrame::new()
+                    .label(if self.scope == PaletteScope::Labels {
+                        "Go to label"
+                    } else {
+                        "Command palette"
+                    })
                     .width(px(620.))
                     .max_height(px(470.))
                     .flush()
@@ -853,7 +877,7 @@ impl Render for CommandPalette {
                         div()
                             .p(space::S5)
                             .text_color(theme.text_faint)
-                            .child("Nothing matches")
+                            .child(crate::ui::a11y::text("palette-empty", "Nothing matches"))
                             .into_any_element()
                     } else {
                         div()

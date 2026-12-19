@@ -18,6 +18,7 @@
 
 use crate::keymap::{ApproveConfirmation, Cancel, context, display_keys};
 use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::Accessible as _;
 use crate::ui::components::{Button, ModalFrame, ScrollArea};
 use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, FontWeight, ScrollHandle,
@@ -168,8 +169,12 @@ impl Render for McpConfirm {
             .client
             .clone()
             .unwrap_or_else(|| "A client that did not give a name".to_owned());
-        let details = request.details.iter().map(|detail| {
+        let details = request.details.iter().enumerate().map(|(n, detail)| {
             div()
+                .a11y_text(
+                    ("mcp-detail", n),
+                    format!("{}: {}", detail.label, detail.value),
+                )
                 .flex()
                 .flex_none()
                 .gap(space::S3)
@@ -189,8 +194,16 @@ impl Render for McpConfirm {
                         .child(detail.value.clone()),
                 )
         });
+        // The whole question is the name of the focused element, so it is
+        // read when the prompt takes the keyboard.
+        let question = format!(
+            "An agent asks: {}. {} Asked by \"{client}\" through the {} tool.",
+            action_title(request.action),
+            request.summary,
+            request.tool
+        );
         div()
-            .id("mcp-confirm")
+            .a11y("mcp-confirm", gpui::Role::Group, question)
             .key_context(context::MCP_CONFIRM)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ApproveConfirmation, _, cx| {
@@ -212,7 +225,10 @@ impl Render for McpConfirm {
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
-                                    .child(request.summary.clone()),
+                                    .child(crate::ui::a11y::text(
+                                        "mcp-summary",
+                                        request.summary.clone(),
+                                    )),
                             )
                             .child(
                                 div()
@@ -246,10 +262,13 @@ impl Render for McpConfirm {
                                 div()
                                     .text_size(text::XS)
                                     .text_color(theme.text_faint)
-                                    .child(format!(
-                                        "Denied automatically in {}:{:02} if you do nothing.",
-                                        left / 60,
-                                        left % 60
+                                    .child(crate::ui::a11y::text(
+                                        "mcp-expiry",
+                                        format!(
+                                            "Denied automatically in {}:{:02} if you do nothing.",
+                                            left / 60,
+                                            left % 60
+                                        ),
                                     )),
                             ),
                     )

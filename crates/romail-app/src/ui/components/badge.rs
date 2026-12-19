@@ -135,11 +135,13 @@ impl RenderOnce for Chip {
             .when_some(self.color, |el, color| {
                 el.child(div().size(px(6.)).rounded(radius::FULL).bg(color))
             })
-            .child(self.label)
+            .child(self.label.clone())
             .when_some(self.remove, |el, (id, handler)| {
                 el.child(
                     div()
                         .id(id)
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Remove {}", self.label))
                         .rounded(radius::SM)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
