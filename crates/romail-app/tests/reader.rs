@@ -106,6 +106,9 @@ struct TestService {
     /// Where `fetch_attachment` writes files (`None`: fail like the demo).
     attachments_dir: Option<PathBuf>,
     fail_loads: AtomicBool,
+    /// Serve a cached copy without bodies (as a real cache holds a thread
+    /// whose bodies have not been downloaded yet).
+    cached_without_bodies: AtomicBool,
     fetched: Mutex<Vec<String>>,
     /// Serve this HTML as the body of every message, converted by the real
     /// sanitising renderer.
@@ -125,6 +128,7 @@ impl TestService {
             add_risky_attachment: false,
             attachments_dir: None,
             fail_loads: AtomicBool::new(false),
+            cached_without_bodies: AtomicBool::new(false),
             fetched: Mutex::new(Vec::new()),
             html_body: None,
             html_thread: Mutex::new(None),
@@ -194,6 +198,16 @@ impl MailService for TestService {
             });
         }
         Ok(detail)
+    }
+    fn load_thread_cached(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>> {
+        if !self.cached_without_bodies.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut detail = self.inner.load_thread(key)?;
+        for entry in &mut detail.messages {
+            entry.body = None;
+        }
+        Ok(Some(detail))
     }
     fn render_body(&self, body: &MessageBody) -> RenderedBody {
         if self.html_body.is_some() && body.html.is_some() {
@@ -1099,6 +1113,42 @@ fn a_thread_that_cannot_be_loaded_shows_an_error_and_retries(cx: &mut TestAppCon
             "stale content beats a blank pane"
         );
         assert!(reader.error().is_some());
+    });
+}
+
+#[gpui::test]
+fn the_cached_conversation_shows_while_its_bodies_download(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let details = inbox_details(&fixture.provider);
+    let key = details[4].summary.key.clone();
+    // The bodies are not cached and the download fails: the headers the
+    // cache does have are drawn rather than a blank pane.
+    fixture
+        .service
+        .cached_without_bodies
+        .store(true, Ordering::SeqCst);
+    fixture.service.fail_loads.store(true, Ordering::SeqCst);
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_open_thread(Some(key.clone()), cx)
+        });
+        shell.focus_pane(Pane::Reader, window, cx);
+    });
+    cx.run_until_parked();
+    fixture.reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().expect("the cached conversation is drawn");
+        assert_eq!(thread.detail.summary.key, key);
+        assert!(thread.messages.iter().all(|m| m.body_missing));
+        assert!(reader.error().is_some());
+    });
+
+    // Once the download works the bodies replace the placeholders.
+    fixture.service.fail_loads.store(false, Ordering::SeqCst);
+    keys(cx, "s");
+    fixture.reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().expect("still drawn");
+        assert!(reader.error().is_none());
+        assert!(thread.messages.iter().any(|m| !m.body_missing));
     });
 }
 

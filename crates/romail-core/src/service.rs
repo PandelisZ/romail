@@ -322,6 +322,15 @@ pub trait MailService: Send + Sync + 'static {
     /// itself is cached.
     fn load_thread(&self, key: &ThreadKey) -> Result<ThreadDetail>;
 
+    /// The thread as cached, without touching the network: bodies that
+    /// have not been downloaded are `None`. `None` when the thread is not
+    /// cached. Lets the reader draw headers at once while
+    /// [`MailService::load_thread`] fetches the bodies.
+    fn load_thread_cached(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>> {
+        let _ = key;
+        Ok(None)
+    }
+
     /// Convert an untrusted body into display-safe blocks (pure CPU: plain
     /// text is linkified and quote-folded; HTML is parsed and reduced to an
     /// allow-list of text styles). Never fetches anything.

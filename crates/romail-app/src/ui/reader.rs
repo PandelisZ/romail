@@ -349,7 +349,30 @@ fn load_thread(
     key: &ThreadKey,
     me: Option<&str>,
 ) -> romail_core::Result<LoadedThread> {
-    let detail = service.load_thread(key)?;
+    Ok(prepare_thread(service, service.load_thread(key)?, me))
+}
+
+/// The cached thread, ready to draw, when some of its bodies still have to
+/// be downloaded (`None` when it is complete or not cached: then the full
+/// load is just as fast).
+fn load_cached_thread(
+    service: &dyn MailService,
+    key: &ThreadKey,
+    me: Option<&str>,
+) -> Option<LoadedThread> {
+    let detail = service.load_thread_cached(key).ok().flatten()?;
+    let incomplete = detail
+        .messages
+        .iter()
+        .any(|entry| entry.body.is_none() && !entry.message.id.is_local());
+    incomplete.then(|| prepare_thread(service, detail, me))
+}
+
+fn prepare_thread(
+    service: &dyn MailService,
+    detail: ThreadDetail,
+    me: Option<&str>,
+) -> LoadedThread {
     #[allow(unused_mut)]
     let mut bodies: Vec<RenderedBody> = detail
         .messages
@@ -383,7 +406,7 @@ fn load_thread(
     for entry in &mut detail.messages {
         entry.body = None;
     }
-    Ok(LoadedThread { detail, messages })
+    LoadedThread { detail, messages }
 }
 
 /// What to do with an attachment.
@@ -422,6 +445,9 @@ pub struct Reader {
     pane_width: f32,
     thread: Option<Arc<LoadedThread>>,
     loading: bool,
+    /// The cached thread is on screen and its missing bodies are being
+    /// downloaded.
+    fetching_bodies: bool,
     error: Option<SharedString>,
     generation: u64,
     /// The message `n`/`p` last moved to.
@@ -488,6 +514,7 @@ impl Reader {
             pane_width: 0.,
             thread: None,
             loading: false,
+            fetching_bodies: false,
             error: None,
             generation: 0,
             message_cursor: 0,
@@ -784,6 +811,7 @@ impl Reader {
             self.cancel.cancel();
             self.thread = None;
             self.loading = false;
+            self.fetching_bodies = false;
             self.error = None;
             self.header_chips.clear();
             self.marked_read = None;
@@ -804,6 +832,30 @@ impl Reader {
             .account(key.account_id)
             .map(|account| account.email.clone());
         cx.spawn(async move |this, cx| {
+            // Draw what the cache has at once (headers, snippets, the bodies
+            // already downloaded); the rest follows from the network.
+            let (early_service, early_key, early_me) = (service.clone(), key.clone(), me.clone());
+            let early = cx
+                .background_spawn(async move {
+                    load_cached_thread(early_service.as_ref(), &early_key, early_me.as_deref())
+                })
+                .await;
+            if let Some(thread) = early {
+                let current = this
+                    .update(cx, |this, cx| {
+                        if this.generation != generation {
+                            return false;
+                        }
+                        this.fetching_bodies = true;
+                        this.show(thread, cx);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !current {
+                    return;
+                }
+            }
             let loaded = cx
                 .background_spawn(async move { load_thread(service.as_ref(), &key, me.as_deref()) })
                 .await;
@@ -812,6 +864,7 @@ impl Reader {
                     return;
                 }
                 this.loading = false;
+                this.fetching_bodies = false;
                 match loaded {
                     Ok(thread) => this.show(thread, cx),
                     Err(error) => {
@@ -2118,17 +2171,29 @@ impl Reader {
         // The body follows as list rows of its own; only the note that
         // there is none belongs to this segment.
         let no_body = display.body.is_empty().then(|| {
+            let downloading = display.body_missing && self.fetching_bodies;
             div()
+                .flex()
+                .flex_col()
+                .gap(space::S2)
                 .text_size(text::BODY)
-                .text_color(theme.text_faint)
-                .child(a11y::text(
+                .when(downloading && !display.snippet.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .child(display.snippet.clone()),
+                    )
+                })
+                .child(div().text_color(theme.text_faint).child(a11y::text(
                     ("message-no-body", index),
-                    if display.body_missing {
+                    if downloading {
+                        "Downloading…"
+                    } else if display.body_missing {
                         "This message has not been downloaded yet."
                     } else {
                         "(empty message)"
                     },
-                ))
+                )))
         });
         card.rounded_t(radius::LG)
             .border_t_1()

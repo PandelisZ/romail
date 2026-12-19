@@ -8,7 +8,7 @@ use crate::app::LaunchOptions;
 use crate::keymap::CheckForUpdates;
 use crate::ui::components::toast::{self, Toast};
 use gpui::{App, Global};
-use romail_core::update::{UpdateConfig, UpdateHooks, Updater, UpdaterStatus};
+use romail_core::update::{UpdateHooks, Updater, UpdaterStatus};
 use romail_platform::updater::SparkleUpdater;
 use std::sync::Arc;
 
@@ -32,11 +32,14 @@ pub fn install(options: &LaunchOptions, cx: &mut App) {
     let updater: Arc<dyn Updater> = if options.demo {
         // Sparkle relaunches without arguments, which would reopen the app
         // on the user's real data.
-        Arc::new(SparkleUpdater::unavailable("Updates are off in the demo", hooks))
+        Arc::new(SparkleUpdater::unavailable(
+            "Updates are off in the demo",
+            hooks,
+        ))
     } else {
         let config = crate::integration::ui::backend(cx)
             .map(|backend| backend.config().updates)
-            .unwrap_or_else(UpdateConfig::default);
+            .unwrap_or_default();
         Arc::new(SparkleUpdater::start(hooks, config))
     };
     cx.set_global(Updates(updater));
@@ -50,7 +53,10 @@ pub fn install(options: &LaunchOptions, cx: &mut App) {
             return;
         }
         if let Err(error) = updater.check_now() {
-            toast::show(Toast::error(format!("Could not check for updates: {error}")), cx);
+            toast::show(
+                Toast::error(format!("Could not check for updates: {error}")),
+                cx,
+            );
         }
     });
 }

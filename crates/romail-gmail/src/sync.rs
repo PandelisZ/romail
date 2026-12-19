@@ -116,13 +116,20 @@ pub struct EngineTuning {
     /// this long (a short Gmail outage must not undo the user's changes or
     /// drop a queued message).
     pub give_up_after: Duration,
-    /// Newest inbox threads whose bodies are fetched ahead of time.
+    /// Newest inbox threads whose bodies are fetched ahead of time, so
+    /// opening one draws at once instead of waiting on the server.
     pub prefetch_threads: u32,
-    /// Bodies fetched per cycle at most.
+    /// Bodies fetched per request; a cycle keeps requesting until the
+    /// newest [`Self::prefetch_threads`] are complete (at most
+    /// [`PREFETCH_ROUNDS`] requests).
     pub prefetch_messages_per_cycle: usize,
     /// Threads per `apply_remote_batch` transaction.
     pub batch_threads: usize,
 }
+
+/// Prefetch requests per sync cycle at most (each of
+/// [`EngineTuning::prefetch_messages_per_cycle`] bodies).
+pub const PREFETCH_ROUNDS: usize = 5;
 
 impl Default for EngineTuning {
     fn default() -> Self {
@@ -131,8 +138,8 @@ impl Default for EngineTuning {
             backoff_max: Duration::from_secs(300),
             max_attempts: 8,
             give_up_after: Duration::from_secs(15 * 60),
-            prefetch_threads: 25,
-            prefetch_messages_per_cycle: 60,
+            prefetch_threads: 150,
+            prefetch_messages_per_cycle: 100,
             batch_threads: 100,
         }
     }
@@ -959,10 +966,23 @@ impl SyncEngine {
         Ok(())
     }
 
-    /// Fetch bodies for the newest inbox threads that lack them.
+    /// Fetch bodies for the newest inbox threads that lack them, a batch
+    /// at a time, until they are complete or [`PREFETCH_ROUNDS`] batches
+    /// have gone this cycle.
     fn prefetch_bodies(&self) -> Result<()> {
+        for _ in 0..PREFETCH_ROUNDS {
+            if !self.prefetch_batch()? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// One batch of [`Self::prefetch_bodies`]; `false` when nothing was
+    /// left to fetch.
+    fn prefetch_batch(&self) -> Result<bool> {
         if self.tuning.prefetch_threads == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let query = ThreadQuery::new(
             AccountScope::One(self.account_id),
@@ -984,7 +1004,7 @@ impl SyncEngine {
         }
         wanted.truncate(self.tuning.prefetch_messages_per_cycle);
         if wanted.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.cancel.check()?;
         let messages = self.backend.get_messages(&wanted, MessageFormat::Full)?;
@@ -992,6 +1012,9 @@ impl SyncEngine {
             .iter()
             .map(|m| (m.message.thread_id.clone(), m.message.id.clone()))
             .collect();
+        // Messages the server no longer has would be asked for again and
+        // again: go on only while every one asked for arrives.
+        let complete = loaded.len() == wanted.len();
         let batch = RemoteBatch {
             messages,
             ..Default::default()
@@ -1005,7 +1028,7 @@ impl SyncEngine {
                 message_id,
             });
         }
-        Ok(())
+        Ok(complete)
     }
 
     // ----- outbox ------------------------------------------------------------------------

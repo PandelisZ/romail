@@ -333,6 +333,18 @@ impl ImapBackend {
         Ok(folders)
     }
 
+    /// On Gmail, All Mail: messages and threads are looked up there first,
+    /// and a pooled connection that has it selected saves a SELECT (slow on
+    /// a large mailbox). `None` before the folders are known.
+    fn all_mail_hint(&self) -> Option<String> {
+        let folders = self.folders.lock();
+        let folders = folders.as_ref()?;
+        if !folders.gmail {
+            return None;
+        }
+        folders.by_role(Role::All).map(|f| f.name.clone())
+    }
+
     pub(crate) fn note_count(&self, mailbox: &str, exists: u32) {
         self.counts.lock().insert(mailbox.to_owned(), exists);
     }
@@ -759,7 +771,14 @@ impl ImapBackend {
         if numbers.is_empty() {
             return Ok(out);
         }
+        // A message id names one message: once every one is found (nearly
+        // always in All Mail, searched first) Trash and Spam need no
+        // SELECT and SEARCH round trips. Thread ids span folders.
+        let by_message = key == "X-GM-MSGID";
         for folder in self.gmail_places(folders, false) {
+            if by_message && out.len() >= numbers.len() {
+                break;
+            }
             let ctx = self.enter(conn, folders, folder)?;
             let uids = Self::search_numbers(conn, key, numbers)?;
             if !uids.is_empty() {
@@ -1740,7 +1759,8 @@ impl MailBackend for ImapBackend {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let messages = self.with_conn(None, |conn| {
+        let all_mail = self.all_mail_hint();
+        let messages = self.with_conn(all_mail.as_deref(), |conn| {
             let folders = self.folder_list(conn, false)?;
             let messages = if folders.gmail {
                 let numbers: Vec<u64> = ids
@@ -1782,7 +1802,8 @@ impl MailBackend for ImapBackend {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let messages = self.with_conn(None, |conn| {
+        let all_mail = self.all_mail_hint();
+        let messages = self.with_conn(all_mail.as_deref(), |conn| {
             let folders = self.folder_list(conn, false)?;
             let messages = if folders.gmail {
                 let numbers: Vec<u64> = ids
