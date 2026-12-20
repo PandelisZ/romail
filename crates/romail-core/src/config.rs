@@ -464,12 +464,35 @@ impl Default for UiConfig {
 }
 
 /// **(Round 4, R1/R2)** `[reading]`: how message bodies are shown.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReadingConfig {
     /// "Prefer plain text": render the `text/plain` part whenever a message
-    /// has one (default off: the HTML part wins unless degenerate).
+    /// has one (default off: the HTML part wins unless degenerate). Wins
+    /// over [`ReadingConfig::full_html`] when the message has a plain part.
     pub prefer_plain_text: bool,
+    /// "Show emails as designed (full HTML)": HTML mail is shown with the
+    /// system web engine (macOS `WKWebView`; scripts off, no navigation,
+    /// nothing stored), exactly as its sender laid it out. **Off by
+    /// default**: the readable renderer, which never loads anything, is the
+    /// default. Ignored where there is no web view (Windows).
+    pub full_html: bool,
+    /// "Load remote images in full HTML": with `full_html`, let the
+    /// message load its `http(s)` images, styles and fonts. Off blocks
+    /// every remote load (the document's Content-Security-Policy allows
+    /// only `data:`). On by default; has no effect without `full_html` or
+    /// a message shown as designed.
+    pub full_html_remote_images: bool,
+}
+
+impl Default for ReadingConfig {
+    fn default() -> Self {
+        Self {
+            prefer_plain_text: false,
+            full_html: false,
+            full_html_remote_images: true,
+        }
+    }
 }
 
 impl ReadingConfig {
@@ -677,6 +700,40 @@ mod tests {
         assert!(!c.demo);
         let err = c.google.require_client_id().unwrap_err();
         assert!(matches!(err, Error::Config(ref m) if m.contains("ROMAIL_GOOGLE_CLIENT_ID")));
+    }
+
+    /// `[reading]`: full HTML is opt-in, remote images in it default on,
+    /// and a config written before the setting existed still loads.
+    #[test]
+    fn full_html_is_off_by_default_and_round_trips() {
+        let reading = ReadingConfig::default();
+        assert!(!reading.full_html);
+        assert!(reading.full_html_remote_images);
+        assert!(!reading.prefer_plain_text);
+        assert_eq!(AppConfig::default().reading, reading);
+
+        // Old configs: no new keys, or no `[reading]` at all.
+        let old: AppConfig = toml::from_str("[reading]\nprefer_plain_text = true\n").unwrap();
+        assert!(old.reading.prefer_plain_text);
+        assert!(!old.reading.full_html);
+        assert!(old.reading.full_html_remote_images);
+        let none: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(none.reading, ReadingConfig::default());
+
+        let chosen = ReadingConfig {
+            prefer_plain_text: false,
+            full_html: true,
+            full_html_remote_images: false,
+        };
+        let config = AppConfig {
+            reading: chosen.clone(),
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("full_html = true"), "{text}");
+        assert!(text.contains("full_html_remote_images = false"), "{text}");
+        let back: AppConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.reading, chosen);
     }
 
     /// Only the user's own data directory reaches the existing Keychain

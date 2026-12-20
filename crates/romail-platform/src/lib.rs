@@ -33,6 +33,7 @@
 //! | [`effects`]       | no    | **(Round 4)** Metal / vibrancy effects behind GPUI (owner motion) |
 //! | [`login_item`]    | no    | **(Round 4, A2)** open at login, `SMAppService` (owner engine-items) |
 //! | [`mail_handler`]  | no    | **(Round 4, A3)** default `mailto:` handler (owner app-items) |
+//! | [`webview`]       | mixed | full-HTML mail: [`webview::policy`] (pure) and the locked-down `WKWebView` |
 //!
 //! Signing, entitlements and what `scripts/bundle.sh` must do: see
 //! `PLATFORM.md` next to this crate's manifest.
@@ -82,6 +83,7 @@ pub mod signals;
 pub mod updater;
 pub mod urls;
 pub mod watchdog;
+pub mod webview;
 pub mod widget;
 
 /// Whether the process runs from an application bundle (as opposed to

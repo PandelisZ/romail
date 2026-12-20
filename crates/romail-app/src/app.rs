@@ -328,6 +328,9 @@ pub fn run(options: LaunchOptions) {
         AppState::install(backend.services(), cx);
         crate::startup::mark("state_installed");
         init(&options, cx);
+        // Full HTML ("Show emails as designed"): WebKit on macOS; nothing
+        // elsewhere (the setting is then hidden and mail stays readable).
+        crate::ui::reader::designed::install_platform(cx);
         crate::startup::mark("init_done");
         integration::ui::install(backend.clone(), cx);
         crate::updates::install(&options, cx);

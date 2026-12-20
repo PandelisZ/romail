@@ -44,6 +44,8 @@ romail-canvas.workspace = true
 romail-avatars.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 anyhow.workspace = true
+# `data:` URIs for the inline images of full-HTML mail (reader/designed.rs).
+base64.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 futures.workspace = true
@@ -56,6 +58,11 @@ smallvec.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# GPUI's NSView (scroll target of the full-HTML web view), through the
+# `HasWindowHandle` GPUI's `Window` implements. Already in the lock file.
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

@@ -234,6 +234,33 @@ impl Settings {
             )
             .help("Show the plain-text version of a message when it has one."),
         );
+        // Full HTML: only where there is a web view (macOS).
+        if crate::ui::reader::designed::available(cx) {
+            rows.push(
+                Row::toggle(
+                    RowId::FullHtml,
+                    "Show emails as designed (full HTML)",
+                    config.reading.full_html,
+                )
+                .help(
+                    "Show HTML mail with the system web engine, as its sender laid it out. \
+                     Scripts never run and links open in your browser. Off shows Romail's \
+                     readable view, which loads nothing. Each message can switch either way.",
+                ),
+            );
+            rows.push(
+                Row::toggle(
+                    RowId::FullHtmlRemoteImages,
+                    "Load remote images in full HTML",
+                    config.reading.full_html_remote_images,
+                )
+                .help(
+                    "Images, styles and fonts from the sender's servers, which can tell \
+                     when and where a message was opened. Off blocks every remote load.",
+                )
+                .disabled(!config.reading.full_html),
+            );
+        }
         // A18 / avatars: where sender pictures come from.
         rows.push(Row::header("Sender pictures"));
         rows.push(

@@ -1330,7 +1330,7 @@ fn highlight(style: RunStyle, theme: &Theme) -> HighlightStyle {
 /// Open `link` if it is still safe: the only way a body opens anything.
 /// A3: `mailto:` opens Romail's own composer (from the account in view);
 /// web links go to the system browser.
-fn open_link(url: &str, window: &mut gpui::Window, cx: &mut App) {
+pub(crate) fn open_link(url: &str, window: &mut gpui::Window, cx: &mut App) {
     if !is_safe_link(url) {
         return;
     }
@@ -1660,12 +1660,12 @@ fn render_images(
             }
             (_, _, Some(_)) => "Image from the message, loading…".into(),
             (Some(link), _, None) => format!(
-                "{} Not loaded: Romail never loads remote content.",
+                "{} Not loaded: the readable view never loads remote content.",
                 link.tooltip
             )
             .into(),
             (None, true, None) => {
-                "Remote image, not loaded: Romail never loads remote content.".into()
+                "Remote image, not loaded: the readable view never loads remote content.".into()
             }
             (None, false, None) => "Image from the message, not shown.".into(),
         };

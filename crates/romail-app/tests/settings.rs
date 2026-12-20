@@ -1776,3 +1776,34 @@ fn the_model_picker_works_with_the_mouse(cx: &mut TestAppContext) {
         Some("roder/supergrok/grok-4.7")
     );
 }
+
+#[gpui::test]
+fn full_html_is_offered_only_with_a_web_view_and_off_by_default(cx: &mut TestAppContext) {
+    // No web view on this platform (Windows): the rows are not there.
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    assert!(row(&settings, &RowId::FullHtml, cx).is_none());
+    assert!(row(&settings, &RowId::FullHtmlRemoteImages, cx).is_none());
+
+    // With one: off by default, remote images on but greyed out.
+    let fake = romail_app::ui::reader::designed::FakeHtmlSurfaces::new();
+    cx.update(|_, cx| fake.install(cx));
+    settings.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let full = row(&settings, &RowId::FullHtml, cx).expect("the full HTML row");
+    assert_eq!(full.label, "Show emails as designed (full HTML)");
+    assert!(!full.disabled);
+    let remote = row(&settings, &RowId::FullHtmlRemoteImages, cx).expect("the remote row");
+    assert_eq!(remote.label, "Load remote images in full HTML");
+    assert!(remote.disabled, "only meaningful with full HTML on");
+    assert!(!config(cx).reading.full_html);
+    assert!(config(cx).reading.full_html_remote_images);
+
+    select(&settings, RowId::FullHtml, cx);
+    keys(cx, "enter");
+    assert!(config(cx).reading.full_html);
+    let remote = row(&settings, &RowId::FullHtmlRemoteImages, cx).unwrap();
+    assert!(!remote.disabled);
+    select(&settings, RowId::FullHtmlRemoteImages, cx);
+    keys(cx, "enter");
+    assert!(!config(cx).reading.full_html_remote_images);
+}

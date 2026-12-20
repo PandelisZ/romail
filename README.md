@@ -536,8 +536,15 @@ the widget, `apple/` holds the Swift sources of the widget.
 - Nothing is notarised. `scripts/bundle.sh` signs ad-hoc by default and with
   a Developer ID and an App Group when given `--team-id` and `--sign`; such
   a build was made and launched locally, never distributed.
-- HTML mail is converted to styled text. Remote images are never loaded and
-  there is no way to turn them on; inline images are listed as attachments.
+- HTML mail is converted to styled text by default. That readable view
+  never loads remote content; inline images are listed as attachments.
+  Settings > Reading > "Show emails as designed (full HTML)" (off by default,
+  macOS only) shows HTML mail in a WebKit view instead, with scripts off,
+  links opened in your browser and inline images drawn from the message.
+  With it on, "Load remote images in full HTML" (on by default) lets that
+  view fetch the sender's images, styles and fonts, which tells the sender
+  when and where the mail was opened; turn it off to block every remote
+  load. Each message can switch between the two views.
 - Gmail API accounts have no push: new mail is found by polling Gmail's
   history, quickly while you use the app and rarely when it sits idle or
   the Mac runs on battery. IMAP accounts get new mail through IDLE.

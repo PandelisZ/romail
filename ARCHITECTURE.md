@@ -677,12 +677,23 @@ Client id/secret come only from the user (Settings UI, config file, or env
 
 Mail is hostile input. These rules are not negotiable.
 
-1. **No HTML rendering, no remote content, no scripts.** `MessageBody::html`
-   is stored raw and is only ever fed to `render_body`, which parses it and
-   emits `RenderedBody` (blocks of text spans with a fixed set of style flags).
-   No network request is ever made because of message content: remote images
-   become `ImagePlaceholder`, tracking pixels vanish, CSS is ignored,
+1. **No scripts; no remote content unless the user opts in.** By default
+   `MessageBody::html` is stored raw and is only ever fed to `render_body`,
+   which parses it and emits `RenderedBody` (blocks of text spans with a
+   fixed set of style flags). That readable view makes no network request
+   because of message content: remote images become `ImagePlaceholder`,
+   tracking pixels vanish, CSS is ignored,
    `<script>/<style>/<iframe>/<object>/<form>` content is dropped.
+   The one exception is full HTML (`[reading] full_html`, off by default,
+   macOS only; `romail-app/src/ui/reader/designed.rs`,
+   `romail-platform/src/webview/`). It shows the raw HTML in a `WKWebView`
+   with content JavaScript off, a non-persistent data store, no base URL
+   (`loadHTMLString:baseURL:nil`), `cid:` images inlined as `data:` URIs and
+   a Content-Security-Policy that blocks scripts, frames, objects, forms,
+   `<base>`, fetches and, when `[reading] full_html_remote_images` is off,
+   every `http(s)` load. Every navigation after the initial load is
+   cancelled; a clicked `http`/`https`/`mailto` link goes to the reader's
+   normal link path (rule 2). TLS validation is never relaxed.
 2. **Links open only on explicit user action** (click/keyboard on a link, with
    the real target shown). Only `http:`, `https:` and `mailto:` survive
    sanitisation; `javascript:`, `data:`, `file:` and friends are dropped. When

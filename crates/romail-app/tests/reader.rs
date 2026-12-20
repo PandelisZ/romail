@@ -3935,3 +3935,303 @@ fn an_attached_message_is_read_in_place(cx: &mut TestAppContext) {
     );
     assert!(cx.debug_bounds("nested-message").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Full HTML ("Show emails as designed")
+// ---------------------------------------------------------------------------
+
+const DESIGNED_HTML: &str = "<!doctype html><html><head><style>.b{color:#fff}</style>\
+     <link rel=preconnect href=https://tracker.example></head><body>\
+     <h1>Spring sale</h1><p>Everything is <b>half price</b>.</p>\
+     <img src=\"https://tracker.example/pixel.gif\" width=1 height=1>\
+     <img src=\"https://cdn.example/banner.png\" alt=\"Banner\">\
+     <a href=\"https://shop.example/sale\">Shop now</a></body></html>";
+
+fn set_reading(
+    cx: &mut VisualTestContext,
+    change: impl FnOnce(&mut romail_core::config::ReadingConfig),
+) {
+    cx.update(|_, cx| {
+        change(&mut cx.global_mut::<AppState>().config.reading);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+}
+
+/// The thread whose last message is [`DESIGNED_HTML`], open in the reader,
+/// with fake web views installed.
+fn open_designed(
+    cx: &mut TestAppContext,
+) -> (
+    Fixture,
+    romail_app::ui::reader::designed::FakeHtmlSurfaces,
+    ThreadKey,
+    usize,
+    &mut VisualTestContext,
+) {
+    let html = Arc::new(DESIGNED_HTML.to_owned());
+    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+    let fake = romail_app::ui::reader::designed::FakeHtmlSurfaces::new();
+    cx.update(|_, cx| fake.install(cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    let key = inbox_details(&fixture.provider)
+        .remove(3)
+        .summary
+        .key
+        .clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    read_thread(&fixture, &key, cx);
+    let last = fixture
+        .reader
+        .read_with(cx, |reader, _| reader.thread().unwrap().messages.len() - 1);
+    (fixture, fake, key, last, cx)
+}
+
+#[gpui::test]
+fn full_html_is_opt_in_and_each_message_can_switch(cx: &mut TestAppContext) {
+    let (fixture, fake, _key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+
+    // Off by default: the readable view, no web view made, but the switch
+    // is offered on the HTML message.
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.shows_designed(last));
+        assert!(reader.can_show_designed(last));
+        assert_eq!(reader.designed_views(), 0);
+    });
+    assert_eq!(fake.created(), 0);
+
+    // "Show as designed" on this message only.
+    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.shows_designed(last));
+        assert_eq!(reader.designed_views(), 1);
+        assert_eq!(reader.designed_height(last), None, "not measured yet");
+    });
+    assert_eq!((fake.created(), fake.live()), (1, 1));
+    assert!(fake.drawn() > 0, "the web view is on screen");
+    let document = fake.documents().remove(0);
+    assert!(document.starts_with("<!doctype html><meta http-equiv=\"Content-Security-Policy\""));
+    assert!(document.contains("script-src 'none'"));
+    // Remote images default on: the policy lets them load.
+    assert!(
+        document.contains("img-src data: https: http:"),
+        "{document}"
+    );
+    assert!(document.contains("<h1>Spring sale</h1>"));
+
+    // The web view measures its content; the row takes that height.
+    fake.emit(
+        0,
+        romail_app::ui::reader::designed::SurfaceEvent::Height(1234.),
+    );
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| {
+        assert_eq!(reader.designed_height(last), Some(1234.));
+    });
+
+    // A link click in the page opens outside, through the reader's own
+    // link path (never inside the web view).
+    assert_eq!(cx.opened_url(), None);
+    fake.emit(
+        0,
+        romail_app::ui::reader::designed::SurfaceEvent::OpenLink("javascript:alert(1)".into()),
+    );
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), None, "unsafe schemes are never opened");
+    fake.emit(
+        0,
+        romail_app::ui::reader::designed::SurfaceEvent::OpenLink(
+            "https://shop.example/sale".into(),
+        ),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://shop.example/sale")
+    );
+
+    // Back to the readable view: the web view is released.
+    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.shows_designed(last));
+        assert_eq!(reader.designed_views(), 0);
+    });
+    assert_eq!(fake.live(), 0);
+}
+
+#[gpui::test]
+fn the_setting_shows_html_mail_as_designed_and_remote_images_can_be_blocked(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, fake, key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+
+    set_reading(cx, |reading| reading.full_html = true);
+    reader.read_with(cx, |reader, _| assert!(reader.shows_designed(last)));
+    assert_eq!((fake.created(), fake.live()), (1, 1));
+    // Messages without an HTML part stay readable.
+    let messages = reader.read_with(cx, |reader, _| reader.thread().unwrap().messages.len());
+    for index in 0..last {
+        reader.read_with(cx, |reader, _| {
+            assert!(!reader.shows_designed(index));
+            assert!(!reader.can_show_designed(index));
+        });
+    }
+    assert!(messages >= 1);
+
+    // "Load remote images" off: a new web view whose document loads
+    // nothing remote (and has no `<link>` left to preconnect with).
+    set_reading(cx, |reading| reading.full_html_remote_images = false);
+    assert_eq!((fake.created(), fake.live()), (2, 1));
+    let blocked = fake.documents().remove(1);
+    assert!(blocked.contains("img-src data:;"), "{blocked}");
+    assert!(!blocked.contains("https: http:"));
+    assert!(!blocked.contains("preconnect"));
+    assert!(
+        blocked.contains("https://cdn.example/banner.png"),
+        "markup kept, load blocked"
+    );
+
+    // The message's own "Readable view" wins over the setting.
+    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
+    assert_eq!(fake.live(), 0);
+    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
+    cx.run_until_parked();
+    assert_eq!(fake.live(), 1);
+
+    // Collapsing the message releases its web view; expanding makes one.
+    keys(cx, ":");
+    reader.read_with(cx, |reader, _| assert!(!reader.expanded()[last]));
+    assert_eq!(fake.live(), 0);
+    keys(cx, ";");
+    assert_eq!(fake.live(), 1);
+
+    // Another conversation: every web view of this one goes, and the
+    // per-message choice does not follow.
+    let other = inbox_details(&fixture.provider)
+        .remove(5)
+        .summary
+        .key
+        .clone();
+    assert_ne!(other, key);
+    read_thread(&fixture, &other, cx);
+    assert_eq!(fake.live(), 0);
+
+    // Setting off again: readable everywhere.
+    read_thread(&fixture, &key, cx);
+    assert_eq!(fake.live(), 1);
+    set_reading(cx, |reading| reading.full_html = false);
+    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
+    assert_eq!(fake.live(), 0);
+}
+
+#[gpui::test]
+fn a_failed_web_view_falls_back_to_the_readable_view(cx: &mut TestAppContext) {
+    let (fixture, fake, _key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    assert_eq!(fake.live(), 1);
+    fake.emit(
+        0,
+        romail_app::ui::reader::designed::SurfaceEvent::Failed("process ended".into()),
+    );
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.shows_designed(last));
+        assert!(
+            !reader.thread().unwrap().messages[last]
+                .body
+                .blocks
+                .is_empty()
+        );
+    });
+    assert_eq!(fake.live(), 0);
+
+    // No web view at all (refused by the platform): readable too.
+    fake.refuse(true);
+    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
+    cx.run_until_parked();
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
+    assert_eq!(fake.live(), 0);
+}
+
+#[gpui::test]
+fn without_a_web_view_full_html_is_not_offered(cx: &mut TestAppContext) {
+    // No factory installed: Windows, or any platform without WebKit.
+    let html = Arc::new(DESIGNED_HTML.to_owned());
+    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+    let key = inbox_details(&fixture.provider)
+        .remove(3)
+        .summary
+        .key
+        .clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    read_thread(&fixture, &key, cx);
+    set_reading(cx, |reading| reading.full_html = true);
+    fixture.reader.read_with(cx, |reader, _| {
+        let last = reader.thread().unwrap().messages.len() - 1;
+        assert!(!reader.shows_designed(last));
+        assert!(!reader.can_show_designed(last));
+        assert_eq!(reader.designed_views(), 0);
+    });
+}
+
+#[gpui::test]
+fn keys_keep_working_after_a_click_in_the_page_and_come_back_when_it_goes(cx: &mut TestAppContext) {
+    let (fixture, fake, _key, _last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    fake.emit(
+        0,
+        romail_app::ui::reader::designed::SurfaceEvent::Height(4000.),
+    );
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+
+    // A click in the page gives it the keyboard (text selection, copy).
+    let page = fake.focus_handle(0).unwrap();
+    let reader_focus = reader.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, cx| window.focus(&page, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| page.is_focused(window)));
+    assert!(!cx.update(|window, _| reader_focus.is_focused(window)));
+    // Keys the page leaves still reach the reader: `j` scrolls.
+    let before = reader.read_with(cx, |reader, _| reader.scroll_top());
+    keys(cx, "j j j");
+    let after = reader.read_with(cx, |reader, _| reader.scroll_top());
+    assert!(
+        after > before,
+        "j scrolled from inside the page: {before} -> {after}"
+    );
+
+    // The page goes (the setting is turned off): the keys come back to the
+    // reader instead of going nowhere.
+    set_reading(cx, |reading| reading.full_html = false);
+    assert_eq!(fake.live(), 0);
+    assert!(cx.update(|window, _| reader_focus.is_focused(window)));
+
+    // Same when the conversation changes under a focused page.
+    set_reading(cx, |reading| reading.full_html = true);
+    let page = fake.focus_handle(1).unwrap();
+    cx.update(|window, cx| window.focus(&page, cx));
+    cx.run_until_parked();
+    let other = inbox_details(&fixture.provider)
+        .remove(5)
+        .summary
+        .key
+        .clone();
+    fixture.shell.update_in(cx, |shell, _, cx| {
+        shell
+            .mailbox()
+            .update(cx, |mailbox, cx| mailbox.set_open_thread(Some(other), cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(fake.live(), 0);
+    assert!(cx.update(|window, _| reader_focus.is_focused(window)));
+}

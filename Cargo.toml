@@ -100,6 +100,23 @@ objc2-app-kit = "0.3"
 objc2-user-notifications = "0.3"
 objc2-core-foundation = "0.3"
 block2 = "0.6"
+# WKWebView for the opt-in "Show emails as designed" (full HTML) reader mode.
+# Same objc2 0.6 / 0.3 generation as above; GPUI's `NativeView` hosts it.
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKPreferences",
+    "WKWebpagePreferences",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKFrameInfo",
+    "WKWebsiteDataStore",
+] }
 dispatch2 = "0.3"
 regex = "1"
 

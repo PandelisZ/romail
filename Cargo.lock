@@ -4084,6 +4084,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-web-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f"
+dependencies = [
+ "bitflags",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "object"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5189,6 +5203,7 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64",
  "chrono",
  "futures",
  "gpui",
@@ -5196,6 +5211,7 @@ dependencies = [
  "image",
  "libc",
  "parking_lot 0.13.0",
+ "raw-window-handle",
  "rmcp",
  "romail-ai",
  "romail-avatars",
@@ -5375,6 +5391,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-user-notifications",
+ "objc2-web-kit",
  "parking_lot 0.13.0",
  "regex",
  "romail-core",
