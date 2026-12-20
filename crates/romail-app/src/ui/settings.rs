@@ -1104,6 +1104,7 @@ impl Settings {
                 self.config(cx, |c| c.avatars.remote_lookups = on);
             }
             (R::AvatarsContacts, V::Bool(on)) => self.config(cx, |c| c.avatars.contacts = on),
+            (R::AvatarsInList, V::Bool(on)) => self.config(cx, |c| c.avatars.in_list = on),
             (R::AvatarsClear, V::Press) => crate::integration::avatars::clear(cx),
 
             // ---- agents ----

@@ -44,6 +44,13 @@
 //! * Each page is turned into [`RowDisplay`]s once, when it arrives: the
 //!   sender summary, the smart date, the label chips and the account tag are
 //!   ready-made strings. Drawing a row formats nothing and looks nothing up.
+//! * Sender pictures: the row's person is chosen with the page
+//!   ([`row::avatar_person`]; for rows the user alone wrote, whom they went
+//!   to, read in the same background trip as the page). Only rows that are
+//!   drawn ask the avatar store, from memory; a miss queues one coalesced
+//!   lookup and the row keeps its initials until the picture arrives, made
+//!   into a texture once. The row `uniform_list` lays out to measure the
+//!   row height asks for nothing while it is off screen.
 //! * After a change, loaded pages stay on screen (marked stale) until their
 //!   replacement arrives: no flicker, no blocking.
 //! * Switching mailbox is instant: the first page, the count and the cursor
@@ -74,7 +81,7 @@ use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{
-    Button, ContextMenu, Icon, IconButton, IconName, MenuItem, scroll, tooltip,
+    Avatar, Button, ContextMenu, Icon, IconButton, IconName, MenuItem, scroll, tooltip,
 };
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -105,6 +112,26 @@ const DISPLAY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 pub const MAX_PAGES: usize = 12;
 /// Views whose first page and cursor are remembered for instant switching.
 pub const VIEW_CACHE_SIZE: usize = 16;
+/// Recipients remembered for rows the user alone wrote (Sent); past this
+/// the map starts over (rows already built keep theirs).
+const RECIPIENTS_LIMIT: usize = 4 * MAX_PAGES * PAGE_SIZE;
+/// Size of the picture at the start of a row (the list-row avatar slot).
+pub const ROW_AVATAR_SIZE: f32 = 28.;
+/// Space between a row's picture and its text.
+const ROW_AVATAR_GAP: Pixels = px(10.);
+
+/// What a row draws at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowAvatar {
+    /// No picture column (Compact density, or turned off in Settings).
+    Hidden,
+    /// The initials bubble only: the row `uniform_list` lays out to measure
+    /// the row height while row 0 is scrolled away. It is never painted, so
+    /// it must not ask for a picture.
+    Initials,
+    /// The picture when one is known (memory lookup; never waits).
+    Picture,
+}
 /// `cmd-a` checks at most this many conversations.
 pub const SELECT_ALL_LIMIT: usize = 5_000;
 
@@ -155,6 +182,16 @@ fn bind_keys(cx: &mut App) {
 pub trait ThreadSource: Send + Sync + 'static {
     fn count(&self, query: &ThreadQuery) -> romail_core::Result<u64>;
     fn page(&self, query: &ThreadQuery, request: &PageRequest) -> romail_core::Result<ThreadPage>;
+    /// Who the newest message of each thread went to
+    /// ([`MailStore::thread_recipients`]); asked only for the rows of a page
+    /// on which the user is the only sender. Default: nobody.
+    fn recipients(
+        &self,
+        keys: &[ThreadKey],
+    ) -> romail_core::Result<Vec<(ThreadKey, romail_core::Address)>> {
+        let _ = keys;
+        Ok(Vec::new())
+    }
 }
 
 struct StoreSource(Arc<dyn MailStore>);
@@ -165,6 +202,12 @@ impl ThreadSource for StoreSource {
     }
     fn page(&self, query: &ThreadQuery, request: &PageRequest) -> romail_core::Result<ThreadPage> {
         self.0.list_threads(query, request)
+    }
+    fn recipients(
+        &self,
+        keys: &[ThreadKey],
+    ) -> romail_core::Result<Vec<(ThreadKey, romail_core::Address)>> {
+        self.0.thread_recipients(keys)
     }
 }
 
@@ -271,6 +314,9 @@ pub struct ThreadList {
     /// The row under the pointer: its time gives way to archive, snooze
     /// and star buttons (A6).
     hovered_row: Option<usize>,
+    /// Who the newest message went to, for loaded rows on which the user is
+    /// the only sender: their picture stands for the row (Sent).
+    recipients: HashMap<ThreadKey, romail_core::Address>,
     /// Outbox state per conversation and the Outbox / Scheduled / Contacts
     /// views of this pane.
     views: Entity<MailViews>,
@@ -347,6 +393,7 @@ impl ThreadList {
             select_all: Task::ready(()),
             row_menu: None,
             hovered_row: None,
+            recipients: HashMap::new(),
             _subscriptions: subscriptions,
         };
         this.decor_signature = this.compute_decor_signature(cx);
@@ -640,10 +687,36 @@ impl ThreadList {
         }
         let (source, query, generation) =
             (self.source.clone(), self.query.clone(), self.generation);
+        let own: Vec<(romail_core::AccountId, String)> = self
+            .mailbox
+            .read(cx)
+            .accounts()
+            .iter()
+            .map(|account| (account.id, account.email.clone()))
+            .collect();
         cx.spawn(async move |this, cx| {
             let request = PageRequest::offset((page * PAGE_SIZE) as u64, PAGE_SIZE as u32);
             let result = cx
-                .background_spawn(async move { source.page(&query, &request) })
+                .background_spawn(async move {
+                    let page = source.page(&query, &request)?;
+                    // Rows the user alone wrote show whom they wrote to: one
+                    // small read for just those rows, in the same trip.
+                    let alone: Vec<ThreadKey> = page
+                        .threads
+                        .iter()
+                        .filter(|thread| only_sender_is_me(thread, &own))
+                        .map(|thread| thread.key.clone())
+                        .collect();
+                    let recipients = if alone.is_empty() {
+                        Vec::new()
+                    } else {
+                        source.recipients(&alone).unwrap_or_else(|error| {
+                            tracing::warn!(%error, "reading recipients for list rows failed");
+                            Vec::new()
+                        })
+                    };
+                    Ok::<_, romail_core::Error>((page, recipients))
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -651,8 +724,9 @@ impl ThreadList {
                 }
                 this.in_flight.remove(&page);
                 match result {
-                    Ok(result) => {
+                    Ok((result, recipients)) => {
                         crate::startup::mark("list_page_loaded");
+                        let new_recipients = this.learn_recipients(recipients);
                         let was_stale = this.stale.remove(&page);
                         this.failed.remove(&page);
                         if this.failed.is_empty() {
@@ -666,7 +740,8 @@ impl ThreadList {
                         // frame it lands in; several accounts backfilling
                         // made that a steady trickle of long frames (P1).
                         let unchanged = this.pages.get(&page).filter(|loaded| {
-                            *loaded.rows == *rows
+                            !new_recipients
+                                && *loaded.rows == *rows
                                 && this.now.since(loaded.built_at) < DISPLAY_MAX_AGE
                         });
                         let (display, built_at) = match unchanged {
@@ -910,10 +985,30 @@ impl ThreadList {
                     account,
                     account.map(|account| theme.account_tag(account)),
                     mailbox.labels(thread.key.account_id),
+                    self.recipients.get(&thread.key),
                     &context,
                 )
             })
             .collect()
+    }
+
+    /// Remember who rows the user alone wrote went to. Returns whether
+    /// anything was new (rows built without it must be built again).
+    fn learn_recipients(&mut self, found: Vec<(ThreadKey, romail_core::Address)>) -> bool {
+        if found.is_empty() {
+            return false;
+        }
+        if self.recipients.len() + found.len() > RECIPIENTS_LIMIT {
+            self.recipients.clear();
+        }
+        let mut new = false;
+        for (key, address) in found {
+            if self.recipients.get(&key) != Some(&address) {
+                self.recipients.insert(key, address);
+                new = true;
+            }
+        }
+        new
     }
 
     fn rebuild_displays(&mut self, cx: &mut Context<Self>) {
@@ -1576,19 +1671,13 @@ impl ThreadList {
 
     // ---- rendering ----
 
-    fn skeleton_row(&self, ix: usize, cx: &App) -> AnyElement {
+    fn skeleton_row(&self, ix: usize, avatar: bool, cx: &App) -> AnyElement {
         let theme = Theme::get(cx);
-        div()
-            .id(ix)
-            .h(theme.row_height)
-            .w_full()
+        let bars = div()
             .flex()
             .flex_col()
             .justify_center()
             .gap(space::S2)
-            .px(space::S4)
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .h(px(9.))
@@ -1602,17 +1691,47 @@ impl ThreadList {
                     .w(px(260.))
                     .rounded_sm()
                     .bg(theme.surface_hover),
-            )
+            );
+        div()
+            .id(ix)
+            .h(theme.row_height)
+            .w_full()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .map(|el| {
+                if avatar {
+                    // Where the picture will be (marker and gutter first).
+                    el.pl(px(25.)).child(
+                        div()
+                            .flex_none()
+                            .mr(ROW_AVATAR_GAP)
+                            .size(px(ROW_AVATAR_SIZE))
+                            .rounded_full()
+                            .bg(theme.surface_hover),
+                    )
+                } else {
+                    el.px(space::S4)
+                }
+            })
+            .child(bars)
             .into_any_element()
     }
 
     /// Returns `AnyElement` rather than `impl IntoElement`: in edition 2024 an
     /// `impl Trait` return type captures the `&self`/`cx` lifetimes, which
     /// makes the rows unusable inside the `uniform_list` closure.
-    fn render_row(&self, ix: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        ix: usize,
+        focused: bool,
+        avatar: RowAvatar,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some((thread, row)) = self.row(ix).zip(self.row_display(ix)) else {
             // Not loaded yet: a quiet skeleton of the same height.
-            return self.skeleton_row(ix, cx);
+            return self.skeleton_row(ix, avatar != RowAvatar::Hidden, cx);
         };
         let hovered = self.hovered_row == Some(ix) && self.aux.is_none();
         let starred = thread.starred;
@@ -1778,6 +1897,33 @@ impl ThreadList {
                         }
                     }),
             )
+            // The sender's picture (initials until one is known), centred
+            // on the row like the text beside it. Fixed size: a picture that
+            // arrives later moves nothing.
+            .when(avatar != RowAvatar::Hidden, |el| {
+                let person = Avatar::new(row.avatar_name.clone())
+                    .email(row.avatar_email.clone())
+                    .slot(romail_avatars::AvatarSlot::ListRow)
+                    .size(px(ROW_AVATAR_SIZE));
+                el.child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .pr(ROW_AVATAR_GAP)
+                        .child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || format!("thread-row-{ix}-avatar"))
+                                .child(if avatar == RowAvatar::Picture {
+                                    person
+                                } else {
+                                    person.initials_only()
+                                }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -2352,11 +2498,12 @@ impl ThreadList {
         if *state == ListState::Loading {
             // Skeleton rows keep the pane from flashing an empty message
             // during the first read.
+            let avatars = show_row_avatars(cx);
             return div()
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .children((0..8).map(|ix| self.skeleton_row(ix, cx)))
+                .children((0..8).map(|ix| self.skeleton_row(ix, avatars, cx)))
                 .into_any_element();
         }
         let mailbox = self.mailbox.read(cx);
@@ -2567,6 +2714,7 @@ impl Render for ThreadList {
             self.idle_loads.clear();
         }
         let state = self.state();
+        let avatars = show_row_avatars(cx);
         let body = if let Some(kind) = self.aux {
             self.render_aux(kind, focused, window, cx)
         } else if state == ListState::Rows {
@@ -2580,8 +2728,18 @@ impl Render for ThreadList {
                         self.total,
                         cx.processor(move |this, range: Range<usize>, _window, cx| {
                             this.ensure_range(&range, cx);
+                            // `uniform_list` also lays out row 0 every frame
+                            // to measure it; while row 0 is scrolled away that
+                            // row is not shown and asks for no picture.
+                            let measuring = range == (0..1)
+                                && this.last_scroll_top <= -Theme::get(cx).row_height;
+                            let avatar = match (avatars, measuring) {
+                                (false, _) => RowAvatar::Hidden,
+                                (true, true) => RowAvatar::Initials,
+                                (true, false) => RowAvatar::Picture,
+                            };
                             range
-                                .map(|ix| this.render_row(ix, focused, cx))
+                                .map(|ix| this.render_row(ix, focused, avatar, cx))
                                 .collect::<Vec<_>>()
                         }),
                     )
@@ -2715,6 +2873,25 @@ impl IntoElement for HoverButton {
             .debug_selector(move || id.to_owned())
             .child(self.button)
     }
+}
+
+/// Whether thread-list rows start with the sender's picture: on unless
+/// turned off in Settings (`[avatars] in_list`); never in Compact density,
+/// whose rows are kept to two tight lines of text.
+pub fn show_row_avatars(cx: &App) -> bool {
+    let enabled = cx
+        .try_global::<AppState>()
+        .is_none_or(|state| state.config.avatars.in_list);
+    enabled
+        && crate::ui::settings::prefs::density(cx) != crate::ui::settings::prefs::Density::Compact
+}
+
+/// The thread's only sender is the user (the address of its account).
+fn only_sender_is_me(thread: &ThreadSummary, own: &[(romail_core::AccountId, String)]) -> bool {
+    let Some((_, me)) = own.iter().find(|(id, _)| *id == thread.key.account_id) else {
+        return false;
+    };
+    !thread.participants.is_empty() && thread.participants.iter().all(|p| p.same_mailbox(me))
 }
 
 /// Show `view` of the current scope (and leave any auxiliary view).

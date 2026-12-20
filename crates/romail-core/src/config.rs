@@ -493,6 +493,10 @@ pub struct AvatarConfig {
     /// Read the macOS Contacts card for an address (asks for the system
     /// permission the first time it is needed).
     pub contacts: bool,
+    /// Draw a picture at the start of each thread-list row (Comfortable
+    /// density; Compact rows never show one). Display only: changing it
+    /// looks nothing up again.
+    pub in_list: bool,
 }
 
 impl Default for AvatarConfig {
@@ -500,6 +504,7 @@ impl Default for AvatarConfig {
         Self {
             remote_lookups: true,
             contacts: true,
+            in_list: true,
         }
     }
 }

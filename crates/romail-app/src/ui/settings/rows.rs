@@ -149,6 +149,7 @@ pub enum RowId {
     UpdatesCheckNow,
     AvatarsRemote,
     AvatarsContacts,
+    AvatarsInList,
     AvatarsClear,
     // ---- agents (MCP) ----
     McpEnabled,

@@ -80,7 +80,8 @@ Assistant in the menu bar still follows `cmd-j`'s behaviour.
 - R19: build and CI statuses in corpus 04 are bold text, not coloured
   badges.
 - Avatars (scope item 5): pictures show in the reader header, Canvas cards,
-  "Who wrote" and the contact card, not in thread-list rows. The user's own
+  "Who wrote", the contact card and thread-list rows (Comfortable density;
+  Settings > General > Sender pictures turns the list's off). The user's own
   Google profile photo and header pictures (BIMI-Indicator) are not used;
   BIMI logos found through DNS are shown without a DMARC check.
 - Motion: `StreamGlow` exists but is not wired to streaming text; Reduce

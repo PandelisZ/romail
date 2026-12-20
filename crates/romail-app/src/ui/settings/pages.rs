@@ -238,6 +238,14 @@ impl Settings {
         rows.push(Row::header("Sender pictures"));
         rows.push(
             Row::toggle(
+                RowId::AvatarsInList,
+                "Show pictures in the conversation list",
+                config.avatars.in_list,
+            )
+            .help("Comfortable density only; Compact rows show no pictures."),
+        );
+        rows.push(
+            Row::toggle(
                 RowId::AvatarsRemote,
                 "Look up pictures online",
                 config.avatars.remote_lookups,

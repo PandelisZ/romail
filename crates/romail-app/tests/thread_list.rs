@@ -2063,3 +2063,405 @@ fn list_sidebar_status_and_palette_rows_share_one_centre_line(cx: &mut TestAppCo
     assert!(options >= 5, "only {options} palette rows were measured");
     keys(cx, "escape");
 }
+
+// ---------------------------------------------------------------------------
+// Sender pictures in list rows
+// ---------------------------------------------------------------------------
+
+/// A resolver that remembers every lookup (address and slot), answering
+/// from a [`StaticResolver`].
+struct RecordingResolver {
+    inner: Arc<romail_avatars::fake::StaticResolver>,
+    asked: std::sync::Mutex<Vec<(String, romail_avatars::AvatarSlot)>>,
+}
+
+impl RecordingResolver {
+    fn new(inner: Arc<romail_avatars::fake::StaticResolver>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            asked: Default::default(),
+        })
+    }
+    /// Addresses looked up for list rows since the last call.
+    fn take_list_rows(&self) -> Vec<String> {
+        let mut asked = self.asked.lock().unwrap();
+        let rows = asked
+            .iter()
+            .filter(|(_, slot)| *slot == romail_avatars::AvatarSlot::ListRow)
+            .map(|(email, _)| email.clone())
+            .collect();
+        asked.clear();
+        rows
+    }
+}
+
+impl romail_avatars::AvatarResolver for RecordingResolver {
+    fn lookup(
+        &self,
+        key: &romail_avatars::AvatarKey,
+        slot: romail_avatars::AvatarSlot,
+    ) -> romail_avatars::Lookup {
+        self.asked.lock().unwrap().push((key.email.clone(), slot));
+        self.inner.lookup(key, slot)
+    }
+    fn prefetch(&self, _keys: &[romail_avatars::AvatarKey]) {}
+    fn subscribe(&self) -> romail_core::async_channel::Receiver<romail_avatars::AvatarEvent> {
+        self.inner.subscribe()
+    }
+    fn set_config(&self, config: romail_core::config::AvatarConfig) {
+        self.inner.set_config(config);
+    }
+    fn clear(&self) -> romail_core::Result<()> {
+        self.inner.clear()
+    }
+}
+
+fn install_resolver(resolver: Arc<RecordingResolver>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        romail_app::ui::components::avatar::install(cx, resolver);
+        window.refresh();
+    });
+    cx.run_until_parked();
+}
+
+fn textures(cx: &mut VisualTestContext) -> (u64, usize) {
+    cx.update(|_, cx| {
+        let store = cx.global::<romail_app::ui::components::avatar::AvatarStore>();
+        (store.textures_created, store.texture_count())
+    })
+}
+
+/// Let the resolver's own threads run and the foreground catch up.
+fn pump_until(cx: &mut VisualTestContext, until: impl Fn(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        if until(cx) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "condition never became true"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: String) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+}
+
+/// The row's picture box: the list-row size, centred on the row like its
+/// text, left of the sender's name.
+fn assert_avatar_placed(cx: &mut VisualTestContext, ix: usize) -> gpui::Bounds<gpui::Pixels> {
+    let avatar = bounds(cx, format!("thread-row-{ix}-avatar")).expect("the row draws a picture");
+    let row = bounds(cx, format!("thread-row-{ix}")).expect("the row is drawn");
+    let who = bounds(cx, format!("thread-row-{ix}-who")).expect("the sender is drawn");
+    let size = gpui::px(romail_app::ui::thread_list::ROW_AVATAR_SIZE);
+    assert_eq!((avatar.size.width, avatar.size.height), (size, size));
+    let middle =
+        |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.y) + f32::from(b.size.height) / 2.;
+    assert!(
+        (middle(avatar) - middle(row)).abs() <= 1.,
+        "row {ix}: the picture is centred on the row ({avatar:?} in {row:?})"
+    );
+    assert!(avatar.origin.x + avatar.size.width < who.origin.x);
+    assert!(
+        avatar.origin.y >= row.origin.y
+            && avatar.origin.y + avatar.size.height <= row.origin.y + row.size.height
+    );
+    avatar
+}
+
+/// Without list pictures, the only list-row-sized lookups are the reader's
+/// collapsed messages (senders of the conversation it shows).
+fn assert_only_reader_asked(
+    shell: &Entity<Shell>,
+    provider: &DemoProvider,
+    resolver: &RecordingResolver,
+    cx: &mut VisualTestContext,
+) {
+    let open = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
+    let senders: Vec<String> = open
+        .and_then(|key| provider.get_thread(&key).unwrap())
+        .map(|thread| {
+            thread
+                .messages
+                .iter()
+                .map(|m| m.message.from.email.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    for email in resolver.take_list_rows() {
+        assert!(
+            senders.contains(&email),
+            "{email} was asked for by a list row"
+        );
+    }
+}
+
+#[gpui::test]
+fn rows_show_the_senders_initials_until_a_picture_is_known(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    cx.executor().allow_parking();
+    // A resolver that knows no pictures: every row keeps its initials.
+    let resolver = RecordingResolver::new(romail_avatars::fake::StaticResolver::new(None));
+    install_resolver(resolver.clone(), cx);
+    let accounts = provider.list_accounts().unwrap();
+    let list = list(&shell, cx);
+    let shown = list.read_with(cx, |list, _| list.len().min(5));
+    assert!(shown > 0);
+    for ix in 0..shown {
+        assert_avatar_placed(cx, ix);
+        // The newest other sender of the conversation.
+        let thread = row(&shell, cx, ix);
+        let display = list.read_with(cx, |list, _| list.row_display(ix).unwrap().clone());
+        let me = accounts
+            .iter()
+            .find(|a| a.id == thread.key.account_id)
+            .map(|a| a.email.clone())
+            .unwrap();
+        let expected = thread
+            .participants
+            .iter()
+            .rev()
+            .find(|p| !p.same_mailbox(&me))
+            .or(thread.participants.last())
+            .unwrap();
+        assert_eq!(display.avatar_email.as_ref(), expected.email);
+        assert_eq!(display.avatar_name.as_ref(), expected.display());
+    }
+    // Looked up (from memory), nothing found, nothing turned into a texture.
+    assert!(!resolver.take_list_rows().is_empty());
+    assert_eq!(textures(cx), (0, 0));
+
+    // Compact density has no pictures; neither has a list they are turned
+    // off for. Row heights do not depend on them.
+    use romail_app::ui::settings::prefs::{self, Density};
+    cx.update(|_, cx| prefs::set_density(Density::Compact, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "thread-row-0".into()).is_some());
+    assert!(bounds(cx, "thread-row-0-avatar".into()).is_none());
+    assert_only_reader_asked(&shell, &provider, &resolver, cx);
+    cx.update(|_, cx| prefs::set_density(Density::Comfortable, cx));
+    cx.run_until_parked();
+    assert_avatar_placed(cx, 0);
+    cx.update(|_, cx| {
+        prefs::update_config(cx, |config| config.avatars.in_list = false);
+    });
+    cx.run_until_parked();
+    resolver.take_list_rows();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(bounds(cx, "thread-row-0-avatar".into()).is_none());
+    assert_only_reader_asked(&shell, &provider, &resolver, cx);
+}
+
+#[gpui::test]
+fn a_resolved_picture_replaces_the_initials_without_moving_the_row(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    cx.executor().allow_parking();
+    let list = list(&shell, cx);
+    let email = list.read_with(cx, |list, _| {
+        list.row_display(0).unwrap().avatar_email.to_string()
+    });
+    let inner = romail_avatars::fake::StaticResolver::new(Some(Duration::from_millis(30)));
+    inner
+        .insert(
+            &email,
+            romail_avatars::fake::portrait_svg(&email).as_bytes(),
+            romail_avatars::Source::Gravatar,
+        )
+        .unwrap();
+    let resolver = RecordingResolver::new(inner);
+    install_resolver(resolver.clone(), cx);
+    // First frame: pending, the initials are drawn at the final size.
+    let before = assert_avatar_placed(cx, 0);
+    let who_before = bounds(cx, "thread-row-0-who".into()).unwrap();
+    assert!(resolver.take_list_rows().contains(&email.to_lowercase()));
+    // The picture arrives: the list redraws with it, in the same box.
+    pump_until(cx, |cx| textures(cx).0 >= 1);
+    cx.run_until_parked();
+    assert_eq!(
+        assert_avatar_placed(cx, 0),
+        before,
+        "same box: nothing moves"
+    );
+    assert_eq!(bounds(cx, "thread-row-0-who".into()).unwrap(), who_before);
+    // Later frames reuse the texture: no decoding per frame.
+    let made = textures(cx).0;
+    for _ in 0..5 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    assert_eq!(textures(cx).0, made, "each picture becomes a texture once");
+}
+
+/// Rows whose senders are all different people: `p{offset}@person.example`.
+struct OnePersonPerRow {
+    store: Arc<dyn MailStore>,
+}
+
+impl ThreadSource for OnePersonPerRow {
+    fn count(&self, query: &ThreadQuery) -> romail_core::Result<u64> {
+        self.store.count_threads(query)
+    }
+    fn page(&self, query: &ThreadQuery, request: &PageRequest) -> romail_core::Result<ThreadPage> {
+        let mut page = self.store.list_threads(query, request)?;
+        let first = match request.start {
+            romail_core::query::PageStart::Offset(offset) => offset as usize,
+            _ => 0,
+        };
+        for (n, thread) in page.threads.iter_mut().enumerate() {
+            let ix = first + n;
+            thread.participants = vec![romail_core::Address::new(
+                format!("Person {ix}"),
+                format!("p{ix}@person.example"),
+            )];
+        }
+        Ok(page)
+    }
+}
+
+/// Which rows asked for a picture (by the address their row stands for).
+fn rows_asked(resolver: &RecordingResolver) -> std::collections::BTreeSet<usize> {
+    resolver
+        .take_list_rows()
+        .iter()
+        .filter_map(|email| {
+            email
+                .strip_prefix('p')?
+                .strip_suffix("@person.example")?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn only_rows_on_screen_ask_for_pictures(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_with(DemoProvider::with_size(500), cx);
+    cx.executor().allow_parking();
+    let list = list(&shell, cx);
+    list.update(cx, |list, cx| {
+        list.set_source(
+            Arc::new(OnePersonPerRow {
+                store: provider.store(),
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let resolver = RecordingResolver::new(romail_avatars::fake::StaticResolver::new(None));
+    install_resolver(resolver.clone(), cx);
+    let total = list.read_with(cx, |list, _| list.len());
+    assert!(total > 2 * PAGE_SIZE, "a list several pages long ({total})");
+
+    // The top of the list: exactly the rows drawn, not the loaded page.
+    let asked = rows_asked(&resolver);
+    assert!(!asked.is_empty());
+    for ix in &asked {
+        assert!(
+            bounds(cx, format!("thread-row-{ix}")).is_some(),
+            "row {ix} asked for a picture without being drawn"
+        );
+    }
+    let on_screen = asked.len();
+    assert!(
+        on_screen < PAGE_SIZE / 2,
+        "{on_screen} rows asked: only the visible ones may"
+    );
+    assert_eq!(
+        asked.iter().copied().max(),
+        Some(on_screen - 1),
+        "{asked:?}"
+    );
+
+    // Redrawing asks again only for what is on screen (memory lookups).
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(rows_asked(&resolver), asked);
+
+    // The end of the list: its rows, and not row 0, which the list still
+    // lays out every frame to measure a row but never shows.
+    keys(cx, "shift-g");
+    // (The frame of the key press itself still showed the top.)
+    rows_asked(&resolver);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let asked = rows_asked(&resolver);
+    assert!(asked.contains(&(total - 1)), "{asked:?}");
+    assert!(
+        asked.iter().all(|ix| *ix + on_screen + 2 >= total),
+        "only the last screen of rows asks: {asked:?}"
+    );
+    assert!(!asked.contains(&0));
+}
+
+#[gpui::test]
+fn rows_the_user_alone_wrote_show_whom_they_went_to(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let account = provider.list_accounts().unwrap().remove(0);
+    // A new conversation nobody has answered yet.
+    let mut draft = romail_core::Draft::new(DraftId::new("list-avatar-sent"), account.id);
+    draft.to = vec![romail_core::Address::new(
+        "Priya Raman",
+        "priya@person.example",
+    )];
+    draft.cc = vec![romail_core::Address::new("Kenji", "kenji@person.example")];
+    draft.subject = "Nobody answered this yet".into();
+    MailService::send_draft(&provider, &draft).unwrap();
+    let mailbox = shell.read_with(cx, |shell, _| shell.mailbox().clone());
+    cx.update(|_, cx| {
+        romail_app::ui::thread_list::go_to_view(
+            &mailbox,
+            MailboxView::Label(LabelId::new(system_labels::SENT)),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let list = list(&shell, cx);
+    let (who, name, email) = list.read_with(cx, |list, _| {
+        let ix = (0..list.len().min(PAGE_SIZE))
+            .find(|ix| list.row(*ix).is_some_and(|t| t.subject == draft.subject))
+            .expect("the sent conversation is listed");
+        let row = list.row_display(ix).unwrap();
+        (
+            row.who.to_string(),
+            row.avatar_name.to_string(),
+            row.avatar_email.to_string(),
+        )
+    });
+    // The sender column says "me"; the picture is whom it went to.
+    assert_eq!(who, "me");
+    assert_eq!(
+        (name.as_str(), email.as_str()),
+        ("Priya Raman", "priya@person.example")
+    );
+
+    // Rows with another sender show that sender, never the user.
+    let accounts = provider.list_accounts().unwrap();
+    let rows: Vec<(ThreadSummary, String)> = list.read_with(cx, |list, _| {
+        (0..list.len().min(PAGE_SIZE))
+            .filter_map(|ix| {
+                let avatar = list.row_display(ix)?.avatar_email.to_string();
+                Some((list.row(ix)?.clone(), avatar))
+            })
+            .collect()
+    });
+    let mut answered = 0;
+    for (thread, avatar) in &rows {
+        let me = &accounts
+            .iter()
+            .find(|a| a.id == thread.key.account_id)
+            .unwrap()
+            .email;
+        if thread.participants.iter().any(|p| !p.same_mailbox(me)) {
+            answered += 1;
+            assert!(!avatar.eq_ignore_ascii_case(me), "{}", thread.subject);
+        }
+    }
+    assert!(answered > 0);
+}

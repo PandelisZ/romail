@@ -845,6 +845,26 @@ impl MailStore for DemoProvider {
             .collect())
     }
 
+    fn thread_recipients(&self, keys: &[ThreadKey]) -> Result<Vec<(ThreadKey, Address)>> {
+        let data = self.inner.data.lock();
+        Ok(keys
+            .iter()
+            .filter_map(|key| {
+                let newest = data
+                    .thread(key)?
+                    .messages
+                    .iter()
+                    .map(|(message, _)| message)
+                    .max_by_key(|message| message.date)?;
+                let to =
+                    newest.to.iter().chain(&newest.cc).find(|a| {
+                        !a.email.trim().is_empty() && !a.same_mailbox(&newest.from.email)
+                    })?;
+                Some((key.clone(), to.clone()))
+            })
+            .collect())
+    }
+
     fn get_thread(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>> {
         let data = self.inner.data.lock();
         Ok(data.thread(key).map(|thread| ThreadDetail {

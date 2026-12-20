@@ -9,7 +9,7 @@ use crate::theme::hex_color;
 use gpui::{Hsla, SharedString};
 use romail_core::query::MailboxView;
 use romail_core::shared::SharedLabel;
-use romail_core::{Account, Label, ThreadSummary, Timestamp};
+use romail_core::{Account, Address, Label, ThreadSummary, Timestamp};
 use smallvec::SmallVec;
 
 /// Label chips drawn on a row; further labels are summarised as `+N`.
@@ -27,6 +27,11 @@ pub struct ChipDisplay {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowDisplay {
     pub who: SharedString,
+    /// Whose picture the row shows ([`avatar_person`]): the name its
+    /// initials are made from and the address its picture is looked up by
+    /// (empty when the thread has no sender at all).
+    pub avatar_name: SharedString,
+    pub avatar_email: SharedString,
     /// Message count when the thread has more than one message, else empty.
     pub count: SharedString,
     pub subject: SharedString,
@@ -146,6 +151,25 @@ pub fn strip_leading_subject<'a>(snippet: &'a str, subject: &str) -> &'a str {
             .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '—' | ':' | '.')),
         _ => snippet,
     }
+}
+
+/// Whose picture a row shows. `participants` are the thread's distinct
+/// senders, oldest first, so the last one that is not the user is the
+/// newest other party to join the conversation (and the name the sender
+/// column ends with). When the user is the only sender (Sent), it is
+/// `recipient`, the person the newest message went to; without one, the
+/// user.
+pub fn avatar_person<'a>(
+    participants: &'a [Address],
+    me: Option<&str>,
+    recipient: Option<&'a Address>,
+) -> Option<&'a Address> {
+    participants
+        .iter()
+        .rev()
+        .find(|p| !me.is_some_and(|me| p.same_mailbox(me)))
+        .or(recipient)
+        .or(participants.last())
 }
 
 /// What a row is drawn against. Borrowed from the mailbox while a page is
@@ -275,16 +299,26 @@ pub fn label_chips(
 }
 
 impl RowDisplay {
-    /// `account` and `labels` belong to the thread's account.
+    /// `account` and `labels` belong to the thread's account; `recipient`
+    /// is who the newest message went to, when known (see
+    /// [`avatar_person`]).
     pub fn build(
         thread: &ThreadSummary,
         account: Option<&Account>,
         account_color: Option<Hsla>,
         labels: &[Label],
+        recipient: Option<&Address>,
         cx: &RowContext<'_>,
     ) -> Self {
         let me = account.map(|a| a.email.as_str());
         let who = format::participants(&thread.participants, 0, me);
+        let (avatar_name, avatar_email) = match avatar_person(&thread.participants, me, recipient) {
+            Some(person) => (
+                SharedString::from(person.display().trim().to_owned()),
+                SharedString::from(person.email.trim().to_owned()),
+            ),
+            None => (SharedString::default(), SharedString::default()),
+        };
         let count = if thread.message_count > 1 {
             thread.message_count.to_string()
         } else {
@@ -301,6 +335,8 @@ impl RowDisplay {
         let chips: SmallVec<[ChipDisplay; MAX_CHIPS]> = all.into_iter().collect();
         let mut row = Self {
             who: who.into(),
+            avatar_name,
+            avatar_email,
             count: count.into(),
             subject,
             snippet: one_line(without_quote_header(&thread.snippet)),
@@ -490,7 +526,7 @@ mod tests {
             view: &view,
             shared: &[],
         };
-        let row = RowDisplay::build(&thread(&["INBOX"]), None, None, &labels(), &cx);
+        let row = RowDisplay::build(&thread(&["INBOX"]), None, None, &labels(), None, &cx);
         assert_eq!(row.who.as_ref(), "Maya, Ada");
         assert_eq!(row.count.as_ref(), "4");
         assert_eq!(row.subject.as_ref(), "Quarterly numbers");
@@ -522,21 +558,21 @@ mod tests {
         let mut local = thread(&["INBOX"]);
         local.local.snoozed_until = Some(Timestamp::from_millis(3 * 3_600_000));
         local.local.muted = true;
-        let row = RowDisplay::build(&local, None, None, &labels(), &cx);
+        let row = RowDisplay::build(&local, None, None, &labels(), None, &cx);
         assert!(row.snoozed.starts_with("until "), "{}", row.snoozed);
         assert!(row.muted && !row.resurfaced);
         local.local.snoozed_until = None;
         local.local.resurfaced_at = Some(Timestamp::from_millis(60_000));
-        let row = RowDisplay::build(&local, None, None, &labels(), &cx);
+        let row = RowDisplay::build(&local, None, None, &labels(), None, &cx);
         assert!(row.snoozed.is_empty() && row.resurfaced);
         // A newer message than the wake-up: an ordinary row again.
         local.last_date = Timestamp::from_millis(120_000);
-        assert!(!RowDisplay::build(&local, None, None, &labels(), &cx).resurfaced);
+        assert!(!RowDisplay::build(&local, None, None, &labels(), None, &cx).resurfaced);
 
         let mut empty = thread(&[]);
         empty.subject = "  ".into();
         empty.message_count = 1;
-        let row = RowDisplay::build(&empty, None, None, &labels(), &cx);
+        let row = RowDisplay::build(&empty, None, None, &labels(), None, &cx);
         assert_eq!(row.subject.as_ref(), "(no subject)");
         assert!(row.count.is_empty());
     }
@@ -555,6 +591,7 @@ mod tests {
             None,
             None,
             &labels(),
+            None,
             &cx,
         );
         let chips: Vec<(&str, &str, bool)> = row
@@ -600,6 +637,7 @@ mod tests {
             Some(&account),
             color,
             &labels,
+            None,
             &cx,
         );
         assert_eq!(row.chips.len(), 1);
@@ -626,9 +664,84 @@ mod tests {
             Some(&account),
             color,
             &labels,
+            None,
             &cx,
         );
         let texts: Vec<&str> = row.chips.iter().map(|c| c.text.as_ref()).collect();
         assert_eq!(texts, vec!["receipts"]);
+    }
+
+    #[test]
+    fn the_avatar_is_the_newest_other_sender_or_the_recipient() {
+        let maya = Address::new("Maya Okafor", "maya@example.com");
+        let ada = Address::new("Ada", "ada@example.com");
+        let priya = Address::new("Priya", "priya@example.com");
+        let pick = |people: &[Address], me: Option<&str>, to: Option<&Address>| {
+            avatar_person(people, me, to).map(|a| a.email.clone())
+        };
+        // The newest other party (senders are oldest first).
+        assert_eq!(
+            pick(&[maya.clone(), ada.clone()], Some("ada@example.com"), None),
+            Some("maya@example.com".into())
+        );
+        assert_eq!(
+            pick(
+                &[ada.clone(), maya.clone(), priya.clone()],
+                Some("ADA@example.com"),
+                None
+            ),
+            Some("priya@example.com".into())
+        );
+        // Only the user wrote (Sent): the recipient, else the user.
+        assert_eq!(
+            pick(
+                std::slice::from_ref(&ada),
+                Some("ada@example.com"),
+                Some(&priya)
+            ),
+            Some("priya@example.com".into())
+        );
+        assert_eq!(
+            pick(std::slice::from_ref(&ada), Some("ada@example.com"), None),
+            Some("ada@example.com".into())
+        );
+        // Another sender wins over the recipient; no account: the last one.
+        assert_eq!(
+            pick(
+                &[ada.clone(), maya.clone()],
+                Some("ada@example.com"),
+                Some(&priya)
+            ),
+            Some("maya@example.com".into())
+        );
+        assert_eq!(
+            pick(&[maya.clone(), ada.clone()], None, None),
+            Some("ada@example.com".into())
+        );
+        assert_eq!(pick(&[], None, None), None);
+
+        // The row carries it, ready to draw.
+        let view = MailboxView::inbox();
+        let cx = RowContext {
+            now: Timestamp::from_millis(0),
+            show_account: false,
+            view: &view,
+            shared: &[],
+        };
+        let row = RowDisplay::build(&thread(&["INBOX"]), None, None, &labels(), None, &cx);
+        assert_eq!(row.avatar_name.as_ref(), "Ada");
+        assert_eq!(row.avatar_email.as_ref(), "ada@example.com");
+        let mut alone = thread(&["SENT"]);
+        alone.participants = vec![ada.clone()];
+        let account: Account = serde_json::from_value(serde_json::json!({
+            "id": 1, "email": "ada@example.com", "display_name": "Ada",
+            "position": 0, "color_index": 0, "signature": "", "alias": null,
+            "authenticated": true, "created_at": 0,
+        }))
+        .expect("account fixture");
+        let row = RowDisplay::build(&alone, Some(&account), None, &labels(), Some(&priya), &cx);
+        assert_eq!(row.who.as_ref(), "me");
+        assert_eq!(row.avatar_name.as_ref(), "Priya");
+        assert_eq!(row.avatar_email.as_ref(), "priya@example.com");
     }
 }
