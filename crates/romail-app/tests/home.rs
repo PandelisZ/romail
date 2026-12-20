@@ -119,9 +119,10 @@ fn home_shows_with_nothing_open_and_gives_way_to_a_conversation(cx: &mut TestApp
     cx.run_until_parked();
     assert!(!shows_home(&shell, cx));
     assert!(cx.debug_bounds("reader-home").is_none());
-    let mailbox = shell.read_with(cx, |shell, _| shell.mailbox().clone());
-    mailbox.update(cx, |mailbox, cx| mailbox.set_open_thread(None, cx));
-    cx.run_until_parked();
+    // The list moved to a view that holds the conversation (so closing the
+    // reader there would preview its cursor row); the empty search again
+    // closes it.
+    empty_list(&shell, cx);
     assert!(shows_home(&shell, cx));
 
     // Showing Home never asks the assistant anything.

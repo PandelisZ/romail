@@ -36,7 +36,7 @@ use crate::keymap::{AiSearch, Cancel, Confirm, SelectNext, SelectPrev};
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::ai_panel::run::{self, AiRunState, RunHandle};
-use crate::ui::command_palette::{open_search_overlay, open_thread};
+use crate::ui::command_palette::{open_search_overlay, open_search_result};
 use crate::ui::components::{Badge, Icon, IconName, KeyHint, ListRow, ModalFrame, ScrollArea};
 use crate::ui::help::local::{self, CompleteToken, SearchServer, with_shell};
 use crate::ui::shell::{Pane, Shell};
@@ -801,7 +801,7 @@ impl SearchBar {
             .update(cx, |mailbox, cx| mailbox.search(&query, cx));
         cx.emit(DismissEvent);
         match open {
-            Some(key) => open_thread(&self.mailbox, key, window, cx),
+            Some(key) => open_search_result(&self.mailbox, key, window, cx),
             None => with_shell(window, cx, |shell, window, cx| {
                 shell.focus_pane(Pane::ThreadList, window, cx);
             }),
