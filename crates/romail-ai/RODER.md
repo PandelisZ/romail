@@ -305,6 +305,42 @@ order):
 Other methods that answered: `tools/list`, `settings/get`, `model/list`,
 `providers/list`.
 
+### Listing models (Settings > Assistant, `src/models.rs`)
+
+Observed with Roder 0.7.x (December 2026): `initialize`, `providers/list`
+and `model/list` all answer with `params: {}`, and the server answers
+requests it has read even when stdin is already closed (then exits 0), so
+the three requests are written at once and the process is killed as soon
+as ids 2 and 3 are answered (~60 ms here; deadline 5 s). It runs in the
+same throw-away sandbox as `roder exec`: no thread was created and no
+workspace registered in `~/.roder`.
+
+```
+<- {"id":2,"result":{"active_backend":"roder","active_provider":"codex","active_model":"gpt-6.3-astra",
+     "active_reasoning":"medium","selectionMode":{...},"routingOptions":[...],
+     "providers":[{"id":"codex","name":"Codex","description":"...","auth_type":"o_auth",
+       "auth_label":"...","authenticated":true,"auth_detail":"...","recommended":true,"sort_order":10,
+       "capabilities":{...},
+       "models":[{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","context_window":500000,
+                  "default_reasoning":"medium","supported_reasoning":[{"effort":"low","description":"..."}]}]}, ...]}}
+<- {"id":3,"result":{"models":[{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","backend":"roder",
+     "modelProvider":"codex","defaultReasoningEffort":"medium","reasoningEfforts":["low",...],"isDefault":true}]}}
+```
+
+* `providers/list` is the richer one (display names, sign-in state, sort
+  order, context windows); `model/list` has no context windows. Here it
+  listed codex (5), claude-code (13), supergrok (3), roder-cloud (3),
+  openrouter (467) and `mock` (Roder's test provider; hidden by Romail).
+* OpenRouter model ids contain `/` (`~google/gemini-helium-latest`): a
+  reference is `roder/openrouter/~google/gemini-helium-latest`, the model id
+  being everything after the second `/`.
+* `auth_detail` may describe the account; Romail does not read it.
+* `~/.roder/models-cache.json` holds the catalogues Roder fetched
+  (`{"providers":{"<id>":{"fetched_at","base_url","models":[{"id","name",
+  "context_window"?,"default_reasoning"?,"supported_reasoning"?}]}}}`),
+  including providers the app-server did not list (opencode, opencode-go);
+  it is merged in after the app-server's lists.
+
 ## 7. Timings (this machine, `gpt-6.3-astra`, one run each, not a benchmark)
 
 * `Reply with exactly: pong`: 1.3-3.6 s wall, first token at ~1.3-2.0 s.

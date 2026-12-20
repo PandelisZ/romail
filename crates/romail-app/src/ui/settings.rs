@@ -34,6 +34,7 @@
 pub mod assistant;
 pub mod chrome;
 pub mod mcp_confirm;
+pub mod model_picker;
 pub mod more;
 pub mod pages;
 pub mod prefs;
@@ -289,8 +290,10 @@ pub struct Settings {
     ai_status: Option<AiStatus>,
     ai_checking: bool,
     /// What Roder reports (provider, models), read when the Assistant page
-    /// is shown (A21).
+    /// is shown (A21); a copy of the session's [`assistant::RoderInfoCache`].
     roder_info: Option<assistant::RoderInfo>,
+    /// The model picker, open over Settings.
+    model_picker: Option<HostedModelPicker>,
     suggestions: Vec<SharedLabelSuggestion>,
     audit: Vec<McpAuditEntry>,
     mcp_token: Option<Result<String, String>>,
@@ -302,6 +305,12 @@ pub struct Settings {
 }
 
 impl EventEmitter<DismissEvent> for Settings {}
+
+/// The model picker and what keeps it connected to Settings.
+struct HostedModelPicker {
+    view: Entity<model_picker::ModelPicker>,
+    _subscriptions: [Subscription; 2],
+}
 
 impl Focusable for Settings {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -369,6 +378,7 @@ impl Settings {
             cx.observe(&mailbox, |_, _, cx| cx.notify()),
             cx.subscribe(&mailbox, Self::on_mailbox_event),
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            cx.observe_global::<assistant::RoderInfoCache>(|this, cx| this.sync_roder_info(cx)),
         ];
         for input in [&editor, &secret_editor, &multiline_editor] {
             subscriptions.push(cx.subscribe_in(
@@ -408,6 +418,7 @@ impl Settings {
             ai_status: None,
             ai_checking: false,
             roder_info: None,
+            model_picker: None,
             suggestions: Vec::new(),
             audit: Vec::new(),
             mcp_token: None,
@@ -481,7 +492,7 @@ impl Settings {
             Page::Rules => self.load_rules(true, cx),
             Page::Agents => self.load_agents(cx),
             Page::Data => self.load_stats(cx),
-            Page::Assistant => self.load_roder_info(cx),
+            Page::Assistant => self.load_roder_info(false, cx),
             Page::General => {
                 refresh_default_mail_app(cx);
                 refresh_login_item(cx);
@@ -490,26 +501,118 @@ impl Settings {
         }
     }
 
-    /// Read what Roder reports, off the UI thread (A21). Nothing is run
-    /// under `--demo`.
-    fn load_roder_info(&mut self, cx: &mut Context<Self>) {
-        let config = AppState::get(cx).config.clone();
-        if config.demo || !config.ai.enabled {
-            self.roder_info = config.demo.then(assistant::RoderInfo::demo);
+    /// Show what is known about Roder at once and read it again off the UI
+    /// thread (A21), unless that was done a moment ago (`force`: "Check
+    /// again"). Nothing is run under `--demo`.
+    fn load_roder_info(&mut self, force: bool, cx: &mut Context<Self>) {
+        assistant::RoderInfoCache::refresh(force, cx);
+        self.sync_roder_info(cx);
+    }
+
+    /// Take the session's copy of what Roder reported; an open model
+    /// picker gets the new list.
+    fn sync_roder_info(&mut self, cx: &mut Context<Self>) {
+        let info = assistant::RoderInfoCache::get(cx).cloned();
+        let loading = assistant::RoderInfoCache::is_loading(cx);
+        let changed = info != self.roder_info;
+        if changed {
+            self.roder_info = info;
+        }
+        if let Some(hosted) = &self.model_picker {
+            let view = hosted.view.clone();
+            if changed || view.read(cx).is_loading() != loading {
+                let menu = self.model_menu(cx);
+                view.update(cx, |picker, cx| picker.set_menu(menu, loading, cx));
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn model_menu(&self, cx: &App) -> assistant::ModelMenu {
+        let info = self.roder_info.clone().unwrap_or_default();
+        let configured = AppState::get(cx).config.ai.model.clone();
+        assistant::model_menu(&info, configured.as_deref())
+    }
+
+    /// Open the model picker over Settings, with what is known now; Roder
+    /// is asked again in the background.
+    pub fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_picker.is_some() {
             return;
         }
-        let ai = config.ai.clone();
-        cx.spawn(async move |this, cx| {
-            let info = cx
-                .background_spawn(async move { assistant::probe(&ai) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.roder_info = Some(info);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let menu = self.model_menu(cx);
+        let loading = assistant::RoderInfoCache::is_loading(cx);
+        let view = cx.new(|cx| model_picker::ModelPicker::new(menu, loading, window, cx));
+        let subscriptions = [
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, view, event: &model_picker::ModelPickerEvent, window, cx| {
+                    let model_picker::ModelPickerEvent::Chosen(choice) = event;
+                    let query = view.read(cx).query(cx);
+                    this.choose_model(choice.clone(), query, window, cx);
+                },
+            ),
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_model_picker(window, cx);
+            }),
+        ];
+        window.focus(&view.focus_handle(cx), cx);
+        self.model_picker = Some(HostedModelPicker {
+            view,
+            _subscriptions: subscriptions,
+        });
+        self.load_roder_info(false, cx);
+        cx.notify();
+    }
+
+    /// The open model picker (tests).
+    pub fn model_picker(&self) -> Option<Entity<model_picker::ModelPicker>> {
+        self.model_picker.as_ref().map(|hosted| hosted.view.clone())
+    }
+
+    fn close_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_picker.take().is_some() {
+            // Back to the Model row (unless a field is being edited: the
+            // custom reference).
+            if self.editing.is_none() {
+                window.focus(&self.focus_handle, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn choose_model(
+        &mut self,
+        choice: assistant::Choice,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use assistant::Choice;
+        match choice {
+            Choice::Default => self.config(cx, |c| c.ai.model = None),
+            Choice::Model(reference) | Choice::Custom(reference) => self.config(cx, |c| {
+                c.ai.model = Some(reference.trim().to_owned()).filter(|m| !m.is_empty());
+            }),
+            Choice::CustomPrompt => {
+                // Type the reference: what was typed in the picker, or the
+                // current one.
+                let value = match query.trim() {
+                    "" => AppState::get(cx)
+                        .config
+                        .ai
+                        .model
+                        .clone()
+                        .unwrap_or_default(),
+                    typed => typed.to_owned(),
+                };
+                self.select(RowId::AiModel, cx);
+                self.begin_edit(RowId::AiModel, value, TextKind::Plain, window, cx);
+            }
+        }
     }
 
     pub fn roder_info(&self) -> Option<&assistant::RoderInfo> {
@@ -1068,16 +1171,9 @@ impl Settings {
             }),
             (R::AiRecheck, V::Press) => {
                 self.recheck_ai(cx);
-                self.load_roder_info(cx);
+                self.load_roder_info(true, cx);
             }
-            (R::AiModelChoice, V::Index(index)) => {
-                let info = self.roder_info.clone().unwrap_or_default();
-                let configured = AppState::get(cx).config.ai.model.clone();
-                let (options, _) = assistant::model_options(&info, configured.as_deref());
-                if let Some(choice) = options.get(index).cloned() {
-                    self.config(cx, |c| c.ai.model = choice);
-                }
-            }
+            (R::AiModelChoice, V::Press) => self.open_model_picker(window, cx),
             (R::CanvasEnabled, V::Bool(on)) => self.config(cx, |c| c.canvas.enabled = on),
             (R::CanvasBriefing, V::Bool(on)) => {
                 self.config(cx, |c| c.canvas.briefing_enabled = on);
@@ -1380,7 +1476,9 @@ impl Settings {
     }
 
     fn on_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+        if self.model_picker.is_some() {
+            self.close_model_picker(window, cx);
+        } else if self.editing.is_some() {
             self.cancel_edit(window, cx);
         } else if self.recording().is_some() {
             self.cancel_recording(cx);
@@ -1394,6 +1492,10 @@ impl Settings {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+        // The model picker's field has the keyboard: its keys are its own.
+        if self.model_picker.is_some() {
+            return;
+        }
         if self.editing.is_some() {
             // `cmd-enter` saves a multi-line value (plain `enter` is a line break).
             if key == "enter" && keymap::primary_modifier(modifiers) {
@@ -1451,6 +1553,35 @@ impl Settings {
                 .max_w(px(360.))
                 .text_color(theme.text_muted)
                 .child(value.clone())
+                .into_any_element(),
+            Control::Menu { value, detail } => div()
+                .flex()
+                .min_w_0()
+                .max_w(px(400.))
+                .items_center()
+                .gap(space::S2)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_muted)
+                        .child(value.clone()),
+                )
+                .when(!detail.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child(detail.clone()),
+                    )
+                })
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                )
+                .when(selected, |el| el.child(KeyHint::keys("enter").subtle()))
                 .into_any_element(),
             Control::Toggle(on) => {
                 let on = *on;
@@ -1946,6 +2077,19 @@ impl Render for Settings {
                 .child(KeyHint::new(keys.to_owned()).subtle())
                 .child(label)
         };
+        let model_picker = self.model_picker.as_ref().map(|hosted| {
+            let settings = cx.weak_entity();
+            crate::ui::thread_list::picker::window_layer(
+                hosted.view.clone(),
+                move |window, cx| {
+                    settings
+                        .update(cx, |settings, cx| settings.close_model_picker(window, cx))
+                        .ok();
+                },
+                window,
+                cx,
+            )
+        });
         div()
             .a11y(
                 "settings",
@@ -1962,15 +2106,20 @@ impl Render for Settings {
                 }
             }))
             .on_action(cx.listener(Self::on_cancel))
-            // `tab` in a field being edited saves it instead of leaving it.
+            // `tab` in a field being edited saves it instead of leaving it;
+            // in the model picker's field it does nothing.
             .capture_action(cx.listener(|this, _: &ti::FocusNextField, window, cx| {
-                if this.editing.is_some() {
+                if this.model_picker.is_some() {
+                    cx.stop_propagation();
+                } else if this.editing.is_some() {
                     this.commit_edit(window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &ti::FocusPrevField, window, cx| {
-                if this.editing.is_some() {
+                if this.model_picker.is_some() {
+                    cx.stop_propagation();
+                } else if this.editing.is_some() {
                     this.commit_edit(window, cx);
                     cx.stop_propagation();
                 }
@@ -2033,5 +2182,6 @@ impl Render for Settings {
                             ),
                     ),
             )
+            .children(model_picker)
     }
 }

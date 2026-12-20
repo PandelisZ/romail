@@ -619,7 +619,7 @@ fn the_assistant_page_sets_roder_path_and_model(cx: &mut TestAppContext) {
     keys(cx, "enter");
     assert_eq!(config(cx).ai.enabled, !enabled);
 
-    // A21: the model picker comes first; then the free-text fallback and
+    // A21: the model picker comes first; then the reference as text and
     // the path.
     select(&settings, RowId::RoderPath, cx);
     keys(cx, "enter");
@@ -1357,25 +1357,18 @@ fn the_assistant_page_names_the_provider_lists_models_and_the_canvas_guardrails(
     };
     assert!(text.contains("Codex") || text.contains("Roder"), "{text}");
 
-    // The model picker: Roder's default first, then the listed models.
-    let model = row(&settings, &RowId::AiModelChoice, cx).expect("a model picker");
-    let Control::Choice { options, selected } = &model.control else {
+    // The Model row says what is chosen and opens the model picker.
+    let model = row(&settings, &RowId::AiModelChoice, cx).expect("a model row");
+    let Control::Menu { value, detail } = &model.control else {
         panic!("{model:?}");
     };
-    assert_eq!(*selected, 0);
-    assert!(options[0].starts_with("Roder's default"), "{options:?}");
+    assert_eq!(value, "Roder's default (GPT-6.3 Astra)");
+    assert_eq!(detail, "Codex");
     assert!(
-        options.iter().any(|o| o == "claude/claude-opus-5-5"),
-        "{options:?}"
+        model.spoken().contains("Roder's default"),
+        "{}",
+        model.spoken()
     );
-    select(&settings, RowId::AiModelChoice, cx);
-    keys(cx, "right right");
-    assert_eq!(
-        config(cx).ai.model.as_deref(),
-        Some("roder/claude/claude-opus-5-5")
-    );
-    keys(cx, "left left");
-    assert_eq!(config(cx).ai.model, None, "back to Roder's default");
 
     // Canvas switches live on the page that explains them.
     let before = config(cx).canvas.unattended_actions;
@@ -1525,4 +1518,261 @@ fn every_settings_row_centres_its_label_and_control(cx: &mut TestAppContext) {
         }
     }
     assert!(measured > 20, "only {measured} rows were measured");
+}
+
+// ---------------------------------------------------------------------------
+// The model picker (Settings > Assistant)
+// ---------------------------------------------------------------------------
+
+fn model_picker(
+    settings: &Entity<Settings>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<romail_app::ui::settings::model_picker::ModelPicker>> {
+    settings.read_with(cx, |settings, _| settings.model_picker())
+}
+
+fn picker_lines(settings: &Entity<Settings>, cx: &mut VisualTestContext) -> (Vec<String>, String) {
+    let picker = model_picker(settings, cx).expect("the model picker is open");
+    picker.read_with(cx, |picker, _| {
+        (picker.visible_lines(), picker.selected_title())
+    })
+}
+
+fn open_model_picker(settings: &Entity<Settings>, cx: &mut VisualTestContext) {
+    select(settings, RowId::AiModelChoice, cx);
+    keys(cx, "enter");
+    assert!(
+        model_picker(settings, cx).is_some(),
+        "enter opens the picker"
+    );
+}
+
+#[gpui::test]
+fn the_model_picker_filters_and_chooses_from_the_keyboard(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Assistant, cx);
+    assert_eq!(config(cx).ai.model, None);
+    open_model_picker(&settings, cx);
+
+    // Roder's default pinned first and highlighted (it is the current
+    // choice); providers grouped, signed-in ones first; the custom row last.
+    let (lines, selected) = picker_lines(&settings, cx);
+    assert_eq!(lines[0], "Roder's default (GPT-6.3 Astra)");
+    assert_eq!(selected, lines[0]);
+    let headers: Vec<&String> = lines.iter().filter(|l| l.starts_with("# ")).collect();
+    assert_eq!(
+        headers,
+        [
+            "# Codex",
+            "# Claude Code",
+            "# SuperGrok",
+            "# Claude",
+            "# OpenRouter"
+        ]
+    );
+    assert!(lines.contains(&"Google: Gemini Helium Latest".to_owned()));
+    assert_eq!(lines.last().unwrap(), "Use a custom model reference…");
+
+    // Typing filters by name, id or provider; the best match is
+    // highlighted; down skips the provider headers.
+    type_text(cx, "opus");
+    let (lines, selected) = picker_lines(&settings, cx);
+    assert_eq!(
+        lines,
+        [
+            "# Claude Code",
+            "Claude Code Opus 5.5",
+            "# Claude",
+            "claude-opus-5-5",
+            "# OpenRouter",
+            "Anthropic: Claude Opus 5.5",
+            "Use a custom model reference…",
+        ]
+    );
+    assert_eq!(selected, "Claude Code Opus 5.5");
+    keys(cx, "down down");
+    assert_eq!(picker_lines(&settings, cx).1, "Anthropic: Claude Opus 5.5");
+    keys(cx, "up");
+    assert_eq!(picker_lines(&settings, cx).1, "claude-opus-5-5");
+    keys(cx, "down enter");
+
+    // Chosen: written to the config as a reference (the model id keeps its
+    // slash), the picker closes and the keyboard is back on the row.
+    assert_eq!(
+        config(cx).ai.model.as_deref(),
+        Some("roder/openrouter/anthropic/claude-opus-5-5")
+    );
+    assert!(model_picker(&settings, cx).is_none());
+    assert!(cx.update(|window, cx| settings.focus_handle(cx).is_focused(window)));
+    assert_eq!(current(&settings, cx).id, RowId::AiModelChoice);
+    let Control::Menu { value, detail } = current(&settings, cx).control else {
+        panic!("a model row");
+    };
+    assert_eq!(
+        (value.as_str(), detail.as_str()),
+        ("Anthropic: Claude Opus 5.5", "OpenRouter")
+    );
+
+    // Reopened, it starts on the current choice; escape changes nothing.
+    keys(cx, "enter");
+    assert_eq!(picker_lines(&settings, cx).1, "Anthropic: Claude Opus 5.5");
+    keys(cx, "escape");
+    assert!(model_picker(&settings, cx).is_none());
+    assert!(
+        settings.read_with(cx, |_, _| true),
+        "Settings stays open behind it"
+    );
+    assert_eq!(
+        config(cx).ai.model.as_deref(),
+        Some("roder/openrouter/anthropic/claude-opus-5-5")
+    );
+
+    // Back to Roder's default, found by name.
+    keys(cx, "enter");
+    type_text(cx, "default");
+    assert_eq!(
+        picker_lines(&settings, cx).1,
+        "Roder's default (GPT-6.3 Astra)"
+    );
+    keys(cx, "enter");
+    assert_eq!(config(cx).ai.model, None);
+}
+
+#[gpui::test]
+fn the_model_picker_takes_a_custom_reference(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Assistant, cx);
+
+    // A whole reference typed in the filter can be used as it is.
+    open_model_picker(&settings, cx);
+    type_text(cx, "roder/acme/large");
+    let (lines, selected) = picker_lines(&settings, cx);
+    assert_eq!(lines, ["Use “roder/acme/large” as the model reference"]);
+    assert_eq!(selected, lines[0]);
+    keys(cx, "enter");
+    assert_eq!(config(cx).ai.model.as_deref(), Some("roder/acme/large"));
+
+    // It is kept (and current) even though Roder does not list it.
+    keys(cx, "enter");
+    let (lines, selected) = picker_lines(&settings, cx);
+    assert_eq!(selected, "large");
+    assert!(lines.contains(&"# Acme".to_owned()), "{lines:?}");
+
+    // "Use a custom model reference…" opens the reference field with what
+    // was typed; enter saves it.
+    type_text(cx, "my-model");
+    keys(cx, "up");
+    assert_eq!(
+        picker_lines(&settings, cx).1,
+        "Use a custom model reference…"
+    );
+    keys(cx, "enter");
+    assert!(model_picker(&settings, cx).is_none());
+    assert!(settings.read_with(cx, |s, _| s.is_editing()));
+    assert_eq!(current(&settings, cx).id, RowId::AiModel);
+    type_text(cx, "roder/acme/small");
+    keys(cx, "enter");
+    assert_eq!(config(cx).ai.model.as_deref(), Some("roder/acme/small"));
+}
+
+#[gpui::test]
+fn the_model_picker_handles_hundreds_of_models(cx: &mut TestAppContext) {
+    use romail_ai::models::Model;
+    use romail_app::ui::settings::assistant::{RoderInfo, RoderInfoCache};
+    let (settings, _provider, cx) = open_settings(Page::Assistant, cx);
+    // A catalogue the size of OpenRouter's, as Roder would report it.
+    let mut info = RoderInfo::demo();
+    for at in 0..800 {
+        info.catalog.models.push(Model {
+            provider: "openrouter".into(),
+            id: format!("vendor{}/model-{at}", at % 50),
+            name: Some(format!("Vendor {}: Model {at}", at % 50)),
+            context_window: Some(128_000),
+            reasoning: Vec::new(),
+        });
+    }
+    cx.update(|_, cx| {
+        cx.set_global(RoderInfoCache {
+            info: Some(info),
+            loading: false,
+            loaded_at: None,
+        })
+    });
+    cx.run_until_parked();
+    let model = row(&settings, &RowId::AiModelChoice, cx).unwrap();
+    assert!(
+        model.help.as_deref().unwrap_or("").contains("808 models"),
+        "{:?}",
+        model.help
+    );
+    open_model_picker(&settings, cx);
+    let (lines, _) = picker_lines(&settings, cx);
+    assert!(lines.len() > 800, "{}", lines.len());
+    // `up` from the top wraps to the last row; the list scrolls with it.
+    keys(cx, "up up");
+    assert_eq!(picker_lines(&settings, cx).1, "Vendor 49: Model 799");
+    type_text(cx, "model 42");
+    let (lines, selected) = picker_lines(&settings, cx);
+    assert!(
+        lines.contains(&"Vendor 42: Model 42".to_owned()),
+        "{lines:?}"
+    );
+    assert!(selected.contains("Model 42"), "{selected}");
+    keys(cx, "enter");
+    assert!(
+        config(cx)
+            .ai
+            .model
+            .as_deref()
+            .is_some_and(|m| m.starts_with("roder/openrouter/vendor")),
+        "{:?}",
+        config(cx).ai.model
+    );
+}
+
+#[gpui::test]
+fn the_model_picker_works_with_the_mouse(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Assistant, cx);
+    let click = |cx: &mut VisualTestContext, selector: String| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx
+            .debug_bounds(Box::leak(selector.clone().into_boxed_str()))
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    // A click on the Model row opens the picker.
+    let index = settings.read_with(cx, |settings, cx| {
+        settings
+            .rows(cx)
+            .iter()
+            .position(|row| row.id == RowId::AiModelChoice)
+            .unwrap()
+    });
+    click(cx, format!("settings-row-{index}-control"));
+    assert!(model_picker(&settings, cx).is_some(), "a click opens it");
+
+    // A click on a model chooses it.
+    let (lines, _) = picker_lines(&settings, cx);
+    let grok = lines.iter().position(|l| l == "Grok 4.7").unwrap();
+    click(cx, format!("model-row-{grok}-content"));
+    assert_eq!(
+        config(cx).ai.model.as_deref(),
+        Some("roder/supergrok/grok-4.7")
+    );
+    assert!(model_picker(&settings, cx).is_none());
+
+    // A click outside closes it without a change.
+    click(cx, format!("settings-row-{index}-control"));
+    assert!(model_picker(&settings, cx).is_some());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.simulate_click(gpui::point(px(4.), px(4.)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(model_picker(&settings, cx).is_none());
+    assert_eq!(
+        config(cx).ai.model.as_deref(),
+        Some("roder/supergrok/grok-4.7")
+    );
 }
