@@ -19,6 +19,7 @@
 
 use super::SharedConfig;
 use super::canvas::{self as canvas_stack, CanvasHandle, DemoCanvas};
+use super::learning::LearningStack;
 use super::mcp::McpRuntime;
 use super::pipeline::{Pipeline, PlatformDeps};
 use crate::state::Services;
@@ -54,13 +55,24 @@ pub const DEFAULT_DEMO_THREADS: usize = 300;
 /// to the handle (Settings > Assistant takes effect without a restart).
 pub struct SwitchAi {
     engine: RwLock<Arc<RoderEngine>>,
+    /// When the last request started (the heartbeat waits while Roder
+    /// works for the user).
+    last_start: parking_lot::Mutex<Option<Instant>>,
 }
 
 impl SwitchAi {
     pub fn new(config: AiConfig) -> Self {
         Self {
             engine: RwLock::new(Arc::new(RoderEngine::new(config))),
+            last_start: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Whether a request started in the last `within`.
+    pub fn busy_within(&self, within: Duration) -> bool {
+        self.last_start
+            .lock()
+            .is_some_and(|at| at.elapsed() < within)
     }
 
     pub fn reconfigure(&self, config: &AiConfig) {
@@ -80,6 +92,7 @@ impl AiEngine for SwitchAi {
     }
 
     fn start(&self, request: AiRequest) -> Result<AiStream> {
+        *self.last_start.lock() = Some(Instant::now());
         self.current().start(request)
     }
 }
@@ -596,6 +609,8 @@ pub struct Backend {
     pub config: SharedConfig,
     pub pipeline: Arc<Pipeline>,
     pub mcp: Arc<McpRuntime>,
+    /// The activity log, the heartbeat and what it learned.
+    pub learning: Arc<LearningStack>,
     pub demo: Option<Arc<Demo>>,
     /// Which canvas `--demo` shows (ignored outside the demo).
     pub demo_canvas: DemoCanvas,
@@ -638,6 +653,8 @@ impl Backend {
         }
         let _ = std::fs::remove_dir_all(config.paths.attachments_dir());
         let _ = std::fs::remove_dir_all(imap_state_dir(&config.paths));
+        // What the demo learned last time described mail that is gone.
+        let _ = std::fs::remove_dir_all(config.paths.memory_dir());
         let mut parts = parts(&config);
         parts.imap_trust = demo.imap.trust();
         Self::open_with_demo(config, parts, Some(Arc::new(demo)))
@@ -671,6 +688,7 @@ impl Backend {
         let service = service.with_provider(Arc::new(imap));
         let service_dyn: Arc<dyn MailService> = Arc::new(service.clone());
         let ai = Arc::new(SwitchAi::new(config.ai.clone()));
+        let demo_mode = demo.is_some() || config.demo;
         let shared: SharedConfig = Arc::new(RwLock::new(config));
         let scanner = parts.platform.scanner.clone();
         let pipeline = Arc::new(Pipeline::new(
@@ -678,12 +696,25 @@ impl Backend {
             service_dyn.clone(),
             shared.clone(),
         ));
+        let busy_ai = ai.clone();
+        let learning = Arc::new(LearningStack::new(
+            store.clone(),
+            store.clone(),
+            service_dyn.clone(),
+            Some(scanner.clone()),
+            shared.clone(),
+            // The demo never asks the real Roder in the background.
+            (!demo_mode).then(|| ai.clone() as Arc<dyn AiEngine>),
+            Arc::new(move || busy_ai.busy_within(Duration::from_secs(60))),
+        ));
+        pipeline.set_learning(learning.clone());
         let mcp = Arc::new(McpRuntime::new(
             service_dyn,
             shared.clone(),
             parts.secrets,
             scanner.clone(),
         ));
+        mcp.set_activity_sink(Some(learning.sink()));
         Ok(Backend {
             store,
             service,
@@ -691,6 +722,7 @@ impl Backend {
             config: shared,
             pipeline,
             mcp,
+            learning,
             demo,
             demo_canvas: DemoCanvas::default(),
             canvas: parking_lot::Mutex::new(None),
@@ -737,6 +769,7 @@ impl Backend {
             self.pipeline.request_notification_permission();
             // A briefing needs the demo mail, which the first sync brings.
             self.wait_settled(Duration::from_secs(30));
+            self.learning.seed_demo();
             self.open_canvas();
             demo.run_extras();
         } else {
@@ -864,6 +897,7 @@ impl Backend {
         }
         self.service.reconfigure(config);
         self.ai.reconfigure(&config.ai);
+        self.learning.reconfigure();
         let canvas = self.canvas();
         if let Some(engine) = canvas.as_ref().and_then(CanvasHandle::engine)
             && let Err(error) =

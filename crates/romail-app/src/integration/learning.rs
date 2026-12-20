@@ -1,0 +1,587 @@
+//! The learning stack: the activity recorder, the heartbeat, suggestions
+//! and learned rules, composed from the backend's store and service.
+//! Everything here blocks; the UI calls it through
+//! `cx.background_spawn` (`crate::ui::learn`), the pipeline from its own
+//! thread.
+//!
+//! ```text
+//! UI actions ── ActivityNote ──┐
+//! MCP / Canvas agent ──────────┼─> ActivityRecorder ─> activity (SQLite)
+//! learned rules (pipeline) ────┘                         │
+//!                                       heartbeat (timer in crate::ui::learn)
+//!                     memory/*.md <── consolidate · detect · Roder · deep pass
+//!                                          │
+//!                          suggestions ──> Canvas "Suggestions" ─> accept/dismiss
+//! ```
+
+use super::SharedConfig;
+use chrono::Timelike;
+use parking_lot::{Mutex, RwLock};
+use romail_core::ai::{AiEngine, AiStatus};
+use romail_core::error::Result;
+use romail_core::ids::{AccountId, LabelId, MessageId, ThreadId, ThreadKey};
+use romail_core::learn::{
+    ActivityFilter, ActivityKind, ActivityRecord, ActivitySink, ActivitySource, HeartbeatRun,
+    LearnedRule, LearningStore, Suggestion, SuggestionState,
+};
+use romail_core::model::{LabelKind, Message};
+use romail_core::otp::OneTimeCodeScanner;
+use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
+use romail_core::service::MailService;
+use romail_core::store::MailStore;
+use romail_core::time::Timestamp;
+use romail_learn::heartbeat::{BeatOptions, BeatOutcome, Heartbeat, STATE_CHECKPOINT};
+use romail_learn::rules::{self, Accepted};
+use romail_learn::schedule::{self, Moment};
+use romail_learn::{ActivityRecorder, Memory, RecorderDeps, suggest};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Automations are announced in Canvas for this many days.
+pub const ANNOUNCE_DAYS: u64 = 7;
+/// Run history rows shown in Settings.
+pub const RUNS_SHOWN: u32 = 20;
+
+/// What the UI shows: open suggestions, recent automations, recent runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LearnSnapshot {
+    pub open: Vec<Suggestion>,
+    pub automated: Vec<Suggestion>,
+    pub runs: Vec<HeartbeatRun>,
+    pub rules: Vec<LearnedRule>,
+}
+
+pub struct LearningStack {
+    pub learn: Arc<dyn LearningStore>,
+    pub mail: Arc<dyn MailStore>,
+    pub service: Arc<dyn MailService>,
+    pub recorder: Arc<ActivityRecorder>,
+    pub memory: Memory,
+    config: SharedConfig,
+    /// Roder for the heartbeat's optional pass (`None`: never asked, as in
+    /// the demo).
+    ai: Option<Arc<dyn AiEngine>>,
+    /// Whether Roder is busy with something the user asked for.
+    busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The learned rules, for the pipeline (reloaded after every change).
+    rules: RwLock<Vec<LearnedRule>>,
+    /// One beat at a time.
+    beating: Mutex<()>,
+}
+
+impl LearningStack {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        learn: Arc<dyn LearningStore>,
+        mail: Arc<dyn MailStore>,
+        service: Arc<dyn MailService>,
+        scanner: Option<Arc<dyn OneTimeCodeScanner>>,
+        config: SharedConfig,
+        ai: Option<Arc<dyn AiEngine>>,
+        busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        let (record, memory_dir) = {
+            let c = config.read();
+            (c.learning.record, c.paths.memory_dir())
+        };
+        let recorder = ActivityRecorder::spawn(
+            RecorderDeps {
+                mail: mail.clone(),
+                learn: learn.clone(),
+                scanner,
+            },
+            record,
+        );
+        let rules = learn.list_rules().unwrap_or_default();
+        Self {
+            learn,
+            mail,
+            service,
+            recorder,
+            memory: Memory::new(memory_dir),
+            config,
+            ai,
+            busy,
+            rules: RwLock::new(rules),
+            beating: Mutex::new(()),
+        }
+    }
+
+    pub fn sink(&self) -> Arc<dyn ActivitySink> {
+        self.recorder.clone()
+    }
+
+    /// Follow `[learning] record` (Settings).
+    pub fn reconfigure(&self) {
+        self.recorder
+            .set_enabled(self.config.read().learning.record);
+    }
+
+    fn heartbeat(&self) -> Heartbeat {
+        Heartbeat {
+            mail: self.mail.clone(),
+            learn: self.learn.clone(),
+            memory: self.memory.clone(),
+            recorder: Some(self.recorder.clone()),
+        }
+    }
+
+    /// What the scheduler needs to decide.
+    pub fn moment(
+        &self,
+        now: Timestamp,
+        since_last_key: Option<Duration>,
+        first_since_launch: bool,
+    ) -> Moment {
+        let hb = self.heartbeat();
+        Moment {
+            now: schedule::local(now),
+            last_beat: hb.last_beat().map(schedule::local),
+            last_deep: hb.last_deep_day(),
+            since_last_key,
+            roder_busy: (self.busy)(),
+            first_since_launch,
+        }
+    }
+
+    pub fn heartbeat_config(&self) -> romail_core::learn::HeartbeatConfig {
+        self.config.read().heartbeat.clone()
+    }
+
+    /// Run one heartbeat. Blocking.
+    pub fn beat(&self, now: Timestamp, deep: bool) -> Result<BeatOutcome> {
+        let _one = self.beating.lock();
+        let learning = self.config.read().learning.clone();
+        let ai = self
+            .ai
+            .clone()
+            .filter(|_| learning.ai_pass)
+            .filter(|ai| matches!(ai.status(), AiStatus::Available { .. }));
+        let outcome = self.heartbeat().beat(&BeatOptions {
+            now,
+            utc_offset_secs: schedule::local_offset_secs(now),
+            deep,
+            automate: learning.automate,
+            ai,
+        })?;
+        self.reload_rules();
+        Ok(outcome)
+    }
+
+    fn reload_rules(&self) {
+        if let Ok(rules) = self.learn.list_rules() {
+            *self.rules.write() = rules;
+        }
+    }
+
+    pub fn snapshot(&self, now: Timestamp) -> LearnSnapshot {
+        let all = self.learn.list_suggestions().unwrap_or_default();
+        LearnSnapshot {
+            open: suggest::open_for_display(&all),
+            automated: suggest::recent_automations(&all, now, ANNOUNCE_DAYS),
+            runs: self.learn.list_runs(RUNS_SHOWN).unwrap_or_default(),
+            rules: self.rules.read().clone(),
+        }
+    }
+
+    fn find(&self, id: &str) -> Result<Suggestion> {
+        self.learn
+            .list_suggestions()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| romail_core::Error::NotFound("that suggestion is gone".into()))
+    }
+
+    /// Accept (the user pressed Accept).
+    pub fn accept(&self, id: &str, source: ActivitySource) -> Result<(Suggestion, Accepted)> {
+        let suggestion = self.find(id)?;
+        let sink = self.sink();
+        let accepted = rules::accept(
+            self.service.as_ref(),
+            self.learn.as_ref(),
+            Some(sink.as_ref()),
+            &suggestion,
+            source,
+            Timestamp::now(),
+        )?;
+        self.reload_rules();
+        Ok((suggestion, accepted))
+    }
+
+    pub fn dismiss(&self, id: &str) -> Result<()> {
+        let suggestion = self.find(id)?;
+        rules::dismiss(self.learn.as_ref(), &suggestion, Timestamp::now())
+    }
+
+    /// "Undo" on an automation; returns the conversations changed back.
+    pub fn undo(&self, id: &str) -> Result<usize> {
+        let suggestion = self.find(id)?;
+        let changed = rules::undo_automation(
+            self.service.as_ref(),
+            self.learn.as_ref(),
+            &suggestion,
+            Timestamp::now(),
+        )?;
+        self.reload_rules();
+        Ok(changed)
+    }
+
+    /// "Stop doing this".
+    pub fn stop(&self, id: &str) -> Result<()> {
+        let suggestion = self.find(id)?;
+        rules::stop_automation(self.learn.as_ref(), &suggestion, Timestamp::now())?;
+        self.reload_rules();
+        Ok(())
+    }
+
+    /// Remove a learned rule (Settings).
+    pub fn delete_rule(&self, id: i64) -> Result<()> {
+        self.learn.delete_rule(id)?;
+        self.reload_rules();
+        Ok(())
+    }
+
+    /// Apply the learned rules to mail that just arrived (pipeline thread).
+    /// Returns the conversations that left the Inbox (not announced).
+    pub fn on_new_mail(&self, messages: &[Message]) -> HashSet<ThreadKey> {
+        let rules = self.rules.read().clone();
+        if rules.is_empty() {
+            return HashSet::new();
+        }
+        let sink = self.sink();
+        rules::apply_rules(self.service.as_ref(), &rules, Some(sink.as_ref()), messages)
+            .into_iter()
+            .collect()
+    }
+
+    /// "Clear activity history": the log and the checkpoint (memory files
+    /// and suggestions stay; Settings says so).
+    pub fn clear_history(&self) -> Result<u64> {
+        self.recorder.flush();
+        let removed = self.learn.clear_activity()?;
+        self.learn.set_learn_state(STATE_CHECKPOINT, "0")?;
+        Ok(removed)
+    }
+
+    pub fn activity(&self, filter: &ActivityFilter) -> Vec<ActivityRecord> {
+        self.recorder.flush();
+        self.learn.list_activity(filter).unwrap_or_default()
+    }
+
+    /// USER.md and MEMORY.md for a prompt, within the token budget.
+    pub fn profile(&self) -> Option<String> {
+        self.memory.profile()
+    }
+
+    // -----------------------------------------------------------------------
+    // Demo
+    // -----------------------------------------------------------------------
+
+    /// `--demo`: three weeks of plausible activity over the demo mailbox's
+    /// real senders, then a heartbeat (with its nightly pass), so Canvas
+    /// and Settings › Learning have something to show. Blocking.
+    pub fn seed_demo(&self) {
+        let rows = demo_activity(self.mail.as_ref(), Timestamp::now());
+        if rows.is_empty() {
+            return;
+        }
+        if let Err(error) = self.learn.append_activity(&rows) {
+            tracing::warn!(%error, "demo: could not seed activity");
+            return;
+        }
+        if let Err(error) = self.beat(Timestamp::now(), true) {
+            tracing::warn!(%error, "demo: the first heartbeat failed");
+        }
+    }
+}
+
+/// The recorder is the app's sink.
+impl ActivitySink for LearningStack {
+    fn note(&self, note: romail_core::learn::ActivityNote) {
+        self.recorder.note(note);
+    }
+}
+
+/// Synthetic activity for the demo, built on real threads where it can
+/// (so an accepted Unsubscribe has a message to work with).
+fn demo_activity(mail: &dyn MailStore, now: Timestamp) -> Vec<ActivityRecord> {
+    let Ok(accounts) = mail.list_accounts() else {
+        return Vec::new();
+    };
+    let Some(account) = accounts.first() else {
+        return Vec::new();
+    };
+    let Ok(page) = mail.list_threads(
+        &ThreadQuery::inbox(AccountScope::One(account.id)),
+        &PageRequest::top(400),
+    ) else {
+        return Vec::new();
+    };
+    // Newest message per thread, with sender and List-Unsubscribe.
+    struct Seen {
+        key: ThreadKey,
+        message: MessageId,
+        sender: String,
+        subject: String,
+        newsletter: bool,
+        list: Option<String>,
+    }
+    let mut threads = Vec::new();
+    for summary in page.threads.iter().take(250) {
+        let Ok(Some(detail)) = mail.get_thread(&summary.key) else {
+            continue;
+        };
+        let Some(m) = detail.messages.last().map(|m| &m.message) else {
+            continue;
+        };
+        threads.push(Seen {
+            key: summary.key.clone(),
+            message: m.id.clone(),
+            sender: m.from.email.to_ascii_lowercase(),
+            subject: summary.subject.chars().take(120).collect(),
+            newsletter: m.unsubscribe.is_some(),
+            list: m
+                .unsubscribe
+                .as_ref()
+                .and_then(|u| u.url.as_deref())
+                .and_then(romail_core::unsubscribe::url_host)
+                .map(str::to_owned),
+        });
+    }
+    let mut by_sender: Vec<(String, Vec<&Seen>)> = Vec::new();
+    for t in &threads {
+        match by_sender.iter_mut().find(|(s, _)| *s == t.sender) {
+            Some((_, list)) => list.push(t),
+            None => by_sender.push((t.sender.clone(), vec![t])),
+        }
+    }
+    let own = account.email.to_ascii_lowercase();
+    by_sender.retain(|(s, _)| *s != own);
+    let newsletters: Vec<&(String, Vec<&Seen>)> = by_sender
+        .iter()
+        .filter(|(_, list)| list.iter().any(|t| t.newsletter))
+        .collect();
+    let people: Vec<&(String, Vec<&Seen>)> = by_sender
+        .iter()
+        .filter(|(_, list)| list.iter().all(|t| !t.newsletter))
+        .collect();
+    let user_labels: Vec<LabelId> = mail
+        .list_labels(account.id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| l.kind == LabelKind::User && !l.name.starts_with("Romail/"))
+        .map(|l| l.id)
+        .collect();
+
+    let day = 24 * 3600 * 1000;
+    let mut rows: Vec<ActivityRecord> = Vec::new();
+    let mut n = 0u32;
+    // One row; `t` is a real thread when there is one to point at.
+    let mut make = |days_ago: f64,
+                    t: Option<&Seen>,
+                    sender: &str,
+                    kind: ActivityKind,
+                    value: Option<&str>,
+                    unread: bool,
+                    source: ActivitySource| {
+        n += 1;
+        let ts = Timestamp(now.0 - (days_ago * day as f64) as i64 - i64::from(n) * 7_000);
+        let mut r = ActivityRecord::new(ts, kind, source);
+        r.account = Some(account.id);
+        match t {
+            Some(t) => {
+                r.thread = Some(t.key.thread_id.clone());
+                r.message = Some(t.message.clone());
+                r.subject = t.subject.clone();
+                r.newsletter = t.newsletter;
+                r.list = t.list.clone();
+            }
+            None => {
+                r.thread = Some(ThreadId::new(format!("demo-{n}")));
+                r.subject = "(an earlier message)".into();
+            }
+        }
+        r.sender = Some(sender.to_owned());
+        r.domain = sender.rsplit_once('@').map(|(_, d)| d.to_owned());
+        r.value = value.map(str::to_owned);
+        r.labels = if unread {
+            vec![LabelId::new("INBOX"), LabelId::new("UNREAD")]
+        } else {
+            vec![LabelId::new("INBOX")]
+        };
+        r.msg_date = Some(Timestamp(ts.0 - 20 * 60 * 1000));
+        r
+    };
+    use ActivityKind as K;
+    use ActivitySource as S;
+
+    // Newsletters archived unread, never opened: Unsubscribe.
+    for (sender, list) in newsletters.iter().take(2) {
+        let real = list.iter().find(|t| t.newsletter).copied();
+        let list_host = real.and_then(|t| t.list.clone());
+        for i in 0..9 {
+            let t = if i == 0 { real } else { None };
+            let mut r = make(
+                1.0 + f64::from(i) * 2.2,
+                t,
+                sender,
+                K::Archived,
+                None,
+                true,
+                S::Keyboard,
+            );
+            r.newsletter = true;
+            r.list = list_host.clone();
+            rows.push(r);
+        }
+    }
+    // A colleague: replied to and read closely. VIP.
+    if let Some((sender, list)) = people.first() {
+        for i in 0..4 {
+            let t = list.get(i).copied();
+            let mut seen = make(
+                0.5 + i as f64 * 3.0,
+                t,
+                sender,
+                K::Seen,
+                Some("48000"),
+                false,
+                S::Mouse,
+            );
+            let mut reply = make(
+                0.4 + i as f64 * 3.0,
+                t,
+                sender,
+                K::Replied,
+                None,
+                false,
+                S::Keyboard,
+            );
+            reply.thread = seen.thread.clone();
+            seen.msg_date = Some(Timestamp(seen.ts.0 - 10 * 60 * 1000));
+            rows.push(seen);
+            rows.push(reply);
+        }
+    }
+    // Filed under the same label every time: one automated, one suggested.
+    if let Some(label) = user_labels.first() {
+        if let Some((sender, _)) = people.get(1) {
+            for i in 0..7 {
+                rows.push(make(
+                    1.0 + f64::from(i) * 1.7,
+                    None,
+                    sender,
+                    K::Labeled,
+                    Some(label.as_str()),
+                    false,
+                    S::Keyboard,
+                ));
+            }
+        }
+        if let Some((sender, _)) = people.get(2) {
+            let label = user_labels.get(1).unwrap_or(label);
+            for i in 0..4 {
+                rows.push(make(
+                    2.0 + f64::from(i) * 2.5,
+                    None,
+                    sender,
+                    K::Labeled,
+                    Some(label.as_str()),
+                    false,
+                    S::Mouse,
+                ));
+            }
+        }
+    }
+    // Alerts archived within a second of a glance: skip the Inbox.
+    if let Some((sender, _)) = people.get(3) {
+        for i in 0..6 {
+            let glance = make(
+                0.8 + f64::from(i) * 1.4,
+                None,
+                sender,
+                K::Seen,
+                Some("900"),
+                true,
+                S::Keyboard,
+            );
+            let mut archive = make(
+                0.8 + f64::from(i) * 1.4,
+                None,
+                sender,
+                K::Archived,
+                None,
+                true,
+                S::Keyboard,
+            );
+            archive.thread = glance.thread.clone();
+            archive.ts = Timestamp(glance.ts.0 + 1_500);
+            rows.push(glance);
+            rows.push(archive);
+        }
+    }
+    // Ordinary reading.
+    for (i, t) in threads.iter().skip(20).take(25).enumerate() {
+        let dwell = (2_000 + (i as u64 * 3_700) % 60_000).to_string();
+        let source = if i % 3 == 0 { S::Mouse } else { S::Keyboard };
+        rows.push(make(
+            i as f64 * 0.6,
+            Some(t),
+            &t.sender,
+            K::Seen,
+            Some(&dwell),
+            false,
+            source,
+        ));
+    }
+    // Snoozes to eight in the morning: a habit.
+    let eight = {
+        let local = schedule::local(now);
+        let offset = schedule::local_offset_secs(now);
+        let at_eight = local.date().and_hms_opt(8, 0, 0).unwrap_or(local);
+        at_eight.and_utc().timestamp_millis() - i64::from(offset) * 1000
+            + if local.hour() >= 8 { day } else { 0 }
+    }
+    .to_string();
+    for (i, t) in threads.iter().skip(5).take(4).enumerate() {
+        rows.push(make(
+            1.0 + i as f64 * 2.5,
+            Some(t),
+            &t.sender,
+            K::Snoozed,
+            Some(&eight),
+            false,
+            S::Keyboard,
+        ));
+    }
+    // Searches.
+    for (i, q) in ["invoice", "flight", "from:priya", "contract"]
+        .iter()
+        .enumerate()
+    {
+        let mut r = ActivityRecord::new(
+            Timestamp(now.0 - (i as i64 + 1) * day / 2),
+            K::Searched,
+            S::Keyboard,
+        );
+        r.value = Some((*q).to_owned());
+        rows.push(r);
+    }
+    rows.sort_by_key(|r| r.ts);
+    rows
+}
+
+/// Everything about an account's labels the UI needs to name a label.
+pub fn label_name(mail: &dyn MailStore, account: AccountId, id: &LabelId) -> Option<String> {
+    mail.list_labels(account)
+        .ok()?
+        .into_iter()
+        .find(|l| &l.id == id)
+        .map(|l| l.name)
+}
+
+/// Whether a suggestion is still waiting for the user.
+pub fn is_open(s: &Suggestion) -> bool {
+    s.state == SuggestionState::Open
+}

@@ -38,6 +38,7 @@ romail-gmail = { workspace = true, features = ["mock"] }
 romail-imap = { workspace = true, features = ["mock"] }
 romail-ai.workspace = true
 romail-mcp.workspace = true
+romail-learn.workspace = true
 romail-platform.workspace = true
 # Round 4: the canvas engine (ui/canvas) and avatars (ui/components/avatar*).
 romail-canvas.workspace = true

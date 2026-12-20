@@ -5232,6 +5232,7 @@ dependencies = [
  "romail-gmail",
  "romail-html",
  "romail-imap",
+ "romail-learn",
  "romail-mcp",
  "romail-platform",
  "romail-store",

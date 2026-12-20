@@ -782,6 +782,15 @@ impl CanvasView {
                         ),
                 )
             })
+            // What Romail learned from the user (crate::ui::learn::band):
+            // above today's briefing only.
+            .when_some(
+                (enabled && self.target == Target::Day(self.today))
+                    .then(|| crate::ui::learn::hub(cx))
+                    .flatten()
+                    .and_then(|hub| crate::ui::learn::band::render(&hub, cx)),
+                |el, band| el.child(band),
+            )
             .child(div().relative().flex_1().min_h_0().child(content))
             .into_any_element()
     }

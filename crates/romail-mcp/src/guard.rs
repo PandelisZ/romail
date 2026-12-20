@@ -153,6 +153,9 @@ fn context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
         cfg,
         drafts: drafts.clone(),
         journal: Default::default(),
+        activity: host
+            .activity_sink()
+            .map(|sink| (sink, romail_core::learn::ActivitySource::Mcp)),
     }
 }
 
@@ -164,6 +167,9 @@ pub(crate) const CANVAS_CLIENT: &str = "Romail Canvas";
 fn canvas_context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
     let mut ctx = context(host, drafts);
     ctx.redactor = Redactor::new(false, host.code_scanner());
+    if let Some((_, source)) = &mut ctx.activity {
+        *source = romail_core::learn::ActivitySource::Canvas;
+    }
     ctx
 }
 

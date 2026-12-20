@@ -214,6 +214,8 @@ pub fn should_notify_sender(
 /// Category identifiers registered with `UNUserNotificationCenter`.
 pub const CATEGORY_NEW_MAIL: &str = "sh.roder.romail.new-mail";
 pub const CATEGORY_ONE_TIME_CODE: &str = "sh.roder.romail.one-time-code";
+/// Romail's own notes (the heartbeat's "worth knowing"); no buttons.
+pub const CATEGORY_NOTE: &str = "sh.roder.romail.note";
 /// Keys of the notification's `userInfo` dictionary.
 pub const USER_INFO_ACCOUNT: &str = "account_id";
 pub const USER_INFO_THREAD: &str = "thread_id";
@@ -317,6 +319,18 @@ impl MailNotification {
     pub fn request_identifier(&self) -> String {
         format!("mail/{}/{}", self.account_id, self.message_id)
     }
+}
+
+/// A short note from Romail itself (the heartbeat thought something was
+/// worth knowing). Not about one message: clicking it only brings the app
+/// forward. Plain text, already validated and capped by the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteNotification {
+    /// Posting again with the same identifier replaces the note.
+    pub identifier: String,
+    pub title: String,
+    pub body: String,
+    pub sound: bool,
 }
 
 /// A notification announcing a detected one-time code.

@@ -15,7 +15,8 @@ use crate::deeplink::DeepLink;
 use crate::error::Result;
 use crate::ids::{AccountId, MessageId, ThreadId, ThreadKey};
 use crate::notify::{
-    CodeNotification, MailNotification, NotificationAuthorization, NotificationResponse,
+    CodeNotification, MailNotification, NoteNotification, NotificationAuthorization,
+    NotificationResponse,
 };
 use crate::otp::OneTimeCode;
 use crate::time::Timestamp;
@@ -351,6 +352,12 @@ pub trait Notifier: Send + Sync {
     fn post_mail(&self, notification: &MailNotification) -> Result<()>;
 
     fn post_code(&self, notification: &CodeNotification) -> Result<()>;
+
+    /// Post one of Romail's own notes (not about a message).
+    fn post_note(&self, note: &NoteNotification) -> Result<()> {
+        let _ = note;
+        Err(crate::error::Error::unimplemented("Notifier::post_note"))
+    }
 
     /// Remove delivered notifications of a thread (it was read, archived or
     /// trashed elsewhere).

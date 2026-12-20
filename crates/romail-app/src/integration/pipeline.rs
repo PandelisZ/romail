@@ -78,6 +78,8 @@ pub struct Pipeline {
     deps: PlatformDeps,
     service: Arc<dyn MailService>,
     config: SharedConfig,
+    /// Learned rules are applied to new mail before it is announced.
+    learning: parking_lot::RwLock<Option<Arc<super::learning::LearningStack>>>,
     state: Mutex<State>,
     stop: AtomicBool,
     wake: Mutex<Option<mpsc::Sender<Wake>>>,
@@ -101,9 +103,38 @@ impl Pipeline {
             deps,
             service,
             config,
+            learning: parking_lot::RwLock::new(None),
             state: Mutex::new(State::default()),
             stop: AtomicBool::new(false),
             wake: Mutex::new(None),
+        }
+    }
+
+    /// Apply the learned rules to new mail from now on.
+    pub fn set_learning(&self, learning: Arc<super::learning::LearningStack>) {
+        *self.learning.write() = Some(learning);
+    }
+
+    /// Post one of the heartbeat's notes, unless notifications are off or
+    /// it is quiet hours. Returns whether it was posted.
+    pub fn post_note(&self, text: &str) -> bool {
+        let config = self.config();
+        let notifications = &config.notifications;
+        if !notifications.enabled || notifications.quiet_hours.contains(local_minute_of_day()) {
+            return false;
+        }
+        let note = romail_core::notify::NoteNotification {
+            identifier: "heartbeat".to_owned(),
+            title: "Romail noticed".to_owned(),
+            body: text.to_owned(),
+            sound: false,
+        };
+        match self.deps.notifier.post_note(&note) {
+            Ok(()) => true,
+            Err(error) => {
+                note_notifier_error(&error);
+                false
+            }
         }
     }
 
@@ -278,7 +309,7 @@ impl Pipeline {
         let minute = local_minute_of_day();
         let now = Timestamp::now();
 
-        let mut to_notify: Vec<Message> = Vec::new();
+        let mut arrived: Vec<Message> = Vec::new();
         for id in message_ids {
             let Some(message) = store.get_message(account_id, id)? else {
                 continue;
@@ -287,6 +318,22 @@ impl Pipeline {
                 && let Some(code) = self.detect_code(&config, &message, now)
             {
                 self.handle_code(&config, &account, &message, code, minute);
+                continue;
+            }
+            arrived.push(message);
+        }
+        // Learned rules (labels, archiving) before announcing: mail a rule
+        // keeps out of the Inbox is not announced.
+        let learning = self.learning.read().clone();
+        let quiet = learning
+            .map(|learning| learning.on_new_mail(&arrived))
+            .unwrap_or_default();
+        let mut to_notify: Vec<Message> = Vec::new();
+        for message in arrived {
+            if quiet.contains(&ThreadKey::new(
+                message.account_id,
+                message.thread_id.clone(),
+            )) {
                 continue;
             }
             // A18: a VIP's mail is announced whatever the rules say (the

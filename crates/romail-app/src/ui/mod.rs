@@ -13,6 +13,7 @@
 //! | `command_palette` | `cmd-k`                                | palette        |
 //! | `search`          | `/`                                    | search         |
 //! | `ai_panel`        | `cmd-j`                                | AI             |
+//! | `learn`           | activity log, heartbeat, suggestions   | AI             |
 //! | `settings`, `onboarding`, `accounts` | settings and sign-in | accounts      |
 //! | `help`            | `?`                                    | keymap         |
 
@@ -24,6 +25,7 @@ pub mod command_palette;
 pub mod components;
 pub mod composer;
 pub mod help;
+pub mod learn;
 pub mod onboarding;
 pub mod reader;
 pub mod search;

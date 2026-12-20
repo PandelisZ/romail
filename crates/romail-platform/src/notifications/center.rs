@@ -1,6 +1,6 @@
 //! The `UNUserNotificationCenter` side of notifications.
 
-use super::{Content, badge_label, code_content, mail_content, parse_response};
+use super::{Content, badge_label, code_content, mail_content, note_content, parse_response};
 use crate::main_thread::on_main;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -22,8 +22,8 @@ use romail_core::event::EventBus;
 use romail_core::ids::ThreadKey;
 use romail_core::notify::{
     CATEGORY_NEW_MAIL, CATEGORY_ONE_TIME_CODE, CodeNotification, MailNotification,
-    NotificationAction, NotificationAuthorization, USER_INFO_ACCOUNT, USER_INFO_MESSAGE,
-    USER_INFO_THREAD,
+    NoteNotification, NotificationAction, NotificationAuthorization, USER_INFO_ACCOUNT,
+    USER_INFO_MESSAGE, USER_INFO_THREAD,
 };
 use romail_core::platform::{Notifier, PlatformEvent};
 use std::ptr::NonNull;
@@ -367,6 +367,10 @@ impl Notifier for UserNotifier {
 
     fn post_code(&self, notification: &CodeNotification) -> Result<()> {
         self.post(code_content(notification))
+    }
+
+    fn post_note(&self, note: &NoteNotification) -> Result<()> {
+        self.post(note_content(note))
     }
 
     fn withdraw_thread(&self, thread: &ThreadKey) {

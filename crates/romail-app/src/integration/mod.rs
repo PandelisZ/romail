@@ -5,6 +5,8 @@
 //!   engine + platform pipeline + MCP server, for real accounts and for
 //!   `--demo` (in-process mock Gmail server).
 //! * [`drafts`]   continuing a Gmail draft written in another client.
+//! * [`learning`] the activity log, the heartbeat, suggestions and learned
+//!   rules (`romail-learn`) on the backend's store and service.
 //! * [`pipeline`] `ServiceEvent`s to one-time-code handling, notifications,
 //!   the notch popup, the Dock badge and the widget snapshot
 //!   (`ARCHITECTURE.md` §16).
@@ -20,6 +22,7 @@ pub mod avatars;
 pub mod backend;
 pub mod canvas;
 pub mod drafts;
+pub mod learning;
 pub mod mcp;
 pub mod pipeline;
 pub mod ui;

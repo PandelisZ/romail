@@ -166,6 +166,18 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
     );
     let input = cx.observe_keystrokes(|_, _, cx| note_user_input(cx));
 
+    // Learning: the activity log, the heartbeat timer, Canvas suggestions.
+    let pipeline = backend.pipeline.clone();
+    crate::ui::learn::install(
+        crate::ui::learn::LearnDeps {
+            stack: backend.learning.clone(),
+            notify: Arc::new(move |text: &str| pipeline.post_note(text)),
+            clock: Arc::new(romail_core::Timestamp::now),
+            launch_delay: romail_learn::schedule::LAUNCH_DELAY,
+        },
+        cx,
+    );
+
     cx.set_global(Integration {
         backend,
         pending_links: Vec::new(),
