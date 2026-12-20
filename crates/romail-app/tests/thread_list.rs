@@ -2063,3 +2063,172 @@ fn list_sidebar_status_and_palette_rows_share_one_centre_line(cx: &mut TestAppCo
     assert!(options >= 5, "only {options} palette rows were measured");
     keys(cx, "escape");
 }
+
+/// A18: the contact card's VIP, Block and Unblock. Block asks nothing: it
+/// blocks the address in every account it appears in, moves its Inbox
+/// conversations to Trash and offers Undo, which reverses both. The card
+/// then says "Blocked" and offers Unblock, which removes the rule. VIP is a
+/// toggle with a marker on the card and in the store.
+#[gpui::test]
+fn the_contact_card_blocks_with_undo_unblocks_and_toggles_vip(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let contacts = provider
+        .list_contacts(&romail_core::contacts::ContactQuery::top(
+            AccountScope::All,
+            300,
+        ))
+        .unwrap();
+    let inbox_of = |email: &str, accounts: &[AccountId]| {
+        romail_core::service::inbox_threads_from(&provider, email, accounts).unwrap()
+    };
+    let chosen = contacts
+        .iter()
+        .filter(|c| !inbox_of(&c.email, &c.accounts).is_empty())
+        .max_by_key(|c| (c.accounts.len(), inbox_of(&c.email, &c.accounts).len()))
+        .expect("somebody with mail in the Inbox")
+        .clone();
+    let theirs = inbox_of(&chosen.email, &chosen.accounts);
+    assert!(
+        chosen.accounts.len() > 1,
+        "a person who mailed several accounts"
+    );
+    let blocked_in = |provider: &DemoProvider| -> Vec<AccountId> {
+        provider
+            .list_blocked_senders(AccountScope::All)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.email == chosen.email)
+            .map(|b| b.account_id)
+            .collect()
+    };
+    let in_inbox = |provider: &DemoProvider, key: &ThreadKey| {
+        summary(provider, key)
+            .label_ids
+            .iter()
+            .any(|l| l.as_str() == system_labels::INBOX)
+    };
+    let mailbox = shell.read_with(cx, |shell, _| shell.mailbox().clone());
+    let email = chosen.email.clone();
+    let name = chosen.display().to_owned();
+    cx.update(|_, cx| {
+        romail_app::ui::thread_list::views::open_contact(&mailbox, &email, Some(&name), cx)
+    });
+    cx.run_until_parked();
+    let views = views(cx);
+    let person = views.read_with(cx, |views, _| views.person().cloned());
+    let person = person.expect("the card's person is loaded");
+    assert_eq!(person.email, chosen.email);
+    assert!(!person.is_blocked());
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    // ---- VIP: on, marked, stored; off again ----
+    assert!(cx.debug_bounds("contact-card-vip-marker").is_none());
+    click(cx, "contact-card-vip-icon");
+    assert_eq!(
+        provider.list_vips().unwrap(),
+        std::slice::from_ref(&chosen.email)
+    );
+    assert!(views.read_with(cx, |views, _| views.is_vip(&chosen.email)));
+    assert!(
+        cx.debug_bounds("contact-card-vip-marker").is_some(),
+        "marked"
+    );
+    assert!(
+        toasts(&shell, cx).iter().any(|t| t.contains("is a VIP")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+    click(cx, "contact-card-vip-icon");
+    assert!(provider.list_vips().unwrap().is_empty());
+    assert!(!views.read_with(cx, |views, _| views.is_vip(&chosen.email)));
+    assert!(cx.debug_bounds("contact-card-vip-marker").is_none());
+
+    // ---- Block: no question, every account, Inbox mail to Trash ----
+    click(cx, "contact-card-block-icon");
+    let reader_dialog = shell.read_with(cx, |shell, cx| {
+        shell.reader().read(cx).choice_picker().is_some()
+    });
+    assert!(!reader_dialog, "no confirmation");
+    let mut expected = chosen.accounts.clone();
+    expected.sort();
+    let mut got = blocked_in(&provider);
+    got.sort();
+    assert_eq!(got, expected, "blocked in each account they mailed");
+    for key in &theirs {
+        assert!(!in_inbox(&provider, key), "{key:?} left the Inbox");
+        assert!(
+            summary(&provider, key)
+                .label_ids
+                .iter()
+                .any(|l| l.as_str() == system_labels::TRASH),
+            "{key:?} is in Trash"
+        );
+    }
+    let messages = toasts(&shell, cx);
+    assert!(
+        messages
+            .iter()
+            .any(|t| t.starts_with("Blocked") && t.contains("moved to Trash")),
+        "{messages:?}"
+    );
+    assert!(views.read_with(cx, |views, _| {
+        views.person().is_some_and(|p| p.is_blocked())
+    }));
+    assert!(cx.debug_bounds("contact-card-unblock-icon").is_some());
+    assert!(cx.debug_bounds("contact-card-block-icon").is_none());
+
+    // ---- Undo reverses both ----
+    cx.dispatch_action(romail_app::keymap::Undo);
+    cx.run_until_parked();
+    assert!(blocked_in(&provider).is_empty(), "the rules are gone");
+    for key in &theirs {
+        assert!(in_inbox(&provider, key), "{key:?} is back in the Inbox");
+    }
+    assert!(views.read_with(cx, |views, _| {
+        views.person().is_some_and(|p| !p.is_blocked())
+    }));
+    assert!(cx.debug_bounds("contact-card-block-icon").is_some());
+
+    // ---- Block again, then Unblock removes the rule only ----
+    click(cx, "contact-card-block-icon");
+    assert!(!blocked_in(&provider).is_empty());
+    click(cx, "contact-card-unblock-icon");
+    assert!(blocked_in(&provider).is_empty());
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t.starts_with("Unblocked")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+    for key in &theirs {
+        assert!(
+            !in_inbox(&provider, key),
+            "unblocking does not restore mail"
+        );
+    }
+}
+
+/// A18: "VIP" in the palette acts on the person on screen: the contact
+/// whose mail is listed, else the sender of the open conversation.
+#[gpui::test]
+fn the_palette_toggles_vip_for_the_person_on_screen(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let mailbox = shell.read_with(cx, |shell, _| shell.mailbox().clone());
+    cx.update(|_, cx| {
+        romail_app::ui::thread_list::views::open_contact(&mailbox, "Ada@Person.example", None, cx)
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(romail_app::keymap::ToggleVip);
+    cx.run_until_parked();
+    assert_eq!(provider.list_vips().unwrap(), ["ada@person.example"]);
+    cx.dispatch_action(romail_app::keymap::ToggleVip);
+    cx.run_until_parked();
+    assert!(provider.list_vips().unwrap().is_empty());
+}

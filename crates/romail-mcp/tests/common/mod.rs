@@ -492,6 +492,7 @@ impl State {
                         received_count: 0,
                         last_seen: date,
                         accounts: Vec::new(),
+                        vip: false,
                     });
                     out.len() - 1
                 }

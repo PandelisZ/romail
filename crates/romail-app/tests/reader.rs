@@ -1737,6 +1737,47 @@ fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
     assert_eq!(view, MailboxView::Contact(sender));
 }
 
+/// A18: "VIP" from the palette in the reader marks the sender of the
+/// current message; the header then carries the VIP marker, and the same
+/// command takes it away.
+#[gpui::test]
+fn the_palette_makes_the_sender_a_vip_and_the_header_marks_them(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let me: Vec<String> = fixture
+        .provider
+        .list_accounts()
+        .unwrap()
+        .iter()
+        .map(|account| account.email.to_lowercase())
+        .collect();
+    let detail = inbox_details(&fixture.provider)
+        .into_iter()
+        .find(|detail| {
+            detail.messages.len() == 1
+                && !me.contains(&detail.messages[0].message.from.email.to_lowercase())
+        })
+        .expect("a one-message conversation from somebody else");
+    let sender = detail.messages[0].message.from.email.to_lowercase();
+    read_thread(&fixture, &detail.summary.key, cx);
+    assert!(cx.debug_bounds("message-vip").is_none());
+
+    cx.dispatch_action(romail_app::keymap::ToggleVip);
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.provider.list_vips().unwrap(),
+        std::slice::from_ref(&sender)
+    );
+    assert!(
+        cx.debug_bounds("message-vip").is_some(),
+        "the header marks a VIP"
+    );
+
+    cx.dispatch_action(romail_app::keymap::ToggleVip);
+    cx.run_until_parked();
+    assert!(fixture.provider.list_vips().unwrap().is_empty());
+    assert!(cx.debug_bounds("message-vip").is_none());
+}
+
 /// The palette leaves the keyboard in the list after `j`/`k`: "Block this
 /// sender…" and "Unsubscribe from this list…" run from there too, on the
 /// conversation the reader shows, and say why when there is nothing to do.

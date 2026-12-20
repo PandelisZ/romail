@@ -34,8 +34,8 @@ use crate::filters::{BlockedSender, Filter, FilterSpec, VacationSettings};
 use crate::ids::{
     AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
 };
-use crate::model::MessageBody;
 use crate::model::{Account, Draft, Label, LabelColor, LabelPrefs, RenderedBody, ThreadDetail};
+use crate::model::{Address, MessageBody};
 use crate::mutation::Mutation;
 use crate::mutation::{ActionReceipt, MailAction};
 use crate::query::AccountScope;
@@ -121,6 +121,30 @@ pub struct BlockOutcome {
     pub server_filter: bool,
 }
 
+/// What [`MailService::block_contact`] did: the receipt its Undo needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactBlock {
+    /// The blocked address, normalised (`contacts::normalize_email`).
+    pub email: String,
+    /// Accounts in which this call created the block. An account where the
+    /// address was blocked already is not listed: undoing leaves it blocked.
+    pub blocked: Vec<AccountId>,
+    /// Accounts where the address is blocked after the call (new or not).
+    pub accounts: Vec<AccountId>,
+    /// At least one new block is also a Gmail filter.
+    pub server_filter: bool,
+    /// Moving the sender's Inbox conversations to Trash; `None` when there
+    /// were none. Undone with [`MailService::undo`].
+    pub trashed: Option<ActionReceipt>,
+}
+
+impl ContactBlock {
+    /// Conversations moved to Trash.
+    pub fn trashed_count(&self) -> usize {
+        self.trashed.as_ref().map_or(0, |receipt| receipt.affected)
+    }
+}
+
 /// Where a label colour change goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +157,53 @@ pub enum ColorTarget {
     /// label palette; `Error::Invalid` (user-presentable) for any other
     /// colour, and for system labels.
     Gmail,
+}
+
+/// The Inbox conversations of `accounts` in which `email` wrote a message
+/// (`ThreadSummary::participants`), found through the contact's list view.
+pub fn inbox_threads_from(
+    store: &dyn MailStore,
+    email: &str,
+    accounts: &[AccountId],
+) -> Result<Vec<ThreadKey>> {
+    use crate::query::{MailboxView, PageStart, ThreadQuery};
+    let mut threads = Vec::new();
+    for &account in accounts {
+        let query = ThreadQuery::new(
+            AccountScope::One(account),
+            MailboxView::Contact(email.to_owned()),
+        );
+        let mut page = PageRequest::top(PageRequest::MAX_PAGE_SIZE);
+        loop {
+            let ThreadPage {
+                threads: rows,
+                next,
+            } = store.list_threads(&query, &page)?;
+            for summary in rows {
+                let in_inbox = summary
+                    .label_ids
+                    .iter()
+                    .any(|label| label.as_str() == crate::model::system_labels::INBOX);
+                let from_them = summary
+                    .participants
+                    .iter()
+                    .any(|sender| sender.same_mailbox(email));
+                if in_inbox && from_them && !threads.contains(&summary.key) {
+                    threads.push(summary.key);
+                }
+            }
+            match next {
+                Some(cursor) => {
+                    page = PageRequest {
+                        start: PageStart::After(cursor),
+                        limit: PageRequest::MAX_PAGE_SIZE,
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(threads)
 }
 
 /// The app-facing facade. The UI, the MCP server and the notification/
@@ -462,6 +533,114 @@ pub trait MailService: Send + Sync + 'static {
     fn unblock_sender(&self, account: AccountId, email: &str) -> Result<bool> {
         let _ = (account, email);
         Err(Error::unimplemented("MailService::unblock_sender"))
+    }
+
+    // ----- contact card: VIP and block (A18) ---------------------------------
+    //
+    // Defaults composed from the primitives above, so every service has
+    // them; a service may override to add events.
+
+    /// Mark (or unmark) `email` as a VIP: new mail from it is always
+    /// announced (`notify::should_notify_sender`). Local, every account.
+    /// Returns whether anything changed.
+    fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
+        let address = Address::parse(email)
+            .ok_or_else(|| Error::Invalid(format!("\"{email}\" is not an e-mail address.")))?;
+        self.store()
+            .set_vip(&crate::contacts::normalize_email(&address.email), vip)
+    }
+
+    /// "Block" on the contact card: block `email` in each of `accounts`
+    /// ([`MailService::block_sender`]: the local rule that sends new mail
+    /// from the address to Trash, plus the Gmail filter where there is one)
+    /// **and** move the address's existing Inbox conversations in those
+    /// accounts to Trash, in one step whose [`ContactBlock`] undoes both
+    /// ([`MailService::undo_block_contact`]). Accounts where blocking is
+    /// refused (the address is the account's own) are skipped; the call
+    /// fails only when no account could block. Never asks anything.
+    fn block_contact(&self, email: &str, accounts: &[AccountId]) -> Result<ContactBlock> {
+        let address = Address::parse(email)
+            .ok_or_else(|| Error::Invalid(format!("\"{email}\" is not an e-mail address.")))?;
+        let email = crate::contacts::normalize_email(&address.email);
+        let store = self.store();
+        let mut block = ContactBlock {
+            email: email.clone(),
+            blocked: Vec::new(),
+            accounts: Vec::new(),
+            server_filter: false,
+            trashed: None,
+        };
+        let mut refused = None;
+        let mut seen = Vec::new();
+        for &account in accounts {
+            if seen.contains(&account) {
+                continue;
+            }
+            seen.push(account);
+            let already = store.is_sender_blocked(account, &email).unwrap_or(false);
+            match self.block_sender(account, &email) {
+                Ok(outcome) => {
+                    block.accounts.push(account);
+                    if !already {
+                        block.blocked.push(account);
+                        block.server_filter |= outcome.server_filter;
+                    }
+                }
+                Err(error) => refused = Some(error),
+            }
+        }
+        if block.accounts.is_empty() {
+            return Err(refused.unwrap_or_else(|| {
+                Error::Invalid("There is no account to block this sender in.".into())
+            }));
+        }
+        let threads = match inbox_threads_from(store.as_ref(), &email, &block.accounts) {
+            Ok(threads) => threads,
+            Err(error) => {
+                self.undo_block_contact(&block).ok();
+                return Err(error);
+            }
+        };
+        if !threads.is_empty() {
+            match self.apply(&MailAction::Trash { threads }) {
+                Ok(receipt) => block.trashed = Some(receipt),
+                Err(error) => {
+                    self.undo_block_contact(&block).ok();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(block)
+    }
+
+    /// Undo [`MailService::block_contact`]: remove the blocks it created
+    /// (and their Gmail filters) and bring the conversations it trashed
+    /// back.
+    fn undo_block_contact(&self, block: &ContactBlock) -> Result<()> {
+        let mut failed = None;
+        for &account in &block.blocked {
+            if let Err(error) = self.unblock_sender(account, &block.email) {
+                failed = Some(error);
+            }
+        }
+        if let Some(receipt) = &block.trashed {
+            self.undo(receipt)?;
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// "Unblock" on the contact card: remove the block of `email` in each
+    /// of `accounts`. Mail already in Trash stays there. Returns in how many
+    /// accounts it was blocked.
+    fn unblock_contact(&self, email: &str, accounts: &[AccountId]) -> Result<usize> {
+        let email = crate::contacts::normalize_email(email);
+        let mut removed = 0;
+        for &account in accounts {
+            if self.unblock_sender(account, &email)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     // ----- Gmail filters and vacation responder (Gmail API accounts) ---------

@@ -9,11 +9,17 @@
 //!   labelled buttons, Search all mail / VIP / Block as icon buttons with
 //!   tooltips; equal heights (22 pt), one centre line (UI_GUIDE section 0).
 //!   Only the actions the owner wires are shown.
+//! * a VIP person carries the [`VipMarker`] after the name (the reader
+//!   header uses the same marker);
+//! * a blocked person shows "Blocked" under the name and an Unblock
+//!   button in place of the Block icon.
 
 use crate::theme::{Theme, radius, space, text};
-use crate::ui::components::{Avatar, Button, IconButton, IconName};
+use crate::ui::a11y::Accessible as _;
+use crate::ui::components::{Avatar, Badge, BadgeTone, Button, Icon, IconButton, IconName};
 use gpui::{
-    App, ClickEvent, FontWeight, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px,
+    App, ClickEvent, ElementId, FontWeight, IntoElement, RenderOnce, SharedString, Window, div,
+    prelude::*, px,
 };
 use romail_avatars::AvatarSlot;
 
@@ -28,10 +34,12 @@ pub struct ContactCard {
     received: u64,
     last_exchange: Option<SharedString>,
     vip: bool,
+    blocked: bool,
     on_compose: Option<Handler>,
     on_search: Option<Handler>,
     on_vip: Option<Handler>,
     on_block: Option<Handler>,
+    on_unblock: Option<Handler>,
     on_copy: Option<Handler>,
 }
 
@@ -45,10 +53,12 @@ impl ContactCard {
             received: 0,
             last_exchange: None,
             vip: false,
+            blocked: false,
             on_compose: None,
             on_search: None,
             on_vip: None,
             on_block: None,
+            on_unblock: None,
             on_copy: None,
         }
     }
@@ -66,6 +76,12 @@ impl ContactCard {
         self.vip = vip;
         self
     }
+    /// The person is blocked (in at least one account): "Blocked" shows
+    /// under the name and Unblock replaces Block.
+    pub fn blocked(mut self, blocked: bool) -> Self {
+        self.blocked = blocked;
+        self
+    }
     pub fn on_compose(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_compose = Some(Box::new(f));
         self
@@ -80,6 +96,10 @@ impl ContactCard {
     }
     pub fn on_block(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_block = Some(Box::new(f));
+        self
+    }
+    pub fn on_unblock(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_unblock = Some(Box::new(f));
         self
     }
     pub fn on_copy(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -100,6 +120,51 @@ impl ContactCard {
             parts.push(last.to_string());
         }
         parts.join(" · ")
+    }
+}
+
+/// The small "VIP" pill shown after a VIP's name: on the contact card and
+/// in the reader's message header (A18).
+#[derive(IntoElement)]
+pub struct VipMarker {
+    id: ElementId,
+    selector: &'static str,
+}
+
+impl VipMarker {
+    /// `selector` names it for window tests (`debug_bounds`).
+    pub fn new(id: impl Into<ElementId>, selector: &'static str) -> Self {
+        Self {
+            id: id.into(),
+            selector,
+        }
+    }
+}
+
+impl RenderOnce for VipMarker {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let selector = self.selector;
+        div()
+            .a11y_text(self.id, "VIP")
+            .debug_selector(move || selector.to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .h(px(16.))
+            .px(px(5.))
+            .rounded(radius::FULL)
+            .bg(theme.star.opacity(0.16))
+            .text_color(theme.star)
+            .text_size(text::XS)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(
+                Icon::new(IconName::StarFilled)
+                    .size(px(9.))
+                    .color(theme.star),
+            )
+            .child("VIP")
     }
 }
 
@@ -154,15 +219,41 @@ impl RenderOnce for ContactCard {
             };
             icon_button("vip", icon, tip, h).selected(self.vip)
         });
-        let block = self
-            .on_block
-            .take()
-            .map(|h| icon_button("block", IconName::Spam, "Block sender", h).color(theme.danger));
+        let block = if self.blocked {
+            self.on_unblock.take().map(|h| {
+                Button::new("contact-card-unblock", "Unblock")
+                    .small()
+                    .icon(IconName::Spam)
+                    .tooltip("Unblock: new mail from this address arrives again", None)
+                    .on_click(h)
+                    .into_any_element()
+            })
+        } else {
+            self.on_block.take().map(|h| {
+                icon_button(
+                    "block",
+                    IconName::Spam,
+                    "Block sender: their Inbox mail and new mail go to Trash",
+                    h,
+                )
+                .color(theme.danger)
+                .into_any_element()
+            })
+        };
         let any_action = compose.is_some()
             || copy.is_some()
             || search.is_some()
             || vip.is_some()
             || block.is_some();
+        let blocked_badge = self.blocked.then(|| {
+            div()
+                .id("contact-card-blocked")
+                .pt(px(2.))
+                .child(Badge::new("Blocked").tone(BadgeTone::Danger))
+        });
+        let vip_marker = self
+            .vip
+            .then(|| VipMarker::new("contact-card-vip-marker", "contact-card-vip-marker"));
         div()
             .id("contact-card")
             .flex()
@@ -193,11 +284,20 @@ impl RenderOnce for ContactCard {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_size(text::XL)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(self.name.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S2)
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(text::XL)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(self.name.clone()),
+                                    )
+                                    .children(vip_marker),
                             )
                             .child(
                                 div()
@@ -221,7 +321,8 @@ impl RenderOnce for ContactCard {
                                         .text_color(theme.text_muted)
                                         .child(summary),
                                 )
-                            }),
+                            })
+                            .children(blocked_badge),
                     ),
             )
             .when(any_action, |card| {

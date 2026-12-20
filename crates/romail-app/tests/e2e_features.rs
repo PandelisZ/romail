@@ -550,6 +550,75 @@ fn blocking_a_sender_creates_a_gmail_filter_and_filters_are_managed() {
         && app.mock.filters(HOME).len() == 1));
 }
 
+/// A18 on the real stack (SQLite cache, outbox, mock Gmail): blocking a
+/// contact moves their Inbox conversations to Trash and blocks the
+/// address; undo brings both back, on the server too; unblocking later
+/// removes the rule and its filter.
+#[test]
+fn blocking_a_contact_trashes_their_inbox_and_undo_restores_it() {
+    let (app, id, _dir) = live(4, |_| {});
+    let loud = || Address::new("Loud Marketing", "promo@shouty.example");
+    let mut theirs = Vec::new();
+    for subject in ["BUY NOW", "LAST CHANCE"] {
+        let (_, thread) = app
+            .mock
+            .deliver(HOME, IncomingMail::new(loud(), subject, "!!!"));
+        theirs.push(thread);
+    }
+    app.service().sync_now(Some(id));
+    assert!(wait_until(WAIT, || theirs
+        .iter()
+        .all(|t| inbox(&app, id).contains(t))));
+    let before = inbox(&app, id).len();
+
+    let block = app
+        .service()
+        .block_contact("Promo@Shouty.example", &[id])
+        .unwrap();
+    assert_eq!(block.blocked, [id]);
+    assert_eq!(block.trashed_count(), 2);
+    assert!(
+        app.store()
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    let now = inbox(&app, id);
+    assert!(theirs.iter().all(|t| !now.contains(t)));
+    assert_eq!(now.len(), before - 2, "nobody else's mail moved");
+    assert!(wait_until(WAIT, || app.outbox_len(id) == 0));
+    assert!(server_labels(&app, &theirs[0]).contains(&"TRASH".to_owned()));
+    assert_eq!(app.mock.filters(HOME).len(), 1);
+
+    app.service().undo_block_contact(&block).unwrap();
+    assert!(
+        !app.store()
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    let now = inbox(&app, id);
+    assert!(theirs.iter().all(|t| now.contains(t)));
+    assert!(wait_until(WAIT, || app.outbox_len(id) == 0
+        && app.mock.filters(HOME).is_empty()));
+    assert!(!server_labels(&app, &theirs[0]).contains(&"TRASH".to_owned()));
+
+    app.service()
+        .block_contact("promo@shouty.example", &[id])
+        .unwrap();
+    assert_eq!(
+        app.service()
+            .unblock_contact("promo@shouty.example", &[id])
+            .unwrap(),
+        1
+    );
+    assert!(
+        !app.store()
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    assert!(wait_until(WAIT, || app.outbox_len(id) == 0
+        && app.mock.filters(HOME).is_empty()));
+}
+
 #[test]
 fn the_vacation_responder_is_updated_through_the_outbox() {
     let (app, id, _dir) = live(0, |_| {});

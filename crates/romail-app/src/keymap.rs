@@ -188,6 +188,10 @@ actions!(
         Unsubscribe,
         /// Block the sender of the open (or selected) conversation.
         BlockSender,
+        /// A18: make the person on screen (the contact whose mail is listed,
+        /// else the sender of the open conversation) a VIP, or no longer
+        /// one. A VIP's new mail always notifies.
+        ToggleVip,
         /// Retry every failed change in the Outbox.
         RetryAllFailed,
         // ---- round 3: rich text and send later (composer) ----
@@ -737,6 +741,13 @@ pub fn palette_commands() -> Vec<Shortcut> {
             Actions
         ),
         shortcut!("", None, BlockSender, "Block this sender…", Actions),
+        shortcut!(
+            "",
+            None,
+            ToggleVip,
+            "VIP: always notify about this sender",
+            Actions
+        ),
         shortcut!(
             "",
             None,
@@ -1399,6 +1410,7 @@ mod tests {
             SendLater.name(),
             Unsubscribe.name(),
             BlockSender.name(),
+            ToggleVip.name(),
             RetryAllFailed.name(),
             ManageFilters.name(),
             VacationResponder.name(),

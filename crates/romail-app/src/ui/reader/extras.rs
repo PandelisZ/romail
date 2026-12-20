@@ -544,6 +544,16 @@ impl Reader {
         self.confirm_block(account, email, window, cx);
     }
 
+    /// A18: whom "VIP" applies to from the reader: the sender of the
+    /// current message, else the newest correspondent of the conversation.
+    /// `(address, display name)`.
+    pub fn vip_target(&self, cx: &App) -> Option<(String, String)> {
+        self.thread.as_ref()?;
+        self.current_sender(cx)
+            .or_else(|| self.newest_correspondent(cx))
+            .map(|(_, email, name)| (email, name))
+    }
+
     /// What to say when a command needs a conversation and none is shown.
     fn nothing_open(&self) -> &'static str {
         if self.loading {

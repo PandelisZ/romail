@@ -15,6 +15,13 @@
 //!   [`MailViews::is_waiting`] are what the thread rows and the reader mark
 //!   (O1), with [`MailViews::retry`] behind the inline retry button.
 //!
+//! * **The person on screen (A18)**: while the list shows one person's
+//!   mail (`MailboxView::Contact`), [`MailViews::person`] is what their
+//!   card shows (counts, accounts, whether they are blocked), and
+//!   [`MailViews::block_person`] / [`MailViews::unblock_person`] act on
+//!   it. **VIPs** ([`MailViews::is_vip`], [`MailViews::set_vip`]) are kept
+//!   here for every pane that marks them (the card, the reader header).
+//!
 //! Everything is read from the store on the background executor and
 //! refreshed when the service reports an outbox change, a failed mutation
 //! or changed counts in an account's sync status.
@@ -98,6 +105,31 @@ impl OutboxRow {
     }
 }
 
+/// A18: the person whose mail the list shows, as their card needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    /// Normalised address (the `MailboxView::Contact` value).
+    pub email: String,
+    /// Counts, name and accounts across every account; `None` when the
+    /// address is not in the cache.
+    pub contact: Option<Contact>,
+    /// Accounts in which the address is blocked.
+    pub blocked_in: Vec<AccountId>,
+}
+
+impl Person {
+    pub fn is_blocked(&self) -> bool {
+        !self.blocked_in.is_empty()
+    }
+
+    /// Name if known, else the address.
+    pub fn display(&self) -> &str {
+        self.contact
+            .as_ref()
+            .map_or(self.email.as_str(), Contact::display)
+    }
+}
+
 /// Emitted for what the list pane cannot do itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewsEvent {
@@ -132,6 +164,13 @@ pub struct MailViews {
     counts: HashMap<AccountId, (u32, u32)>,
     /// The scope the mailbox last showed (a scope change keeps the view).
     scope: AccountScope,
+    /// A18: VIP addresses (normalised).
+    vips: HashSet<String>,
+    /// A18: the person whose mail is listed (`MailboxView::Contact`).
+    person: Option<Person>,
+    person_generation: u64,
+    /// A block or unblock of the person is in flight.
+    person_busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,9 +229,15 @@ impl MailViews {
             loaded_once: false,
             counts: HashMap::new(),
             scope,
+            vips: HashSet::new(),
+            person: None,
+            person_generation: 0,
+            person_busy: false,
             _subscriptions: vec![subscription],
         };
         this.reload_outbox(cx);
+        this.reload_vips(cx);
+        this.reload_person(cx);
         this
     }
 
@@ -297,6 +342,7 @@ impl MailViews {
     ) {
         match event {
             MailboxEvent::QueryChanged => {
+                self.reload_person(cx);
                 let scope = mailbox.read(cx).scope();
                 if scope != self.scope {
                     // Another account: the same view, for that account.
@@ -328,8 +374,16 @@ impl MailViews {
                 }
             }
             MailboxEvent::AccountsChanged => self.reload_outbox(cx),
-            MailboxEvent::ThreadsChanged(_) if self.kind == Some(AuxKind::Contacts) => {
-                self.reload_contacts(cx);
+            MailboxEvent::Service(ServiceEvent::MailSettingsChanged { .. }) => {
+                self.reload_person(cx);
+            }
+            MailboxEvent::ThreadsChanged(_) => {
+                if self.kind == Some(AuxKind::Contacts) {
+                    self.reload_contacts(cx);
+                }
+                if self.person.is_some() {
+                    self.reload_person(cx);
+                }
             }
             _ => {}
         }
@@ -414,6 +468,250 @@ impl MailViews {
                     }
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- the person on screen and VIPs (A18) ----
+
+    /// The person whose mail the list shows, once loaded.
+    pub fn person(&self) -> Option<&Person> {
+        self.person.as_ref()
+    }
+
+    /// Whether `email` is a VIP.
+    pub fn is_vip(&self, email: &str) -> bool {
+        !self.vips.is_empty()
+            && self
+                .vips
+                .contains(&romail_core::contacts::normalize_email(email))
+    }
+
+    fn reload_vips(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let vips = cx.background_spawn(async move { store.list_vips() }).await;
+            this.update(cx, |this, cx| match vips {
+                Ok(vips) => {
+                    this.vips = vips.into_iter().collect();
+                    cx.notify();
+                }
+                Err(error) => tracing::debug!(%error, "no VIPs to read"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn reload_person(&mut self, cx: &mut Context<Self>) {
+        self.person_generation += 1;
+        let generation = self.person_generation;
+        let MailboxView::Contact(email) = &self.mailbox.read(cx).query().view else {
+            if self.person.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        let email = romail_core::contacts::normalize_email(email);
+        if self.person.as_ref().is_some_and(|p| p.email != email) {
+            self.person = None;
+            cx.notify();
+        }
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let address = email.clone();
+            let (contact, blocked_in) = cx
+                .background_spawn(async move {
+                    let contact = store
+                        .get_contact(AccountScope::All, &address)
+                        .ok()
+                        .flatten();
+                    let blocked_in: Vec<AccountId> = store
+                        .list_blocked_senders(AccountScope::All)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|sender| sender.email.eq_ignore_ascii_case(&address))
+                        .map(|sender| sender.account_id)
+                        .collect();
+                    (contact, blocked_in)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.person_generation != generation {
+                    return;
+                }
+                this.person = Some(Person {
+                    email,
+                    contact,
+                    blocked_in,
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Mark (or unmark) `email` as a VIP: new mail from them always
+    /// notifies. Shown at once; put back with an error toast if the store
+    /// refuses. `name` is for the toast.
+    pub fn set_vip(&mut self, email: &str, name: &str, vip: bool, cx: &mut Context<Self>) {
+        let email = romail_core::contacts::normalize_email(email);
+        if email.is_empty() {
+            return;
+        }
+        let name = if name.trim().is_empty() {
+            email.clone()
+        } else {
+            name.trim().to_owned()
+        };
+        self.apply_vip(&email, vip);
+        cx.notify();
+        let service = self.service.clone();
+        cx.spawn(async move |this, cx| {
+            let address = email.clone();
+            let result = cx
+                .background_spawn(async move { service.set_vip(&address, vip) })
+                .await;
+            this.update(cx, |this, cx| {
+                let message = match result {
+                    Ok(_) if vip => Toast::new(format!(
+                        "{name} is a VIP: new mail from them always notifies"
+                    ))
+                    .icon(IconName::StarFilled),
+                    Ok(_) => Toast::new(format!("{name} is no longer a VIP")).icon(IconName::Star),
+                    Err(error) => {
+                        this.apply_vip(&email, !vip);
+                        Toast::error(format!("Could not change VIP for {name}: {error}"))
+                    }
+                };
+                toast::show(message, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// [`MailViews::set_vip`] to the opposite of what `email` is now.
+    pub fn toggle_vip(&mut self, email: &str, name: &str, cx: &mut Context<Self>) {
+        let vip = !self.is_vip(email);
+        self.set_vip(email, name, vip, cx);
+    }
+
+    fn apply_vip(&mut self, email: &str, vip: bool) {
+        if vip {
+            self.vips.insert(email.to_owned());
+        } else {
+            self.vips.remove(email);
+        }
+        if let Some(contact) = self
+            .person
+            .as_mut()
+            .filter(|person| person.email == email)
+            .and_then(|person| person.contact.as_mut())
+        {
+            contact.vip = vip;
+        }
+        for contact in self.contacts.iter_mut().filter(|c| c.email == email) {
+            contact.vip = vip;
+        }
+    }
+
+    /// "Block" on the card: no question asked. Blocks the address in every
+    /// account it appears in (all accounts when it is not in the cache),
+    /// moves its Inbox conversations to Trash, and offers Undo (`z`), which
+    /// reverses both (`MailService::block_contact`).
+    pub fn block_person(&mut self, cx: &mut Context<Self>) {
+        let Some(person) = self.person.clone() else {
+            return;
+        };
+        if self.person_busy {
+            return;
+        }
+        let mut accounts: Vec<AccountId> = person
+            .contact
+            .as_ref()
+            .map(|contact| contact.accounts.clone())
+            .unwrap_or_default();
+        if accounts.is_empty() {
+            accounts = self
+                .mailbox
+                .read(cx)
+                .accounts()
+                .iter()
+                .map(|account| account.id)
+                .collect();
+        }
+        self.person_busy = true;
+        let service = self.service.clone();
+        let mailbox = self.mailbox.clone();
+        let who = person.display().to_owned();
+        cx.spawn(async move |this, cx| {
+            let email = person.email.clone();
+            let result = cx
+                .background_spawn(async move { service.block_contact(&email, &accounts) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.person_busy = false;
+                match result {
+                    Ok(block) => {
+                        let message = block_toast_text(&who, &block);
+                        let undoable = !block.blocked.is_empty() || block.trashed.is_some();
+                        if undoable {
+                            mailbox.update(cx, |mailbox, _| mailbox.push_block_undo(block));
+                        }
+                        let toast = Toast::new(message).icon(IconName::Spam);
+                        toast::show(
+                            if undoable {
+                                toast.action("Undo", "z", Box::new(crate::keymap::Undo))
+                            } else {
+                                toast
+                            },
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        toast::show(Toast::error(format!("Could not block {who}: {error}")), cx);
+                    }
+                }
+                this.reload_person(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Unblock" on the card: remove the block in every account that has
+    /// it. Mail already in Trash stays there.
+    pub fn unblock_person(&mut self, cx: &mut Context<Self>) {
+        let Some(person) = self.person.clone() else {
+            return;
+        };
+        if self.person_busy || !person.is_blocked() {
+            return;
+        }
+        self.person_busy = true;
+        let service = self.service.clone();
+        let who = person.display().to_owned();
+        cx.spawn(async move |this, cx| {
+            let email = person.email.clone();
+            let accounts = person.blocked_in.clone();
+            let result = cx
+                .background_spawn(async move { service.unblock_contact(&email, &accounts) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.person_busy = false;
+                toast::show(
+                    match result {
+                        Ok(_) => Toast::new(format!("Unblocked {who}")),
+                        Err(error) => Toast::error(format!("Could not unblock {who}: {error}")),
+                    },
+                    cx,
+                );
+                this.reload_person(cx);
             })
             .ok();
         })
@@ -619,6 +917,21 @@ pub fn navigation<E: InteractiveElement>(element: E, mailbox: &Entity<Mailbox>) 
         .on_action(|_: &GoToDrafts, _, cx| leave(cx))
         .on_action(|_: &GoToAllMail, _, cx| leave(cx))
         .on_action(|_: &GoToTrash, _, cx| leave(cx))
+}
+
+/// The toast after a block from the card, e.g. "Blocked Ada: 2
+/// conversations moved to Trash".
+pub fn block_toast_text(who: &str, block: &romail_core::service::ContactBlock) -> String {
+    let mut text = format!("Blocked {who}");
+    if block.accounts.len() > 1 {
+        text.push_str(&format!(" in {} accounts", block.accounts.len()));
+    }
+    match block.trashed_count() {
+        0 => {}
+        1 => text.push_str(": 1 conversation moved to Trash"),
+        n => text.push_str(&format!(": {n} conversations moved to Trash")),
+    }
+    text
 }
 
 /// Show every conversation with `email` (the per-contact list), titled

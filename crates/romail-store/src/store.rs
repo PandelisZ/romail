@@ -222,6 +222,20 @@ impl MailStore for SqliteStore {
         self.read(|c| rules::is_sender_blocked(c, account, email))
     }
 
+    // ----- VIPs ------------------------------------------------------------
+
+    fn list_vips(&self) -> Result<Vec<String>> {
+        self.read(contacts::list_vips)
+    }
+
+    fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
+        self.write(|c| contacts::set_vip(c, email, vip))
+    }
+
+    fn is_vip(&self, email: &str) -> Result<bool> {
+        self.read(|c| contacts::is_vip(c, email))
+    }
+
     // ----- contacts view ---------------------------------------------------
 
     fn list_contacts(&self, query: &ContactQuery) -> Result<Vec<Contact>> {

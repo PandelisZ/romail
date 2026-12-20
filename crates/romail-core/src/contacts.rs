@@ -10,6 +10,11 @@
 //! then how much they hear from them, with a recency boost, so the people
 //! the user actually corresponds with come first and bulk senders sink.
 //!
+//! **VIPs (A18).** The user can mark a contact a VIP ([`Contact::vip`]):
+//! mail from the address always produces a notification. The flag is
+//! local (`MailStore::set_vip`, `MailService::set_vip`) and keyed by the
+//! normalised address ([`normalize_email`]), so it covers every account.
+//!
 //! A contact's conversations are an ordinary list view:
 //! [`Contact::thread_query`] (`MailboxView::Contact`), so the per-contact
 //! list reuses the thread list, paging and keyboard handling unchanged.
@@ -34,6 +39,12 @@ pub struct Contact {
     pub last_seen: Timestamp,
     /// Accounts in which this correspondent appears.
     pub accounts: Vec<AccountId>,
+    /// **(A18)** The user marked this person a VIP: new mail from the
+    /// address is always announced, whatever the notification rules say
+    /// ([`crate::notify::should_notify_sender`]). Kept on this Mac only, per
+    /// address across accounts (`MailStore::set_vip`).
+    #[serde(default)]
+    pub vip: bool,
 }
 
 impl Contact {
@@ -117,6 +128,12 @@ impl Contact {
     }
 }
 
+/// The one normal form of a contact address: trimmed, lower-cased (the
+/// identity of [`Contact::email`] and of a VIP).
+pub fn normalize_email(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
 /// How `MailStore::list_contacts` orders its result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,6 +202,7 @@ mod tests {
             received_count: received,
             last_seen: Timestamp::from_secs(last),
             accounts: vec![AccountId(1)],
+            vip: false,
         }
     }
 

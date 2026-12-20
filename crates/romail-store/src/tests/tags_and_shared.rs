@@ -1427,7 +1427,7 @@ fn a_v2_database_is_upgraded_in_place_without_losing_data() {
     }
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
     let old = s.get_account(AccountId(1)).unwrap().unwrap();
     // v4: an account that existed before connection kinds is a Gmail API
     // account, and has no sync cursor or backfill state yet.
