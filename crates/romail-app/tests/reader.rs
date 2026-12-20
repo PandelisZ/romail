@@ -615,7 +615,22 @@ fn unread_messages_open_expanded_and_reading_marks_the_thread_read(cx: &mut Test
     let key = detail.summary.key.clone();
     assert!(summary_unread(&fixture.provider, &key));
 
-    // Shown in the preview without focus: still unread.
+    // In the background, a preview is not looked at: still unread.
+    fixture.shell.update(cx, |shell, cx| {
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_open_thread(Some(key.clone()), cx)
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        summary_unread(&fixture.provider, &key),
+        "a preview in a background window is not marked read"
+    );
+
+    // Shown in the preview without focus, window in front: looking at it
+    // marks it read.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     fixture.shell.update(cx, |shell, cx| {
         shell.mailbox().update(cx, |mailbox, cx| {
             mailbox.set_open_thread(Some(key.clone()), cx)
@@ -624,8 +639,8 @@ fn unread_messages_open_expanded_and_reading_marks_the_thread_read(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
     assert!(
-        summary_unread(&fixture.provider, &key),
-        "previewing does not mark read"
+        !summary_unread(&fixture.provider, &key),
+        "a conversation seen in the preview is marked read"
     );
     fixture.reader.read_with(cx, |reader, _| {
         assert_eq!(reader.expanded(), default_expanded(&detail).as_slice());

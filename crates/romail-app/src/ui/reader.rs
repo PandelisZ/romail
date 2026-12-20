@@ -3518,9 +3518,13 @@ impl Render for Reader {
         let theme = Theme::get(cx).clone();
         let focused = self.focus_handle.is_focused(window);
 
-        // Reading a thread marks it read: once per thread, when the reader
-        // has focus (a later "mark unread" is left alone).
-        if focused
+        // Seeing a thread marks it read: once per thread, as soon as it is
+        // on screen in the reader (a preview from the list counts, not just
+        // opening it), while the window is in front. Several checked
+        // conversations show a summary instead, which does not count. A
+        // later "mark unread" is left alone.
+        let looked_at = self.selection_summary.is_none() && (focused || window.is_window_active());
+        if looked_at
             && let Some(thread) = &self.thread
             && thread.detail.summary.unread
             && self.marked_read.as_ref() != Some(&thread.detail.summary.key)
@@ -3539,7 +3543,7 @@ impl Render for Reader {
                     );
                 });
             });
-        } else if focused
+        } else if looked_at
             && let Some(thread) = &self.thread
             && self.marked_read.is_none()
         {
