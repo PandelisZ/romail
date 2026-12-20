@@ -17,9 +17,18 @@
 //!   answer to a suggestion, turned into one outcome from a closed set
 //!   (Roder when available, else a small parser) and applied with Undo;
 //!   a "keep them" becomes a lasting preference the heartbeat respects.
+//!   Also instructions not tied to a suggestion ("always label mail from
+//!   uber.com as Rides").
+//! * [`existing`]: applying a new rule once to the matching mail the user
+//!   already has, undone together with the rule.
+//! * [`stats`]: how often each rule fired, and whether it is paused.
+//! * [`fights`]: rules the user keeps reversing (the heartbeat asks to
+//!   stop them, and pauses them meanwhile).
 
 pub mod ai;
+pub mod existing;
 pub mod feedback;
+pub mod fights;
 pub mod heartbeat;
 pub mod ignored;
 pub mod memory;
@@ -28,6 +37,7 @@ pub mod patterns;
 pub mod recorder;
 pub mod rules;
 pub mod schedule;
+pub mod stats;
 pub mod suggest;
 
 #[cfg(test)]
