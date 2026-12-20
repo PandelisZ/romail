@@ -5379,6 +5379,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "romail-learn"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "parking_lot 0.13.0",
+ "romail-core",
+ "romail-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "romail-mcp"
 version = "0.2.1"
 dependencies = [

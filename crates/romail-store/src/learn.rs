@@ -197,6 +197,9 @@ fn json_err(e: serde_json::Error) -> Error {
     Error::Storage(format!("learned rule: {e}"))
 }
 
+/// id, account, matcher, action, origin, suggestion, created_at.
+type RuleRow = (i64, i64, String, String, String, Option<String>, i64);
+
 impl LearningStore for SqliteStore {
     fn append_activity(&self, records: &[ActivityRecord]) -> Result<usize> {
         if records.is_empty() {
@@ -285,25 +288,24 @@ impl LearningStore for SqliteStore {
     }
 
     fn list_rules(&self) -> Result<Vec<LearnedRule>> {
-        let rows: Vec<(i64, i64, String, String, String, Option<String>, i64)> =
-            self.read(|c| {
-                let mut stmt = c.prepare_cached(
-                    "SELECT id, account_id, matcher, action, origin, suggestion, created_at
+        let rows: Vec<RuleRow> = self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT id, account_id, matcher, action, origin, suggestion, created_at
                      FROM learn_rules ORDER BY id",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                    ))
-                })?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
             })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
         let mut out = Vec::new();
         for (id, account, matcher, action, origin, suggestion, created_at) in rows {
             // A rule this build cannot read is left alone, not misapplied.

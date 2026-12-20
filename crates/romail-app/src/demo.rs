@@ -3036,6 +3036,10 @@ fn canned_output(task: &AiTask) -> AiOutput {
                 ),
             }
         }
+        // The demo heartbeat has nothing to add to the deterministic pass.
+        AiTask::Heartbeat { .. } => AiOutput::Text {
+            text: "NO_REPLY".to_owned(),
+        },
     }
 }
 

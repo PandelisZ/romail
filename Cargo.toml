@@ -9,6 +9,7 @@ members = [
     "crates/romail-mcp",
     "crates/romail-platform",
     "crates/romail-canvas",
+    "crates/romail-learn",
     "crates/romail-avatars",
     "crates/romail-html",
     "crates/romail-app",
@@ -34,6 +35,8 @@ romail-platform = { path = "crates/romail-platform" }
 romail-canvas = { path = "crates/romail-canvas" }
 romail-avatars = { path = "crates/romail-avatars" }
 romail-html = { path = "crates/romail-html" }
+# The activity log, the heartbeat and what Romail learns from them.
+romail-learn = { path = "crates/romail-learn" }
 
 # ---- UI ---------------------------------------------------------------------
 # GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the

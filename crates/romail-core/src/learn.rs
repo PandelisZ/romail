@@ -757,7 +757,7 @@ impl LearnedRule {
 }
 
 /// One heartbeat, for the run history in Settings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeartbeatRun {
     pub id: i64,
     pub started_at: Timestamp,

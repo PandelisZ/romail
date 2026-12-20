@@ -1,0 +1,33 @@
+//! Romail learns from what the user does.
+//!
+//! * [`recorder`]: the local activity log's writer. The UI hands it small
+//!   notes (`romail_core::learn::ActivityNote`); a worker thread enriches
+//!   them from the mail cache (sender, list, subject, labels; never a body,
+//!   never mail with a one-time code) and writes them in batches.
+//! * [`heartbeat`]: the periodic learning turn (every 30 minutes within
+//!   active hours, see [`schedule`]): consolidation into Markdown day notes
+//!   ([`memory`]), derived "ignored" mail ([`ignored`]), deterministic
+//!   pattern detectors ([`patterns`]), suggestions with dismissal memory
+//!   ([`suggest`]), an optional Roder pass that can only propose ([`ai`]),
+//!   and the nightly deep pass that promotes durable patterns into
+//!   USER.md / MEMORY.md.
+//! * [`rules`]: acting on a suggestion (unsubscribe, VIP, local filing
+//!   rules), undo, and applying learned rules to new mail.
+
+pub mod ai;
+pub mod heartbeat;
+pub mod ignored;
+pub mod memory;
+pub mod memstore;
+pub mod patterns;
+pub mod recorder;
+pub mod rules;
+pub mod schedule;
+pub mod suggest;
+
+#[cfg(test)]
+mod testutil;
+
+pub use heartbeat::{BeatOptions, BeatOutcome, Heartbeat};
+pub use memory::Memory;
+pub use recorder::{ActivityRecorder, RecorderDeps};

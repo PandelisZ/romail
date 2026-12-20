@@ -32,9 +32,12 @@ pub fn parse_output(task: &AiTask, raw: &str) -> Result<AiOutput, ParseError> {
         return Err(ParseError::Empty);
     }
     match task {
-        AiTask::Summarize { .. } | AiTask::Ask { .. } => Ok(AiOutput::Text {
-            text: text.to_string(),
-        }),
+        // The heartbeat's answer is validated by `romail-learn`.
+        AiTask::Summarize { .. } | AiTask::Ask { .. } | AiTask::Heartbeat { .. } => {
+            Ok(AiOutput::Text {
+                text: text.to_string(),
+            })
+        }
         AiTask::Rewrite { .. } => {
             let text = strip_code_fence(text);
             if text.is_empty() {
