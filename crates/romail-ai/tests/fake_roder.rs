@@ -180,6 +180,7 @@ fn thread() -> AiThread {
             text: "Hi Ada, are you free for lunch on Friday at noon? UNIQUE-BODY-TOKEN".into(),
             attachment_names: vec![],
         }],
+        ..Default::default()
     }
 }
 

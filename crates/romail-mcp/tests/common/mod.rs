@@ -14,7 +14,7 @@ use romail_core::account::{Capabilities, MailProvider};
 use romail_core::backend::{LabelSpec, RemoteLabel};
 use romail_core::cancel::CancelToken;
 use romail_core::canvas::{CanvasMailAction, CanvasPrincipal, CanvasToolHost, CanvasToolSpec};
-use romail_core::contacts::{Contact, ContactQuery, sort_contacts};
+use romail_core::contacts::{Contact, ContactMeta, ContactQuery, ContactStats, sort_contacts};
 use romail_core::event::{EventBus, ServiceEvent, SyncStatus};
 use romail_core::filters::{Filter, FilterSpec};
 use romail_core::ids::{
@@ -102,6 +102,8 @@ pub struct State {
     pub plain_imap_accounts: Vec<AccountId>,
     /// Gmail API accounts authorised without the settings scope.
     pub unscoped_accounts: Vec<AccountId>,
+    /// CRM records, by normalised address.
+    pub contact_meta: HashMap<String, ContactMeta>,
     next: u64,
 }
 
@@ -1003,6 +1005,60 @@ impl MailStore for Fake {
             .filter(|f| f.account_id == account)
             .cloned()
             .collect())
+    }
+    fn get_contact_meta(&self, email: &str) -> Result<Option<ContactMeta>> {
+        let email = romail_core::contacts::normalize_email(email);
+        Ok(self.state.lock().contact_meta.get(&email).cloned())
+    }
+    /// The people list: the contacts with their CRM record, `sort_crm`.
+    fn list_crm(&self, query: &ContactQuery) -> Result<Vec<romail_core::contacts::CrmEntry>> {
+        let contacts = self.list_contacts(&ContactQuery {
+            offset: 0,
+            limit: 500,
+            ..query.clone()
+        })?;
+        let metas = self.state.lock().contact_meta.clone();
+        let mut entries: Vec<romail_core::contacts::CrmEntry> = contacts
+            .into_iter()
+            .map(|contact| {
+                let meta = metas.get(&contact.email);
+                romail_core::contacts::CrmEntry {
+                    display_name: meta.and_then(|m| m.display_name.clone()),
+                    company: meta.and_then(|m| m.company.clone()),
+                    title: meta.and_then(|m| m.title.clone()),
+                    tags: meta.map(|m| m.tags.clone()).unwrap_or_default(),
+                    has_notes: meta.is_some_and(|m| !m.notes.is_empty()),
+                    contact,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        romail_core::contacts::sort_crm(&mut entries, query.order, Timestamp::now());
+        Ok(entries
+            .into_iter()
+            .skip(query.offset as usize)
+            .take(query.limit.clamp(1, 500) as usize)
+            .collect())
+    }
+    fn get_contact(&self, scope: AccountScope, email: &str) -> Result<Option<Contact>> {
+        let email = romail_core::contacts::normalize_email(email);
+        Ok(self
+            .state
+            .lock()
+            .contacts(scope)
+            .into_iter()
+            .find(|c| c.email == email))
+    }
+    fn contact_stats(&self, scope: AccountScope, email: &str) -> Result<ContactStats> {
+        let email = romail_core::contacts::normalize_email(email);
+        let contact = self.get_contact(scope, &email)?;
+        Ok(ContactStats {
+            emails: vec![email],
+            received_messages: contact.as_ref().map_or(0, |c| c.received_count),
+            sent_messages: contact.as_ref().map_or(0, |c| c.sent_count),
+            last_received: contact.as_ref().map(|c| c.last_seen),
+            ..Default::default()
+        })
     }
     fn list_contacts(&self, query: &ContactQuery) -> Result<Vec<Contact>> {
         let mut contacts = self.state.lock().contacts(query.scope);

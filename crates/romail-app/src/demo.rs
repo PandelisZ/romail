@@ -75,6 +75,7 @@ const UNSUPPORTED: &str = "not available with the in-memory demo provider";
 // Data
 // ---------------------------------------------------------------------------
 
+mod crm;
 mod r3;
 
 struct DemoThread {
@@ -103,6 +104,8 @@ struct Data {
     sent: HashMap<i64, (Draft, ThreadKey, MessageId)>,
     /// Snooze, outbox, blocked senders and the rest of round 3 (`r3.rs`).
     r3: r3::Extra,
+    /// The contacts CRM (`crm.rs`).
+    crm: crm::Crm,
 }
 
 struct Inner {
@@ -1070,11 +1073,27 @@ impl MailStore for DemoProvider {
     }
 
     fn list_vips(&self) -> Result<Vec<String>> {
-        Ok(self.r3_vips())
+        // The aliases of a VIP are VIPs too (as in the SQLite store).
+        let mut vips = self.r3_vips();
+        let aliases: Vec<String> = vips
+            .iter()
+            .flat_map(|vip| self.crm_emails(vip).into_iter().skip(1))
+            .collect();
+        vips.extend(aliases);
+        vips.sort();
+        vips.dedup();
+        Ok(vips)
     }
 
     fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
-        self.r3_set_vip(email, vip)
+        // A merged address is the person it belongs to.
+        self.r3_set_vip(&self.crm_primary(email), vip)
+    }
+
+    fn is_vip(&self, email: &str) -> Result<bool> {
+        let vips = self.r3_vips();
+        let email = romail_core::contacts::normalize_email(email);
+        Ok(vips.contains(&email) || vips.contains(&self.crm_primary(&email)))
     }
 
     fn list_contacts(
@@ -1090,6 +1109,73 @@ impl MailStore for DemoProvider {
         email: &str,
     ) -> Result<Option<romail_core::contacts::Contact>> {
         Ok(self.r3_get_contact(scope, email))
+    }
+
+    fn get_contact_meta(&self, email: &str) -> Result<Option<romail_core::contacts::ContactMeta>> {
+        Ok(self.crm_get_meta(email))
+    }
+
+    fn put_contact_meta(
+        &self,
+        meta: &romail_core::contacts::ContactMeta,
+    ) -> Result<romail_core::contacts::ContactMeta> {
+        self.crm_put_meta(meta)
+    }
+
+    fn delete_contact_meta(&self, email: &str) -> Result<bool> {
+        Ok(self.crm_delete_meta(email))
+    }
+
+    fn list_contact_tags(&self) -> Result<Vec<(String, u32)>> {
+        Ok(self.crm_tags())
+    }
+
+    fn set_suggestions_hidden(&self, email: &str, hidden: bool) -> Result<bool> {
+        self.crm_set_hidden(email, hidden)
+    }
+
+    fn merge_contacts(&self, primary: &str, alias: &str) -> Result<()> {
+        self.crm_merge(primary, alias)
+    }
+
+    fn unmerge_contact(&self, alias: &str) -> Result<bool> {
+        Ok(self.crm_unmerge(alias))
+    }
+
+    fn contact_emails(&self, email: &str) -> Result<Vec<String>> {
+        Ok(self.crm_emails(email))
+    }
+
+    fn list_crm(
+        &self,
+        query: &romail_core::contacts::ContactQuery,
+    ) -> Result<Vec<romail_core::contacts::CrmEntry>> {
+        Ok(self.crm_list(query))
+    }
+
+    fn contact_stats(
+        &self,
+        scope: AccountScope,
+        email: &str,
+    ) -> Result<romail_core::contacts::ContactStats> {
+        Ok(self.crm_stats(scope, email))
+    }
+
+    fn contact_attachments(
+        &self,
+        scope: AccountScope,
+        email: &str,
+        limit: u32,
+    ) -> Result<Vec<romail_core::contacts::ContactAttachment>> {
+        Ok(self.crm_attachments(scope, email, limit))
+    }
+
+    fn people_context(
+        &self,
+        emails: &[String],
+        budget: usize,
+    ) -> Result<Vec<romail_core::contacts::PersonContext>> {
+        Ok(self.crm_people_context(emails, budget))
     }
 
     fn save_draft(&self, draft: &Draft) -> Result<()> {
@@ -1173,7 +1259,13 @@ impl MailStore for DemoProvider {
                         .display()
                         .to_lowercase()
                         .split_whitespace()
-                        .any(|word| word.starts_with(&prefix));
+                        .any(|word| word.starts_with(&prefix))
+                    // The user's own name for the person finds them too.
+                    || data.crm.display_name(&person.email).is_some_and(|name| {
+                        name.to_lowercase()
+                            .split_whitespace()
+                            .any(|word| word.starts_with(&prefix))
+                    });
                 if !matches {
                     continue;
                 }
@@ -1187,10 +1279,14 @@ impl MailStore for DemoProvider {
             }
         }
         counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.email.cmp(&b.0.email)));
+        drop(data);
+        // CRM: hidden addresses are left out. The name stays the one seen
+        // in mail: a suggestion becomes a recipient in the headers.
         Ok(counts
             .into_iter()
-            .take(limit as usize)
             .map(|(address, _)| address)
+            .filter(|address| !self.crm_hidden(&address.email))
+            .take(limit as usize)
             .collect())
     }
 
@@ -1526,6 +1622,12 @@ impl DemoProvider {
 impl MailService for DemoProvider {
     fn subscribe(&self) -> romail_core::async_channel::Receiver<ServiceEvent> {
         self.inner.bus.subscribe()
+    }
+
+    fn contacts_changed(&self, emails: Vec<String>) {
+        self.inner
+            .bus
+            .publish(ServiceEvent::ContactsChanged { emails });
     }
 
     fn store(&self) -> Arc<dyn MailStore> {
@@ -3121,6 +3223,175 @@ impl AiEngine for DemoAi {
 mod tests {
     use super::*;
 
+    // ---- contacts CRM through the service defaults ----
+
+    fn contacts_events(
+        rx: &romail_core::async_channel::Receiver<ServiceEvent>,
+    ) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let ServiceEvent::ContactsChanged { emails } = event {
+                out.push(emails);
+            }
+        }
+        out
+    }
+
+    /// The busiest correspondent of the demo mail.
+    fn someone(p: &DemoProvider) -> String {
+        p.list_crm(&romail_core::contacts::ContactQuery::top(
+            AccountScope::All,
+            1,
+        ))
+        .unwrap()
+        .remove(0)
+        .contact
+        .email
+    }
+
+    #[test]
+    fn update_contact_meta_emits_contacts_changed() {
+        let p = DemoProvider::with_size(40);
+        let rx = p.subscribe();
+        let email = someone(&p);
+        let mut meta =
+            romail_core::contacts::ContactMeta::new(&email.to_uppercase(), Timestamp::ZERO);
+        meta.company = Some("  Analytical Engines ".into());
+        let stored = p.update_contact_meta(&meta).unwrap();
+        assert_eq!(stored.email, email);
+        assert_eq!(stored.company.as_deref(), Some("Analytical Engines"));
+        assert_eq!(contacts_events(&rx), vec![vec![email.clone()]]);
+        let entry = p
+            .list_crm(&romail_core::contacts::ContactQuery {
+                filter: "analytical".into(),
+                ..romail_core::contacts::ContactQuery::top(AccountScope::All, 10)
+            })
+            .unwrap();
+        assert_eq!(entry.len(), 1);
+        assert!(entry[0].contact.received_count + entry[0].contact.sent_count > 0);
+        assert!(p.update_contact_meta(&Default::default()).is_err());
+    }
+
+    #[test]
+    fn add_contact_note_creates_and_appends() {
+        let p = DemoProvider::with_size(10);
+        let rx = p.subscribe();
+        assert!(p.get_contact_meta("new@person.example").unwrap().is_none());
+        let first = p
+            .add_contact_note("New <New@Person.example>", "Met at the fair")
+            .unwrap();
+        assert_eq!(first.email, "new@person.example");
+        assert!(
+            first.notes.ends_with(" — Met at the fair"),
+            "{}",
+            first.notes
+        );
+        let second = p
+            .add_contact_note("new@person.example", "Call on Friday")
+            .unwrap();
+        let paragraphs: Vec<&str> = second.notes.split("\n\n").collect();
+        assert_eq!(paragraphs.len(), 2);
+        assert!(paragraphs[1].ends_with(" — Call on Friday"));
+        assert_eq!(second.created_at, first.created_at);
+        assert!(p.add_contact_note("new@person.example", "   ").is_err());
+        assert!(p.add_contact_note("not an address", "x").is_err());
+        assert_eq!(contacts_events(&rx).len(), 2);
+    }
+
+    #[test]
+    fn set_vip_emits_contacts_changed() {
+        let p = DemoProvider::with_size(10);
+        let rx = p.subscribe();
+        assert!(MailService::set_vip(&p, "Ada <ADA@person.example>", true).unwrap());
+        assert_eq!(
+            contacts_events(&rx),
+            vec![vec!["ada@person.example".to_string()]]
+        );
+        // Nothing changed, nothing announced.
+        assert!(!MailService::set_vip(&p, "ada@person.example", true).unwrap());
+        assert!(contacts_events(&rx).is_empty());
+    }
+
+    #[test]
+    fn merge_emits_for_both_addresses() {
+        let p = DemoProvider::with_size(40);
+        let rx = p.subscribe();
+        let people = p
+            .list_crm(&romail_core::contacts::ContactQuery::top(
+                AccountScope::All,
+                2,
+            ))
+            .unwrap();
+        let (a, b) = (people[0].contact.clone(), people[1].contact.clone());
+        MailService::merge_contacts(&p, &a.email, &b.email.to_uppercase()).unwrap();
+        assert_eq!(
+            contacts_events(&rx),
+            vec![vec![a.email.clone(), b.email.clone()]]
+        );
+        let merged = p
+            .list_crm(&romail_core::contacts::ContactQuery::top(
+                AccountScope::All,
+                500,
+            ))
+            .unwrap();
+        let person = merged.iter().find(|e| e.contact.email == a.email).unwrap();
+        assert_eq!(person.aliases, std::slice::from_ref(&b.email));
+        assert_eq!(
+            person.contact.received_count,
+            a.received_count + b.received_count
+        );
+        assert!(!merged.iter().any(|e| e.contact.email == b.email));
+        assert!(MailService::merge_contacts(&p, &b.email, &a.email).is_err());
+        assert!(MailService::unmerge_contact(&p, &b.email).unwrap());
+        assert_eq!(
+            contacts_events(&rx),
+            vec![vec![b.email.clone(), a.email.clone()]]
+        );
+        let stats = p.contact_stats(AccountScope::All, &a.email).unwrap();
+        assert_eq!(stats.emails, std::slice::from_ref(&a.email));
+        assert!(stats.received_messages + stats.sent_messages > 0);
+        assert!(stats.threads > 0);
+    }
+
+    #[test]
+    fn demo_hides_suggestions_and_finds_crm_names_without_sending_them() {
+        let p = DemoProvider::with_size(40);
+        let top = p.suggest_contacts(AccountScope::All, "", 50).unwrap();
+        let first = top[0].email.clone();
+        assert!(MailService::set_suggestions_hidden(&p, &first, true).unwrap());
+        let after = p.suggest_contacts(AccountScope::All, "", 50).unwrap();
+        assert!(!after.iter().any(|a| a.email.eq_ignore_ascii_case(&first)));
+        assert!(MailService::set_suggestions_hidden(&p, &first, false).unwrap());
+        let second = after[0].clone();
+        let mut meta = romail_core::contacts::ContactMeta::new(&second.email, Timestamp::ZERO);
+        meta.display_name = Some("Someone Special".into());
+        p.update_contact_meta(&meta).unwrap();
+        // The private name finds them, but the suggestion (a future
+        // recipient header) keeps the name seen in mail.
+        let named = p
+            .suggest_contacts(AccountScope::All, "special", 50)
+            .unwrap();
+        let found = named.iter().find(|a| a.email == second.email).unwrap();
+        assert_eq!(found.name, second.name);
+    }
+
+    #[test]
+    fn demo_merging_a_vip_alias_keeps_vip_state_consistent() {
+        let p = DemoProvider::with_size(10);
+        MailService::set_vip(&p, "b@x.example", true).unwrap();
+        MailService::merge_contacts(&p, "a@x.example", "b@x.example").unwrap();
+        assert_eq!(
+            MailStore::list_vips(&p).unwrap(),
+            ["a@x.example", "b@x.example"]
+        );
+        MailService::set_vip(&p, "a@x.example", false).unwrap();
+        assert!(!MailStore::is_vip(&p, "b@x.example").unwrap());
+        assert!(MailStore::list_vips(&p).unwrap().is_empty());
+        // Hiding the alias leaves the person's record alone.
+        MailService::set_suggestions_hidden(&p, "b@x.example", true).unwrap();
+        assert_eq!(p.get_contact_meta("a@x.example").unwrap(), None);
+    }
+
     fn inbox(scope: AccountScope) -> ThreadQuery {
         ThreadQuery::inbox(scope)
     }
@@ -3889,6 +4160,7 @@ mod tests {
                 text: "Tuesday at noon?".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         let ai = DemoAi::instant();
         assert!(matches!(ai.status(), AiStatus::Available { .. }));

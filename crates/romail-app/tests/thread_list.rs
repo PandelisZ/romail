@@ -1489,17 +1489,16 @@ fn the_contacts_row_lists_contacts_and_enter_shows_their_conversations(cx: &mut 
     let views = views(cx);
     let contacts = views.read_with(cx, |views, _| views.contacts().to_vec());
     assert!(contacts.len() > 2, "{} contacts", contacts.len());
-    // Ranked: the store's order is kept.
+    // Ranked: the store's order is kept (the people list, CRM included).
     let expected = provider
-        .list_contacts(&romail_core::contacts::ContactQuery::top(
+        .list_crm(&romail_app::ui::thread_list::views::contacts_query(
             AccountScope::All,
-            romail_app::ui::thread_list::views::CONTACT_LIMIT,
         ))
         .unwrap();
     assert_eq!(contacts, expected);
 
     keys(cx, "j");
-    let chosen = contacts[1].clone();
+    let chosen = contacts[1].contact.clone();
     keys(cx, "enter");
     assert_eq!(list.read_with(cx, |list, _| list.aux_view()), None);
     assert_eq!(

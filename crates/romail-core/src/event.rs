@@ -185,6 +185,10 @@ pub enum ServiceEvent {
     /// `MailStore::list_shared_labels`; a list showing an affected
     /// `MailboxView::SharedLabel` refreshes.
     SharedLabelsChanged { id: Option<SharedLabelId> },
+    /// CRM data, VIP, block, alias or suggestion visibility of these people
+    /// changed (normalised addresses). Re-read with `MailStore::list_crm` /
+    /// `get_contact_meta`.
+    ContactsChanged { emails: Vec<String> },
 }
 
 /// A tiny multi-subscriber broadcast built on unbounded async channels.

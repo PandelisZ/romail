@@ -12,20 +12,31 @@
 //! | `,` `;` | finish the address typed so far |
 //! | `backspace` on an empty input | remove the last chip |
 //! | `escape` | close the suggestions (a second `escape` reaches the composer) |
+//! | `cmd-shift-i` | the contact sheet of the highlighted suggestion, else of the last chip |
+//! | `shift-f10` | the person menu of the highlighted suggestion, else of the last chip |
+//!
+//! Right-click a suggestion or a chip for the person's menu
+//! (`ui::contact_menu`): Contact Details…, Add Note…, VIP, Hide from
+//! Suggestions (this address only; the suggestions are looked up again),
+//! Merge with…, Copy Address, and Remove on a chip. The suggestions stay on
+//! screen while the menu is open, and every item acts on the address it was
+//! opened on, not on a row index.
 //!
 //! Text that is not an address is never turned into a chip: it stays in the
 //! input and the line is marked invalid, so nothing is silently dropped.
 
 use super::draft_ops::parse_recipients;
-use crate::keymap::{Cancel, SelectNext, SelectPrev};
+use crate::keymap::{Cancel, ContactDetails, SelectNext, SelectPrev, ShowContextMenu};
 use crate::state::AppState;
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::components::modal::{popover, popover_panel};
-use crate::ui::components::{Avatar, Chip, ListRow};
+use crate::ui::components::{Avatar, Chip, ContextMenu, ListRow};
+use crate::ui::contact_menu;
 use crate::ui::text_input::{self as ti, TextInput, TextInputEvent};
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 use romail_core::Address;
 use romail_core::query::AccountScope;
@@ -53,6 +64,13 @@ pub struct RecipientField {
     /// reports a change like typing does (after this update finishes), so
     /// this is how our own edits are told apart from the user's.
     seen_text: String,
+    /// The person menu opened on a suggestion or chip. While it is open
+    /// the suggestions stay drawn and a blur does not commit the typing.
+    menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// Where the suggestions and the field were last drawn (window
+    /// coordinates), for a menu opened from the keyboard.
+    popover_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    field_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     _lookup: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -91,6 +109,9 @@ impl RecipientField {
             open: false,
             generation: 0,
             seen_text: String::new(),
+            menu: None,
+            popover_bounds: Default::default(),
+            field_bounds: Default::default(),
             _lookup: Task::ready(()),
             _subscriptions: vec![subscription],
         }
@@ -134,6 +155,128 @@ impl RecipientField {
 
     pub fn input(&self) -> &Entity<TextInput> {
         &self.input
+    }
+
+    /// The open person menu (tests).
+    pub fn menu(&self) -> Option<&Entity<ContextMenu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
+    }
+
+    // ---- the person menu ----
+
+    /// Open the person menu of `address` at `position`. `chip`: the index
+    /// of the chip it was opened on (adds "Remove").
+    pub fn open_menu(
+        &mut self,
+        address: Address,
+        chip: Option<usize>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let vip = crate::ui::thread_list::views::MailViews::try_global(cx)
+            .is_some_and(|views| views.read(cx).is_vip(&address.email));
+        let person = contact_menu::Person {
+            email: address.email.clone(),
+            name: address.display().to_owned(),
+            vip,
+            hidden: false,
+        };
+        let after_hide: contact_menu::Then = {
+            let entity = entity.clone();
+            std::rc::Rc::new(move |_, cx| {
+                entity.update(cx, |this, cx| this.lookup(cx));
+            })
+        };
+        let remove: Option<contact_menu::Then> = chip.map(|_| {
+            let entity = entity.clone();
+            let email = address.email.clone();
+            std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    // By address: the chips may have changed meanwhile.
+                    if let Some(index) = this.chips.iter().position(|a| a.same_mailbox(&email)) {
+                        this.remove(index, cx);
+                    }
+                });
+            }) as contact_menu::Then
+        });
+        let options = contact_menu::Options {
+            // The composer covers the list.
+            conversations: false,
+            after_hide: chip.is_none().then_some(after_hide),
+            remove,
+        };
+        let menu = ContextMenu::build(position, window, cx, move |menu| {
+            contact_menu::items(menu, person, options)
+        });
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// `shift-f10`: the person menu of the highlighted suggestion (beside
+    /// its row), else of the last chip.
+    fn on_show_menu(&mut self, _: &ShowContextMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let row_height = Theme::get(cx).compact_row_height;
+        let (address, chip, position) = if self.open && !self.suggestions.is_empty() {
+            let Some(address) = self.suggestions.get(self.highlighted).cloned() else {
+                return;
+            };
+            let position = self
+                .popover_bounds
+                .get()
+                .map(|b| {
+                    gpui::point(
+                        b.left() + px(200.),
+                        b.top() + px(4.) + row_height * (self.highlighted as f32 + 1.),
+                    )
+                })
+                .or_else(|| self.field_bounds.get().map(|b| b.bottom_left()))
+                .unwrap_or_default();
+            (address, None, position)
+        } else if let Some(address) = self.chips.last().cloned() {
+            let position = self
+                .field_bounds
+                .get()
+                .map(|b| gpui::point(b.left() + px(60.), b.bottom()))
+                .unwrap_or_default();
+            (address, Some(self.chips.len() - 1), position)
+        } else {
+            return;
+        };
+        cx.stop_propagation();
+        self.open_menu(address, chip, position, window, cx);
+    }
+
+    /// `cmd-shift-i`: the sheet of the highlighted suggestion, else of the
+    /// last chip.
+    fn on_contact_details(
+        &mut self,
+        _: &ContactDetails,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let address = if self.open && !self.suggestions.is_empty() {
+            self.suggestions.get(self.highlighted).cloned()
+        } else {
+            self.chips.last().cloned()
+        };
+        let Some(address) = address else {
+            // Nobody here: the shell finds someone else.
+            return;
+        };
+        cx.stop_propagation();
+        crate::ui::contact_sheet::open(
+            &address.email,
+            Some(address.display()),
+            crate::ui::contact_sheet::Start::Details,
+            window,
+            cx,
+        );
     }
 
     // ---- changing ----
@@ -253,6 +396,8 @@ impl RecipientField {
     ) {
         match event {
             TextInputEvent::Changed => self.on_typed(cx),
+            // A person menu took the keyboard: the typing is not done.
+            TextInputEvent::Blurred if self.menu.is_some() => {}
             TextInputEvent::Blurred => {
                 self.commit_pending(cx);
             }
@@ -399,25 +544,48 @@ impl Render for RecipientField {
         let focused = focus.is_focused(window);
         let (_, bad) = parse_recipients(self.pending_text(cx));
         // Only complain once the user has moved on or typed a separator.
-        let invalid = !bad.is_empty() && !focused;
+        let invalid = !bad.is_empty() && !focused && self.menu.is_none();
         let entity = cx.entity();
         let chips: Vec<AnyElement> = self
             .chips
             .iter()
             .enumerate()
             .map(|(index, address)| {
-                let entity = entity.clone();
-                Chip::new(address.display().to_owned())
-                    .on_remove(("recipient-remove", index), move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.remove(index, cx));
-                    })
+                let remove = entity.clone();
+                let menu = entity.clone();
+                let target = address.clone();
+                div()
+                    .id(("recipient-chip", index))
+                    .flex_none()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        move |event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let target = target.clone();
+                            menu.update(cx, |this, cx| {
+                                this.open_menu(target, Some(index), event.position, window, cx);
+                            });
+                        },
+                    )
+                    .child(Chip::new(address.display().to_owned()).on_remove(
+                        ("recipient-remove", index),
+                        move |_, _, cx| {
+                            remove.update(cx, |this, cx| this.remove(index, cx));
+                        },
+                    ))
                     .into_any_element()
             })
             .collect();
-        let suggestions = (self.open && focused && !self.suggestions.is_empty()).then(|| {
+        // Drawn while the input has the keyboard, and while a person menu
+        // opened on a suggestion has it.
+        let shown = self.open && (focused || self.menu.is_some()) && !self.suggestions.is_empty();
+        let suggestions = shown.then(|| {
             let rows = self.suggestions.iter().enumerate().map(|(index, address)| {
                 let entity = entity.clone();
-                ListRow::new(("recipient-suggestion", index))
+                let menu = entity.clone();
+                let target = address.clone();
+                let row = ListRow::new(("recipient-suggestion", index))
                     .selected(index == self.highlighted)
                     .label(spoken_address(address))
                     .pane_focused(true)
@@ -445,14 +613,40 @@ impl Render for RecipientField {
                                         .child(address.email.clone()),
                                 )
                             }),
+                    );
+                // Right click: the person's menu, about this address.
+                div()
+                    .id(("recipient-suggestion-menu", index))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        move |event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let target = target.clone();
+                            menu.update(cx, |this, cx| {
+                                this.open_menu(target, None, event.position, window, cx);
+                            });
+                        },
                     )
+                    .child(row)
             });
+            let bounds = self.popover_bounds.clone();
             div().absolute().top_full().left(px(44.)).child(popover(
                 Anchor::TopLeft,
                 popover_panel(cx)
                     .w(px(380.))
-                    // Clicking a row must not blur the input first.
+                    .child(
+                        gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    // Clicking a row must not blur the input first (nor
+                    // does a right click, which opens the person menu).
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
@@ -490,6 +684,8 @@ impl Render for RecipientField {
             .capture_action(cx.listener(Self::on_submit))
             .capture_action(cx.listener(Self::on_tab))
             .capture_action(cx.listener(Self::on_cancel))
+            .capture_action(cx.listener(Self::on_contact_details))
+            .capture_action(cx.listener(Self::on_show_menu))
             .capture_action(cx.listener(|this, _: &SelectNext, _, cx| {
                 if this.move_highlight(1, cx) {
                     cx.stop_propagation();
@@ -531,6 +727,13 @@ impl Render for RecipientField {
                     })
                     .child(self.input.clone()),
             )
+            .child({
+                let bounds = self.field_bounds.clone();
+                gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full()
+            })
             .children(suggestions)
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }

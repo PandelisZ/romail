@@ -275,6 +275,7 @@ impl Shell {
         let saved = persist::get(cx);
         let mailbox = AppState::mailbox(cx);
         let toasts = toast::stack(cx).unwrap_or_else(|| ToastStack::install(cx));
+        let sheet_host = crate::ui::contact_sheet::SheetHost::global(cx);
         let announcer = a11y::announcer(cx).unwrap_or_else(|| Announcer::install(cx));
 
         let sidebar = cx.new(Sidebar::new);
@@ -318,6 +319,8 @@ impl Shell {
                 },
             ),
             cx.observe(&toasts, |_, _, cx| cx.notify()),
+            // The contact sheet floats above the overlays.
+            cx.observe(&sheet_host, |_, _, cx| cx.notify()),
             // The header names the list pane's view (Outbox, Contacts…).
             cx.observe(&list_views, |this, views, cx| {
                 if views.read(cx).kind().is_some() {
@@ -514,7 +517,8 @@ impl Shell {
     /// would all fall through. Not stray while an overlay or the
     /// onboarding screen holds the keyboard.
     pub fn focus_is_stray(&self, window: &Window, cx: &App) -> bool {
-        if self.overlay.is_some() || !self.has_accounts(cx) {
+        if self.overlay.is_some() || !self.has_accounts(cx) || crate::ui::contact_sheet::is_open(cx)
+        {
             return false;
         }
         if self.focused_pane(window, cx).is_some() {
@@ -1219,6 +1223,33 @@ impl Shell {
             None => {
                 toast::show(
                     Toast::new("Open a conversation or a contact to choose a VIP"),
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// "Contact Details…" (`cmd-shift-i`) where no pane answered it: the
+    /// person the list is about (Contacts cursor, a person's mail, the
+    /// conversation under the cursor), else the sender of the conversation
+    /// in the reader.
+    pub fn contact_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .thread_list
+            .read(cx)
+            .contact_target(cx)
+            .or_else(|| self.reader.read(cx).vip_target(cx));
+        match target {
+            Some((email, name)) => crate::ui::contact_sheet::open(
+                &email,
+                Some(&name),
+                crate::ui::contact_sheet::Start::Details,
+                window,
+                cx,
+            ),
+            None => {
+                toast::show(
+                    Toast::new("Open a conversation or a contact to see their details"),
                     cx,
                 );
             }
@@ -2172,6 +2203,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &km::ToggleVip, _, cx| {
                 this.toggle_vip(cx);
             }))
+            .on_action(cx.listener(|this, _: &km::ContactDetails, window, cx| {
+                this.contact_details(window, cx);
+            }))
             // ---- app chrome ----
             .on_action(cx.listener(|this, _: &km::TogglePerfOverlay, _, cx| {
                 this.perf_visible = !this.perf_visible;
@@ -2192,6 +2226,9 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
             .child(self.announcer.clone())
             .children(overlay)
+            // The contact sheet: above any overlay (it opens from the
+            // composer's To field), below the toasts.
+            .children(crate::ui::contact_sheet::layer(window, cx))
             // Toasts float above everything, centred over the status bar;
             // over the Canvas they sit above its floating ask bar.
             .child(

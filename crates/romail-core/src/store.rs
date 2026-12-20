@@ -33,7 +33,9 @@
 use crate::account::SyncCursor;
 use crate::backend::{RemoteLabel, RemoteMessage, RemoteThread};
 use crate::cancel::CancelToken;
-use crate::contacts::{Contact, ContactQuery};
+use crate::contacts::{
+    Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
+};
 use crate::error::Error;
 use crate::error::Result;
 use crate::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
@@ -504,6 +506,101 @@ pub trait MailStore: Send + Sync + 'static {
     fn get_contact(&self, scope: AccountScope, email: &str) -> Result<Option<Contact>> {
         let _ = (scope, email);
         Err(Error::unimplemented("MailStore::get_contact"))
+    }
+
+    // ----- contacts CRM (see `crate::contacts`) -------------------------------
+    //
+    // The user's own data about people, keyed by the normalised address
+    // (an alias resolves to its primary first). Local to this Mac, never
+    // queued for a mail server.
+
+    /// The CRM record of `email` (or of the person it is an alias of).
+    fn get_contact_meta(&self, email: &str) -> Result<Option<ContactMeta>> {
+        let _ = email;
+        Err(Error::unimplemented("MailStore::get_contact_meta"))
+    }
+
+    /// Store `meta` ([`ContactMeta::sanitized`], keyed by the primary
+    /// address, `updated_at` bumped); a record with no data
+    /// ([`ContactMeta::is_empty`]) is deleted. Returns what was stored.
+    fn put_contact_meta(&self, meta: &ContactMeta) -> Result<ContactMeta> {
+        let _ = meta;
+        Err(Error::unimplemented("MailStore::put_contact_meta"))
+    }
+
+    /// Delete the CRM record (aliases stay). Returns whether one existed.
+    fn delete_contact_meta(&self, email: &str) -> Result<bool> {
+        let _ = email;
+        Err(Error::unimplemented("MailStore::delete_contact_meta"))
+    }
+
+    /// Every tag with the number of people carrying it, most used first.
+    fn list_contact_tags(&self) -> Result<Vec<(String, u32)>> {
+        Err(Error::unimplemented("MailStore::list_contact_tags"))
+    }
+
+    /// Hide `email` from (or show it again in) composer suggestions.
+    /// Returns whether anything changed.
+    fn set_suggestions_hidden(&self, email: &str, hidden: bool) -> Result<bool> {
+        let _ = (email, hidden);
+        Err(Error::unimplemented("MailStore::set_suggestions_hidden"))
+    }
+
+    /// Make `alias` another address of `primary`: its own aliases move to
+    /// `primary`, its CRM record is folded into `primary`'s (the primary's
+    /// values win) and a VIP on either side makes the primary a VIP.
+    /// `Error::Invalid` when the two are the same, when `primary` is itself
+    /// an alias, or when `alias` already belongs to someone else.
+    fn merge_contacts(&self, primary: &str, alias: &str) -> Result<()> {
+        let _ = (primary, alias);
+        Err(Error::unimplemented("MailStore::merge_contacts"))
+    }
+
+    /// Split `alias` off its primary again (the merged CRM data stays with
+    /// the primary). Returns whether it was an alias.
+    fn unmerge_contact(&self, alias: &str) -> Result<bool> {
+        let _ = alias;
+        Err(Error::unimplemented("MailStore::unmerge_contact"))
+    }
+
+    /// Every address of the person `email` belongs to: the primary first,
+    /// then its aliases, sorted.
+    fn contact_emails(&self, email: &str) -> Result<Vec<String>> {
+        Ok(vec![crate::contacts::normalize_email(email)])
+    }
+
+    /// The people list: correspondents of the scope folded over aliases,
+    /// plus people that only have a CRM record, filtered (text and
+    /// [`ContactQuery::filter_by`]), ordered ([`crate::contacts::sort_crm`])
+    /// and paged.
+    fn list_crm(&self, query: &ContactQuery) -> Result<Vec<CrmEntry>> {
+        let _ = query;
+        Err(Error::unimplemented("MailStore::list_crm"))
+    }
+
+    /// The correspondence with the person `email` belongs to, in the scope.
+    fn contact_stats(&self, scope: AccountScope, email: &str) -> Result<ContactStats> {
+        let _ = (scope, email);
+        Err(Error::unimplemented("MailStore::contact_stats"))
+    }
+
+    /// Files the person sent (not inline images), newest first.
+    fn contact_attachments(
+        &self,
+        scope: AccountScope,
+        email: &str,
+        limit: u32,
+    ) -> Result<Vec<ContactAttachment>> {
+        let _ = (scope, email, limit);
+        Err(Error::unimplemented("MailStore::contact_attachments"))
+    }
+
+    /// What the AI may read about these people
+    /// ([`crate::contacts::person_contexts`] within `budget` characters).
+    /// Never fails by default: no CRM, no context.
+    fn people_context(&self, emails: &[String], budget: usize) -> Result<Vec<PersonContext>> {
+        let _ = (emails, budget);
+        Ok(Vec::new())
     }
 
     // ----- threads: reads --------------------------------------------------

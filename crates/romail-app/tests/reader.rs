@@ -1704,6 +1704,16 @@ fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
         .from
         .email
         .to_lowercase();
+    let sender_name = detail
+        .messages
+        .last()
+        .unwrap()
+        .message
+        .from
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| sender.clone());
     let blocked = |provider: &DemoProvider| -> Vec<String> {
         provider
             .list_blocked_senders(AccountScope::All)
@@ -1728,6 +1738,17 @@ fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
         vec![
             Choice::ShowConversations {
                 email: sender.clone()
+            },
+            // The contact sheet: details, then a dated note.
+            Choice::EditContact {
+                email: sender.clone(),
+                name: sender_name.clone(),
+                note: false
+            },
+            Choice::EditContact {
+                email: sender.clone(),
+                name: sender_name.clone(),
+                note: true
             },
             Choice::CopyAddress {
                 email: sender.clone()

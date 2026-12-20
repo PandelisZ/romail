@@ -315,6 +315,7 @@ fn contact_card_actions_share_one_line_when_narrow(cx: &mut TestAppContext) {
                     .on_search(|_, _, _| {})
                     .on_vip(|_, _, _| {})
                     .on_block(|_, _, _| {})
+                    .on_edit(|_, _, _| {})
                     .on_copy(|_, _, _| {}),
             )
         }
@@ -324,7 +325,8 @@ fn contact_card_actions_share_one_line_when_narrow(cx: &mut TestAppContext) {
     let card = cx.debug_bounds("card").unwrap();
     let icons: Vec<gpui::Bounds<gpui::Pixels>> = [
         "contact-card-Compose-icon",
-        "contact-card-Copy address-icon",
+        "contact-card-edit-icon",
+        "contact-card-copy-icon",
         "contact-card-search-icon",
         "contact-card-vip-icon",
         "contact-card-block-icon",

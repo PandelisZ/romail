@@ -6,7 +6,9 @@
 //! * **The auxiliary views** of the list pane ([`AuxKind`]): the Outbox
 //!   (failed changes, changes waiting for a retry, sends in their undo
 //!   window), Scheduled (messages held for a later time) and Contacts
-//!   (correspondents by how often you write to them). The sidebar switches
+//!   (the people list, `MailStore::list_crm`: correspondents by how often
+//!   you write to them, merged addresses folded in, with the company and
+//!   tags you noted; right-click or `cmd-shift-i` opens a person's sheet). The sidebar switches
 //!   to one with [`MailViews::show`] (the entry point for anything else that
 //!   wants to, such as a key or a palette command); any other navigation
 //!   leaves it ([`MailViews::leave`]). The thread list draws the
@@ -21,6 +23,12 @@
 //!   [`MailViews::block_person`] / [`MailViews::unblock_person`] act on
 //!   it. **VIPs** ([`MailViews::is_vip`], [`MailViews::set_vip`]) are kept
 //!   here for every pane that marks them (the card, the reader header).
+//!   The person also carries what the user noted about them and the
+//!   statistics of the correspondence (`ContactMeta`, `ContactStats`),
+//!   read off the UI thread.
+//!
+//! `ServiceEvent::ContactsChanged` (a CRM edit, a merge, VIP, block or
+//! hidden suggestion) reloads the VIPs, the Contacts list and the person.
 //!
 //! Everything is read from the store on the background executor and
 //! refreshed when the service reports an outbox change, a failed mutation
@@ -36,7 +44,9 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Global,
     InteractiveElement, SharedString, Subscription, Window, div, prelude::*, px,
 };
-use romail_core::contacts::{Contact, ContactQuery};
+use romail_core::contacts::{
+    Contact, ContactFilter, ContactMeta, ContactQuery, ContactStats, CrmEntry,
+};
 use romail_core::mutation::{Mutation, PendingMutation};
 use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
 use romail_core::service::MailService;
@@ -115,6 +125,10 @@ pub struct Person {
     pub contact: Option<Contact>,
     /// Accounts in which the address is blocked.
     pub blocked_in: Vec<AccountId>,
+    /// What the user noted about them (`None`: nothing).
+    pub meta: Option<ContactMeta>,
+    /// The correspondence, folded over merged addresses.
+    pub stats: Option<ContactStats>,
 }
 
 impl Person {
@@ -122,11 +136,29 @@ impl Person {
         !self.blocked_in.is_empty()
     }
 
-    /// Name if known, else the address.
+    /// The user's name for them, else the name seen in mail, else the
+    /// address.
     pub fn display(&self) -> &str {
+        if let Some(name) = self
+            .meta
+            .as_ref()
+            .and_then(|m| m.display_name.as_deref())
+            .filter(|n| !n.trim().is_empty())
+        {
+            return name;
+        }
         self.contact
             .as_ref()
             .map_or(self.email.as_str(), Contact::display)
+    }
+
+    /// Every address of the person: the primary first, then the merged
+    /// ones (just the listed address until the statistics have loaded).
+    pub fn addresses(&self) -> Vec<String> {
+        match &self.stats {
+            Some(stats) if !stats.emails.is_empty() => stats.emails.clone(),
+            _ => vec![self.email.clone()],
+        }
     }
 }
 
@@ -154,7 +186,7 @@ pub struct MailViews {
     rows: Vec<OutboxRow>,
     failed: HashMap<ThreadKey, (MutationId, SharedString)>,
     waiting: HashSet<ThreadKey>,
-    contacts: Vec<Contact>,
+    contacts: Vec<CrmEntry>,
     contacts_scope: Option<AccountScope>,
     cursor: usize,
     generation: u64,
@@ -272,8 +304,17 @@ impl MailViews {
         rows
     }
 
-    pub fn contacts(&self) -> &[Contact] {
+    /// The people the Contacts view lists.
+    pub fn contacts(&self) -> &[CrmEntry] {
         &self.contacts
+    }
+
+    /// The person under the cursor in the Contacts view.
+    pub fn selected_contact(&self) -> Option<&CrmEntry> {
+        if self.kind != Some(AuxKind::Contacts) {
+            return None;
+        }
+        self.contacts.get(self.cursor)
     }
 
     /// Failed entries in the mailbox's scope (the sidebar's badge).
@@ -377,6 +418,15 @@ impl MailViews {
             MailboxEvent::Service(ServiceEvent::MailSettingsChanged { .. }) => {
                 self.reload_person(cx);
             }
+            MailboxEvent::Service(ServiceEvent::ContactsChanged { .. }) => {
+                self.reload_vips(cx);
+                if self.kind == Some(AuxKind::Contacts) {
+                    self.reload_contacts(cx);
+                }
+                if self.person.is_some() {
+                    self.reload_person(cx);
+                }
+            }
             MailboxEvent::ThreadsChanged(_) => {
                 if self.kind == Some(AuxKind::Contacts) {
                     self.reload_contacts(cx);
@@ -444,9 +494,9 @@ impl MailViews {
         let store = self.store.clone();
         let scope = self.mailbox.read(cx).scope();
         cx.spawn(async move |this, cx| {
-            let query = ContactQuery::top(scope, CONTACT_LIMIT);
+            let query = contacts_query(scope);
             let loaded = cx
-                .background_spawn(async move { store.list_contacts(&query) })
+                .background_spawn(async move { store.list_crm(&query) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.contacts_generation != generation {
@@ -522,7 +572,7 @@ impl MailViews {
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let address = email.clone();
-            let (contact, blocked_in) = cx
+            let (contact, blocked_in, meta, stats) = cx
                 .background_spawn(async move {
                     let contact = store
                         .get_contact(AccountScope::All, &address)
@@ -535,7 +585,11 @@ impl MailViews {
                         .filter(|sender| sender.email.eq_ignore_ascii_case(&address))
                         .map(|sender| sender.account_id)
                         .collect();
-                    (contact, blocked_in)
+                    // A store without the CRM has neither: the card simply
+                    // shows less.
+                    let meta = store.get_contact_meta(&address).ok().flatten();
+                    let stats = store.contact_stats(AccountScope::All, &address).ok();
+                    (contact, blocked_in, meta, stats)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -546,6 +600,8 @@ impl MailViews {
                     email,
                     contact,
                     blocked_in,
+                    meta,
+                    stats,
                 });
                 cx.notify();
             })
@@ -615,8 +671,12 @@ impl MailViews {
         {
             contact.vip = vip;
         }
-        for contact in self.contacts.iter_mut().filter(|c| c.email == email) {
-            contact.vip = vip;
+        for entry in self
+            .contacts
+            .iter_mut()
+            .filter(|e| e.contact.email == email || e.aliases.iter().any(|a| a == email))
+        {
+            entry.contact.vip = vip;
         }
     }
 
@@ -742,10 +802,15 @@ impl MailViews {
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         match self.kind {
             Some(AuxKind::Contacts) => {
-                let Some(contact) = self.contacts.get(self.cursor).cloned() else {
+                let Some(entry) = self.contacts.get(self.cursor).cloned() else {
                     return;
                 };
-                open_contact(&self.mailbox, &contact.email, Some(contact.display()), cx);
+                open_contact(
+                    &self.mailbox,
+                    &entry.contact.email,
+                    Some(entry.display()),
+                    cx,
+                );
             }
             Some(AuxKind::Scheduled) => {
                 if let Some(row) = self.selected_entry()
@@ -934,6 +999,15 @@ pub fn block_toast_text(who: &str, block: &romail_core::service::ContactBlock) -
     text
 }
 
+/// What the Contacts view asks the store for: the top people of the scope
+/// (machine senders left out, as before the CRM).
+pub fn contacts_query(scope: AccountScope) -> ContactQuery {
+    ContactQuery {
+        filter_by: ContactFilter::default(),
+        ..ContactQuery::top(scope, CONTACT_LIMIT)
+    }
+}
+
 /// Show every conversation with `email` (the per-contact list), titled
 /// with `name` when it is known (A18).
 pub fn open_contact(mailbox: &Entity<Mailbox>, email: &str, name: Option<&str>, cx: &mut App) {
@@ -1070,16 +1144,26 @@ fn subject_of(store: &dyn MailStore, entry: &PendingMutation) -> String {
 /// A click on row `index`: `(index, click count, window, cx)`.
 pub type RowClick = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
+/// A right click on row `index` at a window position.
+pub type RowMenu = Rc<dyn Fn(usize, gpui::Point<gpui::Pixels>, &mut Window, &mut App)>;
+
+/// What a row is told about the pointer.
+pub struct RowHandlers<'a> {
+    pub click: &'a RowClick,
+    pub menu: &'a RowMenu,
+}
+
 fn row_frame(
     ix: usize,
     spoken: String,
     selected: bool,
     focused: bool,
-    on_click: &RowClick,
+    handlers: &RowHandlers<'_>,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let hover = theme.surface_hover;
-    let on_click = on_click.clone();
+    let on_click = handlers.click.clone();
+    let on_menu = handlers.menu.clone();
     div()
         .id(("aux-row", ix))
         .role(gpui::Role::ListBoxOption)
@@ -1110,6 +1194,13 @@ fn row_frame(
         })
         .cursor_pointer()
         .on_click(move |event, window, cx| on_click(ix, event.click_count(), window, cx))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            move |event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                on_menu(ix, event.position, window, cx);
+            },
+        )
 }
 
 fn outbox_row(
@@ -1117,7 +1208,7 @@ fn outbox_row(
     row: &OutboxRow,
     selected: bool,
     focused: bool,
-    on_click: &RowClick,
+    handlers: &RowHandlers<'_>,
     theme: &Theme,
 ) -> AnyElement {
     let failed = row.is_failed();
@@ -1144,7 +1235,7 @@ fn outbox_row(
     if !row.account.is_empty() {
         spoken.push_str(&format!(", Account {}", row.account));
     }
-    row_frame(ix, spoken, selected, focused, on_click, theme)
+    row_frame(ix, spoken, selected, focused, handlers, theme)
         // The server's whole answer, which the row cuts off.
         .when_some(error, |el, error| {
             el.tooltip(crate::ui::components::tooltip::note(error))
@@ -1208,16 +1299,34 @@ fn outbox_row(
         .into_any_element()
 }
 
+/// "Title, Company · tag · tag": what the user noted, for the second
+/// line of a Contacts row (empty when nothing).
+pub fn crm_line(entry: &CrmEntry) -> String {
+    let role: Vec<&str> = [entry.title.as_deref(), entry.company.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    if !role.is_empty() {
+        parts.push(role.join(", "));
+    }
+    parts.extend(entry.tags.iter().take(4).cloned());
+    parts.join(" · ")
+}
+
 fn contact_row(
     ix: usize,
-    contact: &Contact,
+    entry: &CrmEntry,
     selected: bool,
     focused: bool,
-    on_click: &RowClick,
+    handlers: &RowHandlers<'_>,
     now: Timestamp,
     theme: &Theme,
 ) -> AnyElement {
-    let name: SharedString = contact.display().to_owned().into();
+    let contact = &entry.contact;
+    let name: SharedString = entry.display().to_owned().into();
     let mut counts: Vec<String> = Vec::new();
     if contact.sent_count > 0 {
         counts.push(format!("{} sent", contact.sent_count));
@@ -1225,13 +1334,32 @@ fn contact_row(
     if contact.received_count > 0 {
         counts.push(format!("{} received", contact.received_count));
     }
-    let spoken = format!(
-        "{name}, {}, {}, last mail {}",
-        contact.email,
-        counts.join(", "),
-        format::list_date(contact.last_seen, now)
-    );
-    row_frame(ix, spoken, selected, focused, on_click, theme)
+    let crm = crm_line(entry);
+    // The second line: what the user noted, else the address.
+    let second: SharedString = if crm.is_empty() {
+        contact.email.clone().into()
+    } else {
+        crm.clone().into()
+    };
+    let mut spoken = format!("{name}, {}", contact.email);
+    if !crm.is_empty() {
+        spoken.push_str(&format!(", {crm}"));
+    }
+    if entry.has_notes {
+        spoken.push_str(", has notes");
+    }
+    if !counts.is_empty() {
+        spoken.push_str(&format!(", {}", counts.join(", ")));
+    }
+    if contact.last_seen > Timestamp::ZERO {
+        spoken.push_str(&format!(
+            ", last mail {}",
+            format::list_date(contact.last_seen, now)
+        ));
+    }
+    let date =
+        (contact.last_seen > Timestamp::ZERO).then(|| format::list_date(contact.last_seen, now));
+    row_frame(ix, spoken, selected, focused, handlers, theme)
         .child(
             Avatar::new(name.clone())
                 .email(contact.email.clone())
@@ -1252,7 +1380,7 @@ fn contact_row(
                         .gap(space::S2)
                         .child(
                             div()
-                                .flex_1()
+                                .flex_initial()
                                 .min_w_0()
                                 .truncate()
                                 .text_size(text::BASE)
@@ -1260,13 +1388,28 @@ fn contact_row(
                                 .text_color(theme.text)
                                 .child(name),
                         )
-                        .child(
+                        .when(contact.vip, |el| {
+                            el.child(
+                                Icon::new(IconName::StarFilled)
+                                    .size(px(10.))
+                                    .color(theme.star),
+                            )
+                        })
+                        .when(entry.has_notes, |el| {
+                            el.child(
+                                Icon::new(IconName::File)
+                                    .size(px(10.))
+                                    .color(theme.text_faint),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .children(date.map(|date| {
                             div()
                                 .flex_none()
                                 .text_size(text::XS)
                                 .text_color(theme.text_faint)
-                                .child(format::list_date(contact.last_seen, now)),
-                        ),
+                                .child(date)
+                        })),
                 )
                 .child(
                     div()
@@ -1274,13 +1417,7 @@ fn contact_row(
                         .gap(space::S2)
                         .text_size(text::SM)
                         .text_color(theme.text_faint)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(SharedString::from(contact.email.clone())),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(second))
                         .child(div().flex_none().child(counts.join(" · "))),
                 ),
         )
@@ -1293,7 +1430,7 @@ pub fn render_rows(
     views: &MailViews,
     range: std::ops::Range<usize>,
     focused: bool,
-    on_click: &RowClick,
+    handlers: &RowHandlers<'_>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let theme = Theme::get(cx);
@@ -1304,7 +1441,7 @@ pub fn render_rows(
             range
                 .filter_map(|ix| {
                     rows.get(ix).map(|row| {
-                        outbox_row(ix, row, ix == views.cursor, focused, on_click, theme)
+                        outbox_row(ix, row, ix == views.cursor, focused, handlers, theme)
                     })
                 })
                 .collect()
@@ -1314,23 +1451,15 @@ pub fn render_rows(
             range
                 .filter_map(|ix| {
                     rows.get(ix).map(|row| {
-                        outbox_row(ix, row, ix == views.cursor, focused, on_click, theme)
+                        outbox_row(ix, row, ix == views.cursor, focused, handlers, theme)
                     })
                 })
                 .collect()
         }
         Some(AuxKind::Contacts) => range
             .filter_map(|ix| {
-                views.contacts.get(ix).map(|contact| {
-                    contact_row(
-                        ix,
-                        contact,
-                        ix == views.cursor,
-                        focused,
-                        on_click,
-                        now,
-                        theme,
-                    )
+                views.contacts.get(ix).map(|entry| {
+                    contact_row(ix, entry, ix == views.cursor, focused, handlers, now, theme)
                 })
             })
             .collect(),
@@ -1351,7 +1480,8 @@ pub fn empty_text(kind: AuxKind) -> (&'static str, &'static str) {
         ),
         AuxKind::Contacts => (
             "No contacts yet",
-            "People you exchange mail with appear here, most frequent first.",
+            "People you exchange mail with appear here, most frequent first. Right-click \
+             one to add notes, a company or tags.",
         ),
     }
 }

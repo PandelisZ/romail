@@ -11,6 +11,7 @@
 //! | `thread_list`     | virtualised conversation list          | thread list    |
 //! | `reader`          | conversation view                      | reader         |
 //! | `composer`        | writing mail                           | composer       |
+//! | `contact_sheet`   | one person's CRM record (any pane)     | contacts       |
 //! | `command_palette` | `cmd-k`                                | palette        |
 //! | `search`          | `/`                                    | search         |
 //! | `ai_panel`        | `cmd-j`                                | AI             |
@@ -26,6 +27,8 @@ pub mod chrome;
 pub mod command_palette;
 pub mod components;
 pub mod composer;
+pub mod contact_menu;
+pub mod contact_sheet;
 pub mod help;
 pub mod learn;
 pub mod onboarding;

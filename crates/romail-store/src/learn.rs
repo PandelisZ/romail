@@ -643,7 +643,7 @@ mod tests {
             .unwrap();
         }
         let s = SqliteStore::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), crate::SCHEMA_VERSION);
         assert_eq!(s.get_setting("ui.theme").unwrap().as_deref(), Some("dark"));
         let a = s
             .insert_account(&NewAccount::gmail_api("me@example.com", "Me"))

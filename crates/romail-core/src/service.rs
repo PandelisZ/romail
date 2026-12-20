@@ -28,6 +28,7 @@
 use crate::account::{Capabilities, ConnectionReport, ConnectionRequest};
 use crate::backend::LabelSpec;
 use crate::cancel::CancelToken;
+use crate::contacts::ContactMeta;
 use crate::error::{Error, Result};
 use crate::event::{ServiceEvent, SyncStatus};
 use crate::filters::{BlockedSender, Filter, FilterSpec, VacationSettings};
@@ -546,8 +547,12 @@ pub trait MailService: Send + Sync + 'static {
     fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
         let address = Address::parse(email)
             .ok_or_else(|| Error::Invalid(format!("\"{email}\" is not an e-mail address.")))?;
-        self.store()
-            .set_vip(&crate::contacts::normalize_email(&address.email), vip)
+        let email = crate::contacts::normalize_email(&address.email);
+        let changed = self.store().set_vip(&email, vip)?;
+        if changed {
+            self.contacts_changed(vec![email]);
+        }
+        Ok(changed)
     }
 
     /// "Block" on the contact card: block `email` in each of `accounts`
@@ -610,6 +615,7 @@ pub trait MailService: Send + Sync + 'static {
                 }
             }
         }
+        self.contacts_changed(vec![block.email.clone()]);
         Ok(block)
     }
 
@@ -639,6 +645,87 @@ pub trait MailService: Send + Sync + 'static {
             if self.unblock_sender(account, &email)? {
                 removed += 1;
             }
+        }
+        if removed > 0 {
+            self.contacts_changed(vec![email]);
+        }
+        Ok(removed)
+    }
+
+    // ----- contacts CRM (see `crate::contacts`) -------------------------------
+    //
+    // Local data about people: stored with `MailStore`, never queued for a
+    // mail server. Each change ends in `contacts_changed`.
+
+    /// Called after any change to people (CRM record, VIP, block, alias,
+    /// suggestion visibility) with the normalised addresses concerned. A
+    /// service with an event bus overrides it to publish
+    /// `ServiceEvent::ContactsChanged`; the default does nothing.
+    fn contacts_changed(&self, emails: Vec<String>) {
+        let _ = emails;
+    }
+
+    /// Save the CRM record of a person (`MailStore::put_contact_meta`).
+    /// Returns what was stored. Emits `ContactsChanged`.
+    fn update_contact_meta(&self, meta: &ContactMeta) -> Result<ContactMeta> {
+        if crate::contacts::normalize_email(&meta.email).is_empty() {
+            return Err(Error::Invalid("A contact needs an e-mail address.".into()));
+        }
+        let stored = self.store().put_contact_meta(meta)?;
+        self.contacts_changed(vec![stored.email.clone()]);
+        Ok(stored)
+    }
+
+    /// "Add Note…": append a dated paragraph to the person's notes,
+    /// creating the record if needed. Emits `ContactsChanged`.
+    fn add_contact_note(&self, email: &str, text: &str) -> Result<ContactMeta> {
+        if text.trim().is_empty() {
+            return Err(Error::Invalid("The note is empty.".into()));
+        }
+        let address = Address::parse(email)
+            .ok_or_else(|| Error::Invalid(format!("\"{email}\" is not an e-mail address.")))?;
+        let store = self.store();
+        let now = Timestamp::now();
+        let mut meta = store
+            .get_contact_meta(&address.email)?
+            .unwrap_or_else(|| ContactMeta::new(&address.email, now));
+        meta.append_note(text, now);
+        self.update_contact_meta(&meta)
+    }
+
+    /// Hide `email` from composer suggestions, or show it again. Returns
+    /// whether anything changed; emits `ContactsChanged` when it did.
+    fn set_suggestions_hidden(&self, email: &str, hidden: bool) -> Result<bool> {
+        let email = crate::contacts::normalize_email(email);
+        let changed = self.store().set_suggestions_hidden(&email, hidden)?;
+        if changed {
+            self.contacts_changed(vec![email]);
+        }
+        Ok(changed)
+    }
+
+    /// Merge `alias` into `primary` (`MailStore::merge_contacts`). Emits
+    /// `ContactsChanged` for both addresses.
+    fn merge_contacts(&self, primary: &str, alias: &str) -> Result<()> {
+        self.store().merge_contacts(primary, alias)?;
+        self.contacts_changed(vec![
+            crate::contacts::normalize_email(primary),
+            crate::contacts::normalize_email(alias),
+        ]);
+        Ok(())
+    }
+
+    /// Split `alias` off its person again. Returns whether it was an alias;
+    /// emits `ContactsChanged` when it was.
+    fn unmerge_contact(&self, alias: &str) -> Result<bool> {
+        let alias = crate::contacts::normalize_email(alias);
+        let store = self.store();
+        let primary = store.contact_emails(&alias)?.into_iter().next();
+        let removed = store.unmerge_contact(&alias)?;
+        if removed {
+            let mut emails = vec![alias];
+            emails.extend(primary.filter(|p| *p != emails[0]));
+            self.contacts_changed(emails);
         }
         Ok(removed)
     }

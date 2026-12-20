@@ -1654,6 +1654,11 @@ impl ThreadList {
                 Box::new(ToggleMute),
             ),
             item(
+                "Contact Details…",
+                IconName::User,
+                Box::new(crate::keymap::ContactDetails),
+            ),
+            item(
                 "Block Sender…",
                 IconName::Spam,
                 Box::new(crate::keymap::BlockSender),
@@ -1687,8 +1692,9 @@ impl ThreadList {
         let items = self.row_menu_items(ix, cx);
         let menu = ContextMenu::build(position, window, cx, move |mut menu| {
             for (n, item) in items.into_iter().enumerate() {
-                // Archive / Trash / Snooze… | labels | state | sender | link
-                if matches!(n, 3 | 5 | 8 | 10) {
+                // Archive / Trash / Snooze… | labels | state | sender
+                // (contact, block, unsubscribe) | link
+                if matches!(n, 3 | 5 | 8 | 11) {
                     menu = menu.separator();
                 }
                 menu = menu.item(item);
@@ -1701,6 +1707,125 @@ impl ThreadList {
         });
         self.row_menu = Some((menu, subscription));
         cx.notify();
+    }
+
+    /// Right click on a row of an auxiliary view: the Contacts list has a
+    /// menu (the person's sheet, their conversations, VIP, suggestions,
+    /// copy); the Outbox and Scheduled have none.
+    pub fn open_aux_menu(
+        &mut self,
+        ix: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.views.update(cx, |views, cx| views.move_cursor(ix, cx));
+        let Some(entry) = self.views.read(cx).selected_contact().cloned() else {
+            return;
+        };
+        let menu = ContextMenu::build(position, window, cx, move |menu| {
+            crate::ui::contact_menu::items(
+                menu,
+                crate::ui::contact_menu::Person {
+                    email: entry.contact.email.clone(),
+                    name: entry.display().to_owned(),
+                    vip: entry.contact.vip,
+                    hidden: entry.hide_from_suggestions,
+                },
+                crate::ui::contact_menu::Options {
+                    conversations: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.row_menu = None;
+            cx.notify();
+        });
+        self.row_menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// `shift-f10`: the cursor row's menu, under the row.
+    fn show_context_menu(
+        &mut self,
+        _: &crate::keymap::ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = Theme::get(cx).row_height;
+        let (ix, bottom) = match self.aux {
+            Some(_) => {
+                let ix = self.views.read(cx).cursor();
+                let state = self.aux_scroll.0.borrow();
+                let (bounds, offset) = (state.base_handle.bounds(), state.base_handle.offset());
+                (
+                    ix,
+                    (
+                        bounds.left(),
+                        bounds.top() + offset.y + row * (ix as f32 + 1.),
+                    ),
+                )
+            }
+            None => {
+                let ix = self.selected;
+                // A row off screen opens its menu at the top of the list.
+                let bounds = self
+                    .list_state
+                    .bounds_for_item(ix)
+                    .unwrap_or_else(|| self.list_state.viewport_bounds());
+                (
+                    ix,
+                    (
+                        bounds.left(),
+                        bounds
+                            .bottom()
+                            .min(self.list_state.viewport_bounds().bottom()),
+                    ),
+                )
+            }
+        };
+        let position = gpui::point(bottom.0 + px(48.), bottom.1);
+        if self.aux.is_some() {
+            self.open_aux_menu(ix, position, window, cx);
+        } else {
+            self.open_row_menu(ix, position, window, cx);
+        }
+    }
+
+    /// The person "Contact Details…" (`cmd-shift-i`) is about here, with
+    /// the name to show: the contact under the cursor in Contacts, the
+    /// person whose mail is listed, else the sender of the conversation
+    /// under the cursor (the newest one who is not the user).
+    pub fn contact_target(&self, cx: &App) -> Option<(String, String)> {
+        if let Some(kind) = self.aux {
+            return (kind == AuxKind::Contacts)
+                .then(|| self.views.read(cx).selected_contact().cloned())
+                .flatten()
+                .map(|entry| (entry.contact.email.clone(), entry.display().to_owned()));
+        }
+        if let MailboxView::Contact(email) = &self.query.view {
+            let name = self
+                .views
+                .read(cx)
+                .person()
+                .filter(|p| p.email.eq_ignore_ascii_case(email))
+                .map_or_else(|| email.clone(), |p| p.display().to_owned());
+            return Some((email.clone(), name));
+        }
+        let thread = self.selected_thread()?;
+        let mailbox = self.mailbox.read(cx);
+        let me = mailbox
+            .account(thread.key.account_id)
+            .map(|account| account.email.to_lowercase());
+        let sender = thread
+            .participants
+            .iter()
+            .rev()
+            .find(|p| me.as_deref() != Some(p.email.to_lowercase().as_str()))
+            .or_else(|| thread.participants.last())?;
+        Some((sender.email.clone(), sender.display().to_owned()))
     }
 
     /// The open row menu (tests).
@@ -2434,7 +2559,8 @@ impl ThreadList {
     }
 
     /// A18: a person's mail starts with their card (picture, addresses,
-    /// counts, Compose / Search / VIP / Block / Copy).
+    /// what the user noted, the correspondence, Compose / Edit Details… /
+    /// Search / VIP / Block / Copy).
     fn render_contact_card(&self, cx: &App) -> Option<AnyElement> {
         let MailboxView::Contact(email) = &self.query.view else {
             return None;
@@ -2449,21 +2575,27 @@ impl ThreadList {
                 views
                     .contacts()
                     .iter()
-                    .find(|c| c.email.eq_ignore_ascii_case(email))
-                    .cloned()
+                    .find(|e| e.contact.email.eq_ignore_ascii_case(email))
+                    .map(|e| e.contact.clone())
             });
         let blocked = person.is_some_and(|person| person.is_blocked());
         let vip = views.is_vip(email);
-        let name = known
-            .as_ref()
-            .map(|c| c.display().to_owned())
-            .unwrap_or_else(|| email.clone());
-        let mut card = crate::ui::components::avatar::ContactCard::new(
-            name.clone(),
-            vec![email.clone().into()],
-        )
-        .vip(vip)
-        .blocked(blocked);
+        let name = match person {
+            Some(person) => person.display().to_owned(),
+            None => known
+                .as_ref()
+                .map(|c| c.display().to_owned())
+                .unwrap_or_else(|| email.clone()),
+        };
+        let addresses: Vec<SharedString> = person
+            .map(|p| p.addresses())
+            .unwrap_or_else(|| vec![email.clone()])
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        let mut card = crate::ui::components::avatar::ContactCard::new(name.clone(), addresses)
+            .vip(vip)
+            .blocked(blocked);
         if let Some(contact) = &known {
             card = card
                 .counts(contact.sent_count as u64, contact.received_count as u64)
@@ -2472,15 +2604,47 @@ impl ThreadList {
                     crate::format::list_date(contact.last_seen, self.now)
                 ));
         }
+        if let Some(person) = person {
+            match &person.meta {
+                Some(meta) if !meta.is_empty() => {
+                    let role: Vec<&str> = [meta.title.as_deref(), meta.company.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    card = card
+                        .role(role.join(", "))
+                        .tags(meta.tags.iter().cloned().map(SharedString::from).collect())
+                        .note(&meta.notes);
+                }
+                _ => card = card.no_details(true),
+            }
+            if let Some(stats) = &person.stats {
+                let lines = crate::ui::contact_sheet::stats_lines(stats, self.now);
+                if !lines.is_empty() {
+                    card = card.lines(lines);
+                }
+            }
+            card = card.footnote("Trash and Spam are not listed or counted.");
+        }
         let (to, search, copy) = (email.clone(), email.clone(), email.clone());
         let mailbox = self.mailbox.clone();
         let (vip_views, vip_email) = (self.views.clone(), email.clone());
+        let (edit_email, edit_name) = (email.clone(), name.clone());
         let block_views = self.views.clone();
         let unblock_views = self.views.clone();
         // Block and Unblock act on the loaded person (their accounts).
         let card = card
             .on_compose(move |_, window, cx| {
                 crate::ui::composer::open_mailto(&format!("mailto:{to}"), None, window, cx);
+            })
+            .on_edit(move |_, window, cx| {
+                crate::ui::contact_sheet::open(
+                    &edit_email,
+                    Some(&edit_name),
+                    crate::ui::contact_sheet::Start::Details,
+                    window,
+                    cx,
+                );
             })
             .on_search(move |_, _, cx| {
                 let query = ThreadQuery::new(
@@ -2864,6 +3028,11 @@ impl ThreadList {
             list.update(cx, |list, cx| list.aux_click(ix, clicks, window, cx))
                 .ok();
         });
+        let list = cx.weak_entity();
+        let on_menu: views::RowMenu = std::rc::Rc::new(move |ix, position, window, cx| {
+            list.update(cx, |list, cx| list.open_aux_menu(ix, position, window, cx))
+                .ok();
+        });
         let model = self.views.clone();
         div()
             .relative()
@@ -2874,7 +3043,11 @@ impl ThreadList {
                     "aux-rows",
                     count,
                     move |range: Range<usize>, _window, cx| {
-                        views::render_rows(model.read(cx), range, focused, &on_click, cx)
+                        let handlers = views::RowHandlers {
+                            click: &on_click,
+                            menu: &on_menu,
+                        };
+                        views::render_rows(model.read(cx), range, focused, &handlers, cx)
                     },
                 )
                 .track_scroll(&self.aux_scroll)
@@ -3235,6 +3408,22 @@ impl Render for ThreadList {
                             crate::ui::reader::print_thread(thread.key.clone(), cx);
                         }
                     }))
+                    .on_action(cx.listener(Self::show_context_menu))
+                    .on_action(cx.listener(
+                        |this, _: &crate::keymap::ContactDetails, window, cx| {
+                            match this.contact_target(cx) {
+                                Some((email, name)) => crate::ui::contact_sheet::open(
+                                    &email,
+                                    Some(&name),
+                                    crate::ui::contact_sheet::Start::Details,
+                                    window,
+                                    cx,
+                                ),
+                                // Nothing here: the shell tries the reader.
+                                None => cx.propagate(),
+                            }
+                        },
+                    ))
                     .on_action(cx.listener(|this, _: &Trash, _, cx| {
                         // `#` in the Outbox discards the entry; on a
                         // conversation the shell's handler trashes it.

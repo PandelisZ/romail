@@ -386,6 +386,12 @@ pub(crate) fn suggest_contacts(
     };
     // One row per address (merged across accounts in the unified scope),
     // best first: people the user wrote to, then frequency, then recency.
+    // CRM: addresses the user hid are left out (per address: a hidden
+    // alias does not hide the person's other addresses), and the user's
+    // display name for the person finds them too. The name offered stays
+    // the one seen in mail: an accepted suggestion becomes a recipient
+    // chip, which goes into the headers of the message, and what the user
+    // calls someone privately must never be sent.
     let mut stmt = conn.prepare_cached(
         "SELECT email,
                 (SELECT c2.name FROM contacts c2
@@ -393,10 +399,20 @@ pub(crate) fn suggest_contacts(
                     AND (?1 IS NULL OR c2.account_id = ?1)
                   ORDER BY c2.last_seen DESC LIMIT 1),
                 SUM(sent_count) AS sent, SUM(received_count) AS received,
-                MAX(last_seen) AS seen
+                MAX(last_seen) AS seen,
+                (SELECT m.display_name FROM contact_meta m
+                  WHERE m.email = COALESCE(
+                    (SELECT a.email FROM contact_aliases a WHERE a.alias = lower(c.email)),
+                    lower(c.email)))
          FROM contacts c
          WHERE (?1 IS NULL OR account_id = ?1)
-           AND (?2 = '' OR email LIKE ?3 ESCAPE '\\' OR name LIKE ?3 ESCAPE '\\')
+           AND lower(email) NOT IN (SELECT email FROM contact_hidden)
+           AND (?2 = '' OR email LIKE ?3 ESCAPE '\\' OR name LIKE ?3 ESCAPE '\\'
+                OR COALESCE(
+                     (SELECT a.email FROM contact_aliases a WHERE a.alias = lower(c.email)),
+                     lower(c.email))
+                   IN (SELECT m.email FROM contact_meta m
+                        WHERE m.display_name LIKE ?3 ESCAPE '\\'))
          GROUP BY email
          ORDER BY (sent > 0) DESC, sent DESC, received DESC, seen DESC, email",
     )?;
@@ -415,6 +431,7 @@ pub(crate) fn suggest_contacts(
         let email: String = row.get(0)?;
         let name: Option<String> = row.get(1)?;
         let sent: i64 = row.get(2)?;
+        let crm_name: Option<String> = row.get(5)?;
         // A25: robots are suggested only once the user has written to them.
         if sent == 0 && is_automated_address(&email) {
             continue;
@@ -422,6 +439,9 @@ pub(crate) fn suggest_contacts(
         let matches = prefix.is_empty()
             || has_word_with_prefix(&email.to_lowercase(), &prefix)
             || name
+                .as_deref()
+                .is_some_and(|n| has_word_with_prefix(&n.to_lowercase(), &prefix))
+            || crm_name
                 .as_deref()
                 .is_some_and(|n| has_word_with_prefix(&n.to_lowercase(), &prefix));
         if matches {

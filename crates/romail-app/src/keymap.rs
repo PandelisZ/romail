@@ -126,7 +126,9 @@ actions!(
         /// cursor (mailboxes and accounts).
         MoveItemUp,
         MoveItemDown,
-        /// `shift-f10` in the sidebar: the cursor row's right-click menu.
+        /// `shift-f10`: the right-click menu of the cursor row (sidebar,
+        /// conversation list, Contacts) or of the highlighted suggestion
+        /// or last chip in a recipient field.
         ShowContextMenu,
         // ---- labels, accounts ----
         ManageLabels,
@@ -204,6 +206,12 @@ actions!(
         /// else the sender of the open conversation) a VIP, or no longer
         /// one. A VIP's new mail always notifies.
         ToggleVip,
+        /// `cmd-shift-i`: the contact sheet (the user's notes, company,
+        /// tags and the correspondence) of the person in focus: the
+        /// highlighted suggestion or last chip in a recipient field, the
+        /// contact under the cursor in Contacts, the person whose mail is
+        /// listed, else the sender of the conversation under the cursor.
+        ContactDetails,
         /// Retry every failed change in the Outbox.
         RetryAllFailed,
         // ---- round 3: rich text and send later (composer) ----
@@ -656,9 +664,9 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         ),
         shortcut!(
             "shift-f10",
-            Some(context::SIDEBAR),
+            Some("Sidebar || ThreadList || Composer"),
             ShowContextMenu,
-            "Show the sidebar entry's menu",
+            "Show the row's menu",
             Navigation
         ),
         shortcut!("/", NAV, Search, "Search", Navigation),
@@ -766,6 +774,13 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         // ---- labels ----
         shortcut!("cmd-shift-l", ROOT, ManageLabels, "Manage labels", Labels),
         shortcut!("cmd-shift-n", ROOT, NewLabel, "New label…", Labels),
+        shortcut!(
+            "cmd-shift-i",
+            ROOT,
+            ContactDetails,
+            "Contact details…",
+            Actions
+        ),
         // ---- MCP, one-time codes ----
         shortcut!(
             "cmd-enter",
@@ -1532,6 +1547,7 @@ mod tests {
             Unsubscribe.name(),
             BlockSender.name(),
             ToggleVip.name(),
+            ContactDetails.name(),
             RetryAllFailed.name(),
             ManageFilters.name(),
             VacationResponder.name(),

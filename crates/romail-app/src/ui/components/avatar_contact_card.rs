@@ -13,6 +13,10 @@
 //!   header uses the same marker);
 //! * a blocked person shows "Blocked" under the name and an Unblock
 //!   button in place of the Block icon.
+//! * **CRM**: what the user noted (company · title, tags as badges, the
+//!   start of the notes) under the name, or an empty-state line inviting
+//!   them to add details; **Edit Details…** opens the contact sheet
+//!   (`ui::contact_sheet`) and a footnote says what the counts leave out.
 
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::Accessible as _;
@@ -41,6 +45,17 @@ pub struct ContactCard {
     on_block: Option<Handler>,
     on_unblock: Option<Handler>,
     on_copy: Option<Handler>,
+    on_edit: Option<Handler>,
+    /// "Title, Company".
+    role: Option<SharedString>,
+    tags: Vec<SharedString>,
+    /// The start of the notes.
+    note: Option<SharedString>,
+    /// The person has no CRM record: say what could be added.
+    no_details: bool,
+    /// Lines describing the correspondence; replace [`Self::summary`].
+    lines: Vec<SharedString>,
+    footnote: Option<SharedString>,
 }
 
 impl ContactCard {
@@ -60,7 +75,60 @@ impl ContactCard {
             on_block: None,
             on_unblock: None,
             on_copy: None,
+            on_edit: None,
+            role: None,
+            tags: Vec::new(),
+            note: None,
+            no_details: false,
+            lines: Vec::new(),
+            footnote: None,
         }
+    }
+    /// "Title, Company" as the user noted it.
+    pub fn role(mut self, role: impl Into<SharedString>) -> Self {
+        let role = role.into();
+        self.role = (!role.trim().is_empty()).then_some(role);
+        self
+    }
+    pub fn tags(mut self, tags: Vec<SharedString>) -> Self {
+        self.tags = tags;
+        self
+    }
+    /// The notes (the card shows their first lines).
+    pub fn note(mut self, notes: &str) -> Self {
+        let excerpt: String = notes
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let excerpt = if excerpt.chars().count() > 160 {
+            format!("{}…", excerpt.chars().take(159).collect::<String>())
+        } else {
+            excerpt
+        };
+        self.note = (!excerpt.is_empty()).then(|| excerpt.into());
+        self
+    }
+    /// Nothing noted yet: show the empty-state line.
+    pub fn no_details(mut self, none: bool) -> Self {
+        self.no_details = none;
+        self
+    }
+    /// Lines describing the correspondence (shown instead of the counts
+    /// line when given).
+    pub fn lines(mut self, lines: Vec<String>) -> Self {
+        self.lines = lines.into_iter().map(SharedString::from).collect();
+        self
+    }
+    pub fn footnote(mut self, text: impl Into<SharedString>) -> Self {
+        self.footnote = Some(text.into());
+        self
+    }
+    /// "Edit Details…": open the contact sheet.
+    pub fn on_edit(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_edit = Some(Box::new(f));
+        self
     }
     pub fn counts(mut self, sent: u64, received: u64) -> Self {
         self.sent = sent;
@@ -203,7 +271,16 @@ impl RenderOnce for ContactCard {
         let copy = self
             .on_copy
             .take()
-            .map(|h| button("Copy address", IconName::Copy, h));
+            .map(|h| icon_button("copy", IconName::Copy, "Copy address", h));
+        let edit = self.on_edit.take().map(|h| {
+            IconButton::new("contact-card-edit", IconName::User)
+                .small()
+                .tooltip(
+                    "Edit details: notes, company, tags and other addresses",
+                    Some("cmd-shift-i"),
+                )
+                .on_click(h)
+        });
         let search = self
             .on_search
             .take()
@@ -242,6 +319,7 @@ impl RenderOnce for ContactCard {
         };
         let any_action = compose.is_some()
             || copy.is_some()
+            || edit.is_some()
             || search.is_some()
             || vip.is_some()
             || block.is_some();
@@ -313,42 +391,106 @@ impl RenderOnce for ContactCard {
                                     .text_color(theme.text_faint)
                                     .child(address)
                             }))
-                            .when(!summary.is_empty(), |d| {
+                            .when_some(self.role.clone(), |d, role| {
                                 d.child(
                                     div()
+                                        .id("contact-card-role")
+                                        .truncate()
+                                        .text_size(text::SM)
+                                        .text_color(theme.text)
+                                        .child(role),
+                                )
+                            })
+                            .when(!self.tags.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("contact-card-tags")
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(space::S1)
+                                        .pt(px(2.))
+                                        .children(self.tags.iter().cloned().map(Badge::new)),
+                                )
+                            })
+                            .when_some(self.note.clone(), |d, note| {
+                                d.child(
+                                    div()
+                                        .id("contact-card-note")
                                         .pt(px(2.))
                                         .text_size(text::SM)
                                         .text_color(theme.text_muted)
-                                        .child(summary),
+                                        .line_clamp(2)
+                                        .child(note),
                                 )
+                            })
+                            .when(self.no_details, |d| {
+                                d.child(
+                                    div()
+                                        .id("contact-card-empty")
+                                        .pt(px(2.))
+                                        .text_size(text::SM)
+                                        .text_color(theme.text_faint)
+                                        .child("No details yet: add a company, tags or a note"),
+                                )
+                            })
+                            .map(|d| {
+                                if self.lines.is_empty() {
+                                    d.when(!summary.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .pt(px(2.))
+                                                .text_size(text::SM)
+                                                .text_color(theme.text_muted)
+                                                .child(summary),
+                                        )
+                                    })
+                                } else {
+                                    d.children(self.lines.iter().cloned().enumerate().map(
+                                        |(ix, line)| {
+                                            div()
+                                                .id(("contact-card-line", ix))
+                                                .when(ix == 0, |el| el.pt(px(2.)))
+                                                .text_size(text::SM)
+                                                .text_color(theme.text_muted)
+                                                .child(line)
+                                        },
+                                    ))
+                                }
                             })
                             .children(blocked_badge),
                     ),
             )
             .when(any_action, |card| {
                 card.child(
+                    // Wraps rather than clipping: in a narrow list the
+                    // icon group drops to a second line instead of losing
+                    // VIP and Block off the card's edge.
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(space::S2)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .children(compose)
-                                .children(copy),
-                        )
+                        .child(div().flex().items_center().gap(space::S2).children(compose))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(space::S1)
+                                .children(edit)
+                                .children(copy)
                                 .children(search)
                                 .children(vip)
                                 .children(block),
                         ),
+                )
+            })
+            .when_some(self.footnote, |card, footnote| {
+                card.child(
+                    div()
+                        .text_size(text::XS)
+                        .text_color(theme.text_faint)
+                        .child(footnote),
                 )
             })
     }

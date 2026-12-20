@@ -180,7 +180,7 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
                 }
             }
         }
-        MailboxView::Contact(email) => plan_contact(email),
+        MailboxView::Contact(email) => plan_contact(&crate::contacts::emails_of(conn, email)?),
         // A16: one range scan of the maintained `WAITING` membership in
         // display order, starting at the age bound (keyset-paged like any
         // label; the unified scope uses `thread_labels_all`).
@@ -201,36 +201,69 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
 /// sender and recipient columns finds the candidates, and an exact
 /// comparison on the stored addresses removes look-alikes (the phrase
 /// `ada example com` also matches `ada@example.com.au`).
-fn plan_contact(email: &str) -> Source {
-    let email = email.trim().to_lowercase();
-    let Some(phrase) = fts_string(&email) else {
+///
+/// `emails` are every address of the person (`contacts::emails_of`: the
+/// primary and its merged aliases); a message with any of them matches.
+fn plan_contact(emails: &[String]) -> Source {
+    let emails: Vec<String> = emails
+        .iter()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect();
+    let Some(expr) = contact_fts_expr(&emails) else {
         return Source::Nothing;
     };
-    // How the address appears inside the JSON address lists.
-    let needle = format!("\"email\":{}", crate::codec::to_json(&email));
     let mut filter = Sql::default();
+    filter.push("(");
+    let mut first = true;
+    for email in emails.iter().filter(|e| fts_string(e).is_some()) {
+        // How the address appears inside the JSON address lists.
+        let needle = format!("\"email\":{}", crate::codec::to_json(email));
+        if !first {
+            filter.push(" OR ");
+        }
+        first = false;
+        filter
+            .push("lower(m.from_email) = ")
+            .bind(email.clone())
+            .push(" OR instr(lower(m.to_json), ")
+            .bind(needle.clone())
+            .push(") > 0 OR instr(lower(m.cc_json), ")
+            .bind(needle.clone())
+            .push(") > 0 OR instr(lower(m.bcc_json), ")
+            .bind(needle)
+            .push(") > 0");
+    }
     filter
-        .push("(lower(m.from_email) = ")
-        .bind(email.clone())
-        .push(" OR instr(lower(m.to_json), ")
-        .bind(needle.clone())
-        .push(") > 0 OR instr(lower(m.cc_json), ")
-        .bind(needle.clone())
-        .push(") > 0 OR instr(lower(m.bcc_json), ")
-        .bind(needle)
-        .push(") > 0) AND (m.flags & ")
+        .push(") AND (m.flags & ")
         .bind(flags::TRASH | flags::SPAM)
         .push(") = 0");
     Source::Fts {
-        expr: format!("{{sender recipients cc}} : {phrase}"),
+        expr,
         filter,
         walk: Some(Walk {
             driver: Driver::Label(system_labels::ALL_MAIL.to_owned()),
             tight: true,
-            // A phrase has no prefix to merge.
+            // Phrases have no prefix to merge.
             point_probe: true,
             since: None,
         }),
+    }
+}
+
+/// The full-text expression that finds the candidate messages of a
+/// correspondent with any of `emails` (lower-case): each address as a
+/// phrase in the sender, recipients and cc columns. `None` when no address
+/// has a word in it.
+pub(crate) fn contact_fts_expr(emails: &[String]) -> Option<String> {
+    let phrases: Vec<String> = emails.iter().filter_map(|e| fts_string(e)).collect();
+    match phrases.len() {
+        0 => None,
+        1 => Some(format!("{{sender recipients cc}} : {}", phrases[0])),
+        _ => Some(format!(
+            "{{sender recipients cc}} : ({})",
+            phrases.join(" OR ")
+        )),
     }
 }
 

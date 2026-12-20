@@ -130,7 +130,7 @@ impl Data {
         }
     }
 
-    fn contacts(&self, scope: AccountScope) -> Vec<Contact> {
+    pub(super) fn contacts(&self, scope: AccountScope) -> Vec<Contact> {
         let own: Vec<&str> = self.accounts.iter().map(|a| a.email.as_str()).collect();
         let mut by_email: HashMap<String, Contact> = HashMap::new();
         for thread in &self.threads {

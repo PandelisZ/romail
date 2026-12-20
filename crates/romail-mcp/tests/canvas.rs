@@ -408,6 +408,41 @@ fn the_canvas_profile_refuses_what_it_does_not_offer() {
     assert!(!is_error(&archive), "{archive}");
 }
 
+/// What the user wrote about people (CRM company, title, tags) goes to the
+/// canvas agent when the user asked for the run, never in a scheduled
+/// briefing nobody asked for.
+#[test]
+fn a_scheduled_briefing_gets_no_crm_data() {
+    let host = TestHost::new();
+    host.fake.change(|s| {
+        s.contact_meta.insert(
+            "grace@partner.example".into(),
+            romail_core::contacts::ContactMeta {
+                email: "grace@partner.example".into(),
+                company: Some("Partner Inc".into()),
+                tags: vec!["late payer".into()],
+                ..Default::default()
+            },
+        );
+    });
+    let server = start(&host);
+    let port = server.port();
+
+    host.enable_canvas(false, false);
+    let session = canvas_session(port);
+    let asked = canvas_call(port, &session, "list_contacts", json!({}));
+    assert!(!is_error(&asked), "{asked}");
+    assert!(asked.to_string().contains("late payer"), "{asked}");
+
+    host.enable_canvas(true, false);
+    let session = canvas_session(port);
+    let scheduled = canvas_call(port, &session, "list_contacts", json!({}));
+    assert!(!is_error(&scheduled), "{scheduled}");
+    assert!(scheduled.to_string().contains("grace@partner.example"));
+    assert!(!scheduled.to_string().contains("late payer"), "{scheduled}");
+    assert!(!scheduled.to_string().contains("Partner Inc"));
+}
+
 /// The per-process session token (written to Roder's `mcp.json`, so the
 /// agent's shell may be able to read it) resolves to a principal with no
 /// run: it may discover tools, but every `tools/call` is refused, so no

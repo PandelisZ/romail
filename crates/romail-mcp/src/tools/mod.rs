@@ -166,6 +166,13 @@ pub(crate) struct Ctx {
         Arc<dyn romail_core::learn::ActivitySink>,
         romail_core::learn::ActivitySource,
     )>,
+    /// Whether results may carry what the user wrote about people in the
+    /// CRM (company, title, tags in `list_contacts`). Off for a scheduled
+    /// canvas run nobody asked for: its results go to the model provider
+    /// unattended. `get_contact`, the explicit "everything about this
+    /// person" tool, is a Read tool for MCP clients and is not offered to
+    /// the canvas agent at all.
+    pub share_crm: bool,
 }
 
 /// **(Round 4)** What one tool call did: the undo actions of every
@@ -252,6 +259,7 @@ pub(crate) fn plan(ctx: &Ctx, tool: &str, args: Value) -> ToolResult<Plan> {
         names::TRASH => write::trash(ctx, args),
         names::DELETE_LABEL => write::delete_label(ctx, args),
         catalog::LIST_CONTACTS => read::list_contacts(ctx, args),
+        catalog::GET_CONTACT => read::get_contact(ctx, args),
         catalog::SNOOZE => write::snooze(ctx, args),
         catalog::UNSNOOZE => write::unsnooze(ctx, args),
         catalog::MUTE => write::mute(ctx, args),
