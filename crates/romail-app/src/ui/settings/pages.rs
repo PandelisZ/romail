@@ -1046,6 +1046,41 @@ impl Settings {
             .help("Off: the briefing you did not ask for only reads. What you ask always acts."),
             Row::toggle(RowId::CanvasWebSearch, "Web search", canvas.web_search),
         ]);
+        // Home: what the reader shows with no conversation open.
+        let reading = &config.reading;
+        rows.push(Row::header("Home"));
+        rows.push(
+            Row::toggle(
+                RowId::HomeEnabled,
+                "Show Home when no conversation is open",
+                reading.home,
+            )
+            .help(
+                "A short look at today in the empty reader: what needs you, Ask, and who \
+                 you are waiting on. Showing it never calls the assistant.",
+            ),
+        );
+        if reading.home {
+            rows.extend([
+                Row::toggle(RowId::HomeSummary, "Briefing summary", reading.home_summary),
+                Row::toggle(
+                    RowId::HomeSuggestions,
+                    "Ask and suggestions",
+                    reading.home_suggestions,
+                ),
+                Row::toggle(
+                    RowId::HomeWaitingOnYou,
+                    "Waiting on you",
+                    reading.home_waiting_on_you,
+                ),
+                Row::toggle(
+                    RowId::HomeWaitingOnThem,
+                    "Waiting on them",
+                    reading.home_waiting_on_them,
+                )
+                .help("Conversations where you wrote last and nobody has answered for days."),
+            ]);
+        }
         rows
     }
 

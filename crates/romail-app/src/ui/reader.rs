@@ -44,6 +44,7 @@ pub mod attachments;
 pub mod body;
 pub mod designed;
 pub mod extras;
+pub mod home;
 pub mod inline_images;
 pub mod nested;
 pub mod sample;
@@ -652,6 +653,8 @@ pub struct Reader {
     nested: std::collections::HashMap<(MessageId, String), nested::NestedState>,
     /// Full HTML ([`designed`]): what the reader knows about it.
     designed: designed::DesignedState,
+    /// What the pane shows with no conversation open ([`home`]).
+    home: Entity<home::Home>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -675,8 +678,14 @@ impl Reader {
         let subscription = cx.subscribe(&mailbox, Self::on_mailbox_event);
         let (extras, extras_subscription) = extras::Extras::new(cx);
         let views = crate::ui::thread_list::views::MailViews::global(cx);
+        let focus_handle = cx.focus_handle();
+        let home = {
+            let focus = focus_handle.clone();
+            cx.new(|cx| home::Home::new(focus, cx))
+        };
         let mut this = Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            home,
             picker_return: None,
             service: AppState::service(cx),
             mailbox,
@@ -732,6 +741,26 @@ impl Reader {
     }
 
     // ---- model ----
+
+    /// Home: what the pane shows with no conversation open.
+    pub fn home(&self) -> &Entity<home::Home> {
+        &self.home
+    }
+
+    /// Whether the pane shows Home now: no conversation open or loading,
+    /// no selection summary, no Outbox or Scheduled entry, no error, and
+    /// `[reading] home` on.
+    pub fn shows_home(&self, cx: &App) -> bool {
+        self.thread.is_none()
+            && self.selection_summary.is_none()
+            && self.error.is_none()
+            && self.mailbox.read(cx).open_thread().is_none()
+            && AppState::get(cx).config.reading.home
+            && !crate::ui::thread_list::views::MailViews::try_global(cx).is_some_and(|views| {
+                let views = views.read(cx);
+                views.kind().is_some() && views.selected_entry().is_some()
+            })
+    }
 
     /// The thread on screen, once loaded.
     pub fn thread(&self) -> Option<&LoadedThread> {
@@ -3813,6 +3842,89 @@ impl Reader {
             .into_any_element()
     }
 
+    /// While Home is shown, the reader's keys move through its rows: `j`
+    /// / `k`, `g g` / `shift-g`, `enter` opens, `r` replies (or nudges),
+    /// `/` and `i` go to Ask. Captured before the reader (and the shell)
+    /// see them; anything Home cannot do carries on as usual.
+    fn capture_home_keys(&self, pane: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let home = self.home.clone();
+        let step = move |delta: isize, home: &Entity<home::Home>, cx: &mut App| {
+            home.update(cx, |home, cx| home.step(delta, cx));
+        };
+        let (h1, h2, h3, h4, h5, h6, h7, h8) = (
+            home.clone(),
+            home.clone(),
+            home.clone(),
+            home.clone(),
+            home.clone(),
+            home.clone(),
+            home.clone(),
+            home,
+        );
+        let in_nav = cx.entity().downgrade();
+        // Keys typed into Ask are text, never Home's: only when the
+        // reader's navigation element has the keyboard.
+        let nav = move |window: &Window, cx: &App| {
+            in_nav
+                .upgrade()
+                .is_some_and(|reader| reader.read(cx).focus_handle.is_focused(window))
+        };
+        let (n1, n2, n3, n4, n5, n6, n7, n8) = (
+            nav.clone(),
+            nav.clone(),
+            nav.clone(),
+            nav.clone(),
+            nav.clone(),
+            nav.clone(),
+            nav.clone(),
+            nav,
+        );
+        pane.capture_action(move |_: &SelectNext, window, cx| {
+            if n1(window, cx) {
+                step(1, &h1, cx);
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &SelectPrev, window, cx| {
+            if n2(window, cx) {
+                step(-1, &h2, cx);
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &SelectFirst, window, cx| {
+            if n3(window, cx) {
+                h3.update(cx, |home, cx| home.select_edge(false, cx));
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &SelectLast, window, cx| {
+            if n4(window, cx) {
+                h4.update(cx, |home, cx| home.select_edge(true, cx));
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &OpenSelected, window, cx| {
+            if n5(window, cx) && h5.update(cx, |home, cx| home.open_current(cx)) {
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &Reply, window, cx| {
+            if n6(window, cx) && h6.update(cx, |home, cx| home.reply_current(cx)) {
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &crate::keymap::Search, window, cx| {
+            if n7(window, cx) && h7.update(cx, |home, cx| home.focus_ask(window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &ToggleDetails, window, cx| {
+            if n8(window, cx) && h8.update(cx, |home, cx| home.focus_ask(window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+    }
+
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let hint = |keys: &str, label: &'static str| {
@@ -4068,8 +4180,10 @@ impl Render for Reader {
                     .child(div().flex_1().min_h_0().child(area))
                     .into_any_element()
             }
+            None if self.shows_home(cx) => div().size_full().into_any_element(),
             None => self.render_empty(cx),
         };
+        let shows_home = self.thread.is_none() && self.shows_home(cx);
         let reader = cx.weak_entity();
         let dismiss = move |window: &mut Window, cx: &mut App| {
             reader
@@ -4119,74 +4233,82 @@ impl Render for Reader {
                 .p(space::S3)
                 .child(reply.composer.clone())
         });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                crate::ui::thread_list::views::navigation(frame, &self.mailbox)
-                    .on_action(cx.listener(Self::reply_inline))
-                    .on_action(cx.listener(Self::snooze))
-                    .on_action(cx.listener(Self::unsnooze))
-                    .on_action(cx.listener(Self::toggle_mute))
-                    .on_action(cx.listener(Self::print))
-                    .on_action(cx.listener(Self::retry_failed))
-                    .on_action(cx.listener(|this, _: &PeekSender, window, cx| {
-                        this.peek_current_sender(window, cx);
-                    }))
-                    .on_action(
-                        cx.listener(|this, _: &crate::keymap::Unsubscribe, window, cx| {
-                            this.confirm_unsubscribe(window, cx);
-                        }),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &crate::keymap::BlockSender, window, cx| {
-                            this.confirm_block_current(window, cx);
-                        }),
-                    )
-                    .on_action(cx.listener(Self::select_next))
-                    .on_action(cx.listener(Self::select_prev))
-                    .on_action(cx.listener(Self::select_first))
-                    .on_action(cx.listener(Self::select_last))
-                    .on_action(cx.listener(Self::page_down))
-                    .on_action(cx.listener(Self::page_up))
-                    .on_action(cx.listener(Self::next_message))
-                    .on_action(cx.listener(Self::prev_message))
-                    .on_action(cx.listener(Self::open_selected))
-                    .on_action(cx.listener(Self::expand_all))
-                    .on_action(cx.listener(Self::collapse_all))
-                    .on_action(cx.listener(Self::toggle_quoted))
-                    .on_action(cx.listener(Self::toggle_details))
-                    .on_action(cx.listener(Self::copy_message))
-                    .on_action(cx.listener(Self::open_link_picker))
-                    .on_action(cx.listener(|this, _: &NextAttachment, _, cx| {
-                        this.step_attachment(1, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &PrevAttachment, _, cx| {
-                        this.step_attachment(-1, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &SaveAttachment, window, cx| {
-                        this.attachment_key(AttachmentIntent::Save, window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &OpenAttachment, window, cx| {
-                        this.attachment_key(AttachmentIntent::Open, window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &ApplyLabel, window, cx| {
-                        this.open_label_picker(PickerKind::Label, window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
-                        this.open_label_picker(PickerKind::Move, window, cx);
-                    }))
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .bg(theme.background)
-                    .child(content),
-            )
-            .children(inline)
-            .children(picker)
+        let pane = div().size_full().flex().flex_col().relative();
+        // Home sits over the (empty) navigation element, outside `MailNav`:
+        // letters typed into its Ask field are text. The reader's keys
+        // reach it through the capture phase below.
+        let pane = if shows_home {
+            self.capture_home_keys(pane, cx)
+        } else {
+            pane
+        };
+        pane.child(
+            crate::ui::thread_list::views::navigation(frame, &self.mailbox)
+                .on_action(cx.listener(Self::reply_inline))
+                .on_action(cx.listener(Self::snooze))
+                .on_action(cx.listener(Self::unsnooze))
+                .on_action(cx.listener(Self::toggle_mute))
+                .on_action(cx.listener(Self::print))
+                .on_action(cx.listener(Self::retry_failed))
+                .on_action(cx.listener(|this, _: &PeekSender, window, cx| {
+                    this.peek_current_sender(window, cx);
+                }))
+                .on_action(
+                    cx.listener(|this, _: &crate::keymap::Unsubscribe, window, cx| {
+                        this.confirm_unsubscribe(window, cx);
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &crate::keymap::BlockSender, window, cx| {
+                        this.confirm_block_current(window, cx);
+                    }),
+                )
+                .on_action(cx.listener(Self::select_next))
+                .on_action(cx.listener(Self::select_prev))
+                .on_action(cx.listener(Self::select_first))
+                .on_action(cx.listener(Self::select_last))
+                .on_action(cx.listener(Self::page_down))
+                .on_action(cx.listener(Self::page_up))
+                .on_action(cx.listener(Self::next_message))
+                .on_action(cx.listener(Self::prev_message))
+                .on_action(cx.listener(Self::open_selected))
+                .on_action(cx.listener(Self::expand_all))
+                .on_action(cx.listener(Self::collapse_all))
+                .on_action(cx.listener(Self::toggle_quoted))
+                .on_action(cx.listener(Self::toggle_details))
+                .on_action(cx.listener(Self::copy_message))
+                .on_action(cx.listener(Self::open_link_picker))
+                .on_action(cx.listener(|this, _: &NextAttachment, _, cx| {
+                    this.step_attachment(1, cx);
+                }))
+                .on_action(cx.listener(|this, _: &PrevAttachment, _, cx| {
+                    this.step_attachment(-1, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SaveAttachment, window, cx| {
+                    this.attachment_key(AttachmentIntent::Save, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &OpenAttachment, window, cx| {
+                    this.attachment_key(AttachmentIntent::Open, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ApplyLabel, window, cx| {
+                    this.open_label_picker(PickerKind::Label, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
+                    this.open_label_picker(PickerKind::Move, window, cx);
+                }))
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(theme.background)
+                .child(content),
+        )
+        .children(inline)
+        .children(picker)
+        .when(shows_home, |el| {
+            el.child(div().absolute().inset_0().child(self.home.clone()))
+        })
     }
 }
 

@@ -1188,6 +1188,17 @@ impl Settings {
                 self.config(cx, |c| c.canvas.unattended_actions = on);
             }
             (R::CanvasWebSearch, V::Bool(on)) => self.config(cx, |c| c.canvas.web_search = on),
+            (R::HomeEnabled, V::Bool(on)) => self.config(cx, |c| c.reading.home = on),
+            (R::HomeSummary, V::Bool(on)) => self.config(cx, |c| c.reading.home_summary = on),
+            (R::HomeSuggestions, V::Bool(on)) => {
+                self.config(cx, |c| c.reading.home_suggestions = on);
+            }
+            (R::HomeWaitingOnYou, V::Bool(on)) => {
+                self.config(cx, |c| c.reading.home_waiting_on_you = on);
+            }
+            (R::HomeWaitingOnThem, V::Bool(on)) => {
+                self.config(cx, |c| c.reading.home_waiting_on_them = on);
+            }
             (R::PreferPlainText, V::Bool(on)) => {
                 self.config(cx, |c| c.reading.prefer_plain_text = on);
             }
