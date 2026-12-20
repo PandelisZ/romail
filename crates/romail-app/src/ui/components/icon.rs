@@ -75,6 +75,10 @@ pub enum IconName {
     ListOrdered,
     Quote,
     Code,
+    /// A designed page (the Designed / Readable switch).
+    Layout,
+    /// Plain text lines (the Designed / Readable switch).
+    Text,
 }
 
 impl IconName {
@@ -136,10 +140,12 @@ impl IconName {
             IconName::ListOrdered => "Numbered list",
             IconName::Quote => "Quote",
             IconName::Code => "Code",
+            IconName::Layout => "Designed layout",
+            IconName::Text => "Text",
         }
     }
 
-    pub const ALL: [IconName; 56] = [
+    pub const ALL: [IconName; 58] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -196,6 +202,8 @@ impl IconName {
         IconName::ListOrdered,
         IconName::Quote,
         IconName::Code,
+        IconName::Layout,
+        IconName::Text,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -258,6 +266,8 @@ impl IconName {
             IconName::ListOrdered => "icons/list-ordered.svg",
             IconName::Quote => "icons/quote.svg",
             IconName::Code => "icons/code.svg",
+            IconName::Layout => "icons/layout.svg",
+            IconName::Text => "icons/text.svg",
         }
     }
 
@@ -409,6 +419,10 @@ impl IconName {
                 r#"<path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/>"#
             }
             IconName::Code => r#"<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>"#,
+            IconName::Layout => {
+                r#"<rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/>"#
+            }
+            IconName::Text => r#"<path d="M17 6H3"/><path d="M21 12H3"/><path d="M15 18H3"/>"#,
         }
     }
 
@@ -587,6 +601,8 @@ mod tests {
                 ListOrdered => 53,
                 Quote => 54,
                 Code => 55,
+                Layout => 56,
+                Text => 57,
             }
         }
         for (ix, name) in IconName::ALL.into_iter().enumerate() {

@@ -84,6 +84,8 @@ pub enum Command {
     Show,
     ShowHidden,
     Customise,
+    /// Hide the whole sidebar column (`cmd-ctrl-s` shows it again).
+    HideSidebar,
     AccountSettings(AccountId),
 }
 
@@ -411,6 +413,10 @@ impl Sidebar {
         entries.push(Some(
             MenuEntry::new(CUSTOMISE, Command::Customise).icon(IconName::Sidebar),
         ));
+        entries.push(Some(
+            MenuEntry::new("Hide Sidebar", Command::HideSidebar)
+                .keys(Some(crate::keymap::display_keys("cmd-ctrl-s"))),
+        ));
         if let SidebarRow::Scope {
             scope: AccountScope::One(id),
             ..
@@ -461,6 +467,7 @@ impl Sidebar {
                     // Through the action, so the palette and the menu open
                     // Settings the same way.
                     Command::Customise => item.action(Box::new(CustomizeSidebar)),
+                    Command::HideSidebar => item.action(Box::new(crate::keymap::ToggleSidebar)),
                     command => {
                         let sidebar = sidebar.clone();
                         let row = row.clone();
@@ -522,6 +529,9 @@ impl Sidebar {
             }
             Command::ShowHidden => self.set_show_hidden(true, cx),
             Command::Customise => window.dispatch_action(Box::new(CustomizeSidebar), cx),
+            Command::HideSidebar => {
+                window.dispatch_action(Box::new(crate::keymap::ToggleSidebar), cx)
+            }
             Command::AccountSettings(id) => {
                 use crate::ui::settings::{Page, StartAt, rows::RowId as SettingsRow};
                 crate::ui::settings::chrome::open_settings_at(

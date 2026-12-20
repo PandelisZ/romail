@@ -186,6 +186,10 @@ pub struct LoadedThread {
     pub prelaid: Vec<Option<Arc<designed::Prelaid>>>,
 }
 
+/// The Designed / Readable switch: segment width and the gap between.
+const VIEW_SWITCH_SEGMENT: f32 = 30.;
+const VIEW_SWITCH_GAP: f32 = 2.;
+
 /// Space between a message card and the pane's sides.
 pub(crate) const CARD_MARGIN: Pixels = space::S3;
 
@@ -610,6 +614,8 @@ pub struct Reader {
     details_open: HashSet<usize>,
     /// Details panels sliding open or closed (only while they move).
     details_motion: HashMap<usize, DetailsMotion>,
+    /// The Designed / Readable switch's highlight: 0 Designed, 1 Readable.
+    view_switch: motion::Animated,
     /// Messages whose quoted text is shown.
     quotes_shown: HashSet<usize>,
     /// `(message, chip)` of the attachment selected with `.` / `,`.
@@ -693,6 +699,7 @@ impl Reader {
             expanded: Vec::new(),
             details_open: HashSet::new(),
             details_motion: HashMap::new(),
+            view_switch: motion::Animated::new(0., motion::SpringConfig::SNAPPY),
             quotes_shown: HashSet::new(),
             attachment_cursor: None,
             busy_attachments: HashSet::new(),
@@ -2327,7 +2334,7 @@ impl Reader {
         let back = if self.list_hidden { 140. } else { 0. };
         // The Designed / Readable switch, when the conversation has HTML.
         let switch = if self.conversation_designed().is_some() {
-            172.
+            2. * VIEW_SWITCH_SEGMENT + VIEW_SWITCH_GAP + 6. + 8.
         } else {
             0.
         };
@@ -2448,44 +2455,95 @@ impl Reader {
         bar.children(more).children(self.toolbar_menu.clone())
     }
 
+    /// Where the view switch's highlight is: 0 over Designed, 1 over
+    /// Readable, in between while it slides (tests).
+    pub fn view_switch_at(&self) -> f32 {
+        self.view_switch.value()
+    }
+
     /// The toolbar's Designed / Readable switch: how the conversation's
-    /// HTML mail is shown. Absent when none of it is HTML.
+    /// HTML mail is shown, as two icons with a highlight that slides
+    /// between them. Absent when none of it is HTML.
     fn render_view_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let designed = self.conversation_designed()?;
-        let theme = Theme::get(cx);
-        let segment = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
-            Button::new(id, label)
-                .small()
-                .ghost()
-                .selected(designed == on)
-                .tooltip(tip, None)
+        let theme = Theme::get(cx).clone();
+        // 0 = Designed, 1 = Readable; springs on a click (see `render`).
+        let at = self.view_switch.value().clamp(0., 1.);
+        let segment = |id: &'static str,
+                       icon: IconName,
+                       label: &'static str,
+                       tip: &'static str,
+                       on: bool,
+                       nearness: f32| {
+            div()
+                .a11y(id, Role::Button, label)
+                .debug_selector(move || id.to_owned())
+                .aria_selected(designed == on)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(VIEW_SWITCH_SEGMENT))
+                .h(px(22.))
+                .rounded(radius::SM)
+                .cursor_pointer()
+                .child(
+                    Icon::new(icon)
+                        .size(px(14.))
+                        // The icon under the highlight is bright, the other
+                        // faint, blending as the highlight passes.
+                        .color(theme.text_faint.blend(theme.text.opacity(nearness))),
+                )
+                .tooltip(tooltip::text(tip, None))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
                     this.set_conversation_designed(on, cx);
+                    this.view_switch
+                        .set_target(if on { 0. } else { 1. }, motion::now(cx));
+                    cx.notify();
                 }))
         };
         Some(
             div()
                 .a11y("reader-view-switch", Role::Group, "Message view")
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(2.))
+                .gap(px(VIEW_SWITCH_GAP))
                 .p(px(2.))
                 .rounded(radius::MD)
                 .border_1()
                 .border_color(theme.border)
+                // The highlight, under both icons.
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(2. + at * (VIEW_SWITCH_SEGMENT + VIEW_SWITCH_GAP)))
+                        .w(px(VIEW_SWITCH_SEGMENT))
+                        .h(px(22.))
+                        .rounded(radius::SM)
+                        .bg(theme.surface_active)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .shadow_sm(),
+                )
                 .child(segment(
                     "reader-view-designed",
+                    IconName::Layout,
                     "Designed",
+                    "Designed: HTML mail as its sender designed it",
                     true,
-                    "Show HTML mail as its sender designed it",
+                    1. - at,
                 ))
                 .child(segment(
                     "reader-view-readable",
+                    IconName::Text,
                     "Readable",
+                    "Readable: the text restyled, nothing remote loaded",
                     false,
-                    "Romail's readable view: the text restyled, nothing remote loaded",
+                    at,
                 ))
                 .into_any_element(),
         )
@@ -3831,6 +3889,21 @@ impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let focused = self.focus_handle.is_focused(window);
+
+        // The view switch's highlight: springs after a click; otherwise it
+        // sits where the conversation's mode is (a thread change snaps).
+        if let Some(designed) = self.conversation_designed() {
+            let goal = if designed { 0. } else { 1. };
+            if self.view_switch.is_settled() && self.view_switch.value() != goal {
+                self.view_switch.reset(goal);
+            }
+            if self
+                .view_switch
+                .advance(motion::now(cx), motion::prefs(cx).reduce_motion)
+            {
+                window.request_animation_frame();
+            }
+        }
 
         // Recipient-details panels sliding open or closed: step their
         // springs, re-measure their rows (the list caches row heights) and

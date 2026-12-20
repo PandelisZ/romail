@@ -1805,7 +1805,26 @@ impl Shell {
                             if event.click_count() == 2 {
                                 window.titlebar_double_click();
                             }
-                        }),
+                        })
+                        // Hide the sidebar, at the strip's trailing end (the
+                        // toolbar's twin of it shows the sidebar again).
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .pr(space::S2)
+                        .child(
+                            div()
+                                .flex_none()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    IconButton::new("sidebar-hide", IconName::Sidebar)
+                                        .tooltip(
+                                            "Hide sidebar",
+                                            Some(&km::display_keys("cmd-ctrl-s")),
+                                        )
+                                        .action(Box::new(km::ToggleSidebar)),
+                                ),
+                        ),
                 )
             })
             .child(div().flex_1().min_h_0().child(self.sidebar_element()));

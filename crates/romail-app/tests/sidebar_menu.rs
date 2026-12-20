@@ -131,7 +131,12 @@ fn mailbox_account_and_canvas_rows_have_their_menus(cx: &mut TestAppContext) {
             "-",
             "Hide \"Inbox\"",
             "Customise Sidebar…",
+            "Hide Sidebar",
         ]
+    );
+    assert_eq!(
+        entry(&entries, "Hide Sidebar").keys.as_deref(),
+        Some(romail_app::keymap::display_keys("cmd-ctrl-s").as_str())
     );
     assert!(!entry(&entries, "Move Up").enabled, "the Inbox is first");
     assert!(entry(&entries, "Move Down").enabled);
@@ -168,7 +173,8 @@ fn mailbox_account_and_canvas_rows_have_their_menus(cx: &mut TestAppContext) {
             "Move Down",
             "-",
             "Hide \"Outbox\"",
-            "Customise Sidebar…"
+            "Customise Sidebar…",
+            "Hide Sidebar"
         ]
     );
 
@@ -195,6 +201,7 @@ fn mailbox_account_and_canvas_rows_have_their_menus(cx: &mut TestAppContext) {
             "-".to_owned(),
             format!("Hide \"{account_title}\""),
             "Customise Sidebar…".to_owned(),
+            "Hide Sidebar".to_owned(),
             "-".to_owned(),
             "Account Settings…".to_owned(),
         ]
@@ -210,7 +217,13 @@ fn mailbox_account_and_canvas_rows_have_their_menus(cx: &mut TestAppContext) {
     let entries = sidebar.read_with(cx, |s, cx| s.menu_entries(&canvas, cx));
     assert_eq!(
         labels(&entries),
-        ["Open", "-", "Hide \"Canvas\"", "Customise Sidebar…"]
+        [
+            "Open",
+            "-",
+            "Hide \"Canvas\"",
+            "Customise Sidebar…",
+            "Hide Sidebar"
+        ]
     );
     assert_eq!(entry(&entries, "Open").keys.as_deref(), Some("g b"));
 
@@ -244,7 +257,8 @@ fn mailbox_account_and_canvas_rows_have_their_menus(cx: &mut TestAppContext) {
             "Move Up",
             "Move Down",
             "Hide \"Inbox\"",
-            "Customise Sidebar…"
+            "Customise Sidebar…",
+            "Hide Sidebar"
         ]
     );
     // The keyboard drives it: down to "Mark All as Read" (Open first).
@@ -661,4 +675,49 @@ fn moving_an_account_changes_its_position(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let dropped = accounts(cx);
     assert_eq!(dropped[2], after[0]);
+}
+
+/// The whole sidebar column hides from its own title strip and from its
+/// menu; the toolbar's button (and `cmd-ctrl-s`) bring it back.
+#[gpui::test]
+fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) {
+    let (shell, sidebar, cx) = open(cx);
+    let hidden = |cx: &mut VisualTestContext| cx.read(romail_app::ui::sidebar::sidebar_hidden);
+    let shown = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.update_in(cx, |shell, window, cx| shell.panes_shown(window, cx))
+    };
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(!hidden(cx));
+    assert!(shown(&shell, cx).contains(&Pane::Sidebar));
+
+    // The button beside the traffic lights.
+    let at = cx
+        .debug_bounds("sidebar-hide-icon")
+        .expect("the hide button is drawn")
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(hidden(cx));
+    assert!(!shown(&shell, cx).contains(&Pane::Sidebar));
+
+    // Back with the toolbar's twin of it.
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let at = cx
+        .debug_bounds("titlebar-sidebar-icon")
+        .expect("the show button is drawn")
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!hidden(cx));
+
+    // And from any row's menu.
+    let inbox = mailbox_row(&sidebar, system_labels::INBOX, cx);
+    run(&sidebar, &inbox, Command::HideSidebar, cx);
+    assert!(hidden(cx));
+    keys(cx, "cmd-ctrl-s");
+    assert!(!hidden(cx));
 }

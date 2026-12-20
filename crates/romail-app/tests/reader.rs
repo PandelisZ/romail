@@ -4120,23 +4120,39 @@ fn the_toolbar_switch_flips_the_conversation_between_designed_and_readable(
         reader.read_with(cx, |reader, _| reader.conversation_designed()),
         Some(false)
     );
-    assert!(cx.debug_bounds("reader-view-designed-label").is_some());
+    assert!(cx.debug_bounds("reader-view-designed").is_some());
 
-    let at = cx
-        .debug_bounds("reader-view-designed-label")
-        .unwrap()
-        .center();
+    let at = cx.debug_bounds("reader-view-designed").unwrap().center();
+    // At rest over Readable, where the fixture starts.
+    assert_eq!(
+        reader.read_with(cx, |reader, _| reader.view_switch_at()),
+        1.
+    );
     cx.simulate_click(at, gpui::Modifiers::none());
     cx.run_until_parked();
     reader.read_with(cx, |reader, _| {
         assert_eq!(reader.conversation_designed(), Some(true));
         assert!(reader.shows_designed(last));
     });
+    // The highlight slides across rather than jumping.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(32));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let mid = reader.read_with(cx, |reader, _| reader.view_switch_at());
+    assert!(mid > 0. && mid < 1., "sliding, got {mid}");
+    for _ in 0..40 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        reader.read_with(cx, |reader, _| reader.view_switch_at()),
+        0.
+    );
 
-    let at = cx
-        .debug_bounds("reader-view-readable-label")
-        .unwrap()
-        .center();
+    let at = cx.debug_bounds("reader-view-readable").unwrap().center();
     cx.simulate_click(at, gpui::Modifiers::none());
     cx.run_until_parked();
     reader.read_with(cx, |reader, _| {
