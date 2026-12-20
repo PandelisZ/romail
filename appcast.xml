@@ -6,6 +6,26 @@
     <description>Updates for Romail</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.1</title>
+      <pubDate>Sun, 20 Dec 2026 15:10:08 GMT</pubDate>
+      <sparkle:version>47</sparkle:version>
+      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.2.1&lt;/h3&gt;
+&lt;h4&gt;New&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;**Model picker** in Settings › Assistant — a searchable list of every model Roder can use, grouped by provider with the ones you&amp;#x27;re signed in to first. Each model shows its context size and whether it supports reasoning. Type to filter (`op55` finds Opus 5.5), use the arrow keys and Enter to pick, or enter your own model reference.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.2.1.dmg, open it and drag Romail to Applications. Requires macOS 14 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;0e7ba2bd12e3e29809d1eb032f01710fd4a4da3b0cffae5b29e8e62bbe5401a9  Romail-0.2.1.zip&lt;/p&gt;
+&lt;p&gt;9c63094f59ab61dd4338d04559a5bdaa41d97d71a5f4ce2d50ddf71ff590963b  Romail-0.2.1.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.2.1</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.2.1/Romail-0.2.1.zip" length="22709326" type="application/octet-stream" sparkle:edSignature="ClcsIDFblA+7RAxa+mPXNd9lkFQl1Iwjap88WNYjW5QUy4dNn9cv1y8Va/pZV9WdNIqMa1MQ/w+AFrLNZ3kVBA==" />
+    </item>
+    <item>
       <title>Version 0.2.0</title>
       <pubDate>Sun, 20 Dec 2026 09:19:16 GMT</pubDate>
       <sparkle:version>42</sparkle:version>
