@@ -916,3 +916,68 @@ fn an_imap_account_and_a_gmail_api_account_share_a_label() {
             .remote_label_colors
     );
 }
+
+/// A reply drafted elsewhere (or saved here and filed back by the server)
+/// sits in the conversation as a `\Draft` message: "Edit draft" adopts it
+/// under the IMAP message id, and saving replaces that copy on the server
+/// instead of failing for want of the Gmail API.
+#[test]
+fn an_imap_draft_in_a_conversation_opens_for_editing() {
+    let imap = MockServer::gmail();
+    let incoming = mail("Grace", "Offsite agenda", "Here is the plan.\nThoughts?");
+    imap.deliver(&incoming);
+    let reply = MockMail::new(
+        ("Me", HOME),
+        "grace@example.org",
+        "Re: Offsite agenda",
+        "Count me in.",
+    )
+    .reply_to(&incoming);
+    imap.put(DRAFTS_BOX, &reply, &["\\Draft", "\\Seen"]);
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(&imap, dir.path(), |_| {});
+    let account = connect(&app, &imap);
+    let id = account.id;
+    app.sync(id);
+    app.backend.start().unwrap();
+
+    let thread = find(&app, id, "Offsite agenda").expect("the conversation");
+    let draft = app
+        .backend
+        .adopt_server_draft(&thread)
+        .expect("no Gmail API needed")
+        .expect("the conversation has a draft");
+    assert!(!draft.id.is_local(), "adopted under the server copy's id");
+    assert_eq!(draft.subject, "Re: Offsite agenda");
+    assert_eq!(draft.body, "Count me in.");
+    assert_eq!(draft.to[0].email, "grace@example.org");
+    // Opening it again continues the same draft.
+    let again = app.backend.adopt_server_draft(&thread).unwrap().unwrap();
+    assert_eq!(again.id, draft.id);
+    assert_eq!(
+        app.store()
+            .list_drafts(AccountScope::One(id))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Editing replaces the server copy: still one draft there.
+    let mut edited = again;
+    edited.body = "Count me in, I'll bring snacks.".into();
+    app.service().save_draft(&edited).unwrap();
+    assert!(wait_until(WAIT, || {
+        let drafts = imap.in_mailbox(DRAFTS_BOX);
+        drafts.len() == 1
+            && imap
+                .raw(drafts[0].id)
+                .is_some_and(|raw| String::from_utf8_lossy(&raw).contains("bring snacks"))
+    }));
+
+    // A conversation without a draft has nothing to adopt.
+    let other = mail("Kenji", "Lunch", "Noodles?");
+    imap.deliver(&other);
+    app.sync(id);
+    let lunch = find(&app, id, "Lunch").expect("synced");
+    assert!(app.backend.adopt_server_draft(&lunch).unwrap().is_none());
+}

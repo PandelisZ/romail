@@ -6,15 +6,22 @@
 //! updates that draft (`drafts.update`) and sending it removes it: no
 //! duplicate is left behind in Drafts.
 //!
-//! **[network]** `drafts.list` and `drafts.get`; call off the UI thread.
+//! IMAP accounts have no draft API: the draft is the conversation's newest
+//! `\\Draft` message, adopted under its message id (what the IMAP backend
+//! replaces and deletes drafts by).
+//!
+//! **[network]** `drafts.list` and `drafts.get` (Gmail) or the thread's
+//! bodies (IMAP); call off the UI thread.
 
 use super::backend::Backend;
+use romail_core::account::ConnectionKind;
 use romail_core::backend::RemoteMessage;
 use romail_core::query::AccountScope;
 use romail_core::service::MailService;
 use romail_core::store::MailStore;
 use romail_core::{
     CancelToken, ComposeMode, Draft, DraftAttachment, DraftId, Result, ThreadKey, Timestamp,
+    system_labels,
 };
 
 /// Split what the user wrote from a trailing quoted original: the quote
@@ -103,20 +110,41 @@ impl Backend {
         if let Some(draft) = local {
             return Ok(Some(draft));
         }
-        let client = self.service.client(account)?;
-        // A thread can hold several drafts; continue the newest.
-        let Some(entry) = client
-            .list_drafts()?
-            .into_iter()
-            .rfind(|entry| entry.thread_id == key.thread_id)
-        else {
-            return Ok(None);
+        let gmail_api = self
+            .store
+            .get_account(account)?
+            .is_some_and(|record| record.connection.kind() == ConnectionKind::GmailApi);
+        let (id, remote) = if gmail_api {
+            let client = self.service.client(account)?;
+            // A thread can hold several drafts; continue the newest.
+            let Some(entry) = client
+                .list_drafts()?
+                .into_iter()
+                .rfind(|entry| entry.thread_id == key.thread_id)
+            else {
+                return Ok(None);
+            };
+            // Written here before (a new message has no thread until uploaded).
+            if let Some(draft) = self.store.get_draft(account, &entry.id)? {
+                return Ok(Some(draft));
+            }
+            let remote = client.get_draft(&entry.id)?;
+            (entry.id, remote)
+        } else {
+            // IMAP: a draft is a `\Draft` message in the Drafts folder, and
+            // its id there is the message's own id (`save_draft` replaces
+            // it by that id), so the conversation's newest draft copy is
+            // the one to continue.
+            let Some((id, remote)) = self.imap_draft(key)? else {
+                return Ok(None);
+            };
+            // Adopted before: continue that copy.
+            if let Some(draft) = self.store.get_draft(account, &id)? {
+                return Ok(Some(draft));
+            }
+            (id, remote)
         };
-        // Written here before (a new message has no thread until uploaded).
-        if let Some(draft) = self.store.get_draft(account, &entry.id)? {
-            return Ok(Some(draft));
-        }
-        let remote = client.get_draft(&entry.id)?;
+        let entry_id = id;
         let text = match &remote.body {
             Some(body) => match body.plain.as_deref() {
                 Some(plain) if !plain.trim().is_empty() => plain.replace("\r\n", "\n"),
@@ -129,7 +157,7 @@ impl Backend {
             .get_thread_summaries(std::slice::from_ref(key))?
             .first()
             .is_some_and(|thread| thread.message_count > 1);
-        let mut draft = draft_from_message(entry.id.clone(), &remote, &text, in_conversation);
+        let mut draft = draft_from_message(entry_id, &remote, &text, in_conversation);
         // Files attached elsewhere come along: they are downloaded once and
         // attached from the cache, so saving or sending does not drop them.
         let cancel = CancelToken::new();
@@ -150,6 +178,30 @@ impl Backend {
         // Straight into the store: nothing changed yet, so nothing to upload.
         self.store.save_draft(&draft)?;
         Ok(Some(draft))
+    }
+
+    /// The newest `DRAFT` message of `key`'s conversation with its body,
+    /// under the id the provider keeps drafts by (IMAP and other
+    /// non-Gmail-API accounts). `None` when the conversation has none.
+    fn imap_draft(&self, key: &ThreadKey) -> Result<Option<(DraftId, RemoteMessage)>> {
+        let thread = self.service.load_thread(key)?;
+        let Some(found) = thread
+            .messages
+            .into_iter()
+            .filter(|m| m.message.has_label(system_labels::DRAFT))
+            .max_by_key(|m| m.message.date)
+        else {
+            return Ok(None);
+        };
+        let id = DraftId::new(found.message.id.as_str());
+        Ok(Some((
+            id,
+            RemoteMessage {
+                message: found.message,
+                body: found.body,
+                attachments_known: true,
+            },
+        )))
     }
 }
 
