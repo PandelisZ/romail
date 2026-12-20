@@ -192,12 +192,36 @@ impl Settings {
         ];
 
         // Suggestions waiting (Canvas shows the first few).
-        if !snapshot.open.is_empty() || !snapshot.automated.is_empty() {
+        let (note, thinking) = crate::ui::learn::hub(cx)
+            .map(|hub| {
+                let hub = hub.read(cx);
+                let thinking: Vec<String> = snapshot
+                    .open
+                    .iter()
+                    .filter(|s| hub.is_pending(&s.id))
+                    .map(|s| s.id.clone())
+                    .collect();
+                (hub.note.clone(), thinking)
+            })
+            .unwrap_or_default();
+        if !snapshot.open.is_empty() || !snapshot.automated.is_empty() || note.is_some() {
             rows.push(Row::header("Suggestions"));
+            // What the last typed instruction did (a revised rule is
+            // listed below with its own undo).
+            if let Some(note) = note.as_ref().filter(|n| {
+                n.resolved && !matches!(n.undo, Some(romail_learn::feedback::Undo::Revision(_)))
+            }) {
+                rows.push(Row::note(note.line.clone()));
+                if note.undo.is_some() {
+                    rows.push(Row::button(RowId::LearnNoteUndo, "Undo").indent(1));
+                }
+            }
             for s in &snapshot.automated {
                 rows.push(
-                    Row::button(RowId::LearnUndo(s.id.clone()), band::learned(s))
-                        .help(format!("{} Press to undo.", band::sentence(&s.reason))),
+                    Row::button(RowId::LearnUndo(s.id.clone()), band::learned(s)).help(format!(
+                        "{} Press to undo.",
+                        band::sentence(&band::announcement_reason(s))
+                    )),
                 );
             }
             for s in &snapshot.open {
@@ -206,6 +230,25 @@ impl Settings {
                         .help(format!("{} Press to accept.", band::sentence(&s.reason))),
                 );
                 rows.push(Row::button(RowId::LearnDismiss(s.id.clone()), "Dismiss").indent(1));
+                let busy = thinking.contains(&s.id);
+                rows.push(
+                    Row::text(
+                        RowId::LearnTell(s.id.clone()),
+                        if busy {
+                            "Romail is reading what you wrote…"
+                        } else {
+                            "Tell Romail what you want instead"
+                        },
+                        "",
+                        crate::ui::learn::REPLY_PLACEHOLDER,
+                        TextKind::Plain,
+                    )
+                    .indent(1)
+                    .disabled(busy),
+                );
+                if let Some(note) = note.as_ref().filter(|n| n.id == s.id && !n.resolved) {
+                    rows.push(Row::note(note.line.clone()).indent(1));
+                }
             }
         }
         if !snapshot.rules.is_empty() {
@@ -214,12 +257,20 @@ impl Settings {
                 "Applied by Romail to new mail as it arrives, on every account.",
             ));
             for rule in &snapshot.rules {
+                let removes = |id: &str| {
+                    rule.action
+                        .remove_label_ids
+                        .iter()
+                        .any(|l| l.as_str() == id)
+                };
                 let what = if !rule.action.add_label_ids.is_empty() {
                     SuggestionKind::AutoLabel
-                } else if rule.action.remove_label_ids.len() > 1 {
+                } else if removes("INBOX") && removes("UNREAD") {
                     SuggestionKind::AutoArchive
-                } else {
+                } else if removes("INBOX") {
                     SuggestionKind::SkipInbox
+                } else {
+                    SuggestionKind::MarkRead
                 };
                 let origin = match rule.origin {
                     RuleOrigin::Accepted => "you accepted",
@@ -441,6 +492,17 @@ impl Settings {
             (R::LearnDismiss(id), V::Press) => {
                 if let Some(hub) = hub {
                     hub.update(cx, |hub, cx| hub.dismiss(&id, cx));
+                }
+            }
+            (R::LearnTell(id), V::Text(text)) => {
+                if let Some(hub) = hub {
+                    let source = crate::ui::learn::source(cx);
+                    hub.update(cx, |hub, cx| hub.tell(&id, text, source, cx));
+                }
+            }
+            (R::LearnNoteUndo, V::Press) => {
+                if let Some(hub) = hub {
+                    hub.update(cx, |hub, cx| hub.undo_note(cx));
                 }
             }
             (R::LearnUndo(id), V::Press) => {

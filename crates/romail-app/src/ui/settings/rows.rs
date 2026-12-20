@@ -158,6 +158,11 @@ pub enum RowId {
     HeartbeatNow,
     LearnAccept(String),
     LearnDismiss(String),
+    /// "Tell Romail what you want instead" about an open suggestion: a
+    /// text row (`enter` opens the field, `enter` sends, `escape` closes).
+    LearnTell(String),
+    /// Undo what the last typed instruction did.
+    LearnNoteUndo,
     LearnUndo(String),
     LearnRuleDelete(i64),
     LearnUserMd,

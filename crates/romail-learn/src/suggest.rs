@@ -105,6 +105,8 @@ pub fn reconcile(
         let stale = match old.origin {
             SuggestionOrigin::Patterns => true,
             SuggestionOrigin::Ai => now.since(old.updated_at) >= ai_expiry,
+            // What the user typed is theirs to remove.
+            SuggestionOrigin::User => false,
         };
         if stale {
             plan.remove.push(old.id.clone());
@@ -144,13 +146,26 @@ pub fn open_for_display(all: &[Suggestion]) -> Vec<Suggestion> {
     open
 }
 
-/// Automations to announce in Canvas: applied in the last `days`.
+/// What to announce in Canvas, with Undo: automations, and the revised
+/// rules the user typed ("Tell Romail"), applied in the last `days`.
 pub fn recent_automations(all: &[Suggestion], now: Timestamp, days: u64) -> Vec<Suggestion> {
     let within = Duration::from_secs(days * 24 * 3600);
-    all.iter()
-        .filter(|s| s.state == SuggestionState::Auto && now.since(s.updated_at) < within)
+    let mut out: Vec<Suggestion> = all
+        .iter()
+        .filter(|s| {
+            s.state == SuggestionState::Auto
+                || (s.state == SuggestionState::Accepted && s.origin == SuggestionOrigin::User)
+        })
+        .filter(|s| now.since(s.updated_at) < within)
         .cloned()
-        .collect()
+        .collect();
+    // Newest first: what the user just asked for leads.
+    out.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
 }
 
 #[cfg(test)]

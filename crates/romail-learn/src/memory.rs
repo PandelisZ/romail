@@ -221,6 +221,54 @@ pub fn upsert_directives(text: &str, directives: &[(String, String)], retire: &[
     cap_user_md(&out)
 }
 
+/// Add one of the user's own preferences to USER.md ("Tell Romail"): a
+/// bullet without a bold subject, so the deep pass never retires or
+/// rewrites it, placed before every other bullet so the caps never drop
+/// it. Not added twice.
+pub fn add_preference(text: &str, line: &str) -> String {
+    let line = format!("- {}", line.trim().trim_start_matches("- "));
+    let body = if text.trim().is_empty() {
+        USER_HEADER.to_owned()
+    } else {
+        text.to_owned()
+    };
+    if body.lines().any(|l| l.trim_end() == line) {
+        return cap_user_md(&body);
+    }
+    let mut out = String::new();
+    let mut placed = false;
+    for l in body.lines() {
+        if !placed && l.trim_start().starts_with("- ") {
+            out.push_str(&line);
+            out.push('\n');
+            placed = true;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    if !placed {
+        if !out.ends_with("\n\n") && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    cap_user_md(&out)
+}
+
+/// Take a preference [`add_preference`] wrote back out (Undo).
+pub fn remove_preference(text: &str, line: &str) -> String {
+    let line = format!("- {}", line.trim().trim_start_matches("- "));
+    let mut out = String::new();
+    for l in text.lines() {
+        if l.trim_end() != line {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Keep USER.md within its caps (the last bullet lines go first).
 pub fn cap_user_md(text: &str) -> String {
     let mut out = String::new();
@@ -343,6 +391,7 @@ pub fn directive_for(c: &Candidate) -> (String, String) {
         SuggestionKind::SkipInbox => {
             "low priority: archived within seconds; never needs the user's attention.".to_owned()
         }
+        SuggestionKind::MarkRead => "low priority: read by the user only in passing.".to_owned(),
         SuggestionKind::AutoLabel => format!(
             "filed under {}.",
             c.label_name.as_deref().unwrap_or("its label")
@@ -584,6 +633,28 @@ mod tests {
     use super::*;
     use crate::testutil::{DAY_MS, now};
     use romail_core::ids::AccountId;
+
+    #[test]
+    fn the_users_preferences_lead_survive_the_caps_and_come_out_on_undo() {
+        let full: String = (0..USER_MD_MAX_LINES)
+            .map(|i| format!("- **s{i}@x.com** — low priority.\n"))
+            .collect();
+        let text = format!("{USER_HEADER}{full}");
+        let line = "w@waymo.com: don't suggest archiving it; the user said “keep them”.";
+        let out = add_preference(&text, line);
+        let first = out.lines().find(|l| l.starts_with("- ")).unwrap();
+        assert_eq!(first, format!("- {line}"));
+        assert!(out.lines().filter(|l| l.starts_with("- ")).count() <= USER_MD_MAX_LINES);
+        assert_eq!(add_preference(&out, line), out, "not added twice");
+        // Unkeyed: the deep pass never retires it.
+        assert_eq!(line_key(first), None);
+        let back = remove_preference(&out, line);
+        assert!(!back.contains("waymo"));
+        assert!(back.contains("**s0@x.com**"));
+        // An empty file gets the header first.
+        let fresh = add_preference("", line);
+        assert!(fresh.starts_with("# ") && fresh.ends_with(&format!("- {line}\n")));
+    }
 
     #[test]
     fn directives_are_replaced_in_place_and_user_lines_kept() {

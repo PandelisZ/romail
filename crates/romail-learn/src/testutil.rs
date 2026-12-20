@@ -191,7 +191,8 @@ pub fn now() -> Timestamp {
 pub struct FakeActions {
     pub applied: Mutex<Vec<romail_core::mutation::MailAction>>,
     pub unsubscribed: Mutex<Vec<(romail_core::ids::ThreadKey, romail_core::ids::MessageId)>>,
-    pub vips: Mutex<Vec<String>>,
+    pub vips: Mutex<Vec<(String, bool)>>,
+    pub labels_created: Mutex<Vec<String>>,
 }
 
 impl crate::rules::Actions for FakeActions {
@@ -216,9 +217,21 @@ impl crate::rules::Actions for FakeActions {
             .push((thread.clone(), message.clone()));
         Ok(romail_core::unsubscribe::UnsubscribeOutcome::Requested)
     }
-    fn set_vip(&self, email: &str) -> romail_core::Result<bool> {
-        self.vips.lock().push(email.to_owned());
+    fn set_vip(&self, email: &str, on: bool) -> romail_core::Result<bool> {
+        self.vips.lock().push((email.to_owned(), on));
         Ok(true)
+    }
+    fn create_label(
+        &self,
+        _account: romail_core::ids::AccountId,
+        name: &str,
+    ) -> romail_core::Result<romail_core::ids::LabelId> {
+        let mut made = self.labels_created.lock();
+        made.push(name.to_owned());
+        Ok(romail_core::ids::LabelId::new(format!(
+            "Label_new_{}",
+            made.len()
+        )))
     }
 }
 

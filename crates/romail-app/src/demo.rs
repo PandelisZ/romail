@@ -3155,6 +3155,10 @@ fn canned_output(task: &AiTask) -> AiOutput {
         AiTask::Heartbeat { .. } => AiOutput::Text {
             text: "NO_REPLY".to_owned(),
         },
+        // The demo leaves typed feedback to the deterministic parser.
+        AiTask::SuggestionFeedback { .. } => AiOutput::Text {
+            text: "{\"outcome\": \"cannot\", \"why\": \"The demo has no Roder.\"}".to_owned(),
+        },
     }
 }
 

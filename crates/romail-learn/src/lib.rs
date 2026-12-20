@@ -13,8 +13,13 @@
 //!   USER.md / MEMORY.md.
 //! * [`rules`]: acting on a suggestion (unsubscribe, VIP, local filing
 //!   rules), undo, and applying learned rules to new mail.
+//! * [`feedback`]: "Tell Romail what you want instead": the user's typed
+//!   answer to a suggestion, turned into one outcome from a closed set
+//!   (Roder when available, else a small parser) and applied with Undo;
+//!   a "keep them" becomes a lasting preference the heartbeat respects.
 
 pub mod ai;
+pub mod feedback;
 pub mod heartbeat;
 pub mod ignored;
 pub mod memory;
