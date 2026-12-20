@@ -115,6 +115,9 @@ struct TestService {
     html_body: Option<Arc<String>>,
     /// The only conversation that gets `html_body` (`None`: none does).
     html_thread: Mutex<Option<ThreadKey>>,
+    /// Give `html_thread` this many unread messages (copies of its last
+    /// one), each with `html_body`: a long conversation.
+    thread_messages: Option<usize>,
     /// How long the last `render_body` of an HTML body took.
     render_time: Mutex<Option<Duration>>,
     /// Serve this rendered body for every message (corpus mail).
@@ -142,6 +145,7 @@ impl TestService {
             fetched: Mutex::new(Vec::new()),
             html_body: None,
             html_thread: Mutex::new(None),
+            thread_messages: None,
             render_time: Mutex::new(None),
             display_body: None,
             rescheduled: Mutex::new(Vec::new()),
@@ -220,6 +224,19 @@ impl MailService for TestService {
                 plain: None,
                 html: Some(html.as_ref().clone()),
             });
+            if let Some(count) = self.thread_messages {
+                let template = last.clone();
+                detail.messages = (0..count)
+                    .map(|n| {
+                        let mut entry = template.clone();
+                        entry.message.id = MessageId::new(format!("{}-{n}", template.message.id));
+                        if !entry.message.is_unread() {
+                            entry.message.label_ids.push(LabelId::new("UNREAD"));
+                        }
+                        entry
+                    })
+                    .collect();
+            }
         }
         Ok(detail)
     }
@@ -1994,14 +2011,22 @@ fn opening_a_very_large_html_mail_is_bounded_in_time_and_memory(cx: &mut TestApp
         .expect("the HTML went through the sanitising renderer");
 
     let reader = &fixture.reader;
-    let (rows, built, blocks, links) = reader.read_with(cx, |reader, _| {
+    let (rows, built, text, blocks, links, largest_row) = reader.read_with(cx, |reader, _| {
         let thread = reader.thread().unwrap();
         let body = &thread.messages.last().unwrap().body;
+        let largest_row = body
+            .rows(true)
+            .into_iter()
+            .map(|row| body.row_text_bytes(row))
+            .max()
+            .unwrap_or(0);
         (
             reader.rows().len(),
             reader.rows_drawn(),
+            reader.text_bytes_drawn(),
             body.blocks.len(),
             body.links.len(),
+            largest_row,
         )
     });
 
@@ -2009,11 +2034,13 @@ fn opening_a_very_large_html_mail_is_bounded_in_time_and_memory(cx: &mut TestApp
     let frame = |cx: &mut VisualTestContext, keystrokes: &str| {
         let started = Instant::now();
         keys(cx, keystrokes);
-        let built = reader.read_with(cx, |reader, _| reader.rows_drawn());
-        (started.elapsed(), built)
+        let (built, text) = reader.read_with(cx, |reader, _| {
+            (reader.rows_drawn(), reader.text_bytes_drawn())
+        });
+        (started.elapsed(), built, text)
     };
-    let (page_time, page_built) = frame(cx, "space");
-    let (end_time, end_built) = frame(cx, "shift-g");
+    let (page_time, page_built, page_text) = frame(cx, "space");
+    let (end_time, end_built, end_text) = frame(cx, "shift-g");
     let retained_after_scroll = LIVE_BYTES
         .load(Ordering::Relaxed)
         .saturating_sub(live_before);
@@ -2064,16 +2091,21 @@ fn opening_a_very_large_html_mail_is_bounded_in_time_and_memory(cx: &mut TestApp
     // Virtualised: a frame builds a screenful whatever the size of the mail.
     assert!(blocks > 1_000, "{blocks} blocks");
     assert!(rows >= blocks, "{rows} rows for {blocks} blocks");
-    for (what, built) in [
-        ("open", built),
-        ("page down", page_built),
-        ("end", end_built),
+    for (what, built, text) in [
+        ("open", built, text),
+        ("page down", page_built, page_text),
+        ("end", end_built, end_text),
     ] {
         assert!(
             (1..200).contains(&built),
             "{what}: built {built} rows for one frame"
         );
+        assert!(
+            (1..=FRAME_TEXT_BUDGET).contains(&text),
+            "{what}: laid out {text} B of text for one frame"
+        );
     }
+    assert!(largest_row <= ROW_TEXT_BUDGET, "a row of {largest_row} B");
     // Generous ceilings (a loaded machine, a debug build): they catch a
     // return to "lay the whole mail out" or "keep every copy", not jitter.
     assert!(
@@ -2090,6 +2122,465 @@ fn opening_a_very_large_html_mail_is_bounded_in_time_and_memory(cx: &mut TestApp
         megabytes(retained),
         megabytes(html_bytes)
     );
+}
+
+/// A long data table is drawn in pieces of a few rows, each a row of the
+/// virtualised list, so a frame lays out only the part on screen (before:
+/// all 200 x 6 cells in one element, 18 - 27 ms to open and 5 ms for every
+/// frame it was on screen). Nothing of the table is lost on the way.
+#[gpui::test]
+fn a_long_data_table_is_laid_out_piece_by_piece(cx: &mut TestAppContext) {
+    use romail_app::ui::reader::body::{PreparedBlock, TABLE_PIECE_ROWS};
+    let html = Arc::new(big_table_html(160 * 1024));
+    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+    cx.simulate_resize(size(px(1100.), px(700.)));
+    let key = inbox_details(&fixture.provider).remove(3).summary.key;
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    read_thread(&fixture, &key, cx);
+    let reader = &fixture.reader;
+    let (pieces, rows, links) = reader.read_with(cx, |reader, _| {
+        let body = &reader.thread().unwrap().messages.last().unwrap().body;
+        let pieces: Vec<_> = body
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                PreparedBlock::Table(table) => Some(table.clone()),
+                _ => None,
+            })
+            .collect();
+        let rows: usize = pieces.iter().map(|piece| piece.rows.len()).sum();
+        (pieces, rows, body.links.len())
+    });
+    assert_eq!(
+        rows,
+        romail_core::TABLE_MAX_ROWS,
+        "the table is capped, not lost"
+    );
+    assert!(
+        pieces.len() >= rows / TABLE_PIECE_ROWS,
+        "{} pieces",
+        pieces.len()
+    );
+    assert_eq!(pieces[0].header.len(), 6, "the first piece has the header");
+    assert!(
+        pieces[1..]
+            .iter()
+            .all(|p| p.continued && p.header.is_empty())
+    );
+    assert!(
+        pieces.last().unwrap().truncated,
+        "\"Table shortened\" ends it"
+    );
+    assert!(pieces.iter().all(|p| p.widths == pieces[0].widths));
+    assert_eq!(links, rows, "every order number stays a link");
+
+    for keystrokes in ["", "space", "space", "space", "shift-g", "g g"] {
+        if !keystrokes.is_empty() {
+            keys(cx, keystrokes);
+        }
+        let (built, text) = reader.read_with(cx, |reader, _| {
+            (reader.rows_drawn(), reader.text_bytes_drawn())
+        });
+        assert!((1..200).contains(&built), "{keystrokes:?}: {built} rows");
+        assert!(
+            (1..=FRAME_TEXT_BUDGET / 2).contains(&text),
+            "{keystrokes:?}: {text} B of text in one frame"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V2: large HTML mail with real text shaping (CoreText), stage by stage
+// ---------------------------------------------------------------------------
+
+/// A ~`bytes` HTML mail that is mostly one long data table (an exported
+/// report): a header row and thousands of rows of short cells, some linked.
+fn big_table_html(bytes: usize) -> String {
+    let mut html = String::with_capacity(bytes + 4096);
+    html.push_str(
+        "<!DOCTYPE html><html><body><p>Your monthly export is below.</p>\
+         <table border=\"1\" cellpadding=\"4\" style=\"border-collapse:collapse\">\
+         <tr><th>Date</th><th>Order</th><th>Customer</th><th>Item</th>\
+         <th>Qty</th><th>Amount</th></tr>",
+    );
+    let mut row = 0usize;
+    while html.len() < bytes {
+        row += 1;
+        html.push_str(&format!(
+            "<tr><td style=\"padding:4px\">2026-{:02}-{:02}</td>\
+             <td><a href=\"https://shop.example.com/orders/{row}?ref=export\">#{row:06}</a></td>\
+             <td style=\"color:#333\">Customer number {row} of the northern region, \
+             account manager Maya Lindqvist</td>\
+             <td>Widget, size {} with the extended warranty, delivered to the warehouse \
+             in the harbour district; invoice sent by post and by mail</td>\
+             <td align=\"right\">{}</td><td align=\"right\">{}.{:02}</td></tr>\n",
+            row % 12 + 1,
+            row % 28 + 1,
+            row % 7,
+            row % 9 + 1,
+            row * 7 % 1000,
+            row % 100
+        ));
+    }
+    html.push_str("</table><p>Questions? Reply to this mail.</p></body></html>");
+    html
+}
+
+/// One message of a long conversation: a reply of a few paragraphs with
+/// the history quoted below it, about `bytes` of HTML.
+fn thread_reply_html(bytes: usize) -> String {
+    let mut html = String::with_capacity(bytes + 1024);
+    html.push_str(
+        "<div dir=\"ltr\"><p>Thanks, that works for me. Two small points on the \
+         <a href=\"https://docs.example.com/plan\">plan</a> below.</p></div>\
+         <div class=\"gmail_quote\"><div class=\"gmail_attr\">On Tue, 3 Mar 2026 at 10:02, \
+         Maya &lt;maya@example.com&gt; wrote:</div><blockquote class=\"gmail_quote\" \
+         style=\"margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex\">",
+    );
+    let mut n = 0;
+    while html.len() < bytes {
+        n += 1;
+        html.push_str(&format!(
+            "<p>Point {n}: the figures for the region are attached, with the notes from \
+             finance and the <b>open questions</b> for the next review. See \
+             <a href=\"https://tracker.example.com/issue/{n}\">issue {n}</a>.</p>"
+        ));
+    }
+    html.push_str("</blockquote></div>");
+    html
+}
+
+/// A ~`bytes` right-to-left newsletter (Arabic and Hebrew paragraphs with
+/// Latin product names and links), laid out word by word (R8).
+fn rtl_html(bytes: usize) -> String {
+    let mut html = String::with_capacity(bytes + 1024);
+    html.push_str("<!DOCTYPE html><html><body dir=\"rtl\">");
+    let mut n = 0;
+    while html.len() < bytes {
+        n += 1;
+        html.push_str(&format!(
+            "<h2>القسم {n}: الأرقام الفصلية</h2>\
+             <p>مرحبا بكم في النشرة الإخبارية الأسبوعية. هذا الأسبوع نقدم لكم أحدث الأخبار \
+             عن منتج Romail Pro {n} والتحديثات الجديدة. اقرأ <a href=\"https://example.com/ar/{n}\">\
+             التقرير الكامل</a> أو تواصل معنا. שלום לכולם, זהו עדכון שבועי על המוצר \
+             והשינויים האחרונים במערכת, כולל גרסה {n} ותיקונים רבים.</p>"
+        ));
+    }
+    html.push_str("</body></html>");
+    html
+}
+
+/// The shortest of `runs` timings of `work` (the least disturbed by other
+/// load on the machine), and the result of the last run.
+fn fastest<R>(runs: usize, mut work: impl FnMut() -> R) -> (Duration, R) {
+    let mut best = Duration::MAX;
+    let mut out = None;
+    for _ in 0..runs.max(1) {
+        let started = Instant::now();
+        let result = work();
+        best = best.min(started.elapsed());
+        out = Some(result);
+    }
+    (best, out.expect("at least one run"))
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.
+}
+
+/// Most message text one frame of the reader may lay out (V1, V2): a
+/// screenful of rows plus the overdraw. A long body drawn as one element
+/// (a 200-row table is ~45 KB) breaks it.
+const FRAME_TEXT_BUDGET: usize = 32 * 1024;
+/// Most text in one list row: a block is cut at
+/// `body::MAX_BLOCK_BYTES` (6,000), a link is never cut in two.
+const ROW_TEXT_BUDGET: usize = 8 * 1024;
+
+/// Work and time of one phase of reading (opening, paging, the wheel).
+#[derive(Default)]
+struct Phase {
+    report: romail_app::ui::components::perf::PerfReport,
+    /// Most rows and most message text built for one frame.
+    rows: usize,
+    text_bytes: usize,
+}
+
+/// What one large-mail scenario measured.
+struct LargeMailRun {
+    name: &'static str,
+    html_bytes: usize,
+    messages: usize,
+    convert: Duration,
+    prepare: Duration,
+    blocks: usize,
+    /// The most text in any one row of the prepared bodies.
+    largest_row: usize,
+    open: Phase,
+    page: Phase,
+    wheel: Phase,
+}
+
+impl std::fmt::Display for LargeMailRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let build = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        writeln!(
+            f,
+            "V2 {} ({build}): {:.2} MB HTML in {} message(s) -> {} blocks, largest row {} B",
+            self.name,
+            megabytes(self.html_bytes),
+            self.messages,
+            self.blocks,
+            self.largest_row
+        )?;
+        writeln!(
+            f,
+            "V2   background: html -> blocks {:.1} ms, reader preparation {:.1} ms",
+            ms(self.convert),
+            ms(self.prepare)
+        )?;
+        for (what, phase) in [
+            ("open", &self.open),
+            ("page/jump", &self.page),
+            ("wheel", &self.wheel),
+        ] {
+            writeln!(
+                f,
+                "V2   {what}: {}; per frame at most {} rows, {} B of text",
+                phase.report, phase.rows, phase.text_bytes
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Open a large HTML mail in the real reader and measure each stage:
+/// HTML -> blocks and the reader's preparation (background work, timed
+/// directly, as `prepare_thread` runs them), and the frames on the UI
+/// thread while opening it, paging through it and scrolling it with the
+/// wheel (the shell's frame monitor: render + layout + prepaint + paint),
+/// with the rows and text each frame built.
+fn run_large_mail(
+    cx: &mut TestAppContext,
+    name: &'static str,
+    html: String,
+    messages: Option<usize>,
+) -> LargeMailRun {
+    use romail_app::ui::reader::body::PreparedBody;
+    use romail_core::MessageBody;
+
+    let runs = if cfg!(debug_assertions) { 1 } else { 5 };
+    let html = Arc::new(html);
+    let body = MessageBody {
+        plain: None,
+        html: Some(html.as_ref().clone()),
+    };
+    let options = romail_core::RenderOptions::default();
+    let count = messages.unwrap_or(1);
+    let (convert, rendered) = fastest(runs, || {
+        (0..count)
+            .map(|_| romail_gmail::mime::render_body_with(&body, &options))
+            .collect::<Vec<_>>()
+    });
+    let (prepare, prepared) = fastest(runs, || {
+        rendered
+            .iter()
+            .map(|rendered| {
+                let body = PreparedBody::new(rendered);
+                let rows = body.rows(true);
+                (body, rows)
+            })
+            .collect::<Vec<_>>()
+    });
+    let blocks = prepared.iter().map(|(body, _)| body.blocks.len()).sum();
+    let largest_row = prepared
+        .iter()
+        .flat_map(|(body, rows)| rows.iter().map(|row| body.row_text_bytes(*row)))
+        .max()
+        .unwrap_or(0);
+    drop((prepared, rendered));
+
+    let (fixture, cx) = open_with(
+        |service| {
+            service.html_body = Some(html.clone());
+            service.thread_messages = messages;
+        },
+        cx,
+    );
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let details = inbox_details(&fixture.provider);
+    let key = details[3].summary.key.clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    let perf = fixture.shell.update(cx, |shell, cx| {
+        shell.set_perf_overlay_visible(true, cx);
+        shell.perf().clone()
+    });
+    // Reading an ordinary mail first: the window and the fonts are warm,
+    // as in the app.
+    read_thread(&fixture, &details[5].summary.key, cx);
+    let reader = fixture.reader.clone();
+    let mut phase = Phase::default();
+    let note = |phase: &mut Phase, cx: &mut VisualTestContext| {
+        let (rows, text) = reader.read_with(cx, |r, _| (r.rows_drawn(), r.text_bytes_drawn()));
+        phase.rows = phase.rows.max(rows);
+        phase.text_bytes = phase.text_bytes.max(text);
+    };
+
+    perf.keep_everything();
+    read_thread(&fixture, &key, cx);
+    note(&mut phase, cx);
+    phase.report = perf.report();
+    let open = std::mem::take(&mut phase);
+
+    perf.keep_everything();
+    for _ in 0..30 {
+        keys(cx, "space");
+        note(&mut phase, cx);
+    }
+    keys(cx, "shift-g");
+    note(&mut phase, cx);
+    for _ in 0..10 {
+        keys(cx, "shift-space");
+        note(&mut phase, cx);
+    }
+    keys(cx, "g g");
+    phase.report = perf.report();
+    let page = std::mem::take(&mut phase);
+
+    // A trackpad: many small steps, each bringing a little new text in.
+    let pane = reader.read_with(cx, |r, _| r.pane_width());
+    let position = gpui::point(px(1440. - pane / 2.), px(450.));
+    perf.keep_everything();
+    let steps = if cfg!(debug_assertions) { 60 } else { 200 };
+    for _ in 0..steps {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-45.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        note(&mut phase, cx);
+    }
+    phase.report = perf.report();
+    let wheel = phase;
+    let scrolled = reader.read_with(cx, |r, _| r.scroll_top());
+    assert!(
+        scrolled > 25. * steps as f32,
+        "the wheel scrolled the reader: {scrolled}"
+    );
+
+    LargeMailRun {
+        name,
+        html_bytes: html.len() * count,
+        messages: count,
+        convert,
+        prepare,
+        blocks,
+        largest_row,
+        open,
+        page,
+        wheel,
+    }
+}
+
+/// Run `test` in a GPUI test context that shapes text with the platform's
+/// real text system (CoreText on macOS) instead of the no-op one, so that
+/// layout costs what it costs in the app.
+fn with_real_text_system(name: &'static str, test: fn(&mut TestAppContext)) {
+    gpui::run_test_once(
+        0,
+        Box::new(move |dispatcher: gpui::TestDispatcher| {
+            let mut cx = TestAppContext::build_with_text_system(
+                dispatcher.clone(),
+                Some(name),
+                gpui_platform::current_text_system(),
+            );
+            test(&mut cx);
+            cx.run_until_parked();
+            cx.executor().forbid_parking();
+            cx.quit();
+            cx.run_until_parked();
+            drop(cx);
+            dispatcher.drain_tasks();
+        }),
+    );
+}
+
+/// V2: the stages of opening and reading about 1 MB of HTML, in the shapes
+/// large mail comes in: a newsletter (nested layout tables, inline styles,
+/// many links), one long data table, a right-to-left newsletter (laid out
+/// word by word), and a long conversation of quoted replies. Text is laid
+/// out by CoreText. Prints its measurements (`--nocapture`); judge them in
+/// a release build:
+///
+/// ```text
+/// cargo test -p romail-app --release --test reader large_html -- --nocapture
+/// ```
+///
+/// The guard is the work per frame (rows and text built), which does not
+/// depend on the machine; the time limits are generous (a loaded machine)
+/// and only checked in release builds.
+#[test]
+fn large_html_mail_stages_with_real_text_layout() {
+    with_real_text_system("large_html_mail_stages_with_real_text_layout", |cx| {
+        let runs = [
+            run_large_mail(cx, "newsletter", big_html(1024 * 1024), None),
+            run_large_mail(cx, "data table", big_table_html(1024 * 1024), None),
+            run_large_mail(cx, "right to left", rtl_html(1024 * 1024), None),
+            run_large_mail(cx, "conversation", thread_reply_html(20 * 1024), Some(50)),
+        ];
+        for run in &runs {
+            eprint!("{run}");
+        }
+        for run in &runs {
+            let name = run.name;
+            assert!(run.blocks > 15, "{name}: {} blocks", run.blocks);
+            assert!(
+                run.largest_row <= ROW_TEXT_BUDGET,
+                "{name}: a row of {} B of text",
+                run.largest_row
+            );
+            for (what, phase) in [
+                ("open", &run.open),
+                ("page", &run.page),
+                ("wheel", &run.wheel),
+            ] {
+                assert!(phase.report.frames > 0, "{name} {what}: no frames");
+                assert!(
+                    (1..200).contains(&phase.rows),
+                    "{name} {what}: {} rows in a frame",
+                    phase.rows
+                );
+                assert!(
+                    phase.text_bytes <= FRAME_TEXT_BUDGET,
+                    "{name} {what}: {} B of text in a frame",
+                    phase.text_bytes
+                );
+                if !cfg!(debug_assertions) {
+                    // Targets: 8.3 ms a frame, well under 100 ms of
+                    // background work; the limits leave room for load and
+                    // for a font's first use (Arabic and Hebrew fallback
+                    // fonts cost ~20 ms in the first frame that uses them).
+                    assert!(
+                        phase.report.median_ms < 8.3 && phase.report.max_ms < 100.,
+                        "{name} {what}: {}",
+                        phase.report
+                    );
+                }
+            }
+            if !cfg!(debug_assertions) {
+                assert!(
+                    run.convert + run.prepare < Duration::from_millis(250),
+                    "{name}: {:.0} + {:.0} ms of background work",
+                    ms(run.convert),
+                    ms(run.prepare)
+                );
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------

@@ -59,6 +59,9 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+# `current_text_system`: the large-mail measurement (tests/reader.rs, V2)
+# lays text out with CoreText, as the app does, not with the no-op shaper.
+gpui_platform = { workspace = true, features = ["text-system"] }
 tempfile.workspace = true
 # The official MCP SDK as the *client* in the end-to-end MCP test.
 rmcp.workspace = true
