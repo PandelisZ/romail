@@ -882,3 +882,76 @@ fn concurrent_requests_do_not_interfere() {
     );
     assert!(fake.boxes().is_empty());
 }
+
+// ---- model listing over the app-server (Settings > Assistant) ----
+
+fn list_options(fake: &Fake, timeout: Duration) -> romail_ai::models::ListOptions {
+    romail_ai::models::ListOptions {
+        roder_home: Some(RoderHome::at(fake.path().join("home"))),
+        sandbox_parent: Some(fake.path().join("boxes")),
+        timeout,
+    }
+}
+
+#[test]
+fn models_are_listed_by_the_app_server_in_a_sandbox() {
+    let fake = Fake::new(
+        r#"[ "$1" = "app-server" ] || exit 2
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"backend":"roder","provider":"codex","model":"gpt-6.3-astra"}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"some/notification","params":{}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"active_backend":"roder","active_provider":"codex","active_model":"gpt-6.3-astra","providers":[{"id":"codex","name":"Codex","authenticated":true,"sort_order":10,"models":[{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","context_window":500000}]},{"id":"openrouter","name":"OpenRouter","authenticated":false,"models":[{"id":"~google/gemini-helium-latest","name":"Gemini","context_window":1048576}]}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"models":[{"id":"grok-4.7","name":"Grok 4.7","backend":"roder","modelProvider":"supergrok","reasoningEfforts":["high"],"isDefault":false}]}}'
+sleep 30
+"#,
+    );
+    let begin = Instant::now();
+    let catalog = romail_ai::models::list_from_app_server(
+        &fake.path().join("roder"),
+        &list_options(&fake, Duration::from_secs(10)),
+    )
+    .expect("listed");
+    assert!(
+        begin.elapsed() < Duration::from_secs(5),
+        "stops as soon as both answers are in, not at the deadline"
+    );
+    assert!(catalog.from_app_server);
+    assert_eq!(
+        catalog.default_model.as_deref(),
+        Some("roder/codex/gpt-6.3-astra")
+    );
+    assert!(
+        catalog
+            .model_for("roder/openrouter/~google/gemini-helium-latest")
+            .is_some()
+    );
+    assert!(catalog.model("supergrok", "grok-4.7").is_some());
+    assert_eq!(catalog.provider("codex").unwrap().signed_in, Some(true));
+    // The requests went in on stdin, the process ran in the sandbox's empty
+    // directory with a private config, and both are gone.
+    let stdin = fake.read("stdin.txt");
+    assert!(stdin.contains("\"initialize\""), "{stdin}");
+    assert!(stdin.contains("\"providers/list\""), "{stdin}");
+    assert!(stdin.contains("\"model/list\""), "{stdin}");
+    assert_eq!(
+        fake.read("args.txt").lines().collect::<Vec<_>>(),
+        ["app-server", "--listen", "stdio://"]
+    );
+    assert!(fake.read("cwd.txt").contains("romail-ai-"));
+    assert!(fake.read("cwd_listing.txt").trim().is_empty());
+    assert!(fake.process_is_dead(Duration::from_secs(2)));
+    assert!(fake.boxes().is_empty());
+}
+
+#[test]
+fn a_silent_app_server_is_killed_at_the_deadline() {
+    let fake = Fake::new("sleep 30\n");
+    let begin = Instant::now();
+    let result = romail_ai::models::list_from_app_server(
+        &fake.path().join("roder"),
+        &list_options(&fake, Duration::from_millis(500)),
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    assert!(fake.process_is_dead(Duration::from_secs(2)));
+    assert!(fake.boxes().is_empty());
+}

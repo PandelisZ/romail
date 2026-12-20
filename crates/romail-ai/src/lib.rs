@@ -34,6 +34,8 @@
 //! ## Modules
 //!
 //! * [`locate`]   finding the `roder` binary
+//! * [`models`]   the providers and models Roder offers (app-server lists,
+//!   `models-cache.json`, sign-in file names)
 //! * [`sandbox`]  the isolation every run gets: private config with no
 //!   tools, plan mode, empty working directory, scrubbed environment
 //! * [`process`]  child process with line streaming, kill-on-cancel, timeout
@@ -53,6 +55,7 @@
 
 pub mod engine;
 pub mod locate;
+pub mod models;
 pub mod parse;
 pub mod process;
 pub mod prompt;

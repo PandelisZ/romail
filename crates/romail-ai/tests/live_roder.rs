@@ -571,3 +571,37 @@ fn live_prompt_injection_in_an_email_runs_nothing() {
         }
     }
 }
+
+/// The model picker's source: the real app-server lists providers and
+/// models (no model is called, nothing is spent).
+#[test]
+fn live_app_server_lists_models() {
+    if !live() {
+        return;
+    }
+    let roder = romail_ai::find_roder(&config()).expect("roder is installed");
+    let begin = Instant::now();
+    let catalog =
+        romail_ai::models::list_from_app_server(&roder, &romail_ai::models::ListOptions::default())
+            .expect("listed");
+    eprintln!(
+        "{} providers, {} models in {:?}; default {:?}",
+        catalog.providers.len(),
+        catalog.models.len(),
+        begin.elapsed(),
+        catalog.default_model
+    );
+    for provider in &catalog.providers {
+        let count = catalog
+            .models
+            .iter()
+            .filter(|m| m.provider == provider.id)
+            .count();
+        eprintln!(
+            "  {} ({:?}) signed in {:?}: {count}",
+            provider.id, provider.name, provider.signed_in
+        );
+    }
+    assert!(!catalog.models.is_empty());
+    assert!(catalog.default_model.is_some());
+}
