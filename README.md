@@ -538,13 +538,15 @@ the widget, `apple/` holds the Swift sources of the widget.
   a build was made and launched locally, never distributed.
 - HTML mail is converted to styled text by default. That readable view
   never loads remote content; inline images are listed as attachments.
-  Settings > Reading > "Show emails as designed (full HTML)" (off by default,
-  macOS only) shows HTML mail in a WebKit view instead, with scripts off,
-  links opened in your browser and inline images drawn from the message.
-  With it on, "Load remote images in full HTML" (on by default) lets that
-  view fetch the sender's images, styles and fonts, which tells the sender
-  when and where the mail was opened; turn it off to block every remote
-  load. Each message can switch between the two views.
+  Settings > Reading > "Show emails as designed (full HTML)" (off by
+  default) lays HTML mail out with litehtml (an HTML/CSS layout engine,
+  built in; no browser engine) and draws it on a white page, as its sender
+  designed it. Nothing in the message runs, no style sheet or font is
+  fetched, links open in your browser on a click, and inline images come
+  from the message. "Load remote images" (on by default) lets that view
+  fetch the sender's images over HTTPS without cookies, which tells the
+  sender when and where the mail was opened; turn it off to block them.
+  Each message can switch between the two views.
 - Gmail API accounts have no push: new mail is found by polling Gmail's
   history, quickly while you use the app and rarely when it sits idle or
   the Mac runs on battery. IMAP accounts get new mail through IDLE.

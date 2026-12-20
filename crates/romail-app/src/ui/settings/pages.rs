@@ -234,33 +234,31 @@ impl Settings {
             )
             .help("Show the plain-text version of a message when it has one."),
         );
-        // Full HTML: only where there is a web view (macOS).
-        if crate::ui::reader::designed::available(cx) {
-            rows.push(
-                Row::toggle(
-                    RowId::FullHtml,
-                    "Show emails as designed (full HTML)",
-                    config.reading.full_html,
-                )
-                .help(
-                    "Show HTML mail with the system web engine, as its sender laid it out. \
-                     Scripts never run and links open in your browser. Off shows Romail's \
-                     readable view, which loads nothing. Each message can switch either way.",
-                ),
-            );
-            rows.push(
-                Row::toggle(
-                    RowId::FullHtmlRemoteImages,
-                    "Load remote images in full HTML",
-                    config.reading.full_html_remote_images,
-                )
-                .help(
-                    "Images, styles and fonts from the sender's servers, which can tell \
-                     when and where a message was opened. Off blocks every remote load.",
-                )
-                .disabled(!config.reading.full_html),
-            );
-        }
+        // Full HTML ("Show emails as designed") and its remote images.
+        rows.push(
+            Row::toggle(
+                RowId::FullHtml,
+                "Show emails as designed (full HTML)",
+                config.reading.full_html,
+            )
+            .help(
+                "Show HTML mail laid out as its sender designed it, on a white page. \
+                 Nothing in it runs and links open in your browser. Off shows Romail's \
+                 readable view. Each message can switch either way.",
+            ),
+        );
+        rows.push(
+            Row::toggle(
+                RowId::LoadRemoteImages,
+                "Load remote images",
+                config.reading.load_remote_images,
+            )
+            .help(
+                "Pictures from the sender's servers in messages shown as designed, over \
+                 HTTPS and without cookies. Loading them can tell the sender when and \
+                 where a message was opened. Off blocks every remote load.",
+            ),
+        );
         // A18 / avatars: where sender pictures come from.
         rows.push(Row::header("Sender pictures"));
         rows.push(

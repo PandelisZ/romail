@@ -187,6 +187,11 @@ impl Paths {
     pub fn avatar_cache_dir(&self) -> PathBuf {
         self.data_dir.join("avatars")
     }
+    /// Remote images of mail shown as designed (full HTML), as fetched:
+    /// one file per URL (named by its SHA-256), trimmed oldest first.
+    pub fn mail_image_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("mail-images")
+    }
 
     /// Create `data_dir` (and parents) if needed.
     pub fn ensure(&self) -> Result<()> {
@@ -471,18 +476,18 @@ pub struct ReadingConfig {
     /// has one (default off: the HTML part wins unless degenerate). Wins
     /// over [`ReadingConfig::full_html`] when the message has a plain part.
     pub prefer_plain_text: bool,
-    /// "Show emails as designed (full HTML)": HTML mail is shown with the
-    /// system web engine (macOS `WKWebView`; scripts off, no navigation,
-    /// nothing stored), exactly as its sender laid it out. **Off by
-    /// default**: the readable renderer, which never loads anything, is the
-    /// default. Ignored where there is no web view (Windows).
+    /// "Show emails as designed (full HTML)": HTML mail is laid out by an
+    /// HTML/CSS engine (litehtml, `romail-html`) and drawn by the app, as
+    /// its sender designed it. Nothing in it runs and no link is followed
+    /// without a click. **Off by default**: the readable renderer is the
+    /// default.
     pub full_html: bool,
-    /// "Load remote images in full HTML": with `full_html`, let the
-    /// message load its `http(s)` images, styles and fonts. Off blocks
-    /// every remote load (the document's Content-Security-Policy allows
-    /// only `data:`). On by default; has no effect without `full_html` or
-    /// a message shown as designed.
-    pub full_html_remote_images: bool,
+    /// "Load remote images": let a message shown as designed load its
+    /// `http(s)` images (HTTPS only, `http` upgraded; never cookies). **On
+    /// by default** (user decision); off blocks every remote load. The
+    /// readable renderer never loads remote images either way.
+    #[serde(alias = "full_html_remote_images")]
+    pub load_remote_images: bool,
 }
 
 impl Default for ReadingConfig {
@@ -490,7 +495,7 @@ impl Default for ReadingConfig {
         Self {
             prefer_plain_text: false,
             full_html: false,
-            full_html_remote_images: true,
+            load_remote_images: true,
         }
     }
 }
@@ -708,7 +713,7 @@ mod tests {
     fn full_html_is_off_by_default_and_round_trips() {
         let reading = ReadingConfig::default();
         assert!(!reading.full_html);
-        assert!(reading.full_html_remote_images);
+        assert!(reading.load_remote_images);
         assert!(!reading.prefer_plain_text);
         assert_eq!(AppConfig::default().reading, reading);
 
@@ -716,14 +721,18 @@ mod tests {
         let old: AppConfig = toml::from_str("[reading]\nprefer_plain_text = true\n").unwrap();
         assert!(old.reading.prefer_plain_text);
         assert!(!old.reading.full_html);
-        assert!(old.reading.full_html_remote_images);
+        assert!(old.reading.load_remote_images);
+        // The key this setting had before it was renamed still loads.
+        let renamed: AppConfig =
+            toml::from_str("[reading]\nfull_html_remote_images = false\n").unwrap();
+        assert!(!renamed.reading.load_remote_images);
         let none: AppConfig = toml::from_str("").unwrap();
         assert_eq!(none.reading, ReadingConfig::default());
 
         let chosen = ReadingConfig {
             prefer_plain_text: false,
             full_html: true,
-            full_html_remote_images: false,
+            load_remote_images: false,
         };
         let config = AppConfig {
             reading: chosen.clone(),
@@ -731,7 +740,7 @@ mod tests {
         };
         let text = toml::to_string(&config).unwrap();
         assert!(text.contains("full_html = true"), "{text}");
-        assert!(text.contains("full_html_remote_images = false"), "{text}");
+        assert!(text.contains("load_remote_images = false"), "{text}");
         let back: AppConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.reading, chosen);
     }

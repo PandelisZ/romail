@@ -152,6 +152,21 @@ pub fn decode_bounded_with(bytes: &[u8], limits: DecodeLimits, alpha: Alpha) -> 
     })
 }
 
+/// The pixel size an image declares in its header, without decoding it
+/// (a decoded bitmap may have been scaled down to `max_edge`).
+pub fn source_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if looks_like_svg(bytes) {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.format()?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.into_dimensions()))
+        .ok()?
+        .ok()
+}
+
 /// Largest SVG document accepted (BIMI logos are ≤ 32 KiB by spec).
 pub const SVG_MAX_BYTES: usize = 256 * 1024;
 

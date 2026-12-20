@@ -30,9 +30,9 @@
 //! anything. It draws the sanitised block model that
 //! `MailService::render_body` returns. The one exception is opt-in: with
 //! Settings > Reading "Show emails as designed" (or "Show as designed" on
-//! one message), an HTML message is shown in a locked-down web view instead
-//! ([`designed`]: no scripts, no navigation, nothing stored, remote images
-//! only if "Load remote images in full HTML" is on). Links
+//! one message), an HTML message is laid out by litehtml and drawn by the
+//! app instead ([`designed`]: sanitised, nothing runs, no style sheet or
+//! font is fetched; remote images unless "Load remote images" is off). Links
 //! open only on a click or through the `w` picker and only for `http`,
 //! `https` and `mailto`; attachments are fetched, previewed, opened or saved
 //! only when asked, and files that would run code are never opened
@@ -195,8 +195,8 @@ pub enum ReaderRow {
         message: usize,
         row: BodyRow,
     },
-    /// The body of a message shown as designed (full HTML): one row, a web
-    /// view as tall as its content.
+    /// The body of a message shown as designed (full HTML): one row, the
+    /// laid-out page as tall as its content.
     Designed(usize),
     MessageBottom(usize),
     Footer,
@@ -492,6 +492,17 @@ fn prepare_thread(
             display
         })
         .collect();
+    // A corpus `.eml` sample is shown as designed from its own HTML part.
+    #[cfg(feature = "screenshot")]
+    let mut messages = messages;
+    #[cfg(feature = "screenshot")]
+    if let Ok(path) = std::env::var("ROMAIL_READER_SAMPLE")
+        && path.ends_with(".eml")
+        && let Some(last) = messages.last_mut()
+    {
+        last.html =
+            sample::eml_message_body(&path).and_then(|body| designed_source(&body, options));
+    }
     let prepared: Vec<&PreparedBody> = messages.iter().map(|m| &m.body).collect();
     #[allow(unused_mut)]
     let mut inline_requests = inline_images::requests(&detail, &prepared);
@@ -615,75 +626,8 @@ pub struct Reader {
     /// (R11) Attached messages opened in place: `(message, part id)`.
     nested: std::collections::HashMap<(MessageId, String), nested::NestedState>,
     /// Full HTML ([`designed`]): what the reader knows about it.
-    designed: DesignedState,
+    designed: designed::DesignedState,
     _subscriptions: Vec<Subscription>,
-}
-
-/// Full HTML in the reader: the setting as of the last draw, per-message
-/// choices and the live web views (one per message shown as designed and
-/// expanded; made when its row is first drawn, released when the row goes
-/// or the conversation changes).
-struct DesignedState {
-    /// This platform has web views ([`designed::available`]).
-    available: bool,
-    /// Settings > Reading "Show emails as designed".
-    by_default: bool,
-    /// "Load remote images in full HTML".
-    remote: bool,
-    /// "Show as designed" / "Readable view" on one message, over the
-    /// setting (this visit of the conversation).
-    choice: std::collections::HashMap<MessageId, bool>,
-    /// Messages whose web view could not be made or failed: readable.
-    failed: HashSet<MessageId>,
-    surfaces: std::collections::HashMap<MessageId, HostedSurface>,
-    next_id: u64,
-    events: async_channel::Sender<(u64, designed::SurfaceEvent)>,
-    /// Taken by the task that applies the events, once a window is known.
-    receiver: Option<async_channel::Receiver<(u64, designed::SurfaceEvent)>>,
-    _events_task: Option<gpui::Task<()>>,
-}
-
-impl DesignedState {
-    fn new() -> Self {
-        let (events, receiver) = async_channel::unbounded();
-        Self {
-            available: false,
-            by_default: false,
-            remote: true,
-            choice: Default::default(),
-            failed: HashSet::new(),
-            surfaces: Default::default(),
-            next_id: 0,
-            events,
-            receiver: Some(receiver),
-            _events_task: None,
-        }
-    }
-
-    /// A different conversation: no choices, no web views.
-    fn reset(&mut self) {
-        self.choice.clear();
-        self.failed.clear();
-        self.surfaces.clear();
-    }
-}
-
-/// One message's web view.
-struct HostedSurface {
-    id: u64,
-    /// Made with remote loads allowed.
-    remote: bool,
-    /// The content's measured height (points).
-    height: Option<f32>,
-    state: SurfaceState,
-}
-
-enum SurfaceState {
-    /// The document is being built (inline images fetched).
-    Preparing(#[allow(dead_code)] gpui::Task<()>),
-    /// Built; the web view is made at the next draw of the row.
-    Ready(String),
-    Live(Box<dyn designed::HtmlSurface>),
 }
 
 /// A composer docked at the bottom of the reader.
@@ -747,7 +691,7 @@ impl Reader {
             inline_requests: Vec::new(),
             pictures_for: Vec::new(),
             nested: Default::default(),
-            designed: DesignedState::new(),
+            designed: designed::DesignedState::new(),
             _subscriptions: vec![
                 subscription,
                 extras_subscription,
@@ -1454,358 +1398,6 @@ impl Reader {
         self.load_pictures(wanted, cx);
     }
 
-    // ---- full HTML ([`designed`]) ----
-
-    /// Whether message `index` of `thread` is shown as designed: it has an
-    /// HTML part to show, this platform has web views, its web view has
-    /// not failed, and the setting (or the message's own choice) says so.
-    fn shows_designed_in(&self, thread: &LoadedThread, index: usize) -> bool {
-        let (Some(display), Some(entry)) = (
-            thread.messages.get(index),
-            thread.detail.messages.get(index),
-        ) else {
-            return false;
-        };
-        let id = &entry.message.id;
-        self.designed.available
-            && display.html.is_some()
-            && !self.designed.failed.contains(id)
-            && self
-                .designed
-                .choice
-                .get(id)
-                .copied()
-                .unwrap_or(self.designed.by_default)
-    }
-
-    /// Whether message `index` is shown as designed (full HTML).
-    pub fn shows_designed(&self, index: usize) -> bool {
-        self.thread
-            .as_deref()
-            .is_some_and(|thread| self.shows_designed_in(thread, index))
-    }
-
-    /// Whether message `index` can switch between the readable view and
-    /// the designed one.
-    pub fn can_show_designed(&self, index: usize) -> bool {
-        self.designed.available
-            && self.thread.as_deref().is_some_and(|thread| {
-                thread
-                    .messages
-                    .get(index)
-                    .is_some_and(|display| display.html.is_some())
-            })
-    }
-
-    /// Web views alive for the open conversation.
-    pub fn designed_views(&self) -> usize {
-        self.designed
-            .surfaces
-            .values()
-            .filter(|hosted| matches!(hosted.state, SurfaceState::Live(_)))
-            .count()
-    }
-
-    /// The measured height of message `index`'s web view, once known.
-    pub fn designed_height(&self, index: usize) -> Option<f32> {
-        let id = &self
-            .thread
-            .as_deref()?
-            .detail
-            .messages
-            .get(index)?
-            .message
-            .id;
-        self.designed.surfaces.get(id)?.height
-    }
-
-    /// "Show as designed" / "Readable view" on message `index`.
-    pub fn toggle_designed(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.can_show_designed(index) {
-            return;
-        }
-        let Some(thread) = self.thread.clone() else {
-            return;
-        };
-        let now = self.shows_designed_in(&thread, index);
-        let id = thread.detail.messages[index].message.id.clone();
-        self.message_cursor = index;
-        // Asking again after a failure tries again.
-        self.designed.failed.remove(&id);
-        self.designed.choice.insert(id, !now);
-        cx.notify();
-    }
-
-    /// Before the rows are built: the setting as it is now.
-    fn sync_designed_settings(&mut self, cx: &App) {
-        let reading = &AppState::get(cx).config.reading;
-        self.designed.available = designed::available(cx);
-        self.designed.by_default = reading.full_html;
-        self.designed.remote = reading.full_html_remote_images;
-    }
-
-    /// After the rows are built: release the web views no row shows any
-    /// more (collapsed, switched to readable, other conversation) or made
-    /// with the other remote-images setting. (A web view that had the
-    /// keyboard leaves focus stray; the shell gives it back to the pane.)
-    fn release_designed(&mut self) {
-        let wanted: HashSet<MessageId> = match &self.thread {
-            Some(thread) => self
-                .rows
-                .iter()
-                .filter_map(|row| match row {
-                    ReaderRow::Designed(index) => thread
-                        .detail
-                        .messages
-                        .get(*index)
-                        .map(|entry| entry.message.id.clone()),
-                    _ => None,
-                })
-                .collect(),
-            None => HashSet::new(),
-        };
-        let remote = self.designed.remote;
-        self.designed
-            .surfaces
-            .retain(|id, hosted| wanted.contains(id) && hosted.remote == remote);
-    }
-
-    /// Start building message `index`'s document, or make its web view once
-    /// the document is ready. Called while its row is drawn.
-    fn ensure_designed(
-        &mut self,
-        thread: &Arc<LoadedThread>,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(display), Some(entry)) = (
-            thread.messages.get(index),
-            thread.detail.messages.get(index),
-        ) else {
-            return;
-        };
-        let id = entry.message.id.clone();
-        let remote = self.designed.remote;
-        match self.designed.surfaces.get(&id).map(|hosted| &hosted.state) {
-            None => {
-                let Some(html) = display.html.clone() else {
-                    return;
-                };
-                self.designed.next_id += 1;
-                let surface_id = self.designed.next_id;
-                let service = self.service.clone();
-                let cancel = self.cancel.clone();
-                let account = entry.message.account_id;
-                let attachments = entry.message.attachments.clone();
-                let message = id.clone();
-                let task = cx.spawn(async move |this, cx| {
-                    let document = cx
-                        .background_spawn({
-                            let message = message.clone();
-                            async move {
-                                designed::load_document(
-                                    service.as_ref(),
-                                    account,
-                                    &message,
-                                    &attachments,
-                                    &html,
-                                    remote,
-                                    &cancel,
-                                )
-                            }
-                        })
-                        .await;
-                    this.update(cx, |this, cx| {
-                        if let Some(hosted) = this.designed.surfaces.get_mut(&message)
-                            && hosted.id == surface_id
-                        {
-                            hosted.state = SurfaceState::Ready(document);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                });
-                self.designed.surfaces.insert(
-                    id,
-                    HostedSurface {
-                        id: surface_id,
-                        remote,
-                        height: None,
-                        state: SurfaceState::Preparing(task),
-                    },
-                );
-            }
-            Some(SurfaceState::Ready(_)) => {
-                self.start_designed_events(window, cx);
-                let Some(hosted) = self.designed.surfaces.get_mut(&id) else {
-                    return;
-                };
-                let SurfaceState::Ready(document) =
-                    std::mem::replace(&mut hosted.state, SurfaceState::Ready(String::new()))
-                else {
-                    return;
-                };
-                let surface_id = hosted.id;
-                let events = self.designed.events.clone();
-                let created = designed::factory(cx).and_then(|factory| {
-                    factory.create(
-                        &document,
-                        Box::new(move |event| {
-                            events.try_send((surface_id, event)).ok();
-                        }),
-                        window,
-                        cx,
-                    )
-                });
-                match created {
-                    Some(surface) => {
-                        if let Some(hosted) = self.designed.surfaces.get_mut(&id) {
-                            hosted.state = SurfaceState::Live(surface);
-                        }
-                    }
-                    None => {
-                        tracing::warn!("no web view for a message shown as designed");
-                        self.designed.surfaces.remove(&id);
-                        self.designed.failed.insert(id);
-                        // The rows change; not while the list lays them out.
-                        cx.on_next_frame(window, |_, _, cx| cx.notify());
-                    }
-                }
-            }
-            Some(_) => {}
-        }
-    }
-
-    /// Apply web-view events (heights, link clicks, failures) as they come.
-    fn start_designed_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(receiver) = self.designed.receiver.take() else {
-            return;
-        };
-        self.designed._events_task = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Ok((surface_id, event)) = receiver.recv().await {
-                let alive = this
-                    .update_in(cx, |this, window, cx| {
-                        this.on_designed_event(surface_id, event, window, cx);
-                    })
-                    .is_ok();
-                if !alive {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn on_designed_event(
-        &mut self,
-        surface_id: u64,
-        event: designed::SurfaceEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = self
-            .designed
-            .surfaces
-            .iter()
-            .find(|(_, hosted)| hosted.id == surface_id)
-            .map(|(id, _)| id.clone())
-        else {
-            return; // A web view released meanwhile.
-        };
-        match event {
-            designed::SurfaceEvent::Height(height) => {
-                let Some(hosted) = self.designed.surfaces.get_mut(&id) else {
-                    return;
-                };
-                let height = height.clamp(1., 60_000.);
-                if hosted
-                    .height
-                    .is_some_and(|known| (known - height).abs() < 0.5)
-                {
-                    return;
-                }
-                hosted.height = Some(height);
-                let index = self.thread.as_deref().and_then(|thread| {
-                    thread
-                        .detail
-                        .messages
-                        .iter()
-                        .position(|entry| entry.message.id == id)
-                });
-                if let Some(ix) = index.and_then(|index| {
-                    self.rows
-                        .iter()
-                        .position(|row| *row == ReaderRow::Designed(index))
-                }) {
-                    self.list.remeasure_items(ix..ix + 1);
-                }
-                cx.notify();
-            }
-            designed::SurfaceEvent::OpenLink(url) => body::open_link(&url, window, cx),
-            designed::SurfaceEvent::Failed(reason) => {
-                tracing::warn!(%reason, "a message shown as designed fell back to readable");
-                self.designed.surfaces.remove(&id);
-                self.designed.failed.insert(id);
-                cx.notify();
-            }
-        }
-    }
-
-    /// The body of a message shown as designed: its web view inside the
-    /// card, as tall as the content (a placeholder until it is measured).
-    fn render_designed(
-        &mut self,
-        thread: &Arc<LoadedThread>,
-        index: usize,
-        focused: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.ensure_designed(thread, index, window, cx);
-        let theme = Theme::get(cx).clone();
-        let hosted = thread
-            .detail
-            .messages
-            .get(index)
-            .and_then(|entry| self.designed.surfaces.get(&entry.message.id));
-        let height = hosted
-            .and_then(|hosted| hosted.height)
-            .unwrap_or(designed::INITIAL_HEIGHT);
-        let inner = match hosted.map(|hosted| &hosted.state) {
-            Some(SurfaceState::Live(surface)) => surface.element(),
-            _ => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(text::SM)
-                .text_color(theme.mail_page_text)
-                .child(a11y::text(("message-designed-loading", index), "Loading…"))
-                .into_any_element(),
-        };
-        div()
-            .mx(space::S4)
-            .px(space::S3)
-            .pb(space::S2)
-            .border_l_1()
-            .border_r_1()
-            .border_color(self.card_ring(index, focused, &theme))
-            .bg(theme.surface)
-            .child(
-                div()
-                    .id(("message-designed", index))
-                    .role(Role::Document)
-                    .aria_label("Message as designed")
-                    .w_full()
-                    .h(px(height))
-                    .overflow_hidden()
-                    .rounded(radius::SM)
-                    .bg(theme.mail_page)
-                    .child(inner),
-            )
-            .into_any_element()
-    }
-
     /// An attached message read in place (R11), if open.
     pub fn nested_message(
         &self,
@@ -2144,6 +1736,16 @@ impl Reader {
     }
 
     fn copy_message(&mut self, _: &CopyMessage, _: &mut Window, cx: &mut Context<Self>) {
+        // Text selected in a message shown as designed is what is copied.
+        let selected = self
+            .thread
+            .as_ref()
+            .map_or(0, |thread| thread.messages.len());
+        if let Some(text) = (0..selected).find_map(|index| self.designed_selection(index)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            toast::show(Toast::copied("Copied the selected text"), cx);
+            return;
+        }
         let Some(message) = self
             .thread
             .as_ref()
@@ -3579,12 +3181,15 @@ impl Reader {
                         }),
                 )
         });
-        // Remote images the readable view left out, and (where there is a
-        // web view) the switch between it and the message as designed.
+        // Remote images the readable view left out, and the switch between
+        // it and the message as designed.
         let designed = self.shows_designed_in(thread, index);
-        let can_design = self.designed.available && display.html.is_some();
+        let can_design = display.html.is_some();
         let blocked_count = display.body.blocked_remote_images;
         let notice_text = if designed {
+            let blocked_count = self
+                .designed_blocked_images(index)
+                .map_or(blocked_count, |count| count.min(u32::MAX as usize) as u32);
             (!self.designed.remote && blocked_count > 0).then(|| {
                 format!(
                     "{} not loaded (Settings > Reading).",
@@ -3641,7 +3246,7 @@ impl Reader {
                         .ghost()
                         .tooltip(
                             if designed {
-                                "Show this message in Romail's readable view, which loads nothing"
+                                "Show this message in Romail's readable view, which loads nothing remote"
                             } else {
                                 "Show this message as its sender designed it (full HTML)"
                             },

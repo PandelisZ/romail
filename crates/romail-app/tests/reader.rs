@@ -3937,15 +3937,50 @@ fn an_attached_message_is_read_in_place(cx: &mut TestAppContext) {
 }
 
 // ---------------------------------------------------------------------------
-// Full HTML ("Show emails as designed")
+// Full HTML ("Show emails as designed"): litehtml layout, drawn by GPUI
 // ---------------------------------------------------------------------------
 
+use romail_app::ui::reader::designed::images::{ImageState, RemoteFetch, install_remote};
+
 const DESIGNED_HTML: &str = "<!doctype html><html><head><style>.b{color:#fff}</style>\
-     <link rel=preconnect href=https://tracker.example></head><body>\
+     <link rel=stylesheet href=https://tracker.example/style.css></head><body>\
      <h1>Spring sale</h1><p>Everything is <b>half price</b>.</p>\
-     <img src=\"https://tracker.example/pixel.gif\" width=1 height=1>\
+     <img src=\"http://tracker.example/pixel.gif\" width=1 height=1>\
      <img src=\"https://cdn.example/banner.png\" alt=\"Banner\">\
-     <a href=\"https://shop.example/sale\">Shop now</a></body></html>";
+     <p><a href=\"https://shop.example/sale\">Shop now</a></p>\
+     <script>document.title = 'ran'</script></body></html>";
+
+/// A 4x2 PNG.
+const TINY_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0,
+    0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 56, 33, 39, 247, 31, 25,
+    51, 160, 11, 0, 0, 15, 53, 16, 25, 155, 168, 7, 244, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+
+/// Remote images served from memory; remembers every URL asked for.
+#[derive(Default)]
+struct FakeRemote {
+    asked: Mutex<Vec<String>>,
+}
+
+impl RemoteFetch for FakeRemote {
+    fn fetch(
+        &self,
+        url: &str,
+    ) -> romail_core::async_channel::Receiver<romail_core::Result<Vec<u8>>> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        let (reply, receiver) = romail_core::async_channel::bounded(1);
+        reply.try_send(Ok(TINY_PNG.to_vec())).ok();
+        receiver
+    }
+}
+
+impl FakeRemote {
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
 
 fn set_reading(
     cx: &mut VisualTestContext,
@@ -3959,20 +3994,33 @@ fn set_reading(
 }
 
 /// The thread whose last message is [`DESIGNED_HTML`], open in the reader,
-/// with fake web views installed.
+/// with remote images served by a [`FakeRemote`].
 fn open_designed(
     cx: &mut TestAppContext,
 ) -> (
     Fixture,
-    romail_app::ui::reader::designed::FakeHtmlSurfaces,
+    Arc<FakeRemote>,
     ThreadKey,
     usize,
     &mut VisualTestContext,
 ) {
-    let html = Arc::new(DESIGNED_HTML.to_owned());
+    open_designed_with(DESIGNED_HTML, cx)
+}
+
+fn open_designed_with<'a>(
+    html: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Fixture,
+    Arc<FakeRemote>,
+    ThreadKey,
+    usize,
+    &'a mut VisualTestContext,
+) {
+    let html = Arc::new(html.to_owned());
     let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
-    let fake = romail_app::ui::reader::designed::FakeHtmlSurfaces::new();
-    cx.update(|_, cx| fake.install(cx));
+    let remote = Arc::new(FakeRemote::default());
+    cx.update(|_, cx| install_remote(remote.clone(), cx));
     cx.simulate_resize(size(px(1200.), px(800.)));
     let key = inbox_details(&fixture.provider)
         .remove(3)
@@ -3984,135 +4032,219 @@ fn open_designed(
     let last = fixture
         .reader
         .read_with(cx, |reader, _| reader.thread().unwrap().messages.len() - 1);
-    (fixture, fake, key, last, cx)
+    (fixture, remote, key, last, cx)
+}
+
+/// The text runs of a laid-out message, in drawing order.
+fn designed_words(layout: &romail_html::Layout) -> Vec<String> {
+    layout
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            romail_html::Item::Text { text, .. } if !text.trim().is_empty() => {
+                Some(text.trim().to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where a document point of message `index` is in the window.
+fn designed_point(
+    reader: &Entity<Reader>,
+    index: usize,
+    x: f32,
+    y: f32,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let page = cx
+        .debug_bounds("message-designed")
+        .expect("the page is drawn");
+    let scale = reader.read_with(cx, |reader, _| reader.designed_layout(index).unwrap().scale);
+    gpui::point(page.origin.x + px(x * scale), page.origin.y + px(y * scale))
 }
 
 #[gpui::test]
-fn full_html_is_opt_in_and_each_message_can_switch(cx: &mut TestAppContext) {
-    let (fixture, fake, _key, last, cx) = open_designed(cx);
+fn full_html_is_laid_out_and_drawn_natively_and_each_message_can_switch(cx: &mut TestAppContext) {
+    let (fixture, remote, _key, last, cx) = open_designed(cx);
     let reader = fixture.reader.clone();
 
-    // Off by default: the readable view, no web view made, but the switch
-    // is offered on the HTML message.
+    // Off by default: the readable view, nothing laid out or fetched, but
+    // the switch is offered on the HTML message.
     reader.read_with(cx, |reader, _| {
         assert!(!reader.shows_designed(last));
         assert!(reader.can_show_designed(last));
-        assert_eq!(reader.designed_views(), 0);
+        assert!(reader.designed_layout(last).is_none());
     });
-    assert_eq!(fake.created(), 0);
+    assert!(remote.asked().is_empty());
 
     // "Show as designed" on this message only.
     reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
     cx.run_until_parked();
-    reader.read_with(cx, |reader, _| {
+    let layout = reader.read_with(cx, |reader, _| {
         assert!(reader.shows_designed(last));
-        assert_eq!(reader.designed_views(), 1);
-        assert_eq!(reader.designed_height(last), None, "not measured yet");
+        reader.designed_layout(last).expect("laid out")
     });
-    assert_eq!((fake.created(), fake.live()), (1, 1));
-    assert!(fake.drawn() > 0, "the web view is on screen");
-    let document = fake.documents().remove(0);
-    assert!(document.starts_with("<!doctype html><meta http-equiv=\"Content-Security-Policy\""));
-    assert!(document.contains("script-src 'none'"));
-    // Remote images default on: the policy lets them load.
+    let words = designed_words(&layout).join(" ");
+    assert!(words.contains("Spring"), "{words}");
+    assert!(words.contains("half"), "{words}");
+    assert!(words.contains("Shop"), "{words}");
     assert!(
-        document.contains("img-src data: https: http:"),
-        "{document}"
+        !words.contains("document.title"),
+        "scripts are removed: {words}"
     );
-    assert!(document.contains("<h1>Spring sale</h1>"));
+    // The row is as tall as the laid-out page.
+    let page = cx
+        .debug_bounds("message-designed")
+        .expect("the page is drawn");
+    assert!(
+        (f32::from(page.size.height) - layout.height).abs() <= 1.,
+        "{page:?} vs {}",
+        layout.height
+    );
+    assert!(layout.height > 100.);
 
-    // The web view measures its content; the row takes that height.
-    fake.emit(
-        0,
-        romail_app::ui::reader::designed::SurfaceEvent::Height(1234.),
+    // Remote images load by default: over HTTPS (`http` upgraded), never
+    // the style sheet.
+    let mut asked = remote.asked();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "https://cdn.example/banner.png",
+            "https://tracker.example/pixel.gif"
+        ]
     );
-    cx.run_until_parked();
-    reader.read_with(cx, |reader, _| {
-        assert_eq!(reader.designed_height(last), Some(1234.));
-    });
-
-    // A link click in the page opens outside, through the reader's own
-    // link path (never inside the web view).
-    assert_eq!(cx.opened_url(), None);
-    fake.emit(
-        0,
-        romail_app::ui::reader::designed::SurfaceEvent::OpenLink("javascript:alert(1)".into()),
-    );
-    cx.run_until_parked();
-    assert_eq!(cx.opened_url(), None, "unsafe schemes are never opened");
-    fake.emit(
-        0,
-        romail_app::ui::reader::designed::SurfaceEvent::OpenLink(
-            "https://shop.example/sale".into(),
+    let images = reader.read_with(cx, |reader, _| reader.designed_images(last));
+    assert!(
+        matches!(
+            images.get("https://cdn.example/banner.png"),
+            Some(ImageState::Ready(_))
         ),
+        "{images:?}"
     );
+    // The banner arrived and the page was laid out again with its size.
+    let layout = reader.read_with(cx, |reader, _| reader.designed_layout(last).unwrap());
+    let banner = layout
+        .items
+        .iter()
+        .find_map(|item| match item {
+            romail_html::Item::Image { src, rect, .. } if src.contains("banner") => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the banner is drawn: {:#?}", layout.items));
+    assert_eq!((banner.width, banner.height), (4., 2.));
+
+    // A click on the link opens it through the reader's link path; a
+    // click on plain text opens nothing.
+    let link = layout
+        .links
+        .iter()
+        .find(|link| link.href == "https://shop.example/sale")
+        .expect("the link is found");
+    let rect = link.rects[0];
+    let text_rect = layout
+        .items
+        .iter()
+        .find_map(|item| match item {
+            romail_html::Item::Text { text, rect, .. } if text.contains("Everything") => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let plain = designed_point(&reader, last, text_rect.x + 2., text_rect.y + 2., cx);
+    cx.simulate_click(plain, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), None);
+    let on_link = designed_point(
+        &reader,
+        last,
+        rect.x + rect.width / 2.,
+        rect.y + rect.height / 2.,
+        cx,
+    );
+    cx.simulate_mouse_move(on_link, None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_click(on_link, gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://shop.example/sale")
     );
 
-    // Back to the readable view: the web view is released.
+    // Back to the readable view: the document is dropped.
     reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
     cx.run_until_parked();
     reader.read_with(cx, |reader, _| {
         assert!(!reader.shows_designed(last));
-        assert_eq!(reader.designed_views(), 0);
+        assert!(reader.designed_layout(last).is_none());
     });
-    assert_eq!(fake.live(), 0);
+    assert!(cx.debug_bounds("message-designed").is_none());
 }
 
 #[gpui::test]
 fn the_setting_shows_html_mail_as_designed_and_remote_images_can_be_blocked(
     cx: &mut TestAppContext,
 ) {
-    let (fixture, fake, key, last, cx) = open_designed(cx);
+    let (fixture, remote, key, last, cx) = open_designed(cx);
     let reader = fixture.reader.clone();
 
     set_reading(cx, |reading| reading.full_html = true);
-    reader.read_with(cx, |reader, _| assert!(reader.shows_designed(last)));
-    assert_eq!((fake.created(), fake.live()), (1, 1));
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.shows_designed(last));
+        assert!(reader.designed_layout(last).is_some());
+    });
+    assert_eq!(remote.asked().len(), 2);
     // Messages without an HTML part stay readable.
-    let messages = reader.read_with(cx, |reader, _| reader.thread().unwrap().messages.len());
     for index in 0..last {
         reader.read_with(cx, |reader, _| {
             assert!(!reader.shows_designed(index));
             assert!(!reader.can_show_designed(index));
         });
     }
-    assert!(messages >= 1);
 
-    // "Load remote images" off: a new web view whose document loads
-    // nothing remote (and has no `<link>` left to preconnect with).
-    set_reading(cx, |reading| reading.full_html_remote_images = false);
-    assert_eq!((fake.created(), fake.live()), (2, 1));
-    let blocked = fake.documents().remove(1);
-    assert!(blocked.contains("img-src data:;"), "{blocked}");
-    assert!(!blocked.contains("https: http:"));
-    assert!(!blocked.contains("preconnect"));
+    // "Load remote images" off: laid out again, nothing remote fetched,
+    // the images say they were blocked.
+    set_reading(cx, |reading| reading.load_remote_images = false);
+    let images = reader.read_with(cx, |reader, _| {
+        assert!(reader.designed_layout(last).is_some());
+        reader.designed_images(last)
+    });
+    assert_eq!(remote.asked().len(), 2, "nothing more was fetched");
+    assert_eq!(images.len(), 2, "{images:?}");
     assert!(
-        blocked.contains("https://cdn.example/banner.png"),
-        "markup kept, load blocked"
+        images
+            .values()
+            .all(|state| matches!(state, ImageState::Blocked)),
+        "{images:?}"
     );
 
     // The message's own "Readable view" wins over the setting.
     reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
     cx.run_until_parked();
-    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
-    assert_eq!(fake.live(), 0);
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.shows_designed(last));
+        assert!(reader.designed_layout(last).is_none());
+    });
     reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
     cx.run_until_parked();
-    assert_eq!(fake.live(), 1);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.designed_layout(last).is_some())
+    });
 
-    // Collapsing the message releases its web view; expanding makes one.
+    // Collapsing the message drops its document; expanding lays it out.
     keys(cx, ":");
-    reader.read_with(cx, |reader, _| assert!(!reader.expanded()[last]));
-    assert_eq!(fake.live(), 0);
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.expanded()[last]);
+        assert!(reader.designed_layout(last).is_none());
+    });
     keys(cx, ";");
-    assert_eq!(fake.live(), 1);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.designed_layout(last).is_some())
+    });
 
-    // Another conversation: every web view of this one goes, and the
-    // per-message choice does not follow.
+    // Another conversation: the per-message choice does not follow.
     let other = inbox_details(&fixture.provider)
         .remove(5)
         .summary
@@ -4120,118 +4252,231 @@ fn the_setting_shows_html_mail_as_designed_and_remote_images_can_be_blocked(
         .clone();
     assert_ne!(other, key);
     read_thread(&fixture, &other, cx);
-    assert_eq!(fake.live(), 0);
 
     // Setting off again: readable everywhere.
     read_thread(&fixture, &key, cx);
-    assert_eq!(fake.live(), 1);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.designed_layout(last).is_some())
+    });
     set_reading(cx, |reading| reading.full_html = false);
-    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
-    assert_eq!(fake.live(), 0);
-}
-
-#[gpui::test]
-fn a_failed_web_view_falls_back_to_the_readable_view(cx: &mut TestAppContext) {
-    let (fixture, fake, _key, last, cx) = open_designed(cx);
-    let reader = fixture.reader.clone();
-    set_reading(cx, |reading| reading.full_html = true);
-    assert_eq!(fake.live(), 1);
-    fake.emit(
-        0,
-        romail_app::ui::reader::designed::SurfaceEvent::Failed("process ended".into()),
-    );
-    cx.run_until_parked();
     reader.read_with(cx, |reader, _| {
         assert!(!reader.shows_designed(last));
-        assert!(
-            !reader.thread().unwrap().messages[last]
-                .body
-                .blocks
-                .is_empty()
-        );
-    });
-    assert_eq!(fake.live(), 0);
-
-    // No web view at all (refused by the platform): readable too.
-    fake.refuse(true);
-    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
-    cx.run_until_parked();
-    cx.run_until_parked();
-    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
-    assert_eq!(fake.live(), 0);
-}
-
-#[gpui::test]
-fn without_a_web_view_full_html_is_not_offered(cx: &mut TestAppContext) {
-    // No factory installed: Windows, or any platform without WebKit.
-    let html = Arc::new(DESIGNED_HTML.to_owned());
-    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
-    let key = inbox_details(&fixture.provider)
-        .remove(3)
-        .summary
-        .key
-        .clone();
-    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
-    read_thread(&fixture, &key, cx);
-    set_reading(cx, |reading| reading.full_html = true);
-    fixture.reader.read_with(cx, |reader, _| {
-        let last = reader.thread().unwrap().messages.len() - 1;
-        assert!(!reader.shows_designed(last));
-        assert!(!reader.can_show_designed(last));
-        assert_eq!(reader.designed_views(), 0);
+        assert!(reader.designed_layout(last).is_none());
     });
 }
 
 #[gpui::test]
-fn keys_keep_working_after_a_click_in_the_page_and_come_back_when_it_goes(cx: &mut TestAppContext) {
-    let (fixture, fake, _key, _last, cx) = open_designed(cx);
+fn text_dragged_over_in_the_page_is_selected_and_copied(cx: &mut TestAppContext) {
+    let (fixture, _remote, _key, last, cx) = open_designed(cx);
     let reader = fixture.reader.clone();
     set_reading(cx, |reading| reading.full_html = true);
-    fake.emit(
-        0,
-        romail_app::ui::reader::designed::SurfaceEvent::Height(4000.),
-    );
-    cx.run_until_parked();
     cx.update(|window, _| window.activate_window());
-
-    // A click in the page gives it the keyboard (text selection, copy).
-    let page = fake.focus_handle(0).unwrap();
-    let reader_focus = reader.read_with(cx, gpui::Focusable::focus_handle);
-    cx.update(|window, cx| window.focus(&page, cx));
+    let layout = reader.read_with(cx, |reader, _| reader.designed_layout(last).unwrap());
+    let rect_of = |word: &str| {
+        layout
+            .items
+            .iter()
+            .find_map(|item| match item {
+                romail_html::Item::Text { text, rect, .. } if text.contains(word) => Some(*rect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (from, to) = (rect_of("Spring"), rect_of("price"));
+    let start = designed_point(&reader, last, from.x + 0.5, from.y + from.height / 2., cx);
+    let end = designed_point(&reader, last, to.right() - 0.5, to.y + to.height / 2., cx);
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(
+        end,
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
     cx.run_until_parked();
-    assert!(cx.update(|window, _| page.is_focused(window)));
-    assert!(!cx.update(|window, _| reader_focus.is_focused(window)));
-    // Keys the page leaves still reach the reader: `j` scrolls.
+    let selected = reader
+        .read_with(cx, |reader, _| reader.designed_selection(last))
+        .expect("text is selected");
+    assert!(selected.starts_with("Spring sale"), "{selected:?}");
+    assert!(selected.contains("half price"), "{selected:?}");
+    assert!(selected.contains('\n'), "lines stay apart: {selected:?}");
+    assert_eq!(cx.opened_url(), None, "a drag is not a click");
+
+    // The copy shortcut copies the selection, not the whole message.
+    keys(cx, if cfg!(windows) { "ctrl-c" } else { "cmd-c" });
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
+    assert_eq!(copied, selected);
+
+    // A click elsewhere clears it.
+    cx.simulate_click(start, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        reader.read_with(cx, |reader, _| reader.designed_selection(last)),
+        None
+    );
+}
+
+#[gpui::test]
+fn keys_keep_working_after_a_click_in_the_page(cx: &mut TestAppContext) {
+    let long = format!(
+        "<html><body>{}</body></html>",
+        "<p>A paragraph of the long newsletter, with <a href=\"https://x.example/\">a link</a>.</p>"
+            .repeat(200)
+    );
+    let (fixture, _remote, _key, last, cx) = open_designed_with(&long, cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    cx.update(|window, _| window.activate_window());
+    let reader_focus = reader.read_with(cx, gpui::Focusable::focus_handle);
+    assert!(cx.update(|window, _| reader_focus.is_focused(window)));
+
+    // A click in the page leaves the keyboard with the reader.
+    let inside = designed_point(&reader, last, 20., 20., cx);
+    cx.simulate_click(inside, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| reader_focus.is_focused(window)));
     let before = reader.read_with(cx, |reader, _| reader.scroll_top());
     keys(cx, "j j j");
     let after = reader.read_with(cx, |reader, _| reader.scroll_top());
-    assert!(
-        after > before,
-        "j scrolled from inside the page: {before} -> {after}"
-    );
+    assert!(after > before, "j scrolled: {before} -> {after}");
+    keys(cx, "k");
+    assert!(reader.read_with(cx, |reader, _| reader.scroll_top()) < after);
+}
 
-    // The page goes (the setting is turned off): the keys come back to the
-    // reader instead of going nowhere.
-    set_reading(cx, |reading| reading.full_html = false);
-    assert_eq!(fake.live(), 0);
-    assert!(cx.update(|window, _| reader_focus.is_focused(window)));
+/// Every message of the mail corpus with an HTML part lays out and draws
+/// as designed (no panic, a page with text), `cid:` images from its own
+/// parts included.
+#[gpui::test]
+fn every_corpus_mail_with_html_is_laid_out_and_drawn_as_designed(cx: &mut TestAppContext) {
+    let mut names: Vec<String> = std::fs::read_dir(corpus_path(""))
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            name.ends_with(".eml").then_some(name)
+        })
+        .collect();
+    names.sort();
+    let mut laid_out = 0;
+    for name in names {
+        let (parsed, _) = corpus(&name);
+        if parsed
+            .body
+            .html
+            .as_deref()
+            .is_none_or(|html| html.trim().is_empty())
+        {
+            continue;
+        }
+        let dir = temp_dir("designed-corpus");
+        let mut cx = TestAppContext::build(cx.dispatcher.clone(), None);
+        let (fixture, vcx) = open_with(
+            |service| {
+                service.corpus_body = Some(parsed.body.clone());
+                service.corpus_parts = Some(parsed.attachments.clone());
+                service.attachments_dir = Some(dir.clone());
+            },
+            &mut cx,
+        );
+        vcx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+        vcx.simulate_resize(size(px(1200.), px(900.)));
+        set_reading(vcx, |reading| {
+            reading.full_html = true;
+            reading.prefer_plain_text = false;
+        });
+        let key = inbox_details(&fixture.provider)[3].summary.key.clone();
+        read_thread(&fixture, &key, vcx);
+        let last = fixture
+            .reader
+            .read_with(vcx, |reader, _| reader.thread().unwrap().messages.len() - 1);
+        let (layout, images) = fixture.reader.read_with(vcx, |reader, _| {
+            assert!(reader.shows_designed(last), "{name}");
+            (reader.designed_layout(last), reader.designed_images(last))
+        });
+        let layout = layout.unwrap_or_else(|| panic!("{name}: not laid out"));
+        assert!(layout.height > 20., "{name}: {}", layout.height);
+        let pictures = layout
+            .items
+            .iter()
+            .any(|item| matches!(item, romail_html::Item::Image { .. }));
+        assert!(
+            !designed_words(&layout).is_empty() || pictures,
+            "{name}: nothing drawn"
+        );
+        assert!(
+            vcx.debug_bounds("message-designed").is_some(),
+            "{name}: not drawn"
+        );
+        if name.starts_with("17") {
+            let cids: Vec<_> = images
+                .iter()
+                .filter(|(src, _)| src.starts_with("cid:"))
+                .collect();
+            assert!(!cids.is_empty(), "{name}: {images:?}");
+            assert!(
+                cids.iter()
+                    .all(|(_, state)| matches!(state, ImageState::Ready(_))),
+                "{name}: {images:?}"
+            );
+        }
+        // Scroll through it: every part of the page is drawn once.
+        keys(vcx, "shift-g");
+        keys(vcx, "g g");
+        laid_out += 1;
+        vcx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+    assert!(laid_out >= 15, "{laid_out} corpus mails with HTML");
+}
 
-    // Same when the conversation changes under a focused page.
-    set_reading(cx, |reading| reading.full_html = true);
-    let page = fake.focus_handle(1).unwrap();
-    cx.update(|window, cx| window.focus(&page, cx));
-    cx.run_until_parked();
-    let other = inbox_details(&fixture.provider)
-        .remove(5)
-        .summary
-        .key
-        .clone();
-    fixture.shell.update_in(cx, |shell, _, cx| {
-        shell
-            .mailbox()
-            .update(cx, |mailbox, cx| mailbox.set_open_thread(Some(other), cx));
+/// Open time of a ~1 MB HTML mail shown as designed, text measured by
+/// CoreText (the large-HTML perf fixture). Prints its numbers:
+///
+/// ```text
+/// cargo test -p romail-app --release --test reader designed_open_time -- --nocapture --ignored
+/// ```
+#[test]
+#[ignore = "a measurement; run by hand"]
+fn designed_open_time_of_a_large_html_mail() {
+    with_real_text_system("designed_open_time_of_a_large_html_mail", |cx| {
+        let html = Arc::new(big_html(1024 * 1024));
+        let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+        cx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        set_reading(cx, |reading| reading.full_html = true);
+        let details = inbox_details(&fixture.provider);
+        read_thread(&fixture, &details[5].summary.key, cx);
+        let key = details[3].summary.key.clone();
+        *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+        let perf = fixture.shell.update(cx, |shell, cx| {
+            shell.set_perf_overlay_visible(true, cx);
+            shell.perf().clone()
+        });
+        perf.keep_everything();
+        let started = Instant::now();
+        read_thread(&fixture, &key, cx);
+        let wall = started.elapsed();
+        let report = perf.report();
+        let reader = fixture.reader.clone();
+        let last = reader.read_with(cx, |r, _| r.thread().unwrap().messages.len() - 1);
+        let (open, layout) = reader.read_with(cx, |r, _| {
+            (r.designed_open_time(last), r.designed_layout(last).unwrap())
+        });
+        eprintln!(
+            "designed 1 MB: {} B html, first layout {:.0} ms after asked, open (wall) {:.0} ms, \
+             {} items, {} links, height {:.0}, frames {report}",
+            html.len(),
+            ms(open.unwrap()),
+            ms(wall),
+            layout.items.len(),
+            layout.links.len(),
+            layout.height,
+        );
+        perf.keep_everything();
+        for _ in 0..30 {
+            keys(cx, "space");
+        }
+        eprintln!("designed 1 MB paging: {}", perf.report());
     });
-    cx.run_until_parked();
-    assert_eq!(fake.live(), 0);
-    assert!(cx.update(|window, _| reader_focus.is_focused(window)));
 }

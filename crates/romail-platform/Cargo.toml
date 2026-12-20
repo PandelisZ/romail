@@ -40,8 +40,6 @@ objc2-core-foundation.workspace = true
 # the same version is already in the lock file through GPUI and objc2-app-kit.
 objc2-quartz-core = "0.3"
 block2.workspace = true
-# WKWebView for full-HTML mail (`webview`).
-objc2-web-kit.workspace = true
 dispatch2.workspace = true
 # Keychain-backed `SecretStore` (MCP bearer token).
 security-framework.workspace = true

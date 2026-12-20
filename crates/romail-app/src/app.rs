@@ -328,9 +328,14 @@ pub fn run(options: LaunchOptions) {
         AppState::install(backend.services(), cx);
         crate::startup::mark("state_installed");
         init(&options, cx);
-        // Full HTML ("Show emails as designed"): WebKit on macOS; nothing
-        // elsewhere (the setting is then hidden and mail stays readable).
-        crate::ui::reader::designed::install_platform(cx);
+        // Remote images of mail shown as designed (full HTML), with their
+        // disk cache in the data directory.
+        crate::ui::reader::designed::images::install_remote(
+            Arc::new(crate::ui::reader::designed::images::RemoteImages::new(
+                Some(backend.config().paths.mail_image_cache_dir()),
+            )),
+            cx,
+        );
         crate::startup::mark("init_done");
         integration::ui::install(backend.clone(), cx);
         crate::updates::install(&options, cx);

@@ -144,7 +144,7 @@ pub enum RowId {
     PreferPlainText,
     /// Full HTML ("Show emails as designed") and its remote images.
     FullHtml,
-    FullHtmlRemoteImages,
+    LoadRemoteImages,
     // ---- general: start-up, updates, sender pictures (round 4) ----
     OpenAtLogin,
     UpdatesAutoCheck,

@@ -10,6 +10,7 @@ members = [
     "crates/romail-platform",
     "crates/romail-canvas",
     "crates/romail-avatars",
+    "crates/romail-html",
     "crates/romail-app",
 ]
 
@@ -32,6 +33,7 @@ romail-platform = { path = "crates/romail-platform" }
 # avatar resolver/cache. See ARCHITECTURE.md section 21.
 romail-canvas = { path = "crates/romail-canvas" }
 romail-avatars = { path = "crates/romail-avatars" }
+romail-html = { path = "crates/romail-html" }
 
 # ---- UI ---------------------------------------------------------------------
 # GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the
@@ -100,23 +102,6 @@ objc2-app-kit = "0.3"
 objc2-user-notifications = "0.3"
 objc2-core-foundation = "0.3"
 block2 = "0.6"
-# WKWebView for the opt-in "Show emails as designed" (full HTML) reader mode.
-# Same objc2 0.6 / 0.3 generation as above; GPUI's `NativeView` hosts it.
-objc2-web-kit = { version = "0.3", default-features = false, features = [
-    "std",
-    "block2",
-    "objc2-app-kit",
-    "objc2-core-foundation",
-    "WKWebView",
-    "WKWebViewConfiguration",
-    "WKPreferences",
-    "WKWebpagePreferences",
-    "WKNavigation",
-    "WKNavigationAction",
-    "WKNavigationDelegate",
-    "WKFrameInfo",
-    "WKWebsiteDataStore",
-] }
 dispatch2 = "0.3"
 regex = "1"
 
@@ -137,6 +122,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ti
 # decoders in `romail-avatars::decode` (size and pixel caps, no panics).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
 resvg = { version = "0.51", default-features = false }
+# Full-HTML mail layout (`romail-html`): litehtml, vendored C++17 source
+# built by its own build script (needs a C++17 compiler: Xcode's clang on
+# macOS, MSVC on Windows). `email` adds its sanitiser, charset decoding,
+# legacy-attribute preprocessing and email master stylesheet.
+litehtml = { version = "0.2.6", features = ["email"] }
 
 # ---- misc -------------------------------------------------------------------
 anyhow = "1"
@@ -169,6 +159,12 @@ debug = "line-tables-only"
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 [profile.dev.package.sha2]
+opt-level = 3
+# Same for litehtml's C++ (`cc` takes the profile's opt-level): unoptimised
+# layout makes every full-HTML mail slow to open in the demo and tests.
+[profile.dev.package.litehtml-sys]
+opt-level = 3
+[profile.dev.package.litehtml]
 opt-level = 3
 
 # Tuned for launch time and scrolling: cross-crate inlining (thin LTO), few

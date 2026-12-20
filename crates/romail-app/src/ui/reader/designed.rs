@@ -1,745 +1,705 @@
 //! **Full HTML** ("Show emails as designed", `[reading] full_html`).
 //!
-//! Opt-in: an HTML message is shown with the system web engine instead of
-//! the readable renderer, exactly as its sender laid it out. The readable
-//! view stays the default, the fallback (no web view on this platform, the
-//! web view failed) and one click away per message.
+//! An HTML message can be shown as its sender designed it instead of in the
+//! readable renderer. Off by default; one click away per message ("Show as
+//! designed" / "Readable view"); a message that cannot be laid out falls
+//! back to readable.
 //!
-//! * The document handed to the web view is built here, off the UI thread
-//!   ([`load_document`], [`prepare_document`]): `cid:` images become `data:`
-//!   URIs from the message's own parts (the same bytes the readable view
-//!   decodes, `inline_images`), and a Content-Security-Policy written in
-//!   front of the sender's markup allows no script, frame, object, form
-//!   target or base URL, and (with "Load remote images" off) no `http(s)`
-//!   load at all. `<link>` elements go too when remote loads are off.
-//! * The web view itself is behind [`HtmlSurfaceFactory`]: on macOS a
-//!   locked-down `WKWebView` (`romail_platform::webview::MailWebView`) in a
-//!   GPUI `NativeView`, which GPUI moves, clips and hides with its element
-//!   every frame and paints overlays (palette, menus, sheets, toasts) over.
-//!   Tests install [`FakeHtmlSurfaces`]; with no factory installed (Windows,
-//!   GPUI test windows) full HTML is simply unavailable.
+//! * **Layout** is litehtml's (`romail-html`): the sender's HTML goes
+//!   through litehtml's email preparation (charset, legacy attributes, the
+//!   sanitiser), then litehtml lays it out at the card's width with text
+//!   measured by GPUI ([`measure`]), on the background executor. Its draw
+//!   calls are recorded as a display list ([`romail_html::Layout`]).
+//! * **Painting** is GPUI's ([`element::DesignedBody`]): quads, borders,
+//!   gradients, images and text shaped by the window's text system. Only
+//!   what is on screen is painted; the display list is kept per message and
+//!   width, and litehtml runs again only when the width changes or images
+//!   arrive.
+//! * **Nothing in a message runs**: there is no script engine, forms and
+//!   frames are removed by the sanitiser, external style sheets are never
+//!   fetched (`import_css` returns nothing), and a link opens only on an
+//!   explicit click, through the reader's link path (`body::open_link`:
+//!   `http(s)` and `mailto:` only).
+//! * **Images** ([`images`]): `cid:` parts of the message, `data:` URIs,
+//!   and remote `http(s)` images (HTTPS only, no cookies) unless Settings >
+//!   Reading "Load remote images" (on by default) is off.
+//! * The page is the sender's: it is drawn on a white "paper" card in both
+//!   light and dark mode, never inverted.
 
-use super::inline_images::{MAX_IMAGES_PER_THREAD, MAX_INPUT_BYTES, normalize_cid};
-use base64::Engine as _;
+pub mod element;
+pub mod images;
+pub mod measure;
+
+use super::{LoadedThread, Reader, ReaderRow, body};
+use crate::state::AppState;
+use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y;
+use element::{DesignedBody, Paint, ViewState};
 use gpui::{
-    AnyElement, App, FocusHandle, Global, InteractiveElement, IntoElement, Styled, Window, div,
+    AnyElement, App, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement,
+    Role, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
-use romail_core::service::MailService;
-use romail_core::{AccountId, Attachment, CancelToken, MessageId};
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use images::{ImageState, Source};
+use romail_core::{AccountId, Attachment, MessageId};
+use romail_html::{Layout, Prepared};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// Height of a message shown as designed until its content is measured.
-pub const INITIAL_HEIGHT: f32 = 160.;
+/// Height of a message shown as designed until it is laid out.
+pub const PLACEHOLDER_HEIGHT: f32 = 160.;
 /// Largest HTML part shown as designed; bigger ones stay readable.
 pub const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
-/// `data:` bytes inlined into one document.
-const MAX_INLINE_BYTES_PER_MESSAGE: usize = 24 * 1024 * 1024;
+/// Layouts (widths) kept per message.
+const LAYOUTS_KEPT: usize = 3;
 
-// ---------------------------------------------------------------------------
-// The document
-// ---------------------------------------------------------------------------
-
-/// The Content-Security-Policy every full-HTML document carries. Remote
-/// images on lets `http(s)` images, styles and fonts load; off allows
-/// nothing but `data:`. Scripts, frames, objects, media, workers, fetches,
-/// form targets and `<base>` are never allowed.
-pub fn content_security_policy(allow_remote: bool) -> String {
-    let remote = if allow_remote { " https: http:" } else { "" };
-    format!(
-        "default-src 'none'; img-src data:{remote}; style-src 'unsafe-inline' data:{remote}; \
-         font-src data:{remote}; media-src 'none'; script-src 'none'; object-src 'none'; \
-         frame-src 'none'; child-src 'none'; worker-src 'none'; connect-src 'none'; \
-         form-action 'none'; base-uri 'none'"
-    )
+/// Full HTML in the reader: the settings as of the last draw, per-message
+/// choices and the documents of the messages shown as designed.
+pub(super) struct DesignedState {
+    /// Settings > Reading "Show emails as designed".
+    pub(super) by_default: bool,
+    /// Settings > Reading "Load remote images".
+    pub(super) remote: bool,
+    /// "Show as designed" / "Readable view" on one message, over the
+    /// setting (this visit of the conversation).
+    pub(super) choice: HashMap<MessageId, bool>,
+    /// Messages that could not be laid out: readable.
+    pub(super) failed: HashSet<MessageId>,
+    docs: HashMap<MessageId, Doc>,
+    next_id: u64,
 }
 
-/// What goes in front of the sender's markup: the policy (first, so it
-/// governs every element after it), no DNS prefetching, no referrer, a
-/// light colour scheme (mail designed for white stays on white in Dark
-/// Mode) and a page that is only as tall as its content (the view is sized
-/// to it).
-fn prelude(allow_remote: bool) -> String {
-    format!(
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\
-         <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\
-         <meta name=\"referrer\" content=\"no-referrer\">\
-         <meta name=\"color-scheme\" content=\"light only\">\
-         <style>html,body{{height:auto!important;min-height:0!important}}</style>",
-        content_security_policy(allow_remote)
-    )
-}
-
-/// Where [`prelude`] goes: after a byte-order mark, leading comments and
-/// the doctype (anything before the doctype would put the page in quirks
-/// mode), before everything else.
-fn insertion_point(html: &str) -> usize {
-    let mut at = 0;
-    if html.starts_with('\u{feff}') {
-        at = '\u{feff}'.len_utf8();
-    }
-    loop {
-        let rest = &html[at..];
-        let trimmed = rest.trim_start();
-        at += rest.len() - trimmed.len();
-        if trimmed.starts_with("<!--") {
-            match trimmed.find("-->") {
-                Some(end) => at += end + 3,
-                None => return at,
-            }
-        } else {
-            break;
+impl DesignedState {
+    pub(super) fn new() -> Self {
+        Self {
+            by_default: false,
+            remote: true,
+            choice: HashMap::new(),
+            failed: HashSet::new(),
+            docs: HashMap::new(),
+            next_id: 0,
         }
     }
-    let rest = &html[at..];
-    // `get`: the ninth byte may fall inside a character.
-    if rest
-        .get(..9)
-        .is_some_and(|head| head.eq_ignore_ascii_case("<!doctype"))
-        && let Some(end) = rest.find('>')
-    {
-        at += end + 1;
-    }
-    at
-}
 
-/// The document a web view loads for `html`: `cid:` references replaced
-/// by `cids` (normalised Content-ID -> `data:` URI), `<link>` elements
-/// removed when remote loads are off (a preconnect or DNS prefetch would
-/// reach the sender's server without any fetch the policy could stop), and
-/// the [`prelude`] in front.
-pub fn prepare_document(html: &str, cids: &HashMap<String, String>, allow_remote: bool) -> String {
-    let rewritten = rewrite_cid_urls(html, cids);
-    let body = if allow_remote {
-        rewritten
-    } else {
-        strip_link_tags(&rewritten)
-    };
-    let at = insertion_point(&body);
-    let prelude = prelude(allow_remote);
-    let mut out = String::with_capacity(body.len() + prelude.len());
-    out.push_str(&body[..at]);
-    out.push_str(&prelude);
-    out.push_str(&body[at..]);
-    out
-}
-
-/// Byte ranges of the `cid:` URLs in `html` (attribute values and CSS
-/// `url()`s: the `cid:` follows a quote, `=` or `(`), with the
-/// normalised Content-ID each names.
-fn cid_references(html: &str) -> Vec<(std::ops::Range<usize>, String)> {
-    let bytes = html.as_bytes();
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(found) = find_ascii_ci(&bytes[from..], b"cid:") {
-        let start = from + found;
-        from = start + 4;
-        let before = bytes[..start]
-            .iter()
-            .rev()
-            .find(|byte| !byte.is_ascii_whitespace());
-        if !matches!(before, Some(b'"' | b'\'' | b'(' | b'=')) {
-            continue;
-        }
-        let end = bytes[from..]
-            .iter()
-            .position(|byte| {
-                byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'' | b')' | b'>' | b'<')
-            })
-            .map_or(bytes.len(), |len| from + len);
-        if end == from {
-            continue;
-        }
-        let raw = &html[from..end];
-        out.push((start..end, normalize_cid(&percent_decode(raw))));
-        from = end;
-    }
-    out
-}
-
-/// The normalised Content-IDs `html` refers to, each once, in order.
-pub fn referenced_cids(html: &str) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    cid_references(html)
-        .into_iter()
-        .map(|(_, cid)| cid)
-        .filter(|cid| seen.insert(cid.clone()))
-        .collect()
-}
-
-/// Replace every `cid:` URL that `cids` has a `data:` URI for. Others are
-/// left alone (the policy blocks them: a broken image, as in any client
-/// without the part).
-pub fn rewrite_cid_urls(html: &str, cids: &HashMap<String, String>) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut last = 0;
-    for (range, cid) in cid_references(html) {
-        if let Some(uri) = cids.get(&cid) {
-            out.push_str(&html[last..range.start]);
-            out.push_str(uri);
-            last = range.end;
-        }
-    }
-    out.push_str(&html[last..]);
-    out
-}
-
-/// Remove every `<link …>` element (stylesheets, icons, preconnect,
-/// prefetch, prerender).
-pub fn strip_link_tags(html: &str) -> String {
-    let bytes = html.as_bytes();
-    let mut out = String::with_capacity(html.len());
-    let mut last = 0;
-    let mut from = 0;
-    while let Some(found) = find_ascii_ci(&bytes[from..], b"<link") {
-        let start = from + found;
-        let after = start + 5;
-        from = after;
-        if !matches!(bytes.get(after), Some(b'>' | b'/') | None)
-            && !bytes.get(after).is_some_and(u8::is_ascii_whitespace)
-        {
-            continue; // `<linkfoo>`
-        }
-        // The end of the tag, skipping quoted attribute values.
-        let mut quote: Option<u8> = None;
-        let mut end = bytes.len();
-        for (offset, byte) in bytes[after..].iter().enumerate() {
-            match (quote, byte) {
-                (Some(q), b) if *b == q => quote = None,
-                (Some(_), _) => {}
-                (None, b'"' | b'\'') => quote = Some(*byte),
-                (None, b'>') => {
-                    end = after + offset + 1;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        out.push_str(&html[last..start]);
-        last = end;
-        from = end;
-    }
-    out.push_str(&html[last..]);
-    out
-}
-
-fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle))
-}
-
-fn percent_decode(raw: &str) -> String {
-    if !raw.contains('%') {
-        return raw.to_owned();
-    }
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-        {
-            out.push(h * 16 + l);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    (byte as char).to_digit(16).map(|digit| digit as u8)
-}
-
-/// A `data:` URI for an image part, or `None` when it is not a picture.
-/// The type comes from the bytes when the part's label is missing or
-/// generic; a label is only trusted when it is a plain `image/…` token (it
-/// ends up inside an attribute value).
-pub fn image_data_uri(mime: &str, bytes: &[u8]) -> Option<String> {
-    let label = mime.trim().to_ascii_lowercase();
-    let labelled = label
-        .strip_prefix("image/")
-        .filter(|sub| {
-            !sub.is_empty()
-                && sub
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
-        })
-        .map(|_| label.clone());
-    let mime = labelled.or_else(|| sniff_image(bytes).map(str::to_owned))?;
-    let mut uri = format!("data:{mime};base64,");
-    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut uri);
-    Some(uri)
-}
-
-fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
+    /// A different conversation: no choices, no documents.
+    pub(super) fn reset(&mut self) {
+        self.choice.clear();
+        self.failed.clear();
+        self.docs.clear();
     }
 }
 
-/// Build the document for one message: fetch the image parts its HTML
-/// refers to (from the account's own server and the on-disk cache, as the
-/// readable view does), inline them, and [`prepare_document`]. Blocking:
-/// background executor only. A part that cannot be had is left out.
-pub fn load_document(
-    service: &dyn MailService,
+/// One laid-out width of a document.
+struct Laid {
+    width: f32,
+    /// [`Doc::epoch`] it was laid out with.
+    epoch: u64,
+    layout: Arc<Layout>,
+}
+
+/// One message shown as designed.
+struct Doc {
+    id: u64,
+    /// Made with remote images allowed.
+    remote: bool,
     account: AccountId,
-    message: &MessageId,
-    attachments: &[Attachment],
-    html: &str,
-    allow_remote: bool,
-    cancel: &CancelToken,
-) -> String {
-    let mut cids = HashMap::new();
-    let mut budget = MAX_INLINE_BYTES_PER_MESSAGE;
-    for cid in referenced_cids(html)
-        .into_iter()
-        .take(MAX_IMAGES_PER_THREAD)
-    {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let Some(part) = attachments.iter().find(|attachment| {
-            attachment
-                .content_id
-                .as_deref()
-                .is_some_and(|id| normalize_cid(id) == cid)
-        }) else {
-            continue;
+    attachments: Arc<[Attachment]>,
+    prepared: Option<Arc<Prepared>>,
+    _prepare: Option<Task<()>>,
+    /// The width the element was last drawn at.
+    width: Option<f32>,
+    /// Most recent first.
+    layouts: Vec<Laid>,
+    /// The layout drawn now.
+    shown: Option<Arc<Layout>>,
+    /// The layout running now (at most one per message).
+    job: Option<Task<()>>,
+    /// Bumped when an image arrives (its size can change the layout).
+    epoch: u64,
+    images: Rc<HashMap<String, ImageState>>,
+    image_tasks: Vec<Task<()>>,
+    image_bytes: usize,
+    view: Rc<RefCell<ViewState>>,
+    /// When the document was asked for, until its first layout is drawn.
+    opened: Option<Instant>,
+    /// How long the first layout took to be ready (prepare + layout).
+    pub(super) first_layout: Option<Duration>,
+}
+
+impl Doc {
+    fn laid(&self, width: f32) -> Option<&Laid> {
+        self.layouts
+            .iter()
+            .find(|laid| (laid.width - width).abs() <= 0.5 && laid.epoch == self.epoch)
+    }
+
+    fn blocked_images(&self) -> usize {
+        self.images
+            .values()
+            .filter(|state| matches!(state, ImageState::Blocked))
+            .count()
+    }
+}
+
+impl Reader {
+    /// Whether message `index` of `thread` is shown as designed: it has an
+    /// HTML part to show, it did not fail, and the setting (or the
+    /// message's own choice) says so.
+    pub(super) fn shows_designed_in(&self, thread: &LoadedThread, index: usize) -> bool {
+        let (Some(display), Some(entry)) = (
+            thread.messages.get(index),
+            thread.detail.messages.get(index),
+        ) else {
+            return false;
         };
-        if part.size > MAX_INPUT_BYTES as u64 {
-            continue;
-        }
-        let bytes = service
-            .fetch_attachment(account, message, &part.part_id, cancel)
-            .and_then(|path| {
-                let length = std::fs::metadata(&path)?.len();
-                if length > MAX_INPUT_BYTES as u64 {
-                    return Err(romail_core::Error::invalid("inline image is too large"));
-                }
-                Ok(std::fs::read(&path)?)
-            });
-        match bytes {
-            Ok(bytes) if bytes.len() <= budget => {
-                if let Some(uri) = image_data_uri(&part.mime_type, &bytes) {
-                    budget -= bytes.len();
-                    cids.insert(cid, uri);
-                }
-            }
-            Ok(_) => {}
-            Err(error) => tracing::debug!(%error, "inline image of a full-HTML message not loaded"),
+        let id = &entry.message.id;
+        display.html.is_some()
+            && !self.designed.failed.contains(id)
+            && self
+                .designed
+                .choice
+                .get(id)
+                .copied()
+                .unwrap_or(self.designed.by_default)
+    }
+
+    /// Whether message `index` is shown as designed (full HTML).
+    pub fn shows_designed(&self, index: usize) -> bool {
+        self.thread
+            .as_deref()
+            .is_some_and(|thread| self.shows_designed_in(thread, index))
+    }
+
+    /// Whether message `index` can switch between the readable view and
+    /// the designed one.
+    pub fn can_show_designed(&self, index: usize) -> bool {
+        self.thread.as_deref().is_some_and(|thread| {
+            thread
+                .messages
+                .get(index)
+                .is_some_and(|display| display.html.is_some())
+        })
+    }
+
+    fn designed_doc(&self, index: usize) -> Option<&Doc> {
+        let id = &self
+            .thread
+            .as_deref()?
+            .detail
+            .messages
+            .get(index)?
+            .message
+            .id;
+        self.designed.docs.get(id)
+    }
+
+    /// The layout message `index` is drawn with, once there is one.
+    pub fn designed_layout(&self, index: usize) -> Option<Arc<Layout>> {
+        self.designed_doc(index)?.shown.clone()
+    }
+
+    /// The laid-out height of message `index` (app pixels), once known.
+    pub fn designed_height(&self, index: usize) -> Option<f32> {
+        Some(self.designed_layout(index)?.height)
+    }
+
+    /// What the reader knows about each image of message `index`.
+    pub fn designed_images(&self, index: usize) -> HashMap<String, ImageState> {
+        self.designed_doc(index)
+            .map(|doc| (*doc.images).clone())
+            .unwrap_or_default()
+    }
+
+    /// How long message `index` took from being asked for to its first
+    /// layout (prepare and layout, both off the UI thread).
+    pub fn designed_open_time(&self, index: usize) -> Option<Duration> {
+        self.designed_doc(index)?.first_layout
+    }
+
+    /// The text selected in message `index`, if any.
+    pub fn designed_selection(&self, index: usize) -> Option<String> {
+        let doc = self.designed_doc(index)?;
+        let layout = doc.shown.as_ref()?;
+        doc.view.borrow().selected_text(layout)
+    }
+
+    /// Select from `start` to `end` (text items and byte offsets) in
+    /// message `index`, as a drag would (tests).
+    pub fn select_designed(&mut self, index: usize, start: element::Caret, end: element::Caret) {
+        if let Some(doc) = self.designed_doc(index) {
+            doc.view.borrow_mut().selection = Some((start, end));
         }
     }
-    prepare_document(html, &cids, allow_remote)
-}
 
-// ---------------------------------------------------------------------------
-// The platform seam
-// ---------------------------------------------------------------------------
+    /// "Show as designed" / "Readable view" on message `index`.
+    pub fn toggle_designed(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.can_show_designed(index) {
+            return;
+        }
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let now = self.shows_designed_in(&thread, index);
+        let id = thread.detail.messages[index].message.id.clone();
+        self.message_cursor = index;
+        // Asking again after a failure tries again.
+        self.designed.failed.remove(&id);
+        self.designed.choice.insert(id, !now);
+        cx.notify();
+    }
 
-/// What a shown message's web view reports.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SurfaceEvent {
-    /// The content's height in points at the current width.
-    Height(f32),
-    /// A link was activated (it was not followed): open it as the readable
-    /// view would.
-    OpenLink(String),
-    /// The web view cannot show this message: fall back to readable.
-    Failed(String),
-}
+    /// Before the rows are built: the settings as they are now.
+    pub(super) fn sync_designed_settings(&mut self, cx: &App) {
+        let reading = &AppState::get(cx).config.reading;
+        self.designed.by_default = reading.full_html;
+        self.designed.remote = reading.load_remote_images;
+    }
 
-/// One message's web view, as the reader sees it.
-pub trait HtmlSurface {
-    /// The element to place where the body goes; it fills its parent.
-    fn element(&self) -> AnyElement;
-}
-
-/// Makes web views. Installed once per app ([`install`]).
-pub trait HtmlSurfaceFactory {
-    /// Start showing `document`. `on_event` is called on the main thread
-    /// from platform callbacks (queue, do not re-enter). `None` when the
-    /// view could not be made: the message stays readable.
-    fn create(
-        &self,
-        document: &str,
-        on_event: Box<dyn Fn(SurfaceEvent)>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Box<dyn HtmlSurface>>;
-}
-
-struct InstalledSurfaces(Rc<dyn HtmlSurfaceFactory>);
-impl Global for InstalledSurfaces {}
-
-/// Make full HTML available, with `factory`'s web views.
-pub fn install(factory: Rc<dyn HtmlSurfaceFactory>, cx: &mut App) {
-    cx.set_global(InstalledSurfaces(factory));
-}
-
-/// The platform's web views: WebKit on macOS, nothing elsewhere.
-pub fn install_platform(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    install(Rc::new(webkit::WebKitSurfaces), cx);
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
-}
-
-pub fn factory(cx: &App) -> Option<Rc<dyn HtmlSurfaceFactory>> {
-    cx.try_global::<InstalledSurfaces>()
-        .map(|installed| installed.0.clone())
-}
-
-/// Whether messages can be shown as designed here at all.
-pub fn available(cx: &App) -> bool {
-    cx.has_global::<InstalledSurfaces>()
-}
-
-#[cfg(target_os = "macos")]
-mod webkit {
-    use super::{HtmlSurface, HtmlSurfaceFactory, SurfaceEvent};
-    use gpui::{AnyElement, App, IntoElement, NativeView, Window};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use romail_platform::webview::{MailWebView, WebViewEvent};
-
-    pub struct WebKitSurfaces;
-
-    impl HtmlSurfaceFactory for WebKitSurfaces {
-        fn create(
-            &self,
-            document: &str,
-            on_event: Box<dyn Fn(SurfaceEvent)>,
-            window: &mut Window,
-            cx: &mut App,
-        ) -> Option<Box<dyn HtmlSurface>> {
-            // GPUI's own NSView takes the vertical scrolling over the mail.
-            let scroll_target =
-                window
-                    .window_handle()
-                    .ok()
-                    .and_then(|handle| match handle.as_raw() {
-                        RawWindowHandle::AppKit(appkit) => Some(appkit.ns_view),
-                        _ => None,
-                    });
-            let web = MailWebView::new(document, scroll_target, move |event| {
-                on_event(match event {
-                    WebViewEvent::ContentHeight(height) => SurfaceEvent::Height(height as f32),
-                    WebViewEvent::OpenLink(url) => SurfaceEvent::OpenLink(url),
-                    WebViewEvent::Failed(reason) => SurfaceEvent::Failed(reason),
+    /// After the rows are built: drop the documents no row shows any more
+    /// (collapsed, switched to readable, other conversation) or made with
+    /// the other remote-images setting.
+    pub(super) fn release_designed(&mut self) {
+        let wanted: HashSet<MessageId> = match &self.thread {
+            Some(thread) => self
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    ReaderRow::Designed(index) => thread
+                        .detail
+                        .messages
+                        .get(*index)
+                        .map(|entry| entry.message.id.clone()),
+                    _ => None,
                 })
-            })?;
-            // SAFETY: `ns_view` is a live WKWebView in no view hierarchy;
-            // GPUI owns its frame, visibility and order from here on.
-            let native = match unsafe { NativeView::new(web.ns_view(), window, cx) } {
-                Ok(native) => native,
-                Err(error) => {
-                    tracing::warn!(%error, "the full-HTML web view could not be shown");
-                    return None;
+                .collect(),
+            None => HashSet::new(),
+        };
+        let remote = self.designed.remote;
+        self.designed
+            .docs
+            .retain(|id, doc| wanted.contains(id) && doc.remote == remote);
+    }
+
+    /// Start preparing message `index`'s document (off the UI thread).
+    fn ensure_designed(
+        &mut self,
+        thread: &Arc<LoadedThread>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(display), Some(entry)) = (
+            thread.messages.get(index),
+            thread.detail.messages.get(index),
+        ) else {
+            return;
+        };
+        let id = entry.message.id.clone();
+        if self.designed.docs.contains_key(&id) {
+            return;
+        }
+        let Some(html) = display.html.clone() else {
+            return;
+        };
+        self.designed.next_id += 1;
+        let doc_id = self.designed.next_id;
+        let message = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move { Arc::new(romail_html::prepare(&html)) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(doc) = this.designed.docs.get_mut(&message) else {
+                    return;
+                };
+                if doc.id != doc_id {
+                    return;
+                }
+                doc.prepared = Some(prepared);
+                this.lay_out_designed(&message, cx);
+            })
+            .ok();
+        });
+        self.designed.docs.insert(
+            id,
+            Doc {
+                id: doc_id,
+                remote: self.designed.remote,
+                account: entry.message.account_id,
+                attachments: entry.message.attachments.clone().into(),
+                prepared: None,
+                _prepare: Some(task),
+                width: None,
+                layouts: Vec::new(),
+                shown: None,
+                job: None,
+                epoch: 0,
+                images: Rc::default(),
+                image_tasks: Vec::new(),
+                image_bytes: 0,
+                view: Rc::default(),
+                opened: Some(Instant::now()),
+                first_layout: None,
+            },
+        );
+    }
+
+    /// The element of `message` was drawn `width` wide.
+    fn designed_width(&mut self, message: &MessageId, width: f32, cx: &mut Context<Self>) {
+        let Some(doc) = self.designed.docs.get_mut(message) else {
+            return;
+        };
+        if doc.width.is_some_and(|known| (known - width).abs() <= 0.5) {
+            return;
+        }
+        doc.width = Some(width);
+        self.lay_out_designed(message, cx);
+    }
+
+    /// Make `message`'s layout current: a kept one for this width and
+    /// these images, or a new one (background). One layout runs at a time
+    /// per message; when it ends this runs again, so the latest width wins.
+    fn lay_out_designed(&mut self, message: &MessageId, cx: &mut Context<Self>) {
+        let Some(doc) = self.designed.docs.get_mut(message) else {
+            return;
+        };
+        let (Some(prepared), Some(width)) = (doc.prepared.clone(), doc.width) else {
+            return;
+        };
+        if doc.job.is_some() {
+            return;
+        }
+        if let Some(laid) = doc.laid(width) {
+            if !doc
+                .shown
+                .as_ref()
+                .is_some_and(|shown| Arc::ptr_eq(shown, &laid.layout))
+            {
+                doc.shown = Some(laid.layout.clone());
+                self.designed_resized(message, cx);
+            }
+            return;
+        }
+        let epoch = doc.epoch;
+        let sizes: HashMap<String, (f32, f32)> = doc
+            .images
+            .iter()
+            .filter_map(|(src, state)| match state {
+                ImageState::Ready(picture) => {
+                    Some((src.clone(), (picture.width as f32, picture.height as f32)))
+                }
+                _ => None,
+            })
+            .collect();
+        let measure = measure::GpuiMeasure::new(cx);
+        let doc_id = doc.id;
+        let message = message.clone();
+        doc.job = Some(cx.spawn(async move |this, cx| {
+            let laid = cx
+                .background_spawn(async move {
+                    romail_html::layout(&prepared, width, &measure, &|src| sizes.get(src).copied())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(doc) = this.designed.docs.get_mut(&message) else {
+                    return;
+                };
+                if doc.id != doc_id {
+                    return;
+                }
+                doc.job = None;
+                match laid {
+                    Ok(layout) => {
+                        let layout = Arc::new(layout);
+                        let wanted = layout.images.clone();
+                        doc.layouts.insert(
+                            0,
+                            Laid {
+                                width,
+                                epoch,
+                                layout: layout.clone(),
+                            },
+                        );
+                        doc.layouts.truncate(LAYOUTS_KEPT);
+                        doc.shown = Some(layout);
+                        if let Some(opened) = doc.opened.take() {
+                            doc.first_layout = Some(opened.elapsed());
+                            tracing::debug!(
+                                elapsed = ?doc.first_layout,
+                                "a message shown as designed is laid out"
+                            );
+                        }
+                        this.load_designed_images(&message, wanted, cx);
+                        this.designed_resized(&message, cx);
+                        // The width may have changed meanwhile.
+                        this.lay_out_designed(&message, cx);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "a message shown as designed fell back to readable");
+                        this.designed.docs.remove(&message);
+                        this.designed.failed.insert(message.clone());
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// `message`'s layout changed: its row is measured again.
+    fn designed_resized(&mut self, message: &MessageId, cx: &mut Context<Self>) {
+        let index = self.thread.as_deref().and_then(|thread| {
+            thread
+                .detail
+                .messages
+                .iter()
+                .position(|entry| &entry.message.id == message)
+        });
+        if let Some(ix) = index.and_then(|index| {
+            self.rows
+                .iter()
+                .position(|row| *row == ReaderRow::Designed(index))
+        }) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
+    }
+
+    /// Start loading the images `srcs` of `message` it has not asked for.
+    fn load_designed_images(
+        &mut self,
+        message: &MessageId,
+        srcs: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let service = self.service.clone();
+        let cancel = self.cancel.clone();
+        let remote = images::remote(cx);
+        let Some(doc) = self.designed.docs.get_mut(message) else {
+            return;
+        };
+        let mut added = false;
+        for src in srcs {
+            if doc.images.contains_key(&src) {
+                continue;
+            }
+            if doc.images.len() >= images::MAX_IMAGES_PER_MESSAGE {
+                break;
+            }
+            let state = match images::classify(&src, &doc.attachments, doc.remote) {
+                Source::Blocked => ImageState::Blocked,
+                Source::Unsupported => ImageState::Failed,
+                source => {
+                    let bytes: Task<romail_core::Result<Vec<u8>>> = match source {
+                        Source::Data => {
+                            let src = src.clone();
+                            cx.background_spawn(async move { images::data_bytes(&src) })
+                        }
+                        Source::Inline { part_id, size } => {
+                            let (service, cancel) = (service.clone(), cancel.clone());
+                            let (account, message) = (doc.account, message.clone());
+                            cx.background_spawn(async move {
+                                images::inline_bytes(
+                                    service.as_ref(),
+                                    account,
+                                    &message,
+                                    &part_id,
+                                    size,
+                                    &cancel,
+                                )
+                            })
+                        }
+                        Source::Remote(url) => {
+                            let receiver = remote.fetch(&url);
+                            cx.background_spawn(async move {
+                                receiver.recv().await.unwrap_or_else(|_| {
+                                    Err(romail_core::Error::invalid("image fetch ended"))
+                                })
+                            })
+                        }
+                        Source::Blocked | Source::Unsupported => unreachable!(),
+                    };
+                    let (doc_id, message, src) = (doc.id, message.clone(), src.clone());
+                    doc.image_tasks.push(cx.spawn(async move |this, cx| {
+                        let bytes = bytes.await;
+                        let decoded = cx
+                            .background_spawn(async move {
+                                let bytes = bytes?;
+                                let length = bytes.len();
+                                images::decode(&bytes).map(|picture| (picture, length))
+                            })
+                            .await;
+                        this.update(cx, |this, cx| {
+                            this.designed_image_arrived(&message, doc_id, src, decoded, cx);
+                        })
+                        .ok();
+                    }));
+                    ImageState::Loading
                 }
             };
-            // Mail pages are white where the view lags its element.
-            native.set_background(crate::theme::Theme::get(cx).mail_page, cx);
-            Some(Box::new(WebKitSurface { native, _web: web }))
+            Rc::make_mut(&mut doc.images).insert(src, state);
+            added = true;
+        }
+        if added {
+            cx.notify();
         }
     }
 
-    /// Field order matters: GPUI's handle (detaching the view) goes first,
-    /// then the web view stops and loses its callbacks.
-    struct WebKitSurface {
-        native: NativeView,
-        _web: MailWebView,
-    }
-
-    impl HtmlSurface for WebKitSurface {
-        fn element(&self) -> AnyElement {
-            self.native.clone().into_any_element()
+    fn designed_image_arrived(
+        &mut self,
+        message: &MessageId,
+        doc_id: u64,
+        src: String,
+        decoded: romail_core::Result<(images::Picture, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.designed.docs.get_mut(message) else {
+            return;
+        };
+        if doc.id != doc_id {
+            return;
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The fake (tests)
-// ---------------------------------------------------------------------------
-
-/// Web views for tests and GPUI test windows, which cannot host a real
-/// one: records what was created and lets a test play the platform's
-/// events.
-#[derive(Clone, Default)]
-pub struct FakeHtmlSurfaces {
-    inner: Rc<FakeInner>,
-}
-
-/// Where a fake web view's events go.
-type FakeSink = Rc<dyn Fn(SurfaceEvent)>;
-
-#[derive(Default)]
-struct FakeInner {
-    created: Cell<usize>,
-    live: Rc<Cell<usize>>,
-    /// Times a surface's element was built (it is on screen).
-    drawn: Rc<Cell<usize>>,
-    documents: RefCell<Vec<String>>,
-    sinks: RefCell<Vec<FakeSink>>,
-    /// What a click in each web view would focus.
-    focus: RefCell<Vec<FocusHandle>>,
-    refuse: Cell<bool>,
-}
-
-impl FakeHtmlSurfaces {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Install as the app's web views.
-    pub fn install(&self, cx: &mut App) {
-        install(Rc::new(self.clone()), cx);
-    }
-
-    /// Web views made so far.
-    pub fn created(&self) -> usize {
-        self.inner.created.get()
-    }
-
-    /// Web views alive now (made and not dropped).
-    pub fn live(&self) -> usize {
-        self.inner.live.get()
-    }
-
-    /// Times any web view's element was built (drawn).
-    pub fn drawn(&self) -> usize {
-        self.inner.drawn.get()
-    }
-
-    /// The documents loaded, in order of creation.
-    pub fn documents(&self) -> Vec<String> {
-        self.inner.documents.borrow().clone()
-    }
-
-    /// Fail every later creation (a platform without a web view).
-    pub fn refuse(&self, refuse: bool) {
-        self.inner.refuse.set(refuse);
-    }
-
-    /// The focus handle of the `index`th web view made (focusing it is a
-    /// click into the page).
-    pub fn focus_handle(&self, index: usize) -> Option<FocusHandle> {
-        self.inner.focus.borrow().get(index).cloned()
-    }
-
-    /// Play `event` from the `index`th web view made.
-    pub fn emit(&self, index: usize, event: SurfaceEvent) {
-        let sink = self.inner.sinks.borrow().get(index).cloned();
-        if let Some(sink) = sink {
-            sink(event);
+        let state = match decoded {
+            Ok((picture, length)) if doc.image_bytes + length <= images::MAX_MESSAGE_BYTES => {
+                doc.image_bytes += length;
+                ImageState::Ready(picture)
+            }
+            Ok(_) => {
+                tracing::debug!("a message's images are over their budget");
+                ImageState::Failed
+            }
+            Err(error) => {
+                tracing::debug!(%error, "an image of a message shown as designed was not loaded");
+                ImageState::Failed
+            }
+        };
+        let ready = matches!(state, ImageState::Ready(_));
+        Rc::make_mut(&mut doc.images).insert(src, state);
+        if ready {
+            // Its size can move everything under it: lay out again. Images
+            // that arrive while that runs are taken by the next one (one
+            // layout at a time per message).
+            doc.epoch += 1;
+            self.lay_out_designed(message, cx);
         }
+        cx.notify();
     }
-}
 
-impl HtmlSurfaceFactory for FakeHtmlSurfaces {
-    fn create(
-        &self,
-        document: &str,
-        on_event: Box<dyn Fn(SurfaceEvent)>,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Box<dyn HtmlSurface>> {
-        if self.inner.refuse.get() {
-            return None;
-        }
-        let inner = &self.inner;
-        inner.created.set(inner.created.get() + 1);
-        inner.live.set(inner.live.get() + 1);
-        inner.documents.borrow_mut().push(document.to_owned());
-        inner.sinks.borrow_mut().push(Rc::from(on_event));
-        let focus = cx.focus_handle();
-        inner.focus.borrow_mut().push(focus.clone());
-        Some(Box::new(FakeSurface {
-            live: inner.live.clone(),
-            drawn: inner.drawn.clone(),
-            focus,
-        }))
+    /// Remote images message `index` did not load ("Load remote images"
+    /// off), once known.
+    pub(super) fn designed_blocked_images(&self, index: usize) -> Option<usize> {
+        Some(self.designed_doc(index)?.blocked_images())
     }
-}
 
-struct FakeSurface {
-    live: Rc<Cell<usize>>,
-    drawn: Rc<Cell<usize>>,
-    focus: FocusHandle,
-}
-
-impl Drop for FakeSurface {
-    fn drop(&mut self) {
-        self.live.set(self.live.get() - 1);
-    }
-}
-
-impl HtmlSurface for FakeSurface {
-    fn element(&self) -> AnyElement {
-        self.drawn.set(self.drawn.get() + 1);
+    /// The body of a message shown as designed: the laid-out page on its
+    /// white card, as tall as the content (a placeholder until then).
+    pub(super) fn render_designed(
+        &mut self,
+        thread: &Arc<LoadedThread>,
+        index: usize,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let _ = window;
+        self.ensure_designed(thread, index, cx);
+        let theme = Theme::get(cx).clone();
+        let Some(message) = thread
+            .detail
+            .messages
+            .get(index)
+            .map(|entry| entry.message.id.clone())
+        else {
+            return div().into_any_element();
+        };
+        let doc = self.designed.docs.get(&message);
+        let layout = doc.and_then(|doc| doc.shown.clone());
+        let view = doc.map(|doc| doc.view.clone()).unwrap_or_default();
+        let paint = Paint {
+            images: doc.map(|doc| doc.images.clone()).unwrap_or_default(),
+            fonts: measure::FontRegistry::global(cx),
+            missing_image: theme.mail_page_placeholder,
+            selection: theme.mail_page_selection,
+            clear: theme.clear,
+        };
+        let entity = cx.entity().downgrade();
+        let width_message = message.clone();
+        let on_width: element::OnWidth = Rc::new(move |width, _, cx| {
+            entity
+                .update(cx, |this, cx| {
+                    this.designed_width(&width_message, width, cx)
+                })
+                .ok();
+        });
+        let on_link: element::OnLink = Rc::new(body::open_link);
+        // Where a hovered link really goes, under it (as the readable
+        // view's link tooltip).
+        let hovered = layout.as_ref().and_then(|layout| {
+            let (link, rect) = view.borrow().hovered?;
+            let href = &layout.links.get(link)?.href;
+            Some((body::link_tooltip("", href), rect, layout.scale))
+        });
+        let loading = layout.is_none();
+        let page = DesignedBody::new(
+            ("message-designed-body", index),
+            layout,
+            PLACEHOLDER_HEIGHT,
+            paint,
+            view,
+            on_width,
+            on_link,
+        );
         div()
-            .track_focus(&self.focus)
-            .size_full()
+            .mx(space::S4)
+            .px(space::S3)
+            .pb(space::S2)
+            .border_l_1()
+            .border_r_1()
+            .border_color(self.card_ring(index, focused, &theme))
+            .bg(theme.surface)
+            .child(
+                div()
+                    .id(("message-designed", index))
+                    .debug_selector(|| "message-designed".to_owned())
+                    .role(Role::Document)
+                    .aria_label("Message as designed")
+                    .relative()
+                    .w_full()
+                    .rounded(radius::SM)
+                    .bg(theme.mail_page)
+                    .child(page)
+                    .when(loading, |page| {
+                        page.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(text::SM)
+                                .text_color(theme.mail_page_text)
+                                .child(a11y::text(("message-designed-loading", index), "Loading…")),
+                        )
+                    })
+                    .children(hovered.map(|(tip, rect, scale)| {
+                        div()
+                            .absolute()
+                            .left(px(rect.x * scale))
+                            .top(px(rect.bottom() * scale + 4.))
+                            .max_w(px(480.))
+                            .px(space::S2)
+                            .py(space::S1)
+                            .rounded(radius::SM)
+                            .bg(theme.elevated)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_size(text::XS)
+                            .text_color(theme.text)
+                            .shadow_md()
+                            .child(tip)
+                    })),
+            )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    }
-
-    #[test]
-    fn cid_references_become_data_uris() {
-        let html = r#"<img src="cid:Logo@Example"><img src='CID:%3Cpart.2%40x%3E'>
-<td style="background:url( cid:bg@x )"><img src=cid:bare@x alt=x><p>see cid:text@x</p>
-<img src="cid:unknown@x">"#;
-        assert_eq!(
-            referenced_cids(html),
-            vec!["logo@example", "part.2@x", "bg@x", "bare@x", "unknown@x"]
-        );
-        let cids = map(&[
-            ("logo@example", "data:image/png;base64,AAA"),
-            ("part.2@x", "data:image/gif;base64,BBB"),
-            ("bg@x", "data:image/jpeg;base64,CCC"),
-            ("bare@x", "data:image/png;base64,DDD"),
-            ("text@x", "data:image/png;base64,EEE"),
-        ]);
-        let out = rewrite_cid_urls(html, &cids);
-        assert!(
-            out.contains(r#"<img src="data:image/png;base64,AAA">"#),
-            "{out}"
-        );
-        assert!(
-            out.contains("<img src='data:image/gif;base64,BBB'>"),
-            "{out}"
-        );
-        assert!(out.contains("url( data:image/jpeg;base64,CCC )"), "{out}");
-        assert!(
-            out.contains("<img src=data:image/png;base64,DDD alt=x>"),
-            "{out}"
-        );
-        // Text that merely mentions a cid: is not an image reference.
-        assert!(out.contains("see cid:text@x"), "{out}");
-        // No part for it: left as it was (and blocked by the policy).
-        assert!(out.contains(r#"src="cid:unknown@x""#), "{out}");
-        // Nothing to do.
-        assert_eq!(rewrite_cid_urls("<p>plain</p>", &cids), "<p>plain</p>");
-        assert_eq!(rewrite_cid_urls("cid:", &cids), "cid:");
-    }
-
-    #[test]
-    fn image_parts_become_typed_data_uris() {
-        assert_eq!(
-            image_data_uri("image/png", b"abc").as_deref(),
-            Some("data:image/png;base64,YWJj")
-        );
-        // Generic or missing labels are sniffed.
-        let png = b"\x89PNG\r\n\x1a\nrest";
-        assert!(
-            image_data_uri("application/octet-stream", png)
-                .unwrap()
-                .starts_with("data:image/png;base64,")
-        );
-        assert!(
-            image_data_uri("", b"GIF89a....")
-                .unwrap()
-                .starts_with("data:image/gif;base64,")
-        );
-        // Not a picture, or a label that would break out of the attribute.
-        assert_eq!(image_data_uri("application/pdf", b"%PDF-1.4"), None);
-        assert_eq!(image_data_uri("text/html", b"<script>"), None);
-        assert_eq!(image_data_uri("image/png\" onerror=\"x", b"abc"), None);
-    }
-
-    #[test]
-    fn the_policy_blocks_scripts_always_and_remote_loads_when_asked() {
-        let off = content_security_policy(false);
-        assert!(off.starts_with("default-src 'none'"));
-        assert!(off.contains("script-src 'none'"));
-        assert!(off.contains("img-src data:;"));
-        assert!(!off.contains("http"));
-        assert!(off.contains("form-action 'none'"));
-        assert!(off.contains("base-uri 'none'"));
-        let on = content_security_policy(true);
-        assert!(on.contains("img-src data: https: http:;"));
-        assert!(on.contains("script-src 'none'"));
-        assert!(on.contains("frame-src 'none'"));
-    }
-
-    #[test]
-    fn the_prelude_comes_first_but_after_the_doctype() {
-        let cids = HashMap::new();
-        let doc = prepare_document(
-            "<!DOCTYPE html>\n<html><head><title>x</title></head><body>Hi</body></html>",
-            &cids,
-            false,
-        );
-        assert!(
-            doc.starts_with("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""),
-            "{doc}"
-        );
-        assert!(doc.ends_with("\n<html><head><title>x</title></head><body>Hi</body></html>"));
-        // Comments and a BOM before the doctype stay before it.
-        let doc = prepare_document("\u{feff} <!-- a --><!doctype html><p>x", &cids, true);
-        assert!(
-            doc.starts_with("\u{feff} <!-- a --><!doctype html><meta http-equiv"),
-            "{doc}"
-        );
-        assert!(doc.contains("img-src data: https: http:"));
-        // No doctype: first thing in the document.
-        let doc = prepare_document("<p>Hello</p>", &cids, false);
-        assert!(doc.starts_with("<meta http-equiv=\"Content-Security-Policy\""));
-        assert!(doc.ends_with("<p>Hello</p>"));
-        // Unterminated comment: nothing before the policy is lost.
-        let doc = prepare_document("<!-- open", &cids, false);
-        assert!(doc.contains("<!-- open"));
-    }
-
-    #[test]
-    fn link_elements_go_when_remote_loads_are_off() {
-        let html = "<head><LINK rel=\"preconnect\" href=\"https://t.example\">\
-                    <link rel='stylesheet' href='https://x.example/a.css?a>b'/>\
-                    <link\nrel=dns-prefetch href=//y.example><linkish>keep</linkish></head>\
-                    <p>link text stays</p>";
-        let stripped = strip_link_tags(html);
-        assert_eq!(
-            stripped,
-            "<head><linkish>keep</linkish></head><p>link text stays</p>"
-        );
-        let cids = HashMap::new();
-        assert!(!prepare_document(html, &cids, false).contains("preconnect"));
-        assert!(prepare_document(html, &cids, true).contains("preconnect"));
-        // An unterminated tag is dropped to the end.
-        assert_eq!(strip_link_tags("<p>a</p><link href=\"x"), "<p>a</p>");
-    }
-
-    #[test]
-    fn non_ascii_at_the_start_does_not_break_the_prelude() {
-        // The ninth byte falls inside "é": no doctype, no panic.
-        for html in ["<p>Olá é</p>", "abcdefgé<p>x</p>", "é", ""] {
-            let doc = prepare_document(html, &HashMap::new(), true);
-            assert!(doc.starts_with("<meta http-equiv=\"Content-Security-Policy\""));
-            assert!(doc.ends_with(html));
-        }
     }
 }
