@@ -1853,3 +1853,128 @@ fn the_learning_page_sets_recording_automation_and_the_heartbeat(cx: &mut TestAp
     });
     assert!(off, "says why the log is empty");
 }
+
+/// Settings › Learning has "Tell Romail what you want instead" under each
+/// open suggestion, by keyboard: `enter` opens the field, `escape` closes
+/// it unsent, `enter` sends; the outcome is a line on the page with Undo.
+#[gpui::test]
+fn the_learning_page_takes_typed_feedback_on_a_suggestion(cx: &mut TestAppContext) {
+    use romail_app::integration::learning::LearningStack;
+    use romail_core::learn::{Suggestion, SuggestionKind, SuggestionOrigin, SuggestionState};
+
+    let provider = DemoProvider::with_size(30);
+    install(&provider, cx, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(romail_store::SqliteStore::open_in_memory().unwrap());
+    let account = store
+        .insert_account(&romail_core::model::NewAccount::gmail_api(
+            "me@example.com",
+            "Me",
+        ))
+        .unwrap()
+        .id;
+    let shared = Arc::new(parking_lot::RwLock::new(AppConfig {
+        paths: romail_core::config::Paths::at(dir.path()),
+        ..AppConfig::default()
+    }));
+    let stack = Arc::new(LearningStack::new(
+        store.clone(),
+        store.clone(),
+        provider.service(),
+        None,
+        shared,
+        None,
+        Arc::new(|| false),
+    ));
+    let now = romail_core::Timestamp::now();
+    let waymo = Suggestion {
+        id: Suggestion::key(
+            SuggestionKind::AutoArchive,
+            Some(account),
+            "noreply@waymo.com",
+            None,
+        ),
+        kind: SuggestionKind::AutoArchive,
+        account: Some(account),
+        target: "noreply@waymo.com".into(),
+        label: None,
+        label_name: None,
+        reason: "You ignored 13 of 13 emails from noreply@waymo.com in the last month".into(),
+        confidence: 0.9,
+        evidence: 13,
+        state: SuggestionState::Open,
+        origin: SuggestionOrigin::Patterns,
+        created_at: now,
+        updated_at: now,
+        example: None,
+    };
+    stack.learn.upsert_suggestion(&waymo).unwrap();
+    cx.update(|cx| {
+        romail_app::ui::learn::install(
+            romail_app::ui::learn::LearnDeps {
+                stack: stack.clone(),
+                notify: Arc::new(|_| false),
+                clock: Arc::new(romail_core::Timestamp::now),
+                launch_delay: std::time::Duration::from_secs(3600),
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let slot: Rc<RefCell<Option<Entity<Settings>>>> = Rc::default();
+    hang_guard::arm();
+    let (_host, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let settings = cx.new(|cx| Settings::on_page(Page::Learning, window, cx));
+            *slot.borrow_mut() = Some(settings.clone());
+            Host(settings.into())
+        }
+    });
+    let settings = slot.borrow_mut().take().unwrap();
+    cx.update(|window, cx| window.focus(&settings.focus_handle(cx), cx));
+    cx.run_until_parked();
+
+    let tell = RowId::LearnTell(waymo.id.clone());
+    let row_now = row(&settings, &tell, cx).expect("a Tell Romail row under the suggestion");
+    assert_eq!(row_now.label, "Tell Romail what you want instead");
+    assert_eq!(row_now.indent, 1);
+    let Control::Text { placeholder, .. } = &row_now.control else {
+        panic!("a text row");
+    };
+    assert!(placeholder.starts_with("Something else?"));
+
+    // Keyboard: down to it from the Dismiss row; enter opens the field.
+    select(&settings, RowId::LearnDismiss(waymo.id.clone()), cx);
+    keys(cx, "down");
+    assert_eq!(current(&settings, cx).id, tell);
+    keys(cx, "enter");
+    assert!(settings.read_with(cx, |s, _| s.is_editing()));
+    type_text(cx, "keep them");
+    keys(cx, "escape");
+    assert!(!settings.read_with(cx, |s, _| s.is_editing()));
+    assert!(
+        row(&settings, &RowId::LearnAccept(waymo.id.clone()), cx).is_some(),
+        "escape sent nothing"
+    );
+
+    keys(cx, "enter");
+    type_text(cx, "keep them in the inbox");
+    keys(cx, "enter");
+    let line = "Noted — Romail won't suggest archiving mail from noreply@waymo.com again";
+    let shown = settings.read_with(cx, |s, cx| s.rows(cx).into_iter().any(|r| r.label == line));
+    assert!(shown, "the outcome is on the page");
+    assert!(row(&settings, &RowId::LearnAccept(waymo.id.clone()), cx).is_none());
+    assert!(romail_learn::feedback::suppresses(
+        &romail_learn::feedback::preferences(stack.learn.as_ref()),
+        SuggestionKind::AutoArchive,
+        Some(account),
+        "noreply@waymo.com",
+    ));
+
+    // Undo, by keyboard.
+    select(&settings, RowId::LearnNoteUndo, cx);
+    keys(cx, "enter");
+    assert!(row(&settings, &RowId::LearnAccept(waymo.id.clone()), cx).is_some());
+    assert!(romail_learn::feedback::preferences(stack.learn.as_ref()).is_empty());
+}

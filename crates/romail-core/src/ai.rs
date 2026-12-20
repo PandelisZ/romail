@@ -155,6 +155,18 @@ pub enum AiTask {
         memory_md: String,
         checklist: String,
     },
+    /// **(Learning)** The user typed what they want instead of one of the
+    /// heartbeat's suggestions ("Tell Romail"). `instruction` is the
+    /// user's own words (trusted); `suggestion` describes the suggestion
+    /// (sender, label names and the reason come from mail: untrusted);
+    /// `labels` are the account's label names. The model answers one JSON
+    /// object from a closed set that `romail-learn` validates; it can only
+    /// propose. Output: [`AiOutput::Text`] (the raw answer).
+    SuggestionFeedback {
+        instruction: String,
+        suggestion: String,
+        labels: Vec<String>,
+    },
 }
 
 impl AiTask {
@@ -169,6 +181,7 @@ impl AiTask {
             AiTask::Triage { .. } => "triage",
             AiTask::Ask { .. } => "ask",
             AiTask::Heartbeat { .. } => "heartbeat",
+            AiTask::SuggestionFeedback { .. } => "suggestion_feedback",
         }
     }
 }

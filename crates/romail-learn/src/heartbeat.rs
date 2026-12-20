@@ -17,6 +17,7 @@
 //! Blocking; the app runs it on a background thread.
 
 use crate::ai::{self, DigestInput, Known, SenderLine};
+use crate::feedback;
 use crate::ignored;
 use crate::memory::{self, Memory};
 use crate::patterns::{self, Candidate, Context};
@@ -133,7 +134,10 @@ impl Heartbeat {
             limit: 50_000,
             ..Default::default()
         })?;
-        let (candidates, habits) = patterns::detect(&rows, &ctx);
+        let (mut candidates, habits) = patterns::detect(&rows, &ctx);
+        // What the user told Romail not to suggest ("Tell Romail").
+        let prefs = feedback::preferences(self.learn.as_ref());
+        candidates.retain(|c| !feedback::suppresses(&prefs, c.kind, Some(c.account), &c.target));
         let existing = self.learn.list_suggestions()?;
         let plan = suggest::reconcile(&existing, &candidates, now, opts.automate);
         for s in &plan.upsert {
@@ -350,11 +354,15 @@ impl Heartbeat {
             }
         }
         let existing = self.learn.list_suggestions()?;
+        let prefs = feedback::preferences(self.learn.as_ref());
         let mut added = 0;
         for s in &verdict.suggestions {
             let Some(account) = accounts.get(&s.target).copied() else {
                 continue;
             };
+            if feedback::suppresses(&prefs, s.kind, Some(account), &s.target) {
+                continue;
+            }
             let label = s.label.as_ref().and_then(|name| {
                 ctx.labels
                     .iter()
@@ -923,6 +931,74 @@ mod tests {
             )
             .unwrap();
         assert_eq!(inbox.threads.len(), 1);
+    }
+
+    #[test]
+    fn keep_them_means_the_next_heartbeats_do_not_suggest_it_again() {
+        let s = setup();
+        seed(&s);
+        s.hb.beat(&opts(false, None)).unwrap();
+        let unsub = s
+            .learn
+            .list_suggestions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == SuggestionKind::Unsubscribe && x.target == "news@letter.io")
+            .expect("suggested");
+        let fake = crate::testutil::FakeActions::default();
+        let decision = feedback::decide(None, &unsub, &[], "keep them", feedback::RODER_TIMEOUT);
+        assert_eq!(
+            decision.outcome,
+            feedback::Outcome::Keep { everything: false }
+        );
+        feedback::Apply {
+            service: &fake,
+            learn: s.learn.as_ref(),
+            memory: Some(&s.hb.memory),
+            sink: None,
+            record: true,
+            source: ActivitySource::Keyboard,
+            now: now(),
+        }
+        .apply(&unsub, "keep them", &decision)
+        .unwrap();
+        // Even once the dismissal itself is forgotten, neither the
+        // detectors nor the Roder pass bring it back.
+        s.learn.delete_suggestion(&unsub.id).unwrap();
+        let ai = FakeAi::answering(
+            &serde_json::json!({
+                "suggestions": [
+                    {"kind": "unsubscribe", "target": "news@letter.io", "reason": "Never opened."}
+                ]
+            })
+            .to_string(),
+        );
+        s.hb.beat(&opts(false, Some(ai))).unwrap();
+        s.hb.beat(&opts(true, None)).unwrap();
+        let again: Vec<_> = s
+            .learn
+            .list_suggestions()
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.kind == SuggestionKind::Unsubscribe && x.target == "news@letter.io")
+            .collect();
+        assert!(again.is_empty(), "{again:?}");
+        // The nightly pass kept the user's line in USER.md.
+        let user = s.hb.memory.read(memory::USER_MD);
+        assert!(
+            user.contains("news@letter.io: don't suggest unsubscribing; the user said “keep them”"),
+            "{user}"
+        );
+        // And the instruction is in the log, for what comes next.
+        let told = s
+            .learn
+            .list_activity(&ActivityFilter {
+                kind: Some(ActivityKind::Instructed),
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(told[0].value.as_deref(), Some("keep them"));
     }
 
     #[test]

@@ -92,13 +92,17 @@ pub enum ActivityKind {
     /// never seen and was archived or deleted unread, or still sits unread
     /// after [`IGNORED_AFTER_DAYS`] days.
     Ignored,
+    /// The user told Romail what they want instead of a suggestion
+    /// ("Tell Romail"): `sender` = its sender or domain, `value` = their
+    /// own words, cut to [`VALUE_MAX_CHARS`] (never mail content).
+    Instructed,
 }
 
 /// An unread Inbox message older than this, never seen, counts as ignored.
 pub const IGNORED_AFTER_DAYS: u64 = 3;
 
 impl ActivityKind {
-    pub const ALL: [ActivityKind; 23] = [
+    pub const ALL: [ActivityKind; 24] = [
         ActivityKind::Seen,
         ActivityKind::Opened,
         ActivityKind::Archived,
@@ -122,6 +126,7 @@ impl ActivityKind {
         ActivityKind::LinkClicked,
         ActivityKind::Searched,
         ActivityKind::Ignored,
+        ActivityKind::Instructed,
     ];
 
     /// The stored name (`snake_case`, as serde writes it).
@@ -150,6 +155,7 @@ impl ActivityKind {
             ActivityKind::LinkClicked => "link_clicked",
             ActivityKind::Searched => "searched",
             ActivityKind::Ignored => "ignored",
+            ActivityKind::Instructed => "instructed",
         }
     }
 
@@ -183,6 +189,7 @@ impl ActivityKind {
             ActivityKind::LinkClicked => "Clicked a link",
             ActivityKind::Searched => "Searched",
             ActivityKind::Ignored => "Ignored",
+            ActivityKind::Instructed => "Told Romail",
         }
     }
 
@@ -528,6 +535,9 @@ pub enum SuggestionKind {
     SkipInbox,
     /// Make the sender a VIP (always announced).
     Vip,
+    /// New mail from the sender is marked read (stays in the Inbox). Only
+    /// from a typed instruction ("Tell Romail"); never detected.
+    MarkRead,
 }
 
 impl SuggestionKind {
@@ -538,6 +548,7 @@ impl SuggestionKind {
             SuggestionKind::AutoLabel => "auto_label",
             SuggestionKind::SkipInbox => "skip_inbox",
             SuggestionKind::Vip => "vip",
+            SuggestionKind::MarkRead => "mark_read",
         }
     }
 
@@ -548,6 +559,7 @@ impl SuggestionKind {
             SuggestionKind::AutoLabel,
             SuggestionKind::SkipInbox,
             SuggestionKind::Vip,
+            SuggestionKind::MarkRead,
         ]
         .into_iter()
         .find(|k| k.as_str() == name)
@@ -561,6 +573,7 @@ impl SuggestionKind {
             SuggestionKind::AutoLabel => "Auto-label",
             SuggestionKind::SkipInbox => "Skip the Inbox",
             SuggestionKind::Vip => "Make VIP",
+            SuggestionKind::MarkRead => "Mark read",
         }
     }
 }
@@ -577,6 +590,10 @@ pub enum SuggestionState {
     Dismissed,
     /// Romail applied it by itself ("Automate what Romail is sure about").
     Auto,
+    /// The user typed what they want instead ("Tell Romail") and a revised
+    /// rule replaced it. Not suggested again; undoing the revision reopens
+    /// it.
+    Revised,
 }
 
 /// A dismissed suggestion is not made again for this long.
@@ -589,6 +606,7 @@ impl SuggestionState {
             SuggestionState::Accepted => "accepted",
             SuggestionState::Dismissed => "dismissed",
             SuggestionState::Auto => "auto",
+            SuggestionState::Revised => "revised",
         }
     }
     pub fn parse(name: &str) -> Option<SuggestionState> {
@@ -597,6 +615,7 @@ impl SuggestionState {
             SuggestionState::Accepted,
             SuggestionState::Dismissed,
             SuggestionState::Auto,
+            SuggestionState::Revised,
         ]
         .into_iter()
         .find(|s| s.as_str() == name)
@@ -612,6 +631,9 @@ pub enum SuggestionOrigin {
     /// The heartbeat's Roder pass (validated against the detectors'
     /// candidates and the known senders).
     Ai,
+    /// The user typed it ("Tell Romail what you want instead"): a revised
+    /// rule, applied at once and announced with Undo.
+    User,
 }
 
 /// One suggestion. Its `id` is stable for the same proposal
@@ -669,7 +691,7 @@ impl Suggestion {
     pub fn may_resurface(&self, now: Timestamp) -> bool {
         match self.state {
             SuggestionState::Open => true,
-            SuggestionState::Accepted | SuggestionState::Auto => false,
+            SuggestionState::Accepted | SuggestionState::Auto | SuggestionState::Revised => false,
             SuggestionState::Dismissed => {
                 now.since(self.updated_at) >= Duration::from_secs(DISMISS_QUIET_DAYS * 24 * 3600)
             }

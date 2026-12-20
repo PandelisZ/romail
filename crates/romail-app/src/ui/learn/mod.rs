@@ -12,17 +12,28 @@
 //! * [`LearnHub`] owns the heartbeat timer: one GPUI timer, sleeping until
 //!   the next beat is due (`romail_learn::schedule::plan`), so an idle app
 //!   does nothing. A beat runs on the background executor.
+//! * "Tell Romail what you want instead": [`LearnHub::open_reply`] opens a
+//!   one-line field under one suggestion (only one at a time); `enter`
+//!   sends the words to `LearningStack::tell` (Roder or the parser,
+//!   `romail_learn::feedback`), `escape` closes it. The outcome is one
+//!   line ([`FeedbackNote`]); a revised rule is announced like an
+//!   automation, with Undo and "Stop doing this".
 
 pub mod band;
 
 use crate::integration::learning::{LearnSnapshot, LearningStack};
 use crate::ui::components::toast::{self, Toast};
-use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEntity};
+use crate::ui::text_input::{TextInput, TextInputEvent};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable as _, Global,
+    Subscription, Task, WeakEntity, Window,
+};
 use romail_core::ids::ThreadKey;
 use romail_core::learn::{ActivityKind, ActivityNote, ActivitySource, notes_for_action};
 use romail_core::mutation::MailAction;
 use romail_core::time::Timestamp;
 use romail_core::unsubscribe::UnsubscribeOutcome;
+use romail_learn::feedback::Undo;
 use romail_learn::rules::Accepted;
 use romail_learn::schedule::{self, Plan};
 use std::collections::HashSet;
@@ -197,6 +208,32 @@ pub fn profile(cx: &App) -> Option<String> {
 // The hub
 // ---------------------------------------------------------------------------
 
+/// The placeholder of the "Tell Romail" field.
+pub const REPLY_PLACEHOLDER: &str =
+    "Something else? e.g. label these Rides instead, or keep them in the Inbox";
+
+/// The open "Tell Romail" field: under one suggestion at a time.
+pub struct Reply {
+    /// The suggestion it answers.
+    pub id: String,
+    pub input: Entity<TextInput>,
+    /// Where the keyboard was before (it goes back there).
+    return_focus: Option<FocusHandle>,
+    _submit: Subscription,
+}
+
+/// The one-line outcome of what the user typed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedbackNote {
+    /// The suggestion it answered.
+    pub id: String,
+    pub line: String,
+    /// The suggestion is gone (answered); otherwise it stays, the line
+    /// under it.
+    pub resolved: bool,
+    pub undo: Option<Undo>,
+}
+
 /// What the UI knows of what Romail learned, and the heartbeat timer.
 pub struct LearnHub {
     deps: LearnDeps,
@@ -209,6 +246,10 @@ pub struct LearnHub {
     pub beats: usize,
     /// The band is folded away (this session).
     pub collapsed: bool,
+    /// The open "Tell Romail" field.
+    pub reply: Option<Reply>,
+    /// What the last thing the user typed did.
+    pub note: Option<FeedbackNote>,
     _driver: Task<()>,
     /// Refreshes after any heartbeat (the demo's first one runs before
     /// the timer's).
@@ -236,6 +277,8 @@ impl LearnHub {
             pending: HashSet::new(),
             beats: 0,
             collapsed: false,
+            reply: None,
+            note: None,
             _driver: driver,
             _watch: watch,
         };
@@ -378,6 +421,172 @@ impl LearnHub {
             },
             |_| {},
         );
+    }
+
+    // ---- "Tell Romail what you want instead" ----
+
+    /// The suggestion whose field is open.
+    pub fn reply_for(&self) -> Option<&str> {
+        self.reply.as_ref().map(|r| r.id.as_str())
+    }
+
+    /// Open the field under suggestion `id` (closing any other) and put
+    /// the keyboard in it.
+    pub fn open_reply(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reply) = &self.reply
+            && reply.id == id
+        {
+            let focus = reply.input.focus_handle(cx);
+            window.focus(&focus, cx);
+            return;
+        }
+        let return_focus = match self.reply.take() {
+            Some(old) => old.return_focus,
+            None => window.focused(cx),
+        };
+        let input = cx.new(|cx| {
+            TextInput::single_line(window, cx)
+                .placeholder(REPLY_PLACEHOLDER)
+                .labelled("Tell Romail what you want instead")
+        });
+        let submit = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &TextInputEvent, window, cx| {
+                if *event == TextInputEvent::Submitted {
+                    this.send_reply(window, cx);
+                }
+            },
+        );
+        let focus = input.focus_handle(cx);
+        window.focus(&focus, cx);
+        if self.note.as_ref().is_some_and(|n| n.id == id || n.resolved) {
+            self.note = None;
+        }
+        self.reply = Some(Reply {
+            id: id.to_owned(),
+            input,
+            return_focus,
+            _submit: submit,
+        });
+        cx.notify();
+    }
+
+    /// `escape`: close the field, the keyboard back where it was.
+    pub fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reply) = self.reply.take() {
+            if let Some(focus) = reply.return_focus {
+                window.focus(&focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// `enter`: send the words. The field stays, disabled, while Romail
+    /// thinks (the keyboard goes back where it was); the outcome replaces
+    /// it with one line.
+    pub fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reply) = &mut self.reply else {
+            return;
+        };
+        let text = reply.input.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            self.close_reply(window, cx);
+            return;
+        }
+        let id = reply.id.clone();
+        reply
+            .input
+            .update(cx, |input, cx| input.set_disabled(true, cx));
+        if let Some(focus) = reply.return_focus.take() {
+            window.focus(&focus, cx);
+        }
+        let source = source(cx);
+        self.tell(&id, text, source, cx);
+    }
+
+    /// Whether Romail is reading what the user typed about `id`.
+    pub fn is_thinking(&self, id: &str) -> bool {
+        self.pending.contains(id) && self.reply_for() == Some(id)
+    }
+
+    /// Send the user's words about suggestion `id` (the band's field, or
+    /// Settings' row) and show what they did.
+    pub fn tell(&mut self, id: &str, text: String, source: ActivitySource, cx: &mut Context<Self>) {
+        if text.trim().is_empty() || !self.pending.insert(id.to_owned()) {
+            return;
+        }
+        let stack = self.deps.stack.clone();
+        let id = id.to_owned();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let result = cx
+                .background_spawn(async move { stack.tell(&id_bg, &text, source) })
+                .await;
+            let mut page = None;
+            this.update(cx, |this, cx| {
+                this.pending.remove(&id);
+                this.note = Some(match result {
+                    Ok((_, decision, applied)) => {
+                        tracing::debug!(by = ?decision.by, outcome = ?decision.outcome, "told Romail");
+                        if let Some(UnsubscribeOutcome::OpenPage { url }) = &applied.unsubscribed {
+                            page = Some(url.clone());
+                        }
+                        FeedbackNote {
+                            id: id.clone(),
+                            line: applied.line,
+                            resolved: applied.resolved,
+                            undo: applied.undo,
+                        }
+                    }
+                    Err(error) => FeedbackNote {
+                        id: id.clone(),
+                        line: format!("That did not work: {error}"),
+                        resolved: false,
+                        undo: None,
+                    },
+                });
+                if this.reply_for() == Some(id.as_str()) {
+                    this.reply = None;
+                }
+                this.refresh(cx);
+            })
+            .ok();
+            if let Some(url) = page {
+                cx.update(|cx| cx.open_url(&url));
+            }
+        })
+        .detach();
+    }
+
+    /// Undo what the note says was done.
+    pub fn undo_note(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.note.take() else {
+            return;
+        };
+        match note.undo {
+            Some(Undo::Revision(id)) => self.undo(&id, cx),
+            Some(Undo::Preference(id)) => {
+                let id_owned = id.clone();
+                self.run(
+                    &id,
+                    cx,
+                    move |stack| {
+                        stack.undo_keep(&id_owned)?;
+                        Ok(Some("Undone. The suggestion is back".to_owned()))
+                    },
+                    |_| {},
+                );
+            }
+            None => cx.notify(),
+        }
+    }
+
+    pub fn clear_note(&mut self, cx: &mut Context<Self>) {
+        if self.note.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Run a heartbeat now (Settings › Learning).

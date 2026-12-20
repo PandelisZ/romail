@@ -158,6 +158,7 @@ fn origin_name(origin: SuggestionOrigin) -> &'static str {
     match origin {
         SuggestionOrigin::Patterns => "patterns",
         SuggestionOrigin::Ai => "ai",
+        SuggestionOrigin::User => "user",
     }
 }
 
@@ -179,10 +180,10 @@ fn suggestion_from_row(r: &Row<'_>) -> rusqlite::Result<Option<Suggestion>> {
         confidence: r.get(7)?,
         evidence: r.get::<_, i64>(8)?.clamp(0, i64::from(u32::MAX)) as u32,
         state,
-        origin: if r.get::<_, String>(10)? == "ai" {
-            SuggestionOrigin::Ai
-        } else {
-            SuggestionOrigin::Patterns
+        origin: match r.get::<_, String>(10)?.as_str() {
+            "ai" => SuggestionOrigin::Ai,
+            "user" => SuggestionOrigin::User,
+            _ => SuggestionOrigin::Patterns,
         },
         created_at: Timestamp(r.get(11)?),
         updated_at: Timestamp(r.get(12)?),
@@ -603,6 +604,22 @@ mod tests {
         let back = s.list_suggestions().unwrap();
         assert_eq!(back, vec![sug.clone()]);
         assert!(s.delete_suggestion(&sug.id).unwrap());
+        // "Tell Romail": a revised original and the user's own mark-read
+        // rule, in the same columns (no migration).
+        let mut original = sug.clone();
+        original.state = SuggestionState::Revised;
+        let mut typed = sug.clone();
+        typed.id = Suggestion::key(SuggestionKind::MarkRead, Some(a), "n@l.io", None);
+        typed.kind = SuggestionKind::MarkRead;
+        typed.state = SuggestionState::Accepted;
+        typed.origin = SuggestionOrigin::User;
+        s.upsert_suggestion(&original).unwrap();
+        s.upsert_suggestion(&typed).unwrap();
+        let mut back = s.list_suggestions().unwrap();
+        back.sort_by(|x, y| x.id.cmp(&y.id));
+        assert_eq!(back, vec![typed.clone(), original.clone()]);
+        s.delete_suggestion(&typed.id).unwrap();
+        s.delete_suggestion(&original.id).unwrap();
 
         for i in 0..(RUN_HISTORY_KEEP + 5) {
             s.append_run(&HeartbeatRun {

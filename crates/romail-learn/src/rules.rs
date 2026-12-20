@@ -18,8 +18,7 @@
 use romail_core::cancel::CancelToken;
 use romail_core::error::{Error, Result};
 use romail_core::filters::FilterAction;
-use romail_core::ids::MessageId;
-use romail_core::ids::{LabelId, ThreadKey};
+use romail_core::ids::{AccountId, LabelId, MessageId, ThreadKey};
 use romail_core::learn::{
     ActivityFilter, ActivityKind, ActivityNote, ActivitySink, ActivitySource, LearnedRule,
     LearningStore, RuleMatch, RuleOrigin, Suggestion, SuggestionKind, SuggestionState,
@@ -31,12 +30,15 @@ use romail_core::service::MailService;
 use romail_core::time::Timestamp;
 use romail_core::unsubscribe::UnsubscribeOutcome;
 
-/// The three things acting on a suggestion needs from the mail service
-/// (every `MailService` has them; tests use a recording fake).
+/// What acting on a suggestion needs from the mail service (every
+/// `MailService` has it; tests use a recording fake).
 pub trait Actions {
     fn apply(&self, action: &MailAction) -> Result<ActionReceipt>;
     fn unsubscribe(&self, thread: &ThreadKey, message: &MessageId) -> Result<UnsubscribeOutcome>;
-    fn set_vip(&self, email: &str) -> Result<bool>;
+    /// Make `email` a VIP (`on`) or not.
+    fn set_vip(&self, email: &str, on: bool) -> Result<bool>;
+    /// A new user label (only when the user typed "new label X").
+    fn create_label(&self, account: AccountId, name: &str) -> Result<LabelId>;
 }
 
 impl<T: MailService + ?Sized> Actions for T {
@@ -46,12 +48,21 @@ impl<T: MailService + ?Sized> Actions for T {
     fn unsubscribe(&self, thread: &ThreadKey, message: &MessageId) -> Result<UnsubscribeOutcome> {
         MailService::unsubscribe(self, thread, message, &CancelToken::new())
     }
-    fn set_vip(&self, email: &str) -> Result<bool> {
-        MailService::set_vip(self, email, true)
+    fn set_vip(&self, email: &str, on: bool) -> Result<bool> {
+        MailService::set_vip(self, email, on)
+    }
+    fn create_label(&self, account: AccountId, name: &str) -> Result<LabelId> {
+        let spec = romail_core::backend::LabelSpec {
+            name: name.to_owned(),
+            color: None,
+            show_in_sidebar: true,
+        };
+        Ok(MailService::create_label(self, account, &spec)?.id)
     }
 }
 
 /// The rule a suggestion becomes (`None` for Unsubscribe and VIP).
+/// Mark-read rules only come from what the user typed (`crate::feedback`).
 pub fn rule_for(s: &Suggestion, origin: RuleOrigin, now: Timestamp) -> Option<LearnedRule> {
     let account = s.account?;
     let matcher = if s.target.contains('@') {
@@ -71,6 +82,10 @@ pub fn rule_for(s: &Suggestion, origin: RuleOrigin, now: Timestamp) -> Option<Le
         },
         SuggestionKind::SkipInbox => FilterAction {
             remove_label_ids: vec![label(system_labels::INBOX)],
+            ..Default::default()
+        },
+        SuggestionKind::MarkRead => FilterAction {
+            remove_label_ids: vec![label(system_labels::UNREAD)],
             ..Default::default()
         },
         SuggestionKind::Unsubscribe | SuggestionKind::Vip => return None,
@@ -118,7 +133,7 @@ pub fn accept(
             Accepted::Unsubscribed(outcome)
         }
         SuggestionKind::Vip => {
-            service.set_vip(&suggestion.target)?;
+            service.set_vip(&suggestion.target, true)?;
             Accepted::Vip
         }
         _ => {
@@ -155,7 +170,10 @@ pub fn automate(
     Ok(rule)
 }
 
-fn remove_rules_of(learn: &dyn LearningStore, suggestion: &Suggestion) -> Result<Vec<LearnedRule>> {
+pub(crate) fn remove_rules_of(
+    learn: &dyn LearningStore,
+    suggestion: &Suggestion,
+) -> Result<Vec<LearnedRule>> {
     let mut removed = Vec::new();
     for rule in learn.list_rules()? {
         if rule.suggestion.as_deref() == Some(suggestion.id.as_str()) {
@@ -166,14 +184,13 @@ fn remove_rules_of(learn: &dyn LearningStore, suggestion: &Suggestion) -> Result
     Ok(removed)
 }
 
-/// "Undo" on an automation: remove the rule, take its label off what it
-/// labelled, keep the proposal as an ordinary (open) suggestion that will
-/// not be automated again. Returns how many conversations were changed.
-pub fn undo_automation(
+/// Remove the rules made from `suggestion` and take their labels off the
+/// conversations they labelled (as the activity log recorded it). Returns
+/// how many conversations were changed.
+pub fn remove_rules_and_labels(
     service: &(impl Actions + ?Sized),
     learn: &dyn LearningStore,
     suggestion: &Suggestion,
-    now: Timestamp,
 ) -> Result<usize> {
     let rules = remove_rules_of(learn, suggestion)?;
     let mut changed = 0;
@@ -207,6 +224,19 @@ pub fn undo_automation(
             changed += receipt.affected;
         }
     }
+    Ok(changed)
+}
+
+/// "Undo" on an automation: remove the rule, take its label off what it
+/// labelled, keep the proposal as an ordinary (open) suggestion that will
+/// not be automated again. Returns how many conversations were changed.
+pub fn undo_automation(
+    service: &(impl Actions + ?Sized),
+    learn: &dyn LearningStore,
+    suggestion: &Suggestion,
+    now: Timestamp,
+) -> Result<usize> {
+    let changed = remove_rules_and_labels(service, learn, suggestion)?;
     let mut back = suggestion.clone();
     back.state = SuggestionState::Open;
     back.updated_at = now;
@@ -356,10 +386,18 @@ mod tests {
             )
             .is_none()
         );
+        let r = rule_for(
+            &suggestion(SuggestionKind::MarkRead, "p@s.com"),
+            RuleOrigin::Accepted,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(r.action.remove_label_ids, vec![LabelId::new("UNREAD")]);
         for kind in [
             SuggestionKind::AutoLabel,
             SuggestionKind::AutoArchive,
             SuggestionKind::SkipInbox,
+            SuggestionKind::MarkRead,
         ] {
             assert!(
                 rule_for(&suggestion(kind, "a@b.c"), RuleOrigin::Auto, now())
@@ -424,7 +462,7 @@ mod tests {
             .unwrap(),
             Accepted::Vip
         );
-        assert_eq!(*fake.vips.lock(), vec!["sam@x.com".to_owned()]);
+        assert_eq!(*fake.vips.lock(), vec![("sam@x.com".to_owned(), true)]);
         // Unsubscribe needs an example message, and records it.
         let mut unsub = suggestion(SuggestionKind::Unsubscribe, "news@l.io");
         assert!(

@@ -1,18 +1,23 @@
 //! The Canvas "Suggestions" section: what the heartbeat proposes, each with
-//! a one-line reason, Accept and Dismiss; and what Romail now does by
-//! itself ("Learned: labelling mail from X as Y"), with Undo and "Stop
-//! doing this". Shown above today's briefing only; nothing when there is
-//! nothing to say. Accept acts at once (no confirmation dialog); every
-//! change it makes can be undone.
+//! a one-line reason, Accept, Dismiss and a quieter "Tell Romail" (a
+//! one-line field for "what I want instead", `enter` sends, `escape`
+//! closes); and what Romail now does by itself ("Learned: labelling mail
+//! from X as Y") or because the user typed it ("Done: …"), with Undo and
+//! "Stop doing this". Shown above today's briefing only; nothing when
+//! there is nothing to say. Accept acts at once (no confirmation dialog);
+//! every change it makes can be undone.
 
-use super::LearnHub;
+use super::{FeedbackNote, LearnHub};
+use crate::keymap as km;
 use crate::theme::{Theme, radius, space, text};
-use crate::ui::components::{Button, Icon, IconName};
+use crate::ui::components::{Button, Icon, IconButton, IconName};
+use crate::ui::text_input::TextField;
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use romail_core::learn::{Suggestion, SuggestionKind};
+use romail_core::learn::{Suggestion, SuggestionKind, SuggestionOrigin};
+use romail_learn::feedback::{self, Undo};
 
 /// Suggestions shown at once; the rest wait in Settings › Learning.
 pub const SHOWN: usize = 4;
@@ -24,6 +29,7 @@ fn icon(kind: SuggestionKind) -> IconName {
         SuggestionKind::AutoLabel => IconName::Tag,
         SuggestionKind::SkipInbox => IconName::Inbox,
         SuggestionKind::Vip => IconName::Star,
+        SuggestionKind::MarkRead => IconName::MailOpen,
     }
 }
 
@@ -54,11 +60,16 @@ pub fn title(s: &Suggestion) -> String {
         ),
         SuggestionKind::SkipInbox => format!("Keep mail from {who} out of the Inbox"),
         SuggestionKind::Vip => format!("Make {who} a VIP"),
+        SuggestionKind::MarkRead => format!("Mark mail from {who} as read"),
     }
 }
 
-/// "Learned: labelling mail from X as Y".
+/// "Learned: labelling mail from X as Y"; for what the user typed, "Done:
+/// labelling mail from X as Y".
 pub fn learned(s: &Suggestion) -> String {
+    if s.origin == SuggestionOrigin::User {
+        return feedback::done_line(s.kind, s, s.label_name.as_deref());
+    }
     let who = if s.target.contains('@') {
         s.target.clone()
     } else {
@@ -70,12 +81,27 @@ pub fn learned(s: &Suggestion) -> String {
     )
 }
 
+/// The line under an announcement.
+pub fn announcement_reason(s: &Suggestion) -> String {
+    if s.origin == SuggestionOrigin::User {
+        s.reason.clone()
+    } else {
+        format!("{} Romail does this by itself now.", sentence(&s.reason))
+    }
+}
+
+/// The note shown as its own row (a revision is announced instead).
+fn standalone(note: &FeedbackNote) -> bool {
+    note.resolved && !matches!(note.undo, Some(Undo::Revision(_)))
+}
+
 /// The section, or `None` when there is nothing to show.
 pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
     let state = hub.read(cx);
     let open = &state.snapshot.open;
     let automated = &state.snapshot.automated;
-    if open.is_empty() && automated.is_empty() {
+    let note = state.note.as_ref();
+    if open.is_empty() && automated.is_empty() && note.is_none() {
         return None;
     }
     let theme = Theme::get(cx).clone();
@@ -123,6 +149,33 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
 
     let mut rows: Vec<AnyElement> = Vec::new();
     if !collapsed {
+        if let Some(note) = note.filter(|n| standalone(n)) {
+            let (undo_hub, close_hub) = (hub.clone(), hub.clone());
+            let mut buttons = Vec::new();
+            if note.undo.is_some() {
+                buttons.push(
+                    Button::new("learn-note-undo", "Undo")
+                        .small()
+                        .on_click(move |_, _, cx| undo_hub.update(cx, |h, cx| h.undo_note(cx)))
+                        .into_any_element(),
+                );
+            }
+            buttons.push(
+                IconButton::new("learn-note-close", IconName::Close)
+                    .small()
+                    .tooltip("Close", None)
+                    .on_click(move |_, _, cx| close_hub.update(cx, |h, cx| h.clear_note(cx)))
+                    .into_any_element(),
+            );
+            rows.push(row(
+                &theme,
+                "learn-note",
+                IconName::Check,
+                note.line.clone(),
+                String::new(),
+                buttons,
+            ));
+        }
         for s in automated.iter().take(2) {
             let busy = state.is_pending(&s.id);
             let (undo_hub, stop_hub) = (hub.clone(), hub.clone());
@@ -132,7 +185,7 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                 &format!("learn-auto-{}", s.id),
                 IconName::Check,
                 learned(s),
-                format!("{} Romail does this by itself now.", sentence(&s.reason)),
+                announcement_reason(s),
                 vec![
                     Button::new(format!("learn-undo-{}", s.id), "Undo")
                         .small()
@@ -154,8 +207,9 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
         }
         for s in open.iter().take(SHOWN) {
             let busy = state.is_pending(&s.id);
-            let (accept_hub, dismiss_hub) = (hub.clone(), hub.clone());
-            let (accept_id, dismiss_id) = (s.id.clone(), s.id.clone());
+            let (accept_hub, dismiss_hub, tell_hub) = (hub.clone(), hub.clone(), hub.clone());
+            let (accept_id, dismiss_id, tell_id) = (s.id.clone(), s.id.clone(), s.id.clone());
+            let replying = state.reply_for() == Some(s.id.as_str());
             rows.push(row(
                 &theme,
                 &format!("learn-open-{}", s.id),
@@ -180,8 +234,22 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                             dismiss_hub.update(cx, |h, cx| h.dismiss(&dismiss_id, cx));
                         })
                         .into_any_element(),
+                    IconButton::new(format!("learn-tell-{}", s.id), IconName::Compose)
+                        .small()
+                        .selected(replying)
+                        .disabled(busy)
+                        .tooltip("Tell Romail what you want instead", None)
+                        .on_click(move |_, window, cx| {
+                            tell_hub.update(cx, |h, cx| h.open_reply(&tell_id, window, cx));
+                        })
+                        .into_any_element(),
                 ],
             ));
+            if let Some(reply) = state.reply.as_ref().filter(|r| r.id == s.id) {
+                rows.push(reply_field(hub, &theme, reply, state.is_thinking(&s.id)));
+            } else if let Some(note) = note.filter(|n| n.id == s.id && !n.resolved) {
+                rows.push(note_line(&theme, note));
+            }
         }
         if open.len() > SHOWN {
             rows.push(
@@ -267,13 +335,15 @@ fn row(
                         .truncate()
                         .child(title),
                 )
-                .child(
-                    div()
-                        .text_size(text::XS)
-                        .text_color(theme.text_muted)
-                        .truncate()
-                        .child(reason),
-                ),
+                .when(!reason.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(text::XS)
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(reason),
+                    )
+                }),
         )
         .child(
             div()
@@ -283,5 +353,61 @@ fn row(
                 .gap(space::S1)
                 .children(buttons),
         )
+        .into_any_element()
+}
+
+/// Where the field and the notes start: under the row's text.
+const TEXT_INSET: f32 = 26. + 12.;
+
+/// The "Tell Romail" field under a suggestion.
+fn reply_field(
+    hub: &Entity<LearnHub>,
+    theme: &Theme,
+    reply: &super::Reply,
+    thinking: bool,
+) -> AnyElement {
+    let cancel_hub = hub.clone();
+    let hint = if thinking {
+        "Thinking…"
+    } else {
+        "↩ send · esc cancel"
+    };
+    div()
+        .id("learn-reply")
+        .debug_selector(|| "learn-reply".into())
+        .pl(px(TEXT_INSET))
+        .pb(space::S1)
+        .on_action(move |_: &km::Cancel, window, cx| {
+            cancel_hub.update(cx, |h, cx| h.close_reply(window, cx));
+        })
+        .child(
+            TextField::new(&reply.input).trailing(
+                div()
+                    .text_size(text::XS)
+                    .text_color(theme.text_faint)
+                    .child(hint),
+            ),
+        )
+        .into_any_element()
+}
+
+/// What Romail made of the words, under a suggestion that stays.
+fn note_line(theme: &Theme, note: &FeedbackNote) -> AnyElement {
+    div()
+        .id("learn-note-line")
+        .debug_selector(|| "learn-note-line".into())
+        .pl(px(TEXT_INSET))
+        .pb(space::S1)
+        .flex()
+        .items_center()
+        .gap(space::S1)
+        .text_size(text::XS)
+        .text_color(theme.text_muted)
+        .child(
+            Icon::new(IconName::Info)
+                .size(px(12.))
+                .color(theme.text_faint),
+        )
+        .child(div().min_w_0().truncate().child(note.line.clone()))
         .into_any_element()
 }

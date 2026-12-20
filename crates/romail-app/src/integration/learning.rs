@@ -22,7 +22,7 @@ use romail_core::error::Result;
 use romail_core::ids::{AccountId, LabelId, MessageId, ThreadId, ThreadKey};
 use romail_core::learn::{
     ActivityFilter, ActivityKind, ActivityRecord, ActivitySink, ActivitySource, HeartbeatRun,
-    LearnedRule, LearningStore, Suggestion, SuggestionState,
+    LearnedRule, LearningStore, Suggestion, SuggestionOrigin, SuggestionState,
 };
 use romail_core::model::{LabelKind, Message};
 use romail_core::otp::OneTimeCodeScanner;
@@ -30,6 +30,7 @@ use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
 use romail_core::service::MailService;
 use romail_core::store::MailStore;
 use romail_core::time::Timestamp;
+use romail_learn::feedback::{self, Applied, Decision};
 use romail_learn::heartbeat::{BeatOptions, BeatOutcome, Heartbeat, STATE_CHECKPOINT};
 use romail_learn::rules::{self, Accepted};
 use romail_learn::schedule::{self, Moment};
@@ -224,15 +225,93 @@ impl LearningStack {
         rules::dismiss(self.learn.as_ref(), &suggestion, Timestamp::now())
     }
 
-    /// "Undo" on an automation; returns the conversations changed back.
-    pub fn undo(&self, id: &str) -> Result<usize> {
+    /// The user labels of an account, for reading "label these as X".
+    fn user_labels(&self, account: Option<AccountId>) -> Vec<(LabelId, String)> {
+        let Some(account) = account else {
+            return Vec::new();
+        };
+        self.mail
+            .list_labels(account)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| l.kind == LabelKind::User)
+            .map(|l| (l.id, l.name))
+            .collect()
+    }
+
+    /// "Tell Romail what you want instead": read the user's words about an
+    /// open suggestion (Roder when it is available, else the parser) and do
+    /// what they say (`romail_learn::feedback`). Blocking: Roder may take
+    /// up to [`feedback::RODER_TIMEOUT`].
+    pub fn tell(
+        &self,
+        id: &str,
+        instruction: &str,
+        source: ActivitySource,
+    ) -> Result<(Suggestion, Decision, Applied)> {
         let suggestion = self.find(id)?;
-        let changed = rules::undo_automation(
-            self.service.as_ref(),
+        if suggestion.state != SuggestionState::Open {
+            return Err(romail_core::Error::Invalid(
+                "that suggestion was already answered".into(),
+            ));
+        }
+        let labels = self.user_labels(suggestion.account);
+        let ai = self
+            .ai
+            .clone()
+            .filter(|ai| matches!(ai.status(), AiStatus::Available { .. }));
+        let decision = feedback::decide(
+            ai.as_deref(),
+            &suggestion,
+            &labels,
+            instruction,
+            feedback::RODER_TIMEOUT,
+        );
+        let sink = self.sink();
+        let applied = feedback::Apply {
+            service: self.service.as_ref(),
+            learn: self.learn.as_ref(),
+            memory: Some(&self.memory),
+            sink: Some(sink.as_ref()),
+            record: self.config.read().learning.record,
+            source,
+            now: Timestamp::now(),
+        }
+        .apply(&suggestion, instruction, &decision)?;
+        self.reload_rules();
+        Ok((suggestion, decision, applied))
+    }
+
+    /// Undo a "keep" (the preference goes, the suggestion is back).
+    pub fn undo_keep(&self, id: &str) -> Result<()> {
+        let suggestion = self.find(id)?;
+        feedback::undo_preference(
             self.learn.as_ref(),
+            Some(&self.memory),
             &suggestion,
             Timestamp::now(),
-        )?;
+        )
+    }
+
+    /// "Undo" on an automation or on a rule the user typed; returns the
+    /// conversations changed back.
+    pub fn undo(&self, id: &str) -> Result<usize> {
+        let suggestion = self.find(id)?;
+        let changed = if suggestion.origin == SuggestionOrigin::User {
+            feedback::undo_revision(
+                self.service.as_ref(),
+                self.learn.as_ref(),
+                &suggestion,
+                Timestamp::now(),
+            )?
+        } else {
+            rules::undo_automation(
+                self.service.as_ref(),
+                self.learn.as_ref(),
+                &suggestion,
+                Timestamp::now(),
+            )?
+        };
         self.reload_rules();
         Ok(changed)
     }
@@ -240,7 +319,16 @@ impl LearningStack {
     /// "Stop doing this".
     pub fn stop(&self, id: &str) -> Result<()> {
         let suggestion = self.find(id)?;
-        rules::stop_automation(self.learn.as_ref(), &suggestion, Timestamp::now())?;
+        if suggestion.origin == SuggestionOrigin::User {
+            feedback::stop_revision(
+                self.service.as_ref(),
+                self.learn.as_ref(),
+                &suggestion,
+                Timestamp::now(),
+            )?;
+        } else {
+            rules::stop_automation(self.learn.as_ref(), &suggestion, Timestamp::now())?;
+        }
         self.reload_rules();
         Ok(())
     }

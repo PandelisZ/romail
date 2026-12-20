@@ -287,3 +287,263 @@ fn reasons_read_as_sentences_before_what_follows() {
     assert_eq!(sentence("Already one. "), "Already one.");
     assert_eq!(sentence("Really?"), "Really?");
 }
+
+// ---------------------------------------------------------------------------
+// "Tell Romail what you want instead" in the Canvas band
+// ---------------------------------------------------------------------------
+
+mod tell {
+    use super::*;
+    use crate::ui::learn::band;
+    use gpui::{
+        Bounds, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
+        Render, Styled as _, VisualTestContext, div,
+    };
+    use romail_core::learn::{
+        RuleOrigin, Suggestion, SuggestionKind, SuggestionOrigin, SuggestionState,
+    };
+
+    struct Host(Entity<LearnHub>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context(crate::keymap::context::ROOT)
+                .size_full()
+                .children(band::render(&self.0, cx))
+        }
+    }
+
+    fn suggestion(
+        kind: SuggestionKind,
+        target: &str,
+        account: romail_core::AccountId,
+    ) -> Suggestion {
+        let now = Timestamp::now();
+        Suggestion {
+            id: Suggestion::key(kind, Some(account), target, None),
+            kind,
+            account: Some(account),
+            target: target.into(),
+            label: None,
+            label_name: None,
+            reason: "You ignored 13 of 13 emails from it in the last month".into(),
+            confidence: 0.9,
+            evidence: 13,
+            state: SuggestionState::Open,
+            origin: SuggestionOrigin::Patterns,
+            created_at: now,
+            updated_at: now,
+            example: None,
+        }
+    }
+
+    /// The band in a window over a rig with two open suggestions and a
+    /// "Rides" label.
+    fn band_rig(cx: &mut TestAppContext) -> (Rig, Suggestion, Suggestion, &mut VisualTestContext) {
+        let rig = rig(cx, local(10, 0), true);
+        let account = rig.stack.mail.list_accounts().unwrap()[0].id;
+        rig.stack
+            .mail
+            .upsert_label(
+                account,
+                &romail_core::backend::RemoteLabel {
+                    id: romail_core::LabelId::new("Label_rides"),
+                    name: "Rides".into(),
+                    kind: romail_core::model::LabelKind::User,
+                    color: None,
+                    show_in_sidebar: true,
+                },
+            )
+            .unwrap();
+        let waymo = suggestion(SuggestionKind::AutoArchive, "noreply@waymo.com", account);
+        let ci = suggestion(SuggestionKind::SkipInbox, "ci@build.dev", account);
+        rig.stack.learn.upsert_suggestion(&waymo).unwrap();
+        rig.stack.learn.upsert_suggestion(&ci).unwrap();
+        cx.update(|cx| {
+            crate::theme::Theme::install(crate::theme::Theme::dark(), cx);
+            crate::ui::text_input::bind_keys(cx);
+            cx.bind_keys([KeyBinding::new("escape", crate::keymap::Cancel, None)]);
+        });
+        rig.hub.update(cx, |hub, cx| hub.refresh(cx));
+        cx.run_until_parked();
+        let hub = rig.hub.clone();
+        let (_host, vcx) = cx.add_window_view(|_, _| Host(hub));
+        vcx.run_until_parked();
+        (rig, waymo, ci, vcx)
+    }
+
+    fn bounds(cx: &mut VisualTestContext, selector: String) -> Bounds<Pixels> {
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} was drawn"))
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: String) {
+        let at = bounds(cx, selector).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn reply_focused(rig: &Rig, cx: &mut VisualTestContext) -> bool {
+        let input = rig
+            .hub
+            .read_with(cx, |hub, _| hub.reply.as_ref().map(|r| r.input.clone()));
+        input.is_some_and(|input| {
+            cx.update(|window, cx| {
+                use gpui::Focusable as _;
+                input.focus_handle(cx).is_focused(window)
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn the_field_opens_under_one_suggestion_at_a_time_and_escape_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (rig, waymo, ci, cx) = band_rig(cx);
+        click(cx, format!("learn-tell-{}-icon", waymo.id));
+        assert_eq!(
+            rig.hub
+                .read_with(cx, |h, _| h.reply_for().map(str::to_owned)),
+            Some(waymo.id.clone())
+        );
+        assert!(reply_focused(&rig, cx), "the keyboard is in the field");
+        let field = bounds(cx, "learn-reply".to_owned());
+        let row = bounds(cx, format!("learn-tell-{}-icon", waymo.id));
+        assert!(
+            field.top() > row.bottom(),
+            "the field sits under its suggestion"
+        );
+        let placeholder = rig.hub.read_with(cx, |h, cx| {
+            h.reply
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .placeholder_text()
+                .to_owned()
+        });
+        assert!(placeholder.starts_with("Something else?"), "{placeholder}");
+        // Another suggestion's: that one opens, the first closes.
+        click(cx, format!("learn-tell-{}-icon", ci.id));
+        assert_eq!(
+            rig.hub
+                .read_with(cx, |h, _| h.reply_for().map(str::to_owned)),
+            Some(ci.id.clone())
+        );
+        assert!(reply_focused(&rig, cx));
+        cx.simulate_input("keep them");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(rig.hub.read_with(cx, |h, _| h.reply_for().is_none()));
+        // Nothing was sent: both still open, no note.
+        rig.hub.read_with(cx, |h, _| {
+            assert!(h.note.is_none());
+            assert_eq!(h.snapshot.open.len(), 2);
+        });
+        // Enter on an empty field just closes it.
+        click(cx, format!("learn-tell-{}-icon", waymo.id));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            rig.hub
+                .read_with(cx, |h, _| h.reply.is_none() && h.note.is_none())
+        );
+    }
+
+    #[gpui::test]
+    fn a_typed_label_becomes_a_rule_announced_with_undo(cx: &mut TestAppContext) {
+        let (rig, waymo, _ci, cx) = band_rig(cx);
+        click(cx, format!("learn-tell-{}-icon", waymo.id));
+        cx.simulate_input("label these Rides instead");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (note, automated) = rig
+            .hub
+            .read_with(cx, |h, _| (h.note.clone(), h.snapshot.automated.clone()));
+        let note = note.expect("an outcome");
+        assert_eq!(
+            note.line,
+            "Done: labelling mail from noreply@waymo.com as Rides"
+        );
+        assert!(
+            rig.hub.read_with(cx, |h, _| h.reply.is_none()),
+            "the field closed"
+        );
+        let revised = automated
+            .iter()
+            .find(|s| s.origin == SuggestionOrigin::User)
+            .expect("announced like an automation")
+            .clone();
+        assert_eq!(band::learned(&revised), note.line);
+        let rules = rig.stack.learn.list_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].origin, RuleOrigin::Accepted);
+        assert_eq!(
+            rules[0].action.add_label_ids,
+            vec![romail_core::LabelId::new("Label_rides")]
+        );
+        // The instruction is in the log, with its source.
+        rig.stack.recorder.flush();
+        let told = rig
+            .stack
+            .learn
+            .list_activity(&romail_core::learn::ActivityFilter {
+                kind: Some(ActivityKind::Instructed),
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(told[0].value.as_deref(), Some("label these Rides instead"));
+        // Undo in the band: rule gone, the original suggestion back.
+        click(cx, format!("learn-undo-{}-label", revised.id));
+        assert!(rig.stack.learn.list_rules().unwrap().is_empty());
+        rig.hub.read_with(cx, |h, _| {
+            assert!(h.snapshot.automated.iter().all(|s| s.id != revised.id));
+            assert!(h.snapshot.open.iter().any(|s| s.id == waymo.id));
+        });
+    }
+
+    #[gpui::test]
+    fn keep_them_is_noted_with_undo_and_cannot_stays_under_the_suggestion(cx: &mut TestAppContext) {
+        let (rig, waymo, ci, cx) = band_rig(cx);
+        click(cx, format!("learn-tell-{}-icon", waymo.id));
+        cx.simulate_input("keep them in the inbox");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let note = rig.hub.read_with(cx, |h, _| h.note.clone()).unwrap();
+        assert_eq!(
+            note.line,
+            "Noted — Romail won't suggest archiving mail from noreply@waymo.com again"
+        );
+        assert!(note.resolved);
+        rig.hub.read_with(cx, |h, _| {
+            assert!(h.snapshot.open.iter().all(|s| s.id != waymo.id));
+        });
+        let user = rig.stack.memory.read(romail_learn::memory::USER_MD);
+        assert!(user.contains("noreply@waymo.com: don't suggest"), "{user}");
+        click(cx, "learn-note-undo-label".to_owned());
+        rig.hub.read_with(cx, |h, _| {
+            assert!(h.note.is_none());
+            assert!(h.snapshot.open.iter().any(|s| s.id == waymo.id));
+        });
+
+        // Words it cannot act on: the suggestion stays, the line under it.
+        click(cx, format!("learn-tell-{}-icon", ci.id));
+        cx.simulate_input("unsubscribe me");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let note = rig.hub.read_with(cx, |h, _| h.note.clone()).unwrap();
+        assert!(!note.resolved);
+        assert!(
+            note.line.starts_with("Romail can't do that"),
+            "{}",
+            note.line
+        );
+        assert!(bounds(cx, "learn-note-line".to_owned()).size.width > gpui::px(0.));
+        rig.hub.read_with(cx, |h, _| {
+            assert!(h.snapshot.open.iter().any(|s| s.id == ci.id));
+        });
+    }
+}
