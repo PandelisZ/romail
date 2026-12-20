@@ -694,6 +694,48 @@ fn unread_messages_open_expanded_and_reading_marks_the_thread_read(cx: &mut Test
 }
 
 #[gpui::test]
+fn recipient_details_slide_open_and_closed(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with(|_| {}, cx);
+    let detail = inbox_details(&fixture.provider).remove(0);
+    read_thread(&fixture, &detail.summary.key, cx);
+    let reader = &fixture.reader;
+    let cursor = reader.read_with(cx, |reader, _| reader.message_cursor());
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..40 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    };
+
+    // Opening: the state flips at once, the panel then slides in.
+    keys(cx, "i");
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.details_shown(cursor));
+        let progress = reader.details_sliding(cursor).expect("sliding open");
+        assert!(progress < 1., "starts closed, got {progress}");
+    });
+    settle(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.details_shown(cursor));
+        assert_eq!(reader.details_sliding(cursor), None, "at rest, open");
+    });
+
+    // Closing slides back out the same way.
+    keys(cx, "i");
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.details_shown(cursor));
+        assert!(reader.details_sliding(cursor).is_some_and(|p| p > 0.));
+    });
+    settle(cx);
+    assert_eq!(
+        reader.read_with(cx, |reader, _| reader.details_sliding(cursor)),
+        None
+    );
+}
+
+#[gpui::test]
 fn details_quotes_links_and_copy_work_from_the_keyboard(cx: &mut TestAppContext) {
     let (fixture, cx) = open_with(|service| service.rich_bodies = true, cx);
     let detail = inbox_details(&fixture.provider).remove(0);

@@ -61,6 +61,7 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _};
+use crate::ui::components::motion;
 use crate::ui::components::scroll::list_scrollbar;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{Avatar, Button, Chip, Icon, IconButton, IconName, KeyHint, tooltip};
@@ -72,7 +73,8 @@ use body::{BodyRow, PreparedBody, ToggleQuotes, body_text_style, render_body_row
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable,
     FontWeight, Global, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, Pixels, Role,
-    SharedString, Subscription, Window, actions, div, list, prelude::*, px,
+    SharedString, Subscription, Transformation, Window, actions, canvas, div, list, prelude::*, px,
+    radians,
 };
 use romail_core::mutation::MailAction;
 use romail_core::service::MailService;
@@ -80,7 +82,8 @@ use romail_core::{
     Address, CancelToken, MessageId, MessageWithBody, RenderOptions, RenderedBody, ThreadDetail,
     ThreadKey, Timestamp,
 };
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -181,6 +184,13 @@ pub struct LoadedThread {
     /// Messages shown as designed, laid out with the thread (empty until
     /// [`designed::prelay`] ran; `None` for the others).
     pub prelaid: Vec<Option<Arc<designed::Prelaid>>>,
+}
+
+/// A recipient-details panel on its way open or closed: the spring, and
+/// the panel's natural height as last laid out (0 until measured).
+struct DetailsMotion {
+    presence: motion::Presence,
+    natural: Rc<Cell<f32>>,
 }
 
 /// One item of the reader's virtualised list. A conversation is flattened
@@ -595,6 +605,8 @@ pub struct Reader {
     expanded: Vec<bool>,
     /// Messages whose recipient details are open.
     details_open: HashSet<usize>,
+    /// Details panels sliding open or closed (only while they move).
+    details_motion: HashMap<usize, DetailsMotion>,
     /// Messages whose quoted text is shown.
     quotes_shown: HashSet<usize>,
     /// `(message, chip)` of the attachment selected with `.` / `,`.
@@ -677,6 +689,7 @@ impl Reader {
             message_cursor: 0,
             expanded: Vec::new(),
             details_open: HashSet::new(),
+            details_motion: HashMap::new(),
             quotes_shown: HashSet::new(),
             attachment_cursor: None,
             busy_attachments: HashSet::new(),
@@ -740,6 +753,14 @@ impl Reader {
 
     pub fn details_shown(&self, message: usize) -> bool {
         self.details_open.contains(&message)
+    }
+
+    /// How far open a recipient-details panel is while it slides (0..1);
+    /// `None` at rest.
+    pub fn details_sliding(&self, message: usize) -> Option<f32> {
+        self.details_motion
+            .get(&message)
+            .map(|entry| entry.presence.progress())
     }
 
     /// `(message, attachment chip)` selected with `.` / `,`.
@@ -1342,6 +1363,7 @@ impl Reader {
                 .get(self.message_cursor)
                 .map(|entry| entry.message.id.clone());
             self.details_open = remap(&self.details_open);
+            self.details_motion.clear();
             self.quotes_shown = remap(&self.quotes_shown);
             self.expanded = expanded;
             self.message_cursor = cursor_id
@@ -1359,6 +1381,7 @@ impl Reader {
         } else {
             self.expanded = default_expanded(&thread.detail);
             self.details_open.clear();
+            self.details_motion.clear();
             self.quotes_shown.clear();
             self.attachment_cursor = None;
             // Start at the first message there is something new in.
@@ -1731,8 +1754,28 @@ impl Reader {
     }
 
     fn toggle_details_of(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.details_open.remove(&index) {
+        let opening = !self.details_open.remove(&index);
+        if opening {
             self.details_open.insert(index);
+        }
+        // Slide the panel rather than pop it (decoration only: the state
+        // above has already changed).
+        let now = motion::now(cx);
+        let entry = self.details_motion.entry(index).or_insert_with(|| {
+            let config = motion::SpringConfig::SNAPPY;
+            DetailsMotion {
+                presence: if opening {
+                    motion::Presence::hidden(config)
+                } else {
+                    motion::Presence::shown(config)
+                },
+                natural: Rc::new(Cell::new(0.)),
+            }
+        });
+        if opening {
+            entry.presence.show(now);
+        } else {
+            entry.presence.hide(now);
         }
         cx.notify();
     }
@@ -3023,6 +3066,12 @@ impl Reader {
                 .into_any_element();
         }
         let details_open = self.details_open.contains(&index);
+        let chevron_turn = self
+            .details_motion
+            .get(&index)
+            .map_or(if details_open { 1. } else { 0. }, |entry| {
+                entry.presence.progress()
+            });
         // A18: a VIP sender is marked after the name.
         let sender_vip = self.extras.views.read(cx).is_vip(&display.from_email);
         // A heading per message: screen readers move between messages by
@@ -3128,13 +3177,14 @@ impl Reader {
                                 .tooltip(tooltip::text("Recipient details", Some("i")))
                                 .child(div().min_w_0().truncate().child(display.recipients.clone()))
                                 .child(
-                                    Icon::new(if details_open {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .size(px(10.))
-                                    .color(theme.text_faint),
+                                    // Turns with the panel: right (closed)
+                                    // to down (open).
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(px(10.))
+                                        .color(theme.text_faint)
+                                        .transformation(Transformation::rotate(radians(
+                                            std::f32::consts::FRAC_PI_2 * chevron_turn,
+                                        ))),
                                 ),
                         ),
                     ),
@@ -3152,8 +3202,21 @@ impl Reader {
                         display.date_full.clone()
                     }),
             );
-        let details = details_open.then(|| {
+        // While it slides: 0 (closed) .. 1 (open), and where to record its
+        // natural height. At rest it is simply there or not.
+        let sliding = self.details_motion.get(&index).map(|entry| {
+            (
+                entry.presence.progress().clamp(0., 1.),
+                entry.natural.clone(),
+            )
+        });
+        let shown = match &sliding {
+            Some((progress, _)) => *progress > 0.001,
+            None => details_open,
+        };
+        let details = shown.then(|| {
             div()
+                .flex_none()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -3191,6 +3254,44 @@ impl Reader {
                         }),
                 )
         });
+        // Sliding: clip the panel to its eased height, ease the card's gap
+        // in with it, and let the content settle down into place.
+        let details = match (details, sliding) {
+            (Some(panel), Some((progress, natural))) => {
+                let measured = natural.get();
+                // Until the first layout: a line per detail plus padding.
+                let full = if measured > 0. {
+                    measured
+                } else {
+                    display.details.len() as f32 * 22. + 26.
+                };
+                Some(
+                    div()
+                        .flex_none()
+                        .overflow_hidden()
+                        .h(px(full * progress))
+                        .mt(space::S3 * -(1. - progress))
+                        .child(
+                            panel
+                                .relative()
+                                .top(px(-6. * (1. - progress)))
+                                .opacity(progress)
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            natural.set(f32::from(bounds.size.height));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            (panel, _) => panel.map(IntoElement::into_any_element),
+        };
         // Remote images the readable view left out, and the switch between
         // it and the message as designed.
         let designed = self.shows_designed_in(thread, index);
@@ -3708,6 +3809,31 @@ impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let focused = self.focus_handle.is_focused(window);
+
+        // Recipient-details panels sliding open or closed: step their
+        // springs, re-measure their rows (the list caches row heights) and
+        // keep frames coming only while one moves.
+        if !self.details_motion.is_empty() {
+            let now = motion::now(cx);
+            let reduce = motion::prefs(cx).reduce_motion;
+            let mut moving = false;
+            for (index, entry) in self.details_motion.iter_mut() {
+                moving |= entry.presence.advance(now, reduce);
+                if let Some(ix) = self
+                    .rows
+                    .iter()
+                    .position(|row| *row == ReaderRow::MessageTop(*index))
+                {
+                    self.list.remeasure_items(ix..ix + 1);
+                }
+            }
+            if moving {
+                window.request_animation_frame();
+            } else {
+                // Settled: `details_open` alone says what is shown.
+                self.details_motion.clear();
+            }
+        }
 
         // Seeing a thread marks it read: once per thread, as soon as it is
         // on screen in the reader (a preview from the list counts, not just

@@ -322,6 +322,12 @@ impl Presence {
             progress: Animated::new(0.0, config),
         }
     }
+    /// Fully shown, at rest (about to be hidden).
+    pub fn shown(config: SpringConfig) -> Self {
+        Self {
+            progress: Animated::new(1.0, config),
+        }
+    }
     pub fn show(&mut self, now: Instant) {
         self.progress.set_target(1.0, now);
     }
