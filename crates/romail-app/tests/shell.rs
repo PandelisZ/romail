@@ -14,6 +14,7 @@ use romail_app::keymap;
 use romail_app::state::{AppState, Services};
 use romail_app::theme::{Theme, ThemeMode};
 use romail_app::ui::ai_panel::AiRunState;
+use romail_app::ui::components::shortcut_hints;
 use romail_app::ui::shell::{OverlayKind, Pane, Shell};
 use romail_app::ui::thread_list::PAGE_SIZE;
 use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
@@ -1195,4 +1196,193 @@ fn shortcuts_keep_working_after_clicks_on_the_chrome_and_lost_focus(cx: &mut Tes
         assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList), "{open}");
         j_moves(cx, open);
     }
+}
+
+// ---- hold ⌘: shortcut badges ----
+
+fn modifiers(cx: &mut VisualTestContext, modifiers: gpui::Modifiers) {
+    cx.simulate_event(gpui::ModifiersChangedEvent {
+        modifiers,
+        capslock: Default::default(),
+    });
+    cx.run_until_parked();
+}
+
+/// ⌘ on the Mac, Ctrl on Windows.
+fn primary() -> gpui::Modifiers {
+    if cfg!(windows) {
+        gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    } else {
+        gpui::Modifiers::command()
+    }
+}
+
+fn hints_shown(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| shortcut_hints::visible(window, cx))
+}
+
+fn wait(cx: &mut VisualTestContext, duration: std::time::Duration) {
+    cx.executor().advance_clock(duration);
+    cx.run_until_parked();
+}
+
+/// Lets the badges' fade finish: the clock past it, then the frame the
+/// fade asked for (tests have no frame loop).
+fn settle(cx: &mut VisualTestContext) {
+    wait(cx, std::time::Duration::from_millis(300));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The palette button's badge, named by its text (`⌘K`).
+fn palette_badge() -> &'static str {
+    let name = format!(
+        "titlebar-palette-shortcut {}",
+        keymap::display_keys("cmd-k")
+    );
+    Box::leak(name.into_boxed_str())
+}
+
+#[gpui::test]
+fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppContext) {
+    let (_shell, _, cx) = open_shell(cx);
+    cx.update(|window, _| window.activate_window());
+    let palette_badge = palette_badge();
+    let icon_before = cx.debug_bounds("titlebar-palette-icon").expect("drawn");
+    assert!(cx.debug_bounds(palette_badge).is_none());
+
+    // A short hold shows nothing.
+    modifiers(cx, primary());
+    wait(cx, std::time::Duration::from_millis(1500));
+    assert!(!hints_shown(cx), "1.5 s is not long enough");
+    assert!(cx.debug_bounds(palette_badge).is_none());
+
+    // Two seconds: every button with a shortcut shows it, toolbar letters
+    // included, and nothing moves.
+    wait(cx, std::time::Duration::from_millis(600));
+    assert!(hints_shown(cx));
+    settle(cx);
+    let badge = cx
+        .debug_bounds(palette_badge)
+        .expect("the palette button's badge");
+    assert!(cx.debug_bounds("titlebar-compose-shortcut c").is_some());
+    assert!(cx.debug_bounds("reader-archive-shortcut e").is_some());
+    assert_eq!(
+        cx.debug_bounds("titlebar-palette-icon"),
+        Some(icon_before),
+        "badges take no room"
+    );
+    // Centred under its button, over the button's lower edge.
+    let button = icon_before;
+    assert!((f32::from(badge.center().x) - f32::from(button.center().x)).abs() <= 1.);
+    assert!(badge.top() > button.center().y && badge.bottom() > button.bottom());
+
+    // Releasing ⌘ hides them.
+    modifiers(cx, gpui::Modifiers::default());
+    assert!(!hints_shown(cx));
+    settle(cx);
+    assert!(cx.debug_bounds(palette_badge).is_none());
+}
+
+#[gpui::test]
+fn another_key_or_modifier_or_a_click_cancels_the_hints(cx: &mut TestAppContext) {
+    let (_shell, _, cx) = open_shell(cx);
+    let two_seconds = shortcut_hints::HOLD + std::time::Duration::from_millis(50);
+
+    // Another key during the hold: the timer is cancelled.
+    modifiers(cx, primary());
+    keys(cx, "cmd-shift-z");
+    wait(cx, two_seconds);
+    assert!(!hints_shown(cx), "a key during the hold cancels it");
+
+    // Another modifier joining ⌘ (⌘⇧ is a chord in the making).
+    modifiers(cx, gpui::Modifiers::default());
+    modifiers(cx, primary());
+    modifiers(
+        cx,
+        gpui::Modifiers {
+            shift: true,
+            ..primary()
+        },
+    );
+    wait(cx, two_seconds);
+    assert!(!hints_shown(cx), "another modifier cancels the hold");
+
+    // Shown, then a key: hidden at once.
+    modifiers(cx, gpui::Modifiers::default());
+    modifiers(cx, primary());
+    wait(cx, two_seconds);
+    assert!(hints_shown(cx));
+    keys(cx, "j");
+    assert!(!hints_shown(cx), "any key hides the badges");
+
+    // Shown, then a click.
+    modifiers(cx, gpui::Modifiers::default());
+    modifiers(cx, primary());
+    wait(cx, two_seconds);
+    assert!(hints_shown(cx));
+    cx.simulate_click(
+        gpui::point(gpui::px(600.), gpui::px(400.)),
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert!(!hints_shown(cx), "a click hides the badges");
+    assert!(
+        !cx.update(|_, cx| shortcut_hints::holding(cx)),
+        "and does not start another hold"
+    );
+}
+
+#[gpui::test]
+fn cmd_k_while_holding_still_opens_the_palette(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_shell(cx);
+    // Pressed before the hints show…
+    modifiers(cx, primary());
+    keys(cx, "cmd-k");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::CommandPalette));
+    keys(cx, "escape");
+    modifiers(cx, gpui::Modifiers::default());
+    assert_eq!(overlay(&shell, cx), None);
+
+    // …and after.
+    modifiers(cx, primary());
+    wait(
+        cx,
+        shortcut_hints::HOLD + std::time::Duration::from_millis(50),
+    );
+    assert!(hints_shown(cx));
+    keys(cx, "cmd-k");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::CommandPalette));
+    assert!(!hints_shown(cx), "the shortcut hides the badges");
+}
+
+#[gpui::test]
+fn under_a_dialog_only_the_dialogs_buttons_show_their_keys(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_shell(cx);
+    keys(cx, "c");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    modifiers(cx, primary());
+    wait(
+        cx,
+        shortcut_hints::HOLD + std::time::Duration::from_millis(50),
+    );
+    settle(cx);
+    let attach = format!(
+        "composer-attach-shortcut {}",
+        keymap::display_keys("cmd-shift-a")
+    );
+    assert!(
+        cx.debug_bounds(Box::leak(attach.into_boxed_str()))
+            .is_some(),
+        "the composer's buttons show their keys"
+    );
+    assert!(
+        cx.debug_bounds(palette_badge()).is_none(),
+        "the toolbar under the dialog does not"
+    );
 }

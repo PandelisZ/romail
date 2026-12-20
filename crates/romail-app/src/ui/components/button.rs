@@ -10,6 +10,7 @@
 //! button behaves exactly like its shortcut. Clicking a button never moves
 //! keyboard focus.
 
+use super::shortcut_hints::{self, Placement};
 use super::{ClickHandler, Icon, IconName, KeyHint, tooltip};
 use crate::theme::{Theme, radius, space, text};
 use gpui::{
@@ -132,7 +133,15 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Holding ⌘: the shortcut as a badge, unless the button already
+        // shows it (`.key(..)`).
+        let badge = match (&self.key, &self.tooltip) {
+            (None, Some((_, Some(keys)))) if !self.disabled => {
+                shortcut_hints::badge(&self.id, keys, Placement::BelowTrailing, window, cx)
+            }
+            _ => None,
+        };
         let theme = Theme::get(cx);
         let (bg, fg, border, hover_bg) = match self.style {
             ButtonStyle::Primary => (
@@ -266,6 +275,7 @@ impl RenderOnce for Button {
                         .child(hint.subtle()),
                 )
             })
+            .children(badge)
     }
 }
 
@@ -342,7 +352,13 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let badge = match &self.tooltip {
+            Some((_, Some(keys))) if !self.disabled => {
+                shortcut_hints::badge(&self.id, keys, Placement::Below, window, cx)
+            }
+            _ => None,
+        };
         let theme = Theme::get(cx);
         let (side, icon_size) = if self.small {
             (px(22.), px(14.))
@@ -408,6 +424,7 @@ impl RenderOnce for IconButton {
                     .debug_selector(move || format!("{icon_id}-icon"))
                     .child(Icon::new(self.icon).size(icon_size).color(color)),
             )
+            .children(badge)
     }
 }
 

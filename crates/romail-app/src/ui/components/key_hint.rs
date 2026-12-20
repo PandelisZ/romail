@@ -2,7 +2,10 @@
 
 use crate::keymap;
 use crate::theme::{Theme, radius, text};
-use gpui::{App, Hsla, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    App, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Window, div, prelude::*,
+    px,
+};
 
 /// A row of small key caps, one per keystroke of a sequence.
 #[derive(IntoElement)]
@@ -11,6 +14,8 @@ pub struct KeyHint {
     display: SharedString,
     subtle: bool,
     color: Option<Hsla>,
+    /// The shortcut-hint badge look, caps this tall.
+    badge: Option<Pixels>,
 }
 
 impl KeyHint {
@@ -20,6 +25,7 @@ impl KeyHint {
             display: display.into(),
             subtle: false,
             color: None,
+            badge: None,
         }
     }
 
@@ -32,6 +38,13 @@ impl KeyHint {
     /// No key-cap box, just faint text (for dense rows and status bars).
     pub fn subtle(mut self) -> Self {
         self.subtle = true;
+        self
+    }
+
+    /// The badge look of [`super::shortcut_hints`]: inverted, raised caps
+    /// `height` tall (17 px at rest) that read over any surface.
+    pub fn badge(mut self, height: Pixels) -> Self {
+        self.badge = Some(height);
         self
     }
 
@@ -50,6 +63,11 @@ impl RenderOnce for KeyHint {
         let faint = self.color.unwrap_or(theme.text_faint);
         let fg = self.color.unwrap_or(fg);
         let font = theme.font_ui.clone();
+        // Inverted (the text colour as the fill) so a badge stands out over
+        // light, dark and glass surfaces alike.
+        let badge = self
+            .badge
+            .map(|height| (height, theme.text, theme.elevated, theme.shadow_badge()));
         div()
             .flex()
             .flex_none()
@@ -66,7 +84,19 @@ impl RenderOnce for KeyHint {
                             .text_size(text::XS)
                             .line_height(px(14.))
                             .child(SharedString::from(key.to_owned()));
-                        if subtle {
+                        if let Some((height, fill, ink, shadow)) = &badge {
+                            cap.min_w(*height)
+                                .h(*height)
+                                .px(*height * 0.3)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(radius::SM)
+                                .bg(*fill)
+                                .text_color(*ink)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .shadow(shadow.clone())
+                        } else if subtle {
                             cap.text_color(faint)
                         } else {
                             cap.min_w(px(16.))

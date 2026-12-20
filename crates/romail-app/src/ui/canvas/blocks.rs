@@ -16,6 +16,7 @@ use super::{CanvasView, ThreadOp, charts, editor, inline};
 use crate::keymap::{self as km};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::components::motion::{self, Easing, GlassOverlay, effects};
+use crate::ui::components::shortcut_hints::{Placement, ShortcutBadge};
 use crate::ui::components::{Avatar, Button, Icon, IconButton, IconName, KeyHint, glass, tooltip};
 use chrono::{Local, TimeZone};
 use gpui::{
@@ -441,6 +442,7 @@ impl CanvasView {
                 .hover(|el| el.bg(theme.surface_hover))
                 .cursor_pointer()
                 .tooltip(tooltip::text(label, Some(key)))
+                .child(ShortcutBadge::new(id, key, Placement::Below))
                 .child(
                     Icon::new(IconName::ChevronRight)
                         .size(px(14.))
