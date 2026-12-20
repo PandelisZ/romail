@@ -186,6 +186,9 @@ pub struct LoadedThread {
     pub prelaid: Vec<Option<Arc<designed::Prelaid>>>,
 }
 
+/// Space between a message card and the pane's sides.
+pub(crate) const CARD_MARGIN: Pixels = space::S3;
+
 /// A recipient-details panel on its way open or closed: the spring, and
 /// the panel's natural height as last laid out (0 until measured).
 struct DetailsMotion {
@@ -2531,10 +2534,10 @@ impl Reader {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(space::S2)
-            .px(space::S6)
-            .pt(space::S5)
-            .pb(space::S3)
+            .gap(space::S1)
+            .px(space::S4)
+            .pt(space::S4)
+            .pb(space::S2)
             .child(
                 div()
                     .a11y_heading("reader-subject", 1, subject.clone())
@@ -2544,29 +2547,36 @@ impl Reader {
                     .text_color(theme.text)
                     .child(subject),
             )
-            .child(
-                div()
-                    .a11y_text("reader-meta", meta)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(space::S2)
-                    .text_size(text::SM)
-                    .text_color(theme.text_faint)
-                    .when_some(account, |el, (tag, color)| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(space::S1)
-                                .text_color(theme.text_muted)
-                                .child(div().size(px(7.)).rounded_full().bg(color))
-                                .child(tag),
-                        )
-                    })
-                    .child(format::count_noun(count as u64, "message", "messages"))
-                    .children(chips),
+            .when(
+                count > 1 || account.is_some() || !self.header_chips.is_empty(),
+                |header| {
+                    header.child(
+                        div()
+                            .a11y_text("reader-meta", meta)
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space::S2)
+                            .text_size(text::SM)
+                            .text_color(theme.text_faint)
+                            .when_some(account, |el, (tag, color)| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(space::S1)
+                                        .text_color(theme.text_muted)
+                                        .child(div().size(px(7.)).rounded_full().bg(color))
+                                        .child(tag),
+                                )
+                            })
+                            .when(count > 1, |el| {
+                                el.child(format::count_noun(count as u64, "message", "messages"))
+                            })
+                            .children(chips),
+                    )
+                },
             )
             .children(notices)
             .into_any_element()
@@ -2959,7 +2969,7 @@ impl Reader {
                 });
                 // (R2) Spacing and the reading measure come with the row.
                 body_text_style(div(), &theme)
-                    .mx(space::S4)
+                    .mx(CARD_MARGIN)
                     .px(space::S5)
                     .border_l_1()
                     .border_r_1()
@@ -2983,7 +2993,7 @@ impl Reader {
                 let theme = Theme::get(cx).clone();
                 let has_attachments = !display.attachments.is_empty();
                 div()
-                    .mx(space::S4)
+                    .mx(CARD_MARGIN)
                     .mb(space::S2)
                     .px(space::S4)
                     .pb(if has_attachments {
@@ -3023,7 +3033,7 @@ impl Reader {
             .flex()
             .flex_col()
             .flex_none()
-            .mx(space::S4)
+            .mx(CARD_MARGIN)
             .border_color(ring)
             .bg(theme.surface);
         let name_weight = if display.unread {
@@ -3448,7 +3458,7 @@ impl Reader {
             .border_l_1()
             .border_r_1()
             .px(space::S4)
-            .pt(space::S4)
+            .pt(space::S3)
             .pb(space::S3)
             .gap(space::S3)
             .child(header)
@@ -3483,7 +3493,7 @@ impl Reader {
             .flex_wrap()
             .items_center()
             .gap(space::S2)
-            .mx(space::S4)
+            .mx(CARD_MARGIN)
             .mt(space::S1)
             .mb(space::S6)
             .when(ends_in_draft, |el| {

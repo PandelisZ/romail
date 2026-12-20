@@ -61,8 +61,11 @@ pub const PLACEHOLDER_HEIGHT: f32 = 480.;
 /// HTML parts up to this size are laid out with the thread, before it is
 /// shown; larger ones show a placeholder until their layout is ready.
 pub const PRELAY_MAX_BYTES: usize = 256 * 1024;
+/// Between the card's border and the page, each side: thin, so the page
+/// gets nearly the whole width.
+const PAGE_PADDING: gpui::Pixels = px(4.);
 /// The reader's card around the page, each side: margin, padding, border.
-const CARD_INSET: f32 = 16. + 12. + 1.;
+const CARD_INSET: f32 = 12. + 4. + 1.;
 /// Largest HTML part shown as designed; bigger ones stay readable.
 pub const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 /// Layouts (widths) kept per message.
@@ -798,9 +801,9 @@ impl Reader {
             on_link,
         );
         div()
-            .mx(space::S4)
-            .px(space::S3)
-            .pb(space::S2)
+            .mx(super::CARD_MARGIN)
+            .px(PAGE_PADDING)
+            .pb(PAGE_PADDING)
             .border_l_1()
             .border_r_1()
             .border_color(self.card_ring(index, focused, &theme))
