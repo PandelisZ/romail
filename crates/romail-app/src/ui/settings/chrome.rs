@@ -12,10 +12,10 @@
 use super::rows::RowId;
 use super::{Page, StartAt};
 use crate::keymap::{
-    BringAllToFront, CopyThreadLink, CustomizeShortcuts, EditConnection, GoToContacts, GoToOutbox,
-    GoToSnoozed, GoToWaiting, HideApp, HideOthers, MailToKeep, MakeDefaultMailApp,
-    ManageBlockedSenders, ManageFilters, Minimize, RetryAllFailed, ShowAbout, ShowAll,
-    ToggleBackfillPaused, ToggleOpenAtLogin, ToggleSidebar, VacationResponder, Zoom,
+    BringAllToFront, CopyThreadLink, CustomizeShortcuts, CustomizeSidebar, EditConnection,
+    GoToContacts, GoToOutbox, GoToSnoozed, GoToWaiting, HideApp, HideOthers, MailToKeep,
+    MakeDefaultMailApp, ManageBlockedSenders, ManageFilters, Minimize, RetryAllFailed, ShowAbout,
+    ShowAll, ToggleBackfillPaused, ToggleOpenAtLogin, ToggleSidebar, VacationResponder, Zoom,
 };
 use crate::state::AppState;
 use crate::ui::components::toast::{self, Toast};
@@ -327,6 +327,7 @@ pub fn install_global_actions(cx: &mut App) {
         open_settings(cx, Page::Rules, Some(RowId::BlockSender));
     });
     cx.on_action(|_: &CustomizeShortcuts, cx| open_settings(cx, Page::Shortcuts, None));
+    cx.on_action(|_: &CustomizeSidebar, cx| open_settings(cx, Page::Sidebar, None));
     cx.on_action(|_: &MailToKeep, cx| open_settings(cx, Page::Accounts, None));
     cx.on_action(|_: &RetryAllFailed, cx| retry_all_failed(cx));
     cx.on_action(|_: &ToggleBackfillPaused, cx| toggle_backfill_paused(cx));

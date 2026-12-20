@@ -538,6 +538,115 @@ impl Default for AvatarConfig {
     }
 }
 
+/// `[sidebar]`: the order of the sidebar's mailboxes and which of its
+/// entries are hidden. Entries are named by stable keys the app defines
+/// (`"inbox"`, `"snoozed"`, `"canvas"`, `"account:ada@example.com"`), never
+/// by their display names, so renaming or translating them keeps the
+/// layout. Keys the app no longer knows are ignored; entries missing from
+/// `order` (new ones) take their default place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarConfig {
+    /// The user's order of the entries that can be reordered; empty is the
+    /// default order.
+    pub order: Vec<String>,
+    /// Entries left out of the sidebar. They stay reachable through their
+    /// shortcuts, "Show hidden" and Settings › Sidebar.
+    pub hidden: Vec<String>,
+}
+
+impl SidebarConfig {
+    pub fn is_hidden(&self, key: &str) -> bool {
+        self.hidden.iter().any(|k| k == key)
+    }
+
+    /// Hide or show `key`. Returns whether anything changed.
+    pub fn set_hidden(&mut self, key: &str, hidden: bool) -> bool {
+        match (hidden, self.is_hidden(key)) {
+            (true, false) => {
+                self.hidden.push(key.to_owned());
+                true
+            }
+            (false, true) => {
+                self.hidden.retain(|k| k != key);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The entries of `defaults` in the user's order (see [`arrange`]).
+    pub fn arranged(&self, defaults: &[&str]) -> Vec<String> {
+        arrange(defaults, &self.order)
+    }
+
+    /// Back to the default order with nothing hidden.
+    pub fn reset(&mut self) {
+        self.order.clear();
+        self.hidden.clear();
+    }
+}
+
+/// `defaults` (the entries that exist, in their default order) arranged in
+/// the `saved` order. Saved keys that are not in `defaults` are dropped
+/// (and duplicates); an entry the saved order does not mention (a new
+/// mailbox) goes right after the nearest entry that comes before it by
+/// default, or first if none does.
+pub fn arrange(defaults: &[&str], saved: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(defaults.len());
+    for key in saved {
+        if defaults.contains(&key.as_str()) && !out.contains(key) {
+            out.push(key.clone());
+        }
+    }
+    for (index, key) in defaults.iter().enumerate() {
+        if out.iter().any(|k| k == key) {
+            continue;
+        }
+        let at = defaults[..index]
+            .iter()
+            .rev()
+            .find_map(|before| out.iter().position(|k| k == before))
+            .map_or(0, |position| position + 1);
+        out.insert(at, (*key).to_owned());
+    }
+    out
+}
+
+/// Move `key` one place up (`delta < 0`) or down among the entries
+/// `visible` says are shown: it jumps over hidden entries, so the move is
+/// always one the user can see. `None` when it is already at that end (or
+/// not in `order`).
+pub fn move_by(
+    order: &[String],
+    key: &str,
+    delta: isize,
+    visible: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    let from = order.iter().position(|k| k == key)?;
+    let neighbour = if delta < 0 {
+        order[..from].iter().rposition(|k| visible(k))?
+    } else {
+        from + 1 + order[from + 1..].iter().position(|k| visible(k))?
+    };
+    let target = order[neighbour].clone();
+    move_to(order, key, &target, delta > 0)
+}
+
+/// Move `key` to just before `target` (or just after it, `after`): what a
+/// drop does. `None` when that changes nothing or either key is unknown.
+pub fn move_to(order: &[String], key: &str, target: &str, after: bool) -> Option<Vec<String>> {
+    if key == target {
+        return None;
+    }
+    let from = order.iter().position(|k| k == key)?;
+    let mut out = order.to_vec();
+    let moved = out.remove(from);
+    let at = out.iter().position(|k| k == target)? + usize::from(after);
+    out.insert(at, moved);
+    (out != order).then_some(out)
+}
+
 /// The whole configuration. `Serialize` writes exactly what `config.toml`
 /// holds; `paths` and `demo` are runtime-only.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +673,8 @@ pub struct AppConfig {
     pub canvas: crate::canvas::CanvasConfig,
     /// **(Round 4)** `[updates]`: Sparkle.
     pub updates: crate::update::UpdateConfig,
+    /// `[sidebar]`: mailbox order and hidden entries.
+    pub sidebar: SidebarConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.
@@ -971,6 +1082,124 @@ mod tests {
         let reloaded = AppConfig::load_from(c.paths.clone(), |_| None).unwrap();
         assert_eq!(reloaded.sync.backfill, BackfillPolicy::Conversations(5_000));
         assert_eq!(c.paths.secrets_file(), dir.path().join("secrets.json"));
+    }
+
+    fn keys(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    /// `[sidebar]`: empty by default, a config without the section (every
+    /// release before it) loads, and the section round-trips.
+    #[test]
+    fn sidebar_section_defaults_loads_old_configs_and_round_trips() {
+        let c = AppConfig::default();
+        assert_eq!(c.sidebar, SidebarConfig::default());
+        assert!(c.sidebar.order.is_empty() && c.sidebar.hidden.is_empty());
+
+        let old: AppConfig = toml::from_str("[ui]\ntheme = \"dark\"\n").unwrap();
+        assert_eq!(old.sidebar, SidebarConfig::default());
+        let partial: AppConfig = toml::from_str("[sidebar]\nhidden = [\"spam\"]\n").unwrap();
+        assert!(partial.sidebar.order.is_empty());
+        assert!(partial.sidebar.is_hidden("spam"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = AppConfig::load_from(Paths::at(dir.path()), |_| None).unwrap();
+        c.sidebar.order = keys(&["sent", "inbox", "starred"]);
+        c.sidebar.set_hidden("trash", true);
+        c.sidebar.set_hidden("account:ada@example.com", true);
+        c.save().unwrap();
+        let text = std::fs::read_to_string(c.paths.config_file()).unwrap();
+        assert!(text.contains("[sidebar]"), "{text}");
+        let reloaded = AppConfig::load_from(c.paths.clone(), |_| None).unwrap();
+        assert_eq!(reloaded.sidebar, c.sidebar);
+        assert_eq!(reloaded, c);
+    }
+
+    #[test]
+    fn sidebar_hidden_entries_toggle_and_reset() {
+        let mut s = SidebarConfig::default();
+        assert!(s.set_hidden("inbox", true));
+        assert!(!s.set_hidden("inbox", true), "already hidden");
+        assert!(s.is_hidden("inbox"));
+        assert!(s.set_hidden("inbox", false));
+        assert!(!s.is_hidden("inbox"));
+        assert!(!s.set_hidden("inbox", false));
+        s.order = keys(&["sent"]);
+        s.set_hidden("spam", true);
+        s.reset();
+        assert_eq!(s, SidebarConfig::default());
+    }
+
+    /// The saved order wins; unknown keys are dropped; new entries take
+    /// their default place, next to the entry they follow by default.
+    #[test]
+    fn arrange_keeps_the_saved_order_and_places_new_entries() {
+        let defaults = ["inbox", "starred", "drafts", "sent", "spam"];
+        assert_eq!(arrange(&defaults, &[]), keys(&defaults));
+        assert_eq!(
+            arrange(
+                &defaults,
+                &keys(&["sent", "inbox", "starred", "drafts", "spam"])
+            ),
+            keys(&["sent", "inbox", "starred", "drafts", "spam"])
+        );
+        // "drafts" is new (not saved): it goes after "starred", as by default.
+        assert_eq!(
+            arrange(&defaults, &keys(&["starred", "sent", "inbox", "spam"])),
+            keys(&["starred", "drafts", "sent", "inbox", "spam"])
+        );
+        // A new first entry goes first; unknown and repeated keys are dropped.
+        assert_eq!(
+            arrange(
+                &defaults,
+                &keys(&["gone", "sent", "starred", "sent", "drafts", "spam"])
+            ),
+            keys(&["inbox", "sent", "starred", "drafts", "spam"])
+        );
+    }
+
+    #[test]
+    fn moving_skips_hidden_entries_and_stops_at_the_ends() {
+        let order = keys(&["inbox", "starred", "drafts", "sent"]);
+        let all = |_: &str| true;
+        assert_eq!(
+            move_by(&order, "starred", -1, all),
+            Some(keys(&["starred", "inbox", "drafts", "sent"]))
+        );
+        assert_eq!(
+            move_by(&order, "starred", 1, all),
+            Some(keys(&["inbox", "drafts", "starred", "sent"]))
+        );
+        assert_eq!(move_by(&order, "inbox", -1, all), None, "already first");
+        assert_eq!(move_by(&order, "sent", 1, all), None, "already last");
+        assert_eq!(move_by(&order, "unknown", 1, all), None);
+        // "drafts" is hidden: "sent" moving up lands above "starred"'s
+        // neighbour it can see, jumping the hidden entry.
+        let shown = |k: &str| k != "drafts";
+        assert_eq!(
+            move_by(&order, "sent", -1, shown),
+            Some(keys(&["inbox", "sent", "starred", "drafts"]))
+        );
+        assert_eq!(
+            move_by(&order, "starred", 1, shown),
+            Some(keys(&["inbox", "drafts", "sent", "starred"]))
+        );
+
+        // A drop before or after another entry.
+        assert_eq!(
+            move_to(&order, "sent", "inbox", false),
+            Some(keys(&["sent", "inbox", "starred", "drafts"]))
+        );
+        assert_eq!(
+            move_to(&order, "inbox", "drafts", true),
+            Some(keys(&["starred", "drafts", "inbox", "sent"]))
+        );
+        assert_eq!(move_to(&order, "inbox", "inbox", true), None);
+        assert_eq!(
+            move_to(&order, "inbox", "starred", false),
+            None,
+            "already there"
+        );
     }
 
     #[test]

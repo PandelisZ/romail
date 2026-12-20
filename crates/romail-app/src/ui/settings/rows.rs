@@ -170,6 +170,11 @@ pub enum RowId {
     // ---- data ----
     ClearCache,
     RefreshStats,
+    // ---- sidebar ----
+    /// One sidebar entry, by its layout key (`ui::sidebar::layout`): shown
+    /// or hidden, moved up or down.
+    SidebarItem(String),
+    SidebarReset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -224,6 +229,14 @@ pub enum Control {
         /// Faint text after the value (the provider).
         detail: String,
     },
+    /// A sidebar entry: a check box (shown or hidden) and up / down
+    /// buttons. `enter` / `space` toggle it, `alt-up` / `alt-down` move it.
+    Order {
+        visible: bool,
+        /// It can move up / down.
+        up: bool,
+        down: bool,
+    },
     /// A row that opens to show more rows below it.
     Disclosure {
         open: bool,
@@ -262,6 +275,8 @@ pub enum Value {
     Index(usize),
     Text(String),
     Press,
+    /// Move the row's item by this many places (an [`Control::Order`] row).
+    Step(isize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +303,7 @@ impl Row {
             | Control::Button { .. }
             | Control::Toggle(_) => String::new(),
             Control::Info(value) => value.clone(),
+            Control::Order { visible, .. } => if *visible { "shown" } else { "hidden" }.to_owned(),
             Control::Menu { value, detail } if detail.is_empty() => value.clone(),
             Control::Menu { value, detail } => format!("{value}, {detail}"),
             Control::Choice { options, selected } => {
@@ -458,6 +474,10 @@ impl Row {
             },
         )
     }
+    /// A sidebar entry (Settings › Sidebar).
+    pub fn order(id: RowId, label: impl Into<String>, visible: bool, up: bool, down: bool) -> Self {
+        Self::new(id, label, Control::Order { visible, up, down })
+    }
     pub fn disclosure(
         id: RowId,
         label: impl Into<String>,
@@ -504,7 +524,7 @@ impl Row {
             return None;
         }
         match &self.control {
-            Control::Toggle(on) => Some(Value::Bool(!on)),
+            Control::Toggle(on) | Control::Order { visible: on, .. } => Some(Value::Bool(!on)),
             Control::Choice { options, selected } if !options.is_empty() => {
                 Some(Value::Index((selected + 1) % options.len()))
             }
@@ -525,7 +545,7 @@ impl Row {
             return None;
         }
         match &self.control {
-            Control::Toggle(on) => {
+            Control::Toggle(on) | Control::Order { visible: on, .. } => {
                 let wanted = delta > 0;
                 (wanted != *on).then_some(Value::Bool(wanted))
             }
@@ -588,6 +608,24 @@ mod tests {
         assert_eq!(menu.activated(), Some(Value::Press), "enter opens the list");
         assert_eq!(menu.adjusted(1), None);
         assert_eq!(menu.spoken(), "Model, GPT-6.3 Astra, Codex");
+    }
+
+    #[test]
+    fn a_sidebar_entry_toggles_and_says_whether_it_is_shown() {
+        let row = Row::order(
+            RowId::SidebarItem("inbox".into()),
+            "Inbox",
+            true,
+            false,
+            true,
+        );
+        assert!(row.is_selectable());
+        assert_eq!(row.activated(), Some(Value::Bool(false)));
+        assert_eq!(row.adjusted(-1), Some(Value::Bool(false)));
+        assert_eq!(row.adjusted(1), None, "already shown");
+        assert_eq!(row.spoken(), "Inbox, shown");
+        let hidden = Row::order(RowId::SidebarItem("spam".into()), "Spam", false, true, true);
+        assert_eq!(hidden.spoken(), "Spam, hidden");
     }
 
     #[test]
