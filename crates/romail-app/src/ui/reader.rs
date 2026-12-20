@@ -1682,7 +1682,7 @@ impl Reader {
 
     // ---- messages ----
 
-    fn message_count(&self) -> usize {
+    pub fn message_count(&self) -> usize {
         self.thread.as_ref().map_or(0, |t| t.detail.messages.len())
     }
 
@@ -1701,11 +1701,28 @@ impl Reader {
         self.pending_scroll = Some(self.message_cursor);
         cx.notify();
     }
-    fn next_message(&mut self, _: &NextMessage, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_message(self.message_cursor + 1, cx);
+    /// `n`: the next message; past the last one, the list's next
+    /// conversation (so `n` walks a list of one-message threads, search
+    /// results included).
+    fn next_message(&mut self, _: &NextMessage, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.message_count();
+        if count == 0 {
+            // Nothing shown (loading, or an error): `n` is not a way out.
+        } else if self.message_cursor + 1 >= count {
+            window.dispatch_action(Box::new(crate::keymap::NextConversation), cx);
+        } else {
+            self.go_to_message(self.message_cursor + 1, cx);
+        }
     }
-    fn prev_message(&mut self, _: &PrevMessage, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_message(self.message_cursor.saturating_sub(1), cx);
+    /// `p`: the previous message; before the first, the previous
+    /// conversation.
+    fn prev_message(&mut self, _: &PrevMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.message_count() == 0 {
+        } else if self.message_cursor == 0 {
+            window.dispatch_action(Box::new(crate::keymap::PrevConversation), cx);
+        } else {
+            self.go_to_message(self.message_cursor - 1, cx);
+        }
     }
 
     fn toggle_expanded(&mut self, index: usize, cx: &mut Context<Self>) {

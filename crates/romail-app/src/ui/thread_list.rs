@@ -1116,6 +1116,23 @@ impl ThreadList {
         self.move_cursor(index, cx);
     }
 
+    /// Open the conversation `delta` rows from the selected one (the
+    /// reader's `n` / `p` past its ends). False at either end of the list,
+    /// or when the list shows something other than conversations.
+    pub fn step_conversation(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        if self.aux.is_some() || self.total == 0 {
+            return false;
+        }
+        let Some(to) = self.selected.checked_add_signed(delta) else {
+            return false;
+        };
+        if to >= self.total || to == self.selected {
+            return false;
+        }
+        self.select(to, cx);
+        true
+    }
+
     fn rows_per_page(&self, window: &Window, cx: &App) -> usize {
         let row = Theme::get(cx).row_height;
         let list_height = self

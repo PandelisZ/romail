@@ -105,6 +105,11 @@ actions!(
         BackToList,
         NextMessage,
         PrevMessage,
+        /// `n` past a conversation's last message: the list's next
+        /// conversation, opened in the reader (unbound; the reader sends it).
+        NextConversation,
+        /// `p` before a conversation's first message: the previous one.
+        PrevConversation,
         GoToInbox,
         GoToStarred,
         GoToDrafts,

@@ -1009,3 +1009,65 @@ fn the_palette_shows_a_context_chip_and_ranks_thread_commands_first(cx: &mut Tes
         Some("2 conversations".to_owned())
     );
 }
+
+/// From a search result in the reader, `u` goes back to the results and
+/// `n` / `p` walk through them: past a conversation's last message `n`
+/// opens the next result, keeping the keyboard in the reader.
+#[gpui::test]
+fn u_n_and_p_move_through_search_results_from_the_reader(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let bar = open_search(&shell, cx);
+    type_text(cx, "the");
+    let results: Vec<_> = bar.read_with(cx, |bar, _| {
+        bar.results()
+            .iter()
+            .map(|r| r.summary.key.clone())
+            .collect()
+    });
+    assert!(results.len() > 2, "{}", results.len());
+    keys(cx, "enter");
+    let open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell.mailbox().read(cx).open_thread().cloned()
+        })
+    };
+    // Into the reader on the first result.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::Reader, window, cx)
+    });
+    cx.run_until_parked();
+    let first = open(cx).expect("a result is open");
+    let (count, at) = shell.read_with(cx, |shell, cx| {
+        let reader = shell.reader().read(cx);
+        (reader.message_count(), reader.message_cursor())
+    });
+
+    // `n` through the rest of the conversation, then on to the next result.
+    for _ in at + 1..count {
+        keys(cx, "n");
+        assert_eq!(open(cx).as_ref(), Some(&first), "still within it");
+    }
+    keys(cx, "n");
+    let second = open(cx).expect("the next result");
+    assert_ne!(second, first);
+    assert_eq!(
+        focused_pane(&shell, cx),
+        Some(Pane::Reader),
+        "keeps reading"
+    );
+    assert_eq!(title(&shell, cx), "Search: the", "still the results");
+
+    // `p` back to its first message, then on to the previous result.
+    let at = shell.read_with(cx, |shell, cx| shell.reader().read(cx).message_cursor());
+    for _ in 0..at {
+        keys(cx, "p");
+        assert_eq!(open(cx).as_ref(), Some(&second), "still within it");
+    }
+    keys(cx, "p");
+    assert_eq!(open(cx), Some(first));
+
+    // `u` hands the keyboard back to the results list.
+    keys(cx, "u");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    assert_eq!(title(&shell, cx), "Search: the");
+}

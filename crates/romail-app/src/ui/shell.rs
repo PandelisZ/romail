@@ -2075,6 +2075,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &km::BackToList, window, cx| {
                 this.focus_pane(Pane::ThreadList, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &km::NextConversation, _, cx| {
+                this.thread_list
+                    .update(cx, |list, cx| list.step_conversation(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &km::PrevConversation, _, cx| {
+                this.thread_list
+                    .update(cx, |list, cx| list.step_conversation(-1, cx));
+            }))
             .on_action(cx.listener(|this, _: &km::ToggleAiPanel, window, cx| {
                 this.toggle_ai_panel(window, cx);
             }))

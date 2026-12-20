@@ -581,17 +581,21 @@ fn read_messages_start_collapsed_and_n_p_walk_the_conversation(cx: &mut TestAppC
         assert!(reader.expanded()[count - 2] && reader.expanded()[count - 1]);
         assert!(!reader.expanded()[0]);
     });
-    keys(cx, "p p p p p p p p");
+    // Back to the first message (one more `p` would go on to the
+    // previous conversation: see `palette_search.rs`).
+    for _ in 0..count - 2 {
+        keys(cx, "p");
+    }
     assert_eq!(reader.read_with(cx, |reader, _| reader.message_cursor()), 0);
     keys(cx, "n");
     assert_eq!(reader.read_with(cx, |reader, _| reader.message_cursor()), 1);
-    for _ in 0..count + 2 {
+    for _ in 1..count - 1 {
         keys(cx, "n");
     }
     assert_eq!(
         reader.read_with(cx, |reader, _| reader.message_cursor()),
         count - 1,
-        "`n` stops at the newest message"
+        "`n` walks to the newest message"
     );
     assert!(reader.read_with(cx, |reader, _| reader.expanded().iter().all(|open| *open)));
 
