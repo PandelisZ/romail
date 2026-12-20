@@ -1911,24 +1911,40 @@ impl Reader {
             .body
             .links
             .iter()
-            .map(|(visible, link)| {
+            .flat_map(|(visible, link)| {
                 // (R3) The host the link really leads to, through tracking
-                // redirects decoded locally.
+                // redirects decoded locally, and the redirector a click
+                // opens first when it is not a well-known one.
                 let host = link.host.to_string();
-                let item = PickerItem::new(
-                    one_line(visible),
-                    if link.mismatch {
-                        format!("goes to {host}")
-                    } else {
-                        host
-                    },
-                )
-                .icon(if link.mismatch {
+                let detail = if link.mismatch {
+                    format!("goes to {host}")
+                } else if let Some(via) = &link.via {
+                    format!("{host} via {via}")
+                } else {
+                    host.clone()
+                };
+                let item = PickerItem::new(one_line(visible), detail).icon(if link.mismatch {
                     IconName::Warning
                 } else {
                     IconName::Send
                 });
-                (item, link.url.clone())
+                // A click opens the link as written; the real destination of
+                // a redirect is a choice of its own (never for a link whose
+                // text names another site).
+                let direct = link
+                    .destination
+                    .clone()
+                    .filter(|real| !link.mismatch && is_safe_link(real))
+                    .map(|real| {
+                        let through = body::link_host(&link.url).unwrap_or_default();
+                        let item = PickerItem::new(
+                            format!("{} (real destination)", one_line(visible)),
+                            format!("{host}, skipping {through}"),
+                        )
+                        .icon(IconName::Link);
+                        (item, real)
+                    });
+                std::iter::once((item, link.url.clone())).chain(direct)
             })
             .unzip();
         let view = cx.new(|cx| {

@@ -2439,39 +2439,254 @@ fn corpus_links_buttons_and_phishing() {
         "{links:?}"
     );
     let prepared = romail_app::ui::reader::body::PreparedBody::new(&tracking);
+    let max = romail_app::ui::reader::body::LINK_LABEL_CHARS;
     for (visible, link) in &prepared.links {
-        assert!(visible.chars().count() <= 60, "{visible}");
+        assert!(visible.chars().count() <= max, "{visible}");
         assert!(!link.host.is_empty());
     }
-    // The corpus redirectors live under `.example`, so none is trusted to
-    // stand in for its destination: the label and the picker show the
-    // host that opens, the tooltip names where it says it leads.
-    for destination in [
-        "docs.northwind.example",
-        "grafana.northwind.example",
-        "vendor.example",
+    // (R3) Every redirect shows where it really goes: in the label, in the
+    // picker's host and in the tooltip, which also keeps the full link. A
+    // click still opens the link as written. The corpus redirectors live
+    // under `.example`, so none is a well-known service: each is named
+    // next to its link.
+    for (destination, label, via) in [
+        (
+            "docs.northwind.example",
+            "docs.northwind.example/document/d/",
+            "google.example",
+        ),
+        (
+            "grafana.northwind.example",
+            "grafana.northwind.example/d/mail-sync/",
+            "nam12.safelinks.protection.outlook.example",
+        ),
+        (
+            "vendor.example",
+            "vendor.example/pricing/enterprise",
+            "urldefense.example",
+        ),
     ] {
-        let link = prepared
+        let (visible, link) = prepared
             .links
             .iter()
-            .find(|(_, l)| {
-                l.tooltip
-                    .contains(&format!("says it leads to {destination}"))
-            })
+            .find(|(_, l)| l.host.as_ref() == destination)
             .unwrap_or_else(|| panic!("{destination}: {:?}", prepared.links));
-        assert_ne!(link.1.host.as_ref(), destination);
+        assert!(visible.starts_with(label), "{visible}");
+        assert_eq!(link.via.as_deref(), Some(via));
+        assert!(!link.mismatch, "{visible}");
         assert!(
-            link.0.starts_with(link.1.host.as_ref()),
-            "{} / {}",
-            link.0,
-            link.1.host
+            link.tooltip
+                .starts_with(&format!("Goes to {destination} through {via}")),
+            "{}",
+            link.tooltip
+        );
+        assert!(
+            link.tooltip.ends_with(link.url.as_ref()),
+            "{}",
+            link.tooltip
+        );
+        assert!(link.url.contains(via), "the original is what a click opens");
+        assert!(
+            link.destination
+                .as_deref()
+                .is_some_and(|d| d.starts_with(&format!("https://{destination}/"))),
+            "{:?}",
+            link.destination
         );
     }
+    // The marketing tracker's opaque id does not decode: it stays itself.
+    assert!(
+        prepared
+            .links
+            .iter()
+            .any(|(v, l)| v.starts_with("click.mlsend.example/link/c/") && l.destination.is_none()),
+        "{:?}",
+        prepared.links
+    );
+    // "6. In angle brackets: <URL>": the intro is not the label and the
+    // brackets are gone.
+    let (visible, _) = prepared
+        .links
+        .iter()
+        .find(|(_, l)| l.host.as_ref() == "status.northwind.example")
+        .unwrap();
+    assert!(
+        visible.starts_with("status.northwind.example/incidents/"),
+        "{visible}"
+    );
+    assert!(
+        !prepared.links.iter().any(|(v, _)| v.contains("brackets")),
+        "{:?}",
+        prepared.links
+    );
+    let text = prepared.to_plain_text();
+    assert!(
+        text.contains("6. In angle brackets: status.northwind.example/incidents/"),
+        "{text}"
+    );
     let (_, newsletter) = corpus("01-newsletter-substack.eml");
     let prepared = romail_app::ui::reader::body::PreparedBody::new(&newsletter);
     for (visible, _) in &prepared.links {
         assert!(visible.chars().count() <= 60, "{visible}");
     }
+}
+
+/// R3: no link label in corpus 01 or 15 wraps. Every text of the body is
+/// shaped at the reading measure (the column a 1320 pt window gets) and no
+/// line break falls inside a link. The test text system gives every
+/// character 0.6 em, wider than the system font's URL text, word joiners
+/// included, so this is the pessimistic case.
+#[gpui::test]
+fn corpus_link_labels_stay_on_one_line(cx: &mut TestAppContext) {
+    use romail_app::ui::reader::body::{BODY_SIZE, PreparedBlock, PreparedBody, READING_MEASURE};
+    let cx = cx.add_empty_window();
+    for name in [
+        "15-long-urls-tracking-plain.eml",
+        "01-newsletter-substack.eml",
+        "16-mismatched-links-phishing-html.eml",
+    ] {
+        let (_, body) = corpus(name);
+        let prepared = PreparedBody::new(&body);
+        let mut texts = Vec::new();
+        for block in &prepared.blocks {
+            match block {
+                PreparedBlock::Paragraph(text)
+                | PreparedBlock::Heading { text, .. }
+                | PreparedBlock::Quote { text, .. }
+                | PreparedBlock::ListItem { text, .. } => texts.push(text.clone()),
+                PreparedBlock::Table(table) => texts.extend(
+                    table
+                        .header
+                        .iter()
+                        .chain(table.rows.iter().flatten())
+                        .cloned(),
+                ),
+                _ => {}
+            }
+        }
+        let mut checked = 0;
+        for text in texts.iter().filter(|t| !t.links.is_empty()) {
+            let lines = cx.update(|window, _| {
+                let run = gpui::TextRun {
+                    len: text.text.len(),
+                    font: gpui::font(".SystemUIFont"),
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs: Vec<gpui::TextRun> = text
+                    .text
+                    .split('\n')
+                    .map(|line| gpui::TextRun {
+                        len: line.len(),
+                        ..run.clone()
+                    })
+                    .collect();
+                window
+                    .text_system()
+                    .shape_text(
+                        text.text.clone(),
+                        BODY_SIZE,
+                        &runs,
+                        Some(READING_MEASURE),
+                        None,
+                    )
+                    .unwrap()
+            });
+            // Byte offsets (in the whole text) at which a wrapped row starts.
+            let mut breaks = Vec::new();
+            let mut offset = 0;
+            for line in &lines {
+                for boundary in &line.wrap_boundaries {
+                    let glyph =
+                        &line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
+                    breaks.push(offset + glyph.index);
+                }
+                offset += line.text.len() + 1;
+            }
+            for link in text.links.iter() {
+                let label = &text.text[link.range.clone()];
+                assert!(
+                    !breaks
+                        .iter()
+                        .any(|at| link.range.start < *at && *at < link.range.end),
+                    "{name}: the label {label:?} wraps"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 4, "{name}: {checked} links checked");
+    }
+}
+
+/// R3: the `w` picker names the real host of a redirect and offers it as
+/// a choice of its own; a plain choice opens the link as written.
+#[gpui::test]
+fn the_link_picker_shows_and_offers_the_real_destination(cx: &mut TestAppContext) {
+    let (_, tracking) = corpus("15-long-urls-tracking-plain.eml");
+    let (fixture, cx) = open_with(|service| service.display_body = Some(tracking.clone()), cx);
+    let detail = inbox_details(&fixture.provider).into_iter().next().unwrap();
+    read_thread(&fixture, &detail.summary.key, cx);
+    cx.run_until_parked();
+    let reader = &fixture.reader;
+    keys(cx, "w");
+    let picker = reader
+        .read_with(cx, |reader, _| reader.link_picker().cloned())
+        .expect("`w` opens the link picker");
+    let items = picker.read_with(cx, |picker, _| {
+        picker
+            .items()
+            .iter()
+            .map(|item| (item.title.to_string(), item.detail.to_string()))
+            .collect::<Vec<_>>()
+    });
+    let find = |title: &str| {
+        items
+            .iter()
+            .find(|(t, _)| t.starts_with(title))
+            .unwrap_or_else(|| panic!("{title}: {items:?}"))
+            .1
+            .clone()
+    };
+    assert_eq!(
+        find("docs.northwind.example/document"),
+        "docs.northwind.example via google.example"
+    );
+    assert_eq!(
+        find("vendor.example/pricing"),
+        "vendor.example via urldefense.example"
+    );
+    assert!(
+        items.iter().any(|(t, d)| t
+            .starts_with("vendor.example/pricing/enterprise (real destination)")
+            && d == "vendor.example, skipping urldefense.example"),
+        "{items:?}"
+    );
+    assert!(
+        !items.iter().any(|(_, d)| d.contains("brackets")),
+        "{items:?}"
+    );
+    keys(cx, "escape");
+
+    // Enter on a plain row opens the link as written (the redirector) ...
+    keys(cx, "w");
+    type_text(cx, "vendor");
+    keys(cx, "enter");
+    let opened = cx.opened_url().unwrap();
+    assert!(
+        opened.starts_with("https://urldefense.example/v3/__https://vendor.example/"),
+        "{opened}"
+    );
+    // ... the "real destination" row, right below it, opens the
+    // destination itself.
+    keys(cx, "w");
+    type_text(cx, "vendor");
+    keys(cx, "down enter");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://vendor.example/pricing/enterprise?plan=annual&seats=50")
+    );
 }
 
 /// R10, R11, R13, R16, R20: plain-text structure, forwarded cards,
