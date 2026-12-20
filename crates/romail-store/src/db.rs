@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -50,6 +50,9 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
     // v8 (A18): VIP contacts.
     sql(crate::schema::V8_VIP),
+    // v9 (learning): the activity log, suggestions, learned rules and the
+    // heartbeat's run history.
+    sql(crate::schema::V9_LEARNING),
 ];
 
 /// The Rust half of v5: recreate the full-text index with prefix indexes

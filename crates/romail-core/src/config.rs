@@ -193,6 +193,13 @@ impl Paths {
         self.data_dir.join("mail-images")
     }
 
+    /// What the heartbeat has learned, as plain Markdown the user can read
+    /// and edit: `USER.md`, `MEMORY.md`, `HEARTBEAT.md`, `HEARTBEAT-LOG.md`
+    /// and one `YYYY-MM-DD.md` note per day (`crate::learn`).
+    pub fn memory_dir(&self) -> PathBuf {
+        self.data_dir.join("memory")
+    }
+
     /// Create `data_dir` (and parents) if needed.
     pub fn ensure(&self) -> Result<()> {
         std::fs::create_dir_all(&self.data_dir)?;
@@ -564,6 +571,10 @@ pub struct AppConfig {
     pub canvas: crate::canvas::CanvasConfig,
     /// **(Round 4)** `[updates]`: Sparkle.
     pub updates: crate::update::UpdateConfig,
+    /// `[heartbeat]`: the periodic learning turn (`crate::learn`).
+    pub heartbeat: crate::learn::HeartbeatConfig,
+    /// `[learning]`: the activity log, automation and the Roder pass.
+    pub learning: crate::learn::LearningConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.
@@ -856,6 +867,53 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn learning_sections_default_on_and_old_configs_load() {
+        // Defaults: on, per the user's request.
+        let c = AppConfig::default();
+        assert!(c.heartbeat.enabled && c.learning.record && c.learning.automate);
+        assert_eq!(c.heartbeat.every, "30m");
+        assert_eq!(c.heartbeat.active_hours, "07:00-23:00");
+
+        // A config file written before these sections existed loads with
+        // the defaults.
+        let old = AppConfig::from_toml(
+            r#"
+            [ai]
+            enabled = true
+            [notifications]
+            dock_badge = false
+            "#,
+        )
+        .unwrap();
+        assert_eq!(old.heartbeat, crate::learn::HeartbeatConfig::default());
+        assert_eq!(old.learning, crate::learn::LearningConfig::default());
+
+        // Partial sections keep the other defaults and round-trip.
+        let mut c = AppConfig::from_toml(
+            r#"
+            [heartbeat]
+            every = "1h"
+            [learning]
+            automate = false
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.heartbeat.every, "1h");
+        assert_eq!(c.heartbeat.active_hours, "07:00-23:00");
+        assert!(c.heartbeat.enabled && c.learning.record && !c.learning.automate);
+        c.heartbeat.active_hours = "08:30-22:00".into();
+        let text = c.to_toml().unwrap();
+        assert!(text.contains("[heartbeat]") && text.contains("[learning]"));
+        let back = AppConfig::from_toml(&text).unwrap();
+        assert_eq!(back.heartbeat, c.heartbeat);
+        assert_eq!(back.learning, c.learning);
+        assert_eq!(
+            Paths::at("/d").memory_dir(),
+            std::path::PathBuf::from("/d/memory")
+        );
     }
 
     #[test]

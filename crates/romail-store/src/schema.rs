@@ -357,3 +357,68 @@ CREATE TABLE IF NOT EXISTS vip_contacts (
     created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
+
+/// v9 (learning): the local activity log the heartbeat learns from, its
+/// suggestions, the rules the user accepted (or that Romail applied by
+/// itself) and the heartbeat's run history (`romail_core::learn`). No
+/// message bodies; subjects are cut to 120 characters. Rows of a removed
+/// account go with it. Idempotent (a test may rewind `user_version`).
+pub(crate) const V9_LEARNING: &str = "
+CREATE TABLE IF NOT EXISTS activity (
+    id         INTEGER PRIMARY KEY,
+    ts         INTEGER NOT NULL,
+    account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+    thread_id  TEXT,
+    message_id TEXT,
+    sender     TEXT,
+    domain     TEXT,
+    list       TEXT,
+    newsletter INTEGER NOT NULL DEFAULT 0,
+    subject    TEXT NOT NULL DEFAULT '',
+    labels     TEXT NOT NULL DEFAULT '[]',
+    kind       TEXT NOT NULL,
+    value      TEXT,
+    source     TEXT NOT NULL,
+    msg_date   INTEGER
+);
+CREATE INDEX IF NOT EXISTS activity_ts ON activity (ts);
+CREATE INDEX IF NOT EXISTS activity_sender ON activity (sender, ts);
+CREATE INDEX IF NOT EXISTS activity_thread ON activity (account_id, thread_id);
+
+CREATE TABLE IF NOT EXISTS learn_suggestions (
+    id         TEXT PRIMARY KEY NOT NULL,
+    kind       TEXT NOT NULL,
+    account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+    target     TEXT NOT NULL,
+    label      TEXT,
+    label_name TEXT,
+    reason     TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    evidence   INTEGER NOT NULL,
+    state      TEXT NOT NULL,
+    origin     TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    example    TEXT
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS learn_rules (
+    id         INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    matcher    TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    origin     TEXT NOT NULL,
+    suggestion TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS learn_runs (
+    id          INTEGER PRIMARY KEY,
+    started_at  INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    deep        INTEGER NOT NULL,
+    ai          INTEGER NOT NULL,
+    notified    INTEGER NOT NULL,
+    summary     TEXT NOT NULL
+);
+";

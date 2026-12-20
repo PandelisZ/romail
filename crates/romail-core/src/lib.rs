@@ -50,6 +50,7 @@ pub mod filters;
 pub mod ids;
 pub mod keys;
 pub mod labels;
+pub mod learn;
 pub mod links;
 pub mod mcp;
 pub mod model;

@@ -22,6 +22,8 @@
 //!   preferences, label edits and id rebinding
 //! * `shared`     shared labels (one label per account, merged views)
 //! * `audit`      the MCP audit trail
+//! * `learn`      the activity log, suggestions, learned rules and heartbeat
+//!   runs (`romail_core::learn::LearningStore`)
 //! * `local`      per-thread state only this Mac knows: snooze wake times
 //!   and the resurfaced sort boost
 //! * `rules`      caches of Gmail filters and the vacation responder, and
@@ -39,6 +41,7 @@ pub mod blob;
 mod codec;
 mod contacts;
 pub mod db;
+mod learn;
 mod local;
 mod mail;
 mod outbox;
