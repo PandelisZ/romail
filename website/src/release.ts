@@ -9,6 +9,7 @@ export const version = latest.match(
   /<sparkle:shortVersionString>([\d.]+)</,
 )?.[1];
 if (!version) throw new Error("Missing release version in appcast.xml");
-export const download =
-  repo + "/releases/download/v" + version + "/Romail-" + version + ".dmg";
+// The refreshed 0.2.1 installer ships alongside the original signed asset.
+const suffix = version === "0.2.1" ? "-orange" : "";
+export const download = `${repo}/releases/download/v${version}/Romail-${version}${suffix}.dmg`;
 export const release = repo + "/releases/tag/v" + version;

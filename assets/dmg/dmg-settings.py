@@ -3,10 +3,9 @@
 #   dmgbuild -s assets/dmg/dmg-settings.py -D app=<path>/Romail.app \
 #       -D assets=<repo>/assets/dmg "Romail <version>" Romail-<version>.dmg
 #
-# The window is 660x440 points; background.tiff holds the 1x and 2x art
-# (assets/dmg/background-source.webp, generated with assets/scripts/generate.sh
-# from background-prompt.txt). The app sits in the left clear area, the
-# Applications link in the right one, either side of the glass chevron.
+# The window is 660x440 points; background.tiff holds the 1x and 2x art.
+# Run node scripts/installer.mjs from website/ to regenerate both scales.
+# Finder draws the app and Applications icons either side of the paper plane.
 import os.path
 
 app = defines["app"]  # noqa: F821 (provided by dmgbuild)
@@ -38,4 +37,5 @@ icon_locations = {
     app_name: (165, 214),
     "Applications": (495, 214),
 }
-hide_extensions = [app_name]
+# Let Finder handle .app extensions. Setting hide_extensions adds FinderInfo
+# to the signed bundle and breaks strict code signature checks after packaging.
