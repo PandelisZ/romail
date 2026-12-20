@@ -31,7 +31,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BRIDGE_SRC="$HERE/../RomailWidgetBridge/Bridge.swift"
 WIDGET_ASSETS="$HERE/../../assets/widget"
-MIN_MACOS="14.0"
+MIN_MACOS="13.0"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 
 COMMAND="${1:-}"

@@ -41,7 +41,7 @@ API and a mock IMAP/SMTP server). See
 
 ### macOS
 
-Requirements: macOS 14 or later, the Rust toolchain named in
+Requirements: macOS 13 or later, the Rust toolchain named in
 `rust-toolchain.toml` (installed by `rustup` on first build), Xcode command
 line tools (`xcode-select --install`) for the widget and for signing.
 
@@ -637,6 +637,6 @@ the widget, `apple/` holds the Swift sources of the widget.
   model does not keep raw headers, so pictures come from Contacts and the
   remote sources; the header path is tested in the resolver only. The
   Google profile photo is not used.
-- The macOS build requires macOS 14 or later and was tested on Apple silicon.
+- The macOS build requires macOS 13 or later and was tested on Apple silicon.
   The Windows x64 preview was tested in demo mode. Notifications, the Dock
   badge, the widget, and the notch popup are macOS integrations.

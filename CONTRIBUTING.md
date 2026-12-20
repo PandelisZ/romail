@@ -7,7 +7,7 @@ review.
 
 ## Setup
 
-- macOS 14 or later, Xcode command line tools (`xcode-select --install`).
+- macOS 13 or later, Xcode command line tools (`xcode-select --install`).
 - The Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it on
   the first build).
 

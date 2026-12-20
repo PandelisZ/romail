@@ -13,7 +13,12 @@ import "../style.css";
 
 const texture = await getImage({ src: paper, format: "webp", quality: 85 });
 const repo = "https://github.com/PandelisZ/romail";
-const version = feed.match(/<sparkle:shortVersionString>([\d.]+)</)?.[1];
+const latest = feed.split("<item>")[1]?.split("</item>")[0] ?? "";
+const minimum = latest
+  .match(/<sparkle:minimumSystemVersion>([\d.]+)</)?.[1]
+  ?.replace(/\.0$/, "");
+if (!minimum) throw new Error("Missing macOS requirement in appcast.xml");
+const version = latest.match(/<sparkle:shortVersionString>([\d.]+)</)?.[1];
 if (!version) throw new Error("Missing release version in appcast.xml");
 const download =
   repo + "/releases/download/v" + version + "/Romail-" + version + ".dmg";
@@ -135,7 +140,7 @@ const description =
           <a href="#shortcuts">Try the shortcuts ↓</a>
         </div>
         <small>
-          macOS 14+ · <a href="#preview">Preview {version}</a>
+          macOS {minimum}+ · <a href="#download">Version {version}</a>
         </small>
         <svg width="0" height="0" aria-hidden="true" style="position:absolute">
           <defs>
@@ -147,9 +152,8 @@ const description =
             </clipPath>
           </defs>
         </svg>
-        <div class="scene opening">
+        <div class="scene waiting">
           <div class="back" aria-hidden="true"></div>
-          <div class="flap" aria-hidden="true"></div>
           <Image
             class="letter"
             src={inbox}
@@ -159,7 +163,8 @@ const description =
             alt="Romail’s unified inbox with three accounts and a conversation open"
           />
           <div class="pocket" aria-hidden="true"></div>
-          <button id="replay" aria-label="Replay envelope opening">
+          <div class="flap" aria-hidden="true"></div>
+          <button hidden id="replay" aria-label="Replay envelope opening">
             ↻ Replay
           </button>
         </div>
@@ -238,15 +243,13 @@ const description =
           <a href={repo}>in the open</a>, under the MIT licence.
         </p>
       </section>
-      <section id="preview">
+      <section id="download">
         <div class="wrap">
-          <h2>Try Romail.</h2>
+          <h2>Get Romail.</h2>
           <p>
-            Preview {version} for macOS 14 or later. Tested with simulated Gmail
-            accounts. To explore with sample mail, install Romail in
-            Applications and run this command in Terminal.
+            Version {version} for macOS {minimum} or later. Open the disk image
+            and drag Romail into Applications.
           </p>
-          <code>open /Applications/Romail.app --args --demo</code>
           <div class="actions">
             <a class="button" href={download}>
               Download for Mac
@@ -261,16 +264,48 @@ const description =
         <img src={icon.src} width="44" height="44" alt="" />
         Romail
       </a>
-      <a href={repo + "#windows-x64-preview"}>Windows preview</a>
+      <a href={repo + "#windows-x64-preview"}>Windows build instructions</a>
       <a href={repo + "/releases"}>Releases</a>
       <a href={repo + "/issues"}>Issues</a>
     </footer>
     <script>
       const scene = document.querySelector(".scene")!;
-      document.querySelector("#replay")!.addEventListener("click", () => {
-        scene.classList.remove("opening");
-        scene.getBoundingClientRect();
-        scene.classList.add("opening");
+      const replay = document.querySelector<HTMLButtonElement>("#replay")!;
+      const letter = scene.querySelector("img")!;
+      const motion = matchMedia("(prefers-reduced-motion: no-preference)");
+      // Wait for both surfaces before moving. The static fallback is fully open.
+      const paper = new Image();
+      paper.src =
+        document.querySelector<HTMLLinkElement>('link[as="image"]')!.href;
+      if (motion.matches) {
+        Promise.allSettled([letter.decode(), paper.decode()]).then(() => {
+          scene.classList.replace("waiting", "opening");
+          replay.hidden = false;
+        });
+      } else {
+        scene.classList.remove("waiting");
+      }
+      replay.addEventListener("click", async () => {
+        const layers = scene.getAnimations({ subtree: true });
+        if (!layers.length || replay.disabled) return;
+        replay.disabled = true;
+        try {
+          // Rewind the same hinges and paper path instead of cutting to frame one.
+          for (const layer of layers) {
+            layer.playbackRate = -2.5;
+            layer.play();
+          }
+          await Promise.all(layers.map((layer) => layer.finished));
+          for (const layer of layers) {
+            layer.playbackRate = 1;
+            layer.play();
+          }
+          await Promise.all(layers.map((layer) => layer.finished));
+        } catch {
+          // Switching to reduced motion cancels active CSS animations.
+        } finally {
+          replay.disabled = false;
+        }
       });
       const options =
         document.querySelectorAll<HTMLButtonElement>(".options button");

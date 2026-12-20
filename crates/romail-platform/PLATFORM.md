@@ -337,7 +337,7 @@ is a working miniature of these steps.
    - `CFBundleExecutable`, `CFBundleName`, `CFBundleDisplayName`,
      `CFBundlePackageType` = `APPL`
    - `CFBundleShortVersionString`, `CFBundleVersion`
-   - `LSMinimumSystemVersion` = `14.0`, `NSHighResolutionCapable` = true
+   - `LSMinimumSystemVersion` = `13.0`, `NSHighResolutionCapable` = true
    - `CFBundleURLTypes` = one entry with `CFBundleURLName`
      `sh.roder.romail` and `CFBundleURLSchemes` = [`romail`]
    - `NSUserNotificationAlertStyle` = `alert` (asks for persistent alerts;
