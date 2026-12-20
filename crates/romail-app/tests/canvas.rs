@@ -757,6 +757,70 @@ fn the_badge_counts_what_needs_you(cx: &mut TestAppContext) {
     assert_eq!(entry.badge.as_deref(), Some("5 need you"));
 }
 
+/// Reading, archiving or deleting a conversation the briefing asked a reply
+/// for takes it off the badge; open to-dos still count.
+#[gpui::test]
+fn dealing_with_a_conversation_takes_it_off_the_badge(cx: &mut TestAppContext) {
+    use romail_core::mutation::MailAction;
+    let (view, _fake, cx) = open_demo(cx);
+    let badge = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| canvas::sidebar_entry(cx))
+            .and_then(|e| e.badge)
+            .map(|b| b.to_string())
+    };
+    assert_eq!(badge(cx).as_deref(), Some("5 need you"));
+    // The conversations behind the badge, as the app knows them.
+    let accounts = cx.update(|_, cx| {
+        AppState::mailbox(cx)
+            .read(cx)
+            .accounts()
+            .iter()
+            .map(|a| (a.id, a.email.clone()))
+            .collect::<Vec<_>>()
+    });
+    let doc = view.read_with(cx, |v, _| v.doc().unwrap().clone());
+    let keys: Vec<romail_core::ThreadKey> = romail_canvas::briefing::needs_you_items(&doc)
+        .threads
+        .iter()
+        .filter_map(|mail| {
+            canvas::model::thread_key_in(mail, accounts.iter().map(|(id, e)| (*id, e.as_str())))
+        })
+        .collect();
+    assert_eq!(keys.len(), 3);
+    let dispatch = |action: MailAction, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            AppState::mailbox(cx).update(cx, |mailbox, cx| mailbox.dispatch_quiet(action, cx))
+        });
+        cx.run_until_parked();
+    };
+    // Read.
+    dispatch(
+        MailAction::SetRead {
+            threads: vec![keys[0].clone()],
+            read: true,
+        },
+        cx,
+    );
+    assert_eq!(badge(cx).as_deref(), Some("4 need you"));
+    // Archived (still unread).
+    dispatch(
+        MailAction::Archive {
+            threads: vec![keys[1].clone()],
+        },
+        cx,
+    );
+    assert_eq!(badge(cx).as_deref(), Some("3 need you"));
+    // Deleted.
+    dispatch(
+        MailAction::Trash {
+            threads: vec![keys[2].clone()],
+        },
+        cx,
+    );
+    // Only the two open to-dos are left.
+    assert_eq!(badge(cx).as_deref(), Some("2 need you"));
+}
+
 #[gpui::test]
 fn the_demo_seed_is_valid_agent_output(cx: &mut TestAppContext) {
     install_app(cx);

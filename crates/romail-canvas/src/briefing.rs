@@ -11,8 +11,8 @@
 
 use crate::agent::context::{BriefingDigest, Hint, ThreadDigest};
 use crate::blocks::{
-    Block, CanvasIcon, EmbedAction, Inline, InlineLink, Marks, SenderEntry, Span, StatItem,
-    ThreadSnapshot, TimelineItem, TimelineKind, Tone, inline_text, limits,
+    Block, CanvasIcon, EmbedAction, Inline, InlineLink, MailRef, Marks, SenderEntry, Span,
+    StatItem, ThreadSnapshot, TimelineItem, TimelineKind, Tone, inline_text, limits,
 };
 use crate::doc::{CanvasDoc, DocKind};
 use std::collections::BTreeMap;
@@ -38,6 +38,22 @@ pub fn badge(doc: &CanvasDoc) -> Option<String> {
 ///   embeds inside it count; a thread shown again further down ("Waiting
 ///   on", a timeline) is the same conversation, not another one.
 pub fn needs_you(doc: &CanvasDoc) -> usize {
+    let items = needs_you_items(doc);
+    items.threads.len() + items.todos
+}
+
+/// What [`needs_you`] counts, before the state of the mail is known: the
+/// conversations (each once, in page order) and the number of open to-dos.
+/// The app drops conversations that have since been read, archived,
+/// deleted or snoozed, so the badge falls as the user deals with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NeedsYou {
+    pub threads: Vec<MailRef>,
+    pub todos: usize,
+}
+
+/// See [`NeedsYou`].
+pub fn needs_you_items(doc: &CanvasDoc) -> NeedsYou {
     use crate::doc::Origin;
     use std::collections::HashSet;
     let ask_runs: HashSet<&crate::engine::RunId> = doc
@@ -53,8 +69,8 @@ pub fn needs_you(doc: &CanvasDoc) -> usize {
         _ => true,
     };
     let section = needs_you_section(doc);
-    let mut threads = HashSet::new();
-    let mut todos = 0;
+    let mut seen = HashSet::new();
+    let mut out = NeedsYou::default();
     for (ix, node) in doc.blocks.iter().enumerate() {
         if !briefing_owned(node) {
             continue;
@@ -65,13 +81,15 @@ pub fn needs_you(doc: &CanvasDoc) -> usize {
             } if actions.contains(&EmbedAction::Reply)
                 && section.as_ref().is_none_or(|r| r.contains(&ix)) =>
             {
-                threads.insert((thread.account.to_lowercase(), thread.thread.clone()));
+                if seen.insert((thread.account.to_lowercase(), thread.thread.clone())) {
+                    out.threads.push(thread.clone());
+                }
             }
-            Block::Todo { checked: false, .. } => todos += 1,
+            Block::Todo { checked: false, .. } => out.todos += 1,
             _ => {}
         }
     }
-    threads.len() + todos
+    out
 }
 
 /// The block range of the briefing's "Needs you" section: from its heading

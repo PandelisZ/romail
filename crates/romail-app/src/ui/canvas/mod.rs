@@ -136,6 +136,10 @@ pub fn hub(cx: &App) -> Option<Entity<CanvasHub>> {
 pub struct CanvasHub {
     canvas: Arc<dyn Canvas>,
     badge: Option<String>,
+    /// A badge recount is running; `badge_stale` asks for another after it.
+    counting: bool,
+    badge_stale: bool,
+    _mail: Option<Subscription>,
     unavailable: Option<String>,
     enabled: bool,
     running: usize,
@@ -151,6 +155,9 @@ impl CanvasHub {
             while let Ok(event) = events.recv().await {
                 let alive = this.update(cx, |hub, cx| {
                     hub.apply(&event);
+                    if matches!(event, CanvasEvent::BadgeChanged { .. }) {
+                        hub.recount_badge(cx);
+                    }
                     cx.emit(event);
                     cx.notify();
                 });
@@ -179,14 +186,30 @@ impl CanvasHub {
                 if hub.badge.is_none() {
                     hub.badge = badge;
                 }
+                hub.recount_badge(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+        // Mail read, archived, deleted or snoozed elsewhere in the app no
+        // longer needs the user: recount when conversations change.
+        let mailbox = cx
+            .try_global::<AppState>()
+            .map(|state| state.mailbox.clone());
+        let mail = mailbox.map(|mailbox| {
+            cx.subscribe(&mailbox, |hub: &mut CanvasHub, _, event, cx| {
+                if matches!(event, MailboxEvent::ThreadsChanged(_)) {
+                    hub.recount_badge(cx);
+                }
+            })
+        });
         Self {
             canvas,
             badge: None,
+            counting: false,
+            badge_stale: false,
+            _mail: mail,
             unavailable: None,
             enabled: true,
             running: 0,
@@ -228,6 +251,60 @@ impl CanvasHub {
     pub fn is_running(&self) -> bool {
         self.running > 0
     }
+    /// Count again what still needs the user in today's briefing: its
+    /// open to-dos, plus the conversations it asked a reply for that are
+    /// still unread in the Inbox. One that was read, replied to, archived,
+    /// deleted or snoozed since no longer counts. Runs off the UI thread;
+    /// calls while one runs are folded into one more pass.
+    pub fn recount_badge(&mut self, cx: &mut Context<Self>) {
+        if self.counting {
+            self.badge_stale = true;
+            return;
+        }
+        let Some(state) = cx.try_global::<AppState>() else {
+            return;
+        };
+        let store = state.store.clone();
+        let accounts: Vec<(romail_core::AccountId, String)> = state
+            .mailbox
+            .read(cx)
+            .accounts()
+            .iter()
+            .map(|account| (account.id, account.email.clone()))
+            .collect();
+        let engine = self.canvas.clone();
+        self.counting = true;
+        self.badge_stale = false;
+        cx.spawn(async move |this, cx| {
+            let count = cx
+                .background_spawn(async move {
+                    let today = DocId::briefing(model::today());
+                    let doc = engine.doc(&today).ok().flatten()?;
+                    if !matches!(doc.kind, DocKind::Briefing { .. }) {
+                        return None;
+                    }
+                    let items = romail_canvas::briefing::needs_you_items(&doc);
+                    Some(still_needs_you(&items, &accounts, store.as_ref()))
+                })
+                .await;
+            this.update(cx, |hub, cx| {
+                hub.counting = false;
+                if let Some(count) = count {
+                    let badge = model::badge_text(count);
+                    if hub.badge != badge {
+                        hub.badge = badge;
+                        cx.notify();
+                    }
+                }
+                if hub.badge_stale {
+                    hub.recount_badge(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Set the badge (a view that derived it from today's briefing).
     fn set_derived_badge(&mut self, badge: Option<String>, cx: &mut Context<Self>) {
         if self.badge != badge {
@@ -244,6 +321,53 @@ impl CanvasHub {
 /// ask-in-place answer added.
 pub fn derived_badge(doc: &CanvasDoc) -> Option<String> {
     model::badge_text(romail_canvas::briefing::needs_you(doc))
+}
+
+/// How many of `items` still need the user, by the mail as it is now: open
+/// to-dos, plus each conversation that is still unread in the Inbox (and
+/// not snoozed). One missing from the cache (deleted for good) no longer
+/// counts; one whose account is not here is counted, as it cannot be
+/// checked.
+pub fn still_needs_you(
+    items: &romail_canvas::briefing::NeedsYou,
+    accounts: &[(romail_core::AccountId, String)],
+    store: &dyn romail_core::store::MailStore,
+) -> usize {
+    let mut unknown = 0;
+    let keys: Vec<ThreadKey> = items
+        .threads
+        .iter()
+        .filter_map(|mail| {
+            let key = model::thread_key_in(
+                mail,
+                accounts.iter().map(|(id, email)| (*id, email.as_str())),
+            );
+            if key.is_none() {
+                unknown += 1;
+            }
+            key
+        })
+        .collect();
+    let open = if keys.is_empty() {
+        0
+    } else {
+        match store.get_thread_summaries(&keys) {
+            Ok(summaries) => summaries
+                .iter()
+                .filter(|summary| {
+                    summary.unread
+                        && summary
+                            .label_ids
+                            .iter()
+                            .any(|label| label.as_str() == romail_core::system_labels::INBOX)
+                        && summary.local.snoozed_until.is_none()
+                })
+                .count(),
+            // The cache could not answer: keep the page's own count.
+            Err(_) => keys.len(),
+        }
+    };
+    items.todos + unknown + open
 }
 
 // ---------------------------------------------------------------------------
@@ -742,6 +866,8 @@ impl CanvasView {
                 if hub.badge.is_none() || badge.is_some() {
                     hub.set_derived_badge(badge, cx)
                 }
+                // Then by the mail as it is now.
+                hub.recount_badge(cx);
             });
         }
         self.refresh_live(cx);
