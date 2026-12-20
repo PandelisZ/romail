@@ -37,7 +37,7 @@ pub mod workspace;
 
 pub use blocks::{Block, Inline, MailRef, Span};
 pub use doc::{BlockId, CanvasDoc, CanvasOp, DocId, LocalDay};
-pub use engine::{Canvas, CanvasEngine, CanvasEvent, RunId, RunKind, RunState};
+pub use engine::{Canvas, CanvasEngine, CanvasEvent, PersonalFn, RunId, RunKind, RunState};
 
 #[cfg(test)]
 mod tests {

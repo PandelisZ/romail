@@ -70,7 +70,7 @@
 //!   keyboard: [`CanvasView::regenerate`] / [`CanvasView::new_page`].
 
 mod blocks;
-pub use blocks::ASK_BAR_CLEARANCE;
+pub use blocks::{ASK_BAR_CLEARANCE, COLUMN_WIDTH, GUTTER};
 mod charts;
 pub mod demo;
 pub mod digest;

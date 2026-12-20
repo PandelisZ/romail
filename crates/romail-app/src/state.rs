@@ -740,6 +740,8 @@ impl Mailbox {
         self.loading.actions += 1;
         cx.notify();
         let shown = action.clone();
+        // Keyboard or mouse, decided now (the result arrives later).
+        let source = crate::ui::learn::source(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { service.apply(&action) })
@@ -748,6 +750,7 @@ impl Mailbox {
                 this.loading.actions = this.loading.actions.saturating_sub(1);
                 match result {
                     Ok(receipt) if receipt.affected > 0 => {
+                        crate::ui::learn::note_action(&shown, source, cx);
                         let message = if receipt.affected == 1 {
                             receipt.description.clone()
                         } else {

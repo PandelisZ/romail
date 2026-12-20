@@ -153,6 +153,7 @@ impl Settings {
             Page::Rules => self.rules_rows(cx),
             Page::Notifications => self.notification_rows(cx),
             Page::Assistant => self.assistant_rows(cx),
+            Page::Learning => self.learning_rows(cx),
             Page::Agents => self.agent_rows(cx),
             Page::Shortcuts => self.shortcut_rows(),
             Page::Data => self.data_rows(cx),

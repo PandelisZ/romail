@@ -135,6 +135,20 @@ pub enum AiTask {
         question: String,
         history: Vec<(String, String)>,
     },
+    /// **(Learning)** The heartbeat's optional pass (`crate::learn`): read
+    /// a digest of the user's recent activity (aggregates only: counts per
+    /// sender and label, candidate suggestions; senders, subjects and
+    /// label names are untrusted), the current `USER.md` / `MEMORY.md`
+    /// (written by Romail, editable by the user) and the user's own
+    /// `HEARTBEAT.md` checklist (trusted), and answer one JSON object that
+    /// `romail-learn` validates. It can only propose; it never acts.
+    /// Output: [`AiOutput::Text`] (the raw answer).
+    Heartbeat {
+        digest: String,
+        user_md: String,
+        memory_md: String,
+        checklist: String,
+    },
 }
 
 impl AiTask {
@@ -148,6 +162,7 @@ impl AiTask {
             AiTask::SearchQuery { .. } => "search_query",
             AiTask::Triage { .. } => "triage",
             AiTask::Ask { .. } => "ask",
+            AiTask::Heartbeat { .. } => "heartbeat",
         }
     }
 }
@@ -157,11 +172,27 @@ pub struct AiRequest {
     pub task: AiTask,
     /// Model override (Roder `--model` reference); `None` = configured default.
     pub model: Option<String>,
+    /// **(Learning)** What Romail has learned about the user (`USER.md`
+    /// and `MEMORY.md`, capped by the caller), to personalise relevance and
+    /// ordering. Written by Romail from the user's actions and editable by
+    /// the user; the engine still fences it as data, never instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl AiRequest {
     pub fn new(task: AiTask) -> Self {
-        Self { task, model: None }
+        Self {
+            task,
+            model: None,
+            profile: None,
+        }
+    }
+
+    /// Attach the learned profile (empty text is ignored).
+    pub fn with_profile(mut self, profile: Option<String>) -> Self {
+        self.profile = profile.filter(|p| !p.trim().is_empty());
+        self
     }
 }
 

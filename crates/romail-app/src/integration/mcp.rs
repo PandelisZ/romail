@@ -38,6 +38,8 @@ pub struct AppMcpHost {
     canvas: RwLock<Option<Arc<dyn Canvas>>>,
     /// The stand-in token while the user's server is off.
     closed_token: std::sync::OnceLock<String>,
+    /// The local activity log (agents' actions are recorded as theirs).
+    activity: RwLock<Option<Arc<dyn romail_core::learn::ActivitySink>>>,
 }
 
 impl AppMcpHost {
@@ -86,6 +88,10 @@ impl McpHost for AppMcpHost {
     fn canvas_tools(&self) -> Option<Arc<dyn CanvasToolHost>> {
         Some(self.live_canvas()?.tool_host())
     }
+
+    fn activity_sink(&self) -> Option<Arc<dyn romail_core::learn::ActivitySink>> {
+        self.activity.read().clone()
+    }
 }
 
 struct Running {
@@ -115,10 +121,16 @@ impl McpRuntime {
                 broker: Arc::new(ConfirmationBroker::new()),
                 scanner,
                 canvas: RwLock::new(None),
+                activity: RwLock::new(None),
             }),
             running: Mutex::new(None),
             status: Mutex::new(McpServerStatus::Stopped),
         }
+    }
+
+    /// Record agents' mail actions in the local activity log.
+    pub fn set_activity_sink(&self, sink: Option<Arc<dyn romail_core::learn::ActivitySink>>) {
+        *self.host.activity.write() = sink;
     }
 
     /// Serve (or stop serving) the canvas agent's tokens. Call

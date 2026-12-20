@@ -160,6 +160,12 @@ pub(crate) struct Ctx {
     pub drafts: Arc<DraftAliases>,
     /// What this call changed, for the canvas "actions taken" record.
     pub journal: Journal,
+    /// The local activity log, with the source to record (`Mcp` or
+    /// `Canvas`).
+    pub activity: Option<(
+        Arc<dyn romail_core::learn::ActivitySink>,
+        romail_core::learn::ActivitySource,
+    )>,
 }
 
 /// **(Round 4)** What one tool call did: the undo actions of every
@@ -197,6 +203,13 @@ impl Ctx {
         action: &romail_core::mutation::MailAction,
     ) -> romail_core::Result<romail_core::mutation::ActionReceipt> {
         let receipt = self.service.apply(action)?;
+        if let Some((sink, source)) = &self.activity
+            && receipt.affected > 0
+        {
+            for note in romail_core::learn::notes_for_action(action, *source) {
+                sink.note(note);
+            }
+        }
         let mut recorded = self.journal.inner.lock();
         // Undo restores in reverse order of what was done.
         let mut undo = receipt.undo.clone();

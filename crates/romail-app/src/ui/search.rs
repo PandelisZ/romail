@@ -780,6 +780,7 @@ impl SearchBar {
     ) {
         let query = query.trim().to_owned();
         if !query.is_empty() {
+            crate::ui::learn::note_search(&query, cx);
             let store = AppState::store(cx);
             let remembered = query.clone();
             cx.background_spawn(async move {

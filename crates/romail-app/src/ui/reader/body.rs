@@ -1344,6 +1344,12 @@ pub(crate) fn open_link(url: &str, window: &mut gpui::Window, cx: &mut App) {
     {
         return;
     }
+    // The activity log keeps the domain only.
+    let open = crate::state::AppState::mailbox(cx)
+        .read(cx)
+        .open_thread()
+        .cloned();
+    crate::ui::learn::note_link(url, open.as_ref(), cx);
     cx.open_url(url);
 }
 

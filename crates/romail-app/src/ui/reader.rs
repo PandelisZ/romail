@@ -1988,6 +1988,24 @@ impl Reader {
         if self.busy_attachments.contains(&busy_key) {
             return;
         }
+        // The activity log keeps the file type only, never the name.
+        let extension = std::path::Path::new(name.as_ref())
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        crate::ui::learn::note(
+            romail_core::learn::ActivityNote::new(
+                romail_core::learn::ActivityKind::AttachmentOpened,
+                crate::ui::learn::source(cx),
+                vec![romail_core::ThreadKey::new(
+                    entry.message.account_id,
+                    entry.message.thread_id.clone(),
+                )],
+            )
+            .message(entry.message.id.clone())
+            .value(extension),
+            cx,
+        );
         // Ask where to save before downloading: the dialog is the user's
         // answer to the key press, the download can run behind it.
         let destination = (intent == AttachmentIntent::Save)
@@ -4065,6 +4083,14 @@ impl Render for Reader {
         // conversations show a summary instead, which does not count. A
         // later "mark unread" is left alone.
         let looked_at = self.selection_summary.is_none() && (focused || window.is_window_active());
+        // How long the conversation is in view (the activity log's "seen").
+        crate::ui::learn::viewing(
+            self.thread
+                .as_ref()
+                .filter(|_| looked_at)
+                .map(|thread| &thread.detail.summary.key),
+            cx,
+        );
         if looked_at
             && let Some(thread) = &self.thread
             && thread.detail.summary.unread

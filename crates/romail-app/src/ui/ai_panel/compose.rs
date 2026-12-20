@@ -307,6 +307,7 @@ impl AiComposer {
             )
         };
         let guard = context::code_guard(cx);
+        let profile = crate::ui::learn::profile(cx);
         self.state = AiRunState::Running;
         self.run = Some(run::start(
             cx,
@@ -318,7 +319,8 @@ impl AiComposer {
                     thread,
                     me,
                     instructions,
-                }))
+                })
+                .with_profile(profile))
             },
             Self::on_event,
         ));

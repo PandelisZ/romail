@@ -5232,6 +5232,7 @@ dependencies = [
  "romail-gmail",
  "romail-html",
  "romail-imap",
+ "romail-learn",
  "romail-mcp",
  "romail-platform",
  "romail-store",
@@ -5376,6 +5377,20 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webpki-roots",
+]
+
+[[package]]
+name = "romail-learn"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "parking_lot 0.13.0",
+ "romail-core",
+ "romail-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

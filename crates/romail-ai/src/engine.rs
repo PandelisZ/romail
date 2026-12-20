@@ -284,7 +284,7 @@ impl Inner {
         cancel: &CancelToken,
         emit: impl FnMut(AiEvent),
     ) -> AiEvent {
-        let prompt = prompt::build(&request.task);
+        let prompt = prompt::build_request(request);
         match self.run_raw(&prompt, request.model.as_deref(), cancel, emit) {
             RawOutcome::Answer(text) => finish(&request.task, &text),
             RawOutcome::Cancelled => AiEvent::Cancelled,

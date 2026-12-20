@@ -70,8 +70,8 @@ mod unavailable {
 
 use romail_core::ids::{AccountId, MessageId, ThreadKey};
 use romail_core::notify::{
-    CATEGORY_NEW_MAIL, CATEGORY_ONE_TIME_CODE, CodeNotification, MailNotification,
-    NotificationAction, NotificationResponse,
+    CATEGORY_NEW_MAIL, CATEGORY_NOTE, CATEGORY_ONE_TIME_CODE, CodeNotification, MailNotification,
+    NoteNotification, NotificationAction, NotificationResponse,
 };
 
 /// Longest title/subtitle shown, in characters.
@@ -172,6 +172,28 @@ pub fn mail_content(n: &MailNotification) -> Content {
         account_id: n.account_id,
         thread_id: n.thread_id.as_str().to_owned(),
         message_id: n.message_id.as_str().to_owned(),
+        sound: n.sound,
+    }
+}
+
+/// One of Romail's own notes. No account, thread or message: a click only
+/// brings the app forward (`parse_response` ignores it).
+pub fn note_content(n: &NoteNotification) -> Content {
+    let title = clean(&n.title, MAX_TITLE_CHARS);
+    Content {
+        identifier: format!("note/{}", clean(&n.identifier, 80)),
+        title: if title.is_empty() {
+            "Romail".to_owned()
+        } else {
+            title
+        },
+        subtitle: String::new(),
+        body: clean(&n.body, MAX_BODY_CHARS),
+        thread_identifier: "note".to_owned(),
+        category: CATEGORY_NOTE,
+        account_id: AccountId(0),
+        thread_id: String::new(),
+        message_id: String::new(),
         sound: n.sound,
     }
 }

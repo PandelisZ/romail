@@ -9,7 +9,9 @@
 use parking_lot::Mutex;
 use romail_core::error::{Error, Result};
 use romail_core::ids::ThreadKey;
-use romail_core::notify::{CodeNotification, MailNotification, NotificationAuthorization};
+use romail_core::notify::{
+    CodeNotification, MailNotification, NoteNotification, NotificationAuthorization,
+};
 use romail_core::platform::{
     AppearanceSource, Clipboard, ClipboardToken, NotchPresenter, NotchRequest, Notifier,
     PrintDocument, Printer, SystemAppearance, WidgetSnapshot, WidgetWriter,
@@ -264,6 +266,7 @@ pub enum NotifierCall {
     Mail(MailNotification),
     /// (`CodeNotification`'s `Debug` redacts the code.)
     Code(CodeNotification),
+    Note(NoteNotification),
     Withdraw(ThreadKey),
     Badge(u32),
 }
@@ -382,6 +385,13 @@ impl Notifier for FakeNotifier {
         // Re-posting replaces.
         state.delivered.retain(|(_, existing)| *existing != id);
         state.delivered.push((notification.thread_key(), id));
+        Ok(())
+    }
+
+    fn post_note(&self, note: &NoteNotification) -> Result<()> {
+        let mut state = self.state.lock();
+        ensure_can_post(state.authorization)?;
+        state.calls.push(NotifierCall::Note(note.clone()));
         Ok(())
     }
 

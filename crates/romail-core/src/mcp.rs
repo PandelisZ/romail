@@ -811,6 +811,14 @@ pub trait McpHost: Send + Sync + 'static {
     fn canvas_tools(&self) -> Option<Arc<dyn crate::canvas::CanvasToolHost>> {
         None
     }
+
+    /// Where mail actions taken through the server are noted for the local
+    /// activity log (source `Mcp`, or `Canvas` for the canvas agent), so
+    /// learning can tell them apart from the user's own. `None`: not
+    /// recorded.
+    fn activity_sink(&self) -> Option<Arc<dyn crate::learn::ActivitySink>> {
+        None
+    }
 }
 
 #[cfg(test)]
