@@ -467,6 +467,29 @@ pub trait MailStore: Send + Sync + 'static {
         Err(Error::unimplemented("MailStore::is_sender_blocked"))
     }
 
+    // ----- VIPs (see `crate::contacts`, A18) --------------------------------
+
+    /// Addresses the user marked VIP (normalised with
+    /// `contacts::normalize_email`), sorted.
+    fn list_vips(&self) -> Result<Vec<String>> {
+        Err(Error::unimplemented("MailStore::list_vips"))
+    }
+
+    /// Mark (`vip = true`) or unmark an address as VIP. Kept on this Mac,
+    /// for every account; survives the address leaving the cache. Returns
+    /// whether anything changed. `Error::Invalid` for an empty address.
+    fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
+        let _ = (email, vip);
+        Err(Error::unimplemented("MailStore::set_vip"))
+    }
+
+    /// Whether `email` is a VIP (case-insensitive). Called by the
+    /// notification pipeline for every new message.
+    fn is_vip(&self, email: &str) -> Result<bool> {
+        let email = crate::contacts::normalize_email(email);
+        Ok(self.list_vips()?.contains(&email))
+    }
+
     // ----- contacts view (see `crate::contacts`) -----------------------------
 
     /// Correspondents aggregated by address across the scope's accounts,

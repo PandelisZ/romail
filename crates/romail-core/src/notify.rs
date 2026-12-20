@@ -160,6 +160,32 @@ pub fn should_notify(
     message_labels: &[LabelId],
     minute_of_day: u16,
 ) -> bool {
+    should_notify_sender(
+        config,
+        account_rule,
+        label_rules,
+        message_labels,
+        minute_of_day,
+        false,
+    )
+}
+
+/// [`should_notify`] for a message whose sender may be a VIP
+/// (`Contact::vip`, A18). A VIP's mail skips rules 3 to 5: it is announced
+/// whatever the account rule and the label overrides say (`None` and a
+/// muted label included), and wherever it was filed. What still holds for
+/// a VIP: the master switch, quiet hours, and rule 2 (only unread mail that
+/// is not the user's own, a draft, spam, trash or chat). Blocked senders
+/// never get here: the sync worker trashes their mail without announcing
+/// it.
+pub fn should_notify_sender(
+    config: &NotificationConfig,
+    account_rule: NotifyRule,
+    label_rules: &[(LabelId, NotifyRule)],
+    message_labels: &[LabelId],
+    minute_of_day: u16,
+    sender_is_vip: bool,
+) -> bool {
     use system_labels::*;
     if !config.enabled || config.quiet_hours.contains(minute_of_day) {
         return false;
@@ -167,6 +193,9 @@ pub fn should_notify(
     let has = |id: &str| message_labels.iter().any(|l| l.as_str() == id);
     if !has(UNREAD) || [SENT, DRAFT, SPAM, TRASH, CHAT].iter().any(|id| has(id)) {
         return false;
+    }
+    if sender_is_vip {
+        return true;
     }
     let overrides: Vec<NotifyRule> = label_rules
         .iter()
@@ -421,6 +450,70 @@ mod tests {
                 should_notify(&cfg, rule, &[], labels, NOON),
                 want,
                 "{rule:?} {labels:?}"
+            );
+        }
+    }
+
+    /// A18: a VIP's mail is announced where the rules would stay silent,
+    /// but not when notifications are off, in quiet hours, or for mail that
+    /// is read, sent, spam or trash.
+    #[test]
+    fn a_vip_sender_breaks_through_the_rules_but_not_the_switches() {
+        let cfg = NotificationConfig::default();
+        let muted = [(LabelId::new("Label_news"), NotifyRule::None)];
+        let filed = ids(&["UNREAD", "Label_news"]);
+        let inbox = ids(&["INBOX", "UNREAD"]);
+        for (rule, rules, labels) in [
+            (NotifyRule::None, &[][..], &inbox),
+            (NotifyRule::InboxOnly, &[][..], &filed),
+            (NotifyRule::Important, &[][..], &inbox),
+            (NotifyRule::All, &muted[..], &filed),
+        ] {
+            assert!(!should_notify(&cfg, rule, rules, labels, NOON));
+            assert!(
+                should_notify_sender(&cfg, rule, rules, labels, NOON, true),
+                "{rule:?} {labels:?}"
+            );
+            assert!(!should_notify_sender(
+                &cfg, rule, rules, labels, NOON, false
+            ));
+        }
+        let off = NotificationConfig {
+            enabled: false,
+            ..NotificationConfig::default()
+        };
+        assert!(!should_notify_sender(
+            &off,
+            NotifyRule::All,
+            &[],
+            &inbox,
+            NOON,
+            true
+        ));
+        let quiet = NotificationConfig {
+            quiet_hours: QuietHours {
+                enabled: true,
+                ..QuietHours::default()
+            },
+            ..NotificationConfig::default()
+        };
+        assert!(!should_notify_sender(
+            &quiet,
+            NotifyRule::All,
+            &[],
+            &inbox,
+            23 * 60,
+            true
+        ));
+        for labels in [
+            ids(&["INBOX"]),
+            ids(&["INBOX", "UNREAD", "SENT"]),
+            ids(&["UNREAD", "SPAM"]),
+            ids(&["UNREAD", "TRASH"]),
+        ] {
+            assert!(
+                !should_notify_sender(&cfg, NotifyRule::All, &[], &labels, NOON, true),
+                "{labels:?}"
             );
         }
     }

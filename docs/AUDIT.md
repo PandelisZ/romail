@@ -72,8 +72,20 @@ Assistant in the menu bar still follows `cmd-j`'s behaviour.
 
 **Partial:**
 - A18 contact card: Compose, Search and Copy work and Contacts is titled
-  and highlighted with a way back; VIP / notify and Block are not offered
-  (no VIP model; Block needs a confirmation and an account choice).
+  and highlighted with a way back. VIP / notify and Block landed after the
+  final check (tested, not yet seen live): a per-address VIP flag kept on
+  this Mac (store v8 `vip_contacts`, `MailService::set_vip`, card button and
+  the palette's "VIP: always notify about this sender") makes new mail from
+  the person notify even where the account or label rules would not (the
+  master switch and quiet hours still hold; codes stay codes), with a VIP
+  marker on the card and in the reader header. Block on the card asks
+  nothing: it blocks the address in every account it appears in (the
+  existing blocked-sender rule plus a Gmail filter where filters exist, so
+  it shows under Settings > Rules), moves the person's Inbox conversations
+  to Trash, and the toast's Undo (`z`) reverses both; the card then says
+  "Blocked" and offers Unblock. The reader's "Block this sender…" (palette,
+  thread-row menu, `b` card) still confirms and does not move existing
+  mail.
 - R3 link labels: redirector and tracker hosts are still shown instead of
   the real destination in some corpus-15 links, long labels wrap at 1320 pt,
   and one bracketed URL gets the label "In angle brackets:".

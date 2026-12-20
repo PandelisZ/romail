@@ -602,3 +602,66 @@ fn notifications_follow_rules_quiet_hours_and_batching() {
     assert_eq!(snapshot.compose_url, "romail://compose");
     assert!(!app.fakes.widget.last_json().unwrap().contains(CODE));
 }
+
+/// A18: a VIP's mail is announced although the account's rule would stay
+/// silent (here: notifications "None", and mail that skips the Inbox
+/// under "Inbox only"), while everybody else's stays silent; the flag
+/// survives a restart.
+#[test]
+fn a_vip_sender_is_announced_when_the_rules_would_suppress_the_mail() {
+    let (app, home, dir) = live(|_| {});
+    let vip = || Address::new("Ada Lovelace", "Ada@Engine.example");
+    let mut silent = app.store().get_account(home).unwrap().unwrap();
+    silent.notify = NotifyRule::None;
+    app.service().update_account(&silent).unwrap();
+
+    // Not a VIP yet: nothing.
+    deliver_live(
+        &app,
+        home,
+        HOME,
+        IncomingMail::new(vip(), "Before", "Not yet a VIP."),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(app.fakes.notifier.mail().is_empty());
+
+    assert!(app.service().set_vip("ada@engine.example", true).unwrap());
+    let (message, _) = deliver_live(
+        &app,
+        home,
+        HOME,
+        IncomingMail::new(vip(), "Analytical engine", "The notes are ready."),
+    );
+    assert!(wait_until(WAIT, || app.fakes.notifier.mail().len() == 1));
+    let posted = &app.fakes.notifier.mail()[0];
+    assert_eq!(posted.sender, "Ada Lovelace");
+    assert_eq!(posted.message_id.as_str(), message);
+
+    // Somebody else: still silent under "None".
+    deliver_live(
+        &app,
+        home,
+        HOME,
+        IncomingMail::new(sender(), "Status", "All green."),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(app.fakes.notifier.mail().len(), 1);
+
+    // "Inbox only": a VIP's mail that skipped the Inbox is announced too.
+    silent.notify = NotifyRule::InboxOnly;
+    app.service().update_account(&silent).unwrap();
+    deliver_live(
+        &app,
+        home,
+        HOME,
+        IncomingMail::new(vip(), "Filed away", "Skipped the inbox.").labels(&["UNREAD"]),
+    );
+    assert!(wait_until(WAIT, || app.fakes.notifier.mail().len() == 2));
+
+    // The flag survives a restart of the app on the same directory.
+    let mock = app.mock.clone();
+    drop(app);
+    let again = Stack::open(&mock, dir.path(), |_| {});
+    assert!(again.store().is_vip("ADA@engine.example").unwrap());
+    assert_eq!(again.store().list_vips().unwrap(), ["ada@engine.example"]);
+}

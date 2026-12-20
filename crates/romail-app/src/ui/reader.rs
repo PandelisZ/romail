@@ -2897,6 +2897,8 @@ impl Reader {
                 .into_any_element();
         }
         let details_open = self.details_open.contains(&index);
+        // A18: a VIP sender is marked after the name.
+        let sender_vip = self.extras.views.read(cx).is_vip(&display.from_email);
         // A heading per message: screen readers move between messages by
         // heading, and activating it collapses the message.
         let header = div()
@@ -2956,6 +2958,12 @@ impl Reader {
                                     .text_color(theme.text)
                                     .child(display.from_name.clone()),
                             )
+                            .children(sender_vip.then(|| {
+                                crate::ui::components::avatar::VipMarker::new(
+                                    ("message-vip", index),
+                                    "message-vip",
+                                )
+                            }))
                             .children(draft_tag)
                             .child(
                                 div()

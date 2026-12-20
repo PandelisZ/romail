@@ -1054,6 +1054,18 @@ impl MailStore for DemoProvider {
         Ok(self.r3_blocked(scope))
     }
 
+    fn is_sender_blocked(&self, account: AccountId, email: &str) -> Result<bool> {
+        Ok(self.r3_is_blocked(account, email))
+    }
+
+    fn list_vips(&self) -> Result<Vec<String>> {
+        Ok(self.r3_vips())
+    }
+
+    fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
+        self.r3_set_vip(email, vip)
+    }
+
     fn list_contacts(
         &self,
         query: &romail_core::contacts::ContactQuery,

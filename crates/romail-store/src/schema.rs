@@ -346,3 +346,14 @@ DROP TABLE messages_fts;
 pub(crate) const V7_ROUND4: &str = "
 ALTER TABLE outbox ADD COLUMN failure TEXT;
 ";
+
+/// v8 (A18): the contacts the user marked VIP. Keyed by the normalised
+/// address (`contacts::normalize_email`) and **not** by account: a VIP is a
+/// person, whatever account their mail reaches, and the flag survives the
+/// address leaving the cache. Idempotent (a test may rewind `user_version`).
+pub(crate) const V8_VIP: &str = "
+CREATE TABLE IF NOT EXISTS vip_contacts (
+    email      TEXT PRIMARY KEY NOT NULL,
+    created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+";

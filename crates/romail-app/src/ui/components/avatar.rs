@@ -27,7 +27,7 @@ pub use store::{
 #[path = "avatar_contact_card.rs"]
 pub mod contact_card;
 use crate::theme::{Theme, radius};
-pub use contact_card::ContactCard;
+pub use contact_card::{ContactCard, VipMarker};
 use gpui::{
     App, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit, Pixels, RenderOnce, SharedString,
     StyledImage, Window, div, img, prelude::*, px,

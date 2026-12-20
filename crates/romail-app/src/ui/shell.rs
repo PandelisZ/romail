@@ -1132,6 +1132,34 @@ impl Shell {
     /// the reader shows, which is the one under the list's cursor; the
     /// dialog is the reader's, so the reader is brought on screen for it in
     /// a narrow window, and the keyboard goes back to where it was.
+    /// A18: VIP on or off for the person on screen: the contact whose mail
+    /// the list shows, else the sender of the conversation in the reader.
+    pub fn toggle_vip(&mut self, cx: &mut Context<Self>) {
+        let views = crate::ui::thread_list::views::MailViews::global(cx);
+        let target = match &self.mailbox.read(cx).query().view {
+            MailboxView::Contact(email) => {
+                let name = views
+                    .read(cx)
+                    .person()
+                    .filter(|person| person.email.eq_ignore_ascii_case(email))
+                    .map_or_else(|| email.clone(), |person| person.display().to_owned());
+                Some((email.clone(), name))
+            }
+            _ => self.reader.read(cx).vip_target(cx),
+        };
+        match target {
+            Some((email, name)) => {
+                views.update(cx, |views, cx| views.toggle_vip(&email, &name, cx));
+            }
+            None => {
+                toast::show(
+                    Toast::new("Open a conversation or a contact to choose a VIP"),
+                    cx,
+                );
+            }
+        }
+    }
+
     fn reader_dialog(
         &mut self,
         window: &mut Window,
@@ -2218,6 +2246,9 @@ impl Render for Shell {
                 this.reader_dialog(window, cx, |reader, window, cx| {
                     reader.confirm_block_current(window, cx);
                 });
+            }))
+            .on_action(cx.listener(|this, _: &km::ToggleVip, _, cx| {
+                this.toggle_vip(cx);
             }))
             // ---- app chrome ----
             .on_action(cx.listener(|this, _: &km::TogglePerfOverlay, _, cx| {

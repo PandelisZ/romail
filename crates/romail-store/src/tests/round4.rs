@@ -2,6 +2,7 @@
 //! (A10 and the SMTP / UIDVALIDITY leftovers), contact suggestions without
 //! robots and Spam/Trash senders (A25), and the v7 migration.
 
+use romail_core::contacts::ContactQuery;
 use romail_core::mutation::FailureKind;
 use romail_core::query::WAITING_DEFAULT_DAYS;
 
@@ -515,7 +516,7 @@ fn a_v6_database_gains_the_waiting_view_failure_column_and_clean_contacts() {
     }
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
     assert_eq!(
         waiting_ids(&s, AccountScope::One(a), WAITING_DEFAULT_DAYS),
         ["t-wait"]
@@ -553,4 +554,93 @@ fn a_v6_database_gains_the_waiting_view_failure_column_and_clean_contacts() {
         ["t-wait"]
     );
     check_invariants(&s);
+}
+
+/// A18: a VIP is a person, not an account: the flag is per address across
+/// accounts, shows on the contact, survives a reopen and the address
+/// leaving the cache, and unsetting it is the inverse.
+#[test]
+fn vips_persist_across_reopen_and_show_on_the_contact() {
+    let (dir, s) = file_store();
+    let a = account(&s, "me@example.com");
+    let b = account(&s, "work@example.com");
+    let now = Timestamp::now().0;
+    apply(
+        &s,
+        a,
+        vec![message(
+            a,
+            "m1",
+            "t1",
+            "Ada <Ada@X.org>",
+            "hi",
+            now - 5,
+            &["INBOX"],
+        )],
+    );
+    apply(
+        &s,
+        b,
+        vec![message(
+            b,
+            "m2",
+            "t2",
+            "Ada <ada@x.org>",
+            "hey",
+            now - 4,
+            &["INBOX"],
+        )],
+    );
+    assert!(s.list_vips().unwrap().is_empty());
+    assert!(
+        !s.get_contact(AccountScope::All, "ada@x.org")
+            .unwrap()
+            .unwrap()
+            .vip
+    );
+
+    assert!(s.set_vip(" ADA@x.org ", true).unwrap(), "new");
+    assert!(!s.set_vip("ada@x.org", true).unwrap(), "already a VIP");
+    assert!(s.set_vip("", true).is_err());
+    assert!(s.is_vip("Ada@X.org").unwrap());
+    assert!(!s.is_vip("ada@x.org.au").unwrap());
+    for scope in [
+        AccountScope::All,
+        AccountScope::One(a),
+        AccountScope::One(b),
+    ] {
+        assert!(
+            s.get_contact(scope, "ada@x.org").unwrap().unwrap().vip,
+            "{scope:?}"
+        );
+    }
+    let listed = s
+        .list_contacts(&ContactQuery::top(AccountScope::All, 50))
+        .unwrap();
+    assert!(listed.iter().any(|c| c.email == "ada@x.org" && c.vip));
+    assert!(
+        listed
+            .iter()
+            .filter(|c| c.email != "ada@x.org")
+            .all(|c| !c.vip)
+    );
+
+    // A VIP who is not (or no longer) in the cache stays one.
+    assert!(s.set_vip("bob@y.org", true).unwrap());
+    drop(s);
+    let s = SqliteStore::open(dir.path().join("romail.db")).unwrap();
+    assert_eq!(s.list_vips().unwrap(), ["ada@x.org", "bob@y.org"]);
+    assert!(
+        s.get_contact(AccountScope::All, "ada@x.org")
+            .unwrap()
+            .unwrap()
+            .vip
+    );
+    s.clear_mailbox(a).unwrap();
+    s.delete_account(b).unwrap();
+    assert!(s.is_vip("ada@x.org").unwrap());
+
+    assert!(s.set_vip("ada@x.org", false).unwrap());
+    assert!(!s.set_vip("ada@x.org", false).unwrap(), "nothing to remove");
+    assert_eq!(s.list_vips().unwrap(), ["bob@y.org"]);
 }

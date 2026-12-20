@@ -45,6 +45,8 @@ pub(super) struct Extra {
     snoozed_at: HashMap<ThreadKey, Timestamp>,
     pub(super) outbox: Vec<PendingMutation>,
     blocked: Vec<BlockedSender>,
+    /// VIP addresses (A18), normalised.
+    vips: Vec<String>,
     status: HashMap<AccountId, SyncStatus>,
     /// Calls of `MailService::unsubscribe`, oldest first.
     unsubscribed: Vec<(ThreadKey, MessageId)>,
@@ -152,6 +154,7 @@ impl Data {
                             received_count: 0,
                             last_seen: message.date,
                             accounts: Vec::new(),
+                            vip: self.r3.vips.contains(&address.email.to_ascii_lowercase()),
                         });
                     if entry.name.is_none() {
                         entry.name = address.name.clone().filter(|n| !n.trim().is_empty());
@@ -648,6 +651,46 @@ impl DemoProvider {
             sender,
             // The in-memory provider has no server-side filters.
             server_filter: false,
+        })
+    }
+
+    pub(super) fn r3_is_blocked(&self, account: AccountId, email: &str) -> bool {
+        let email = email.trim().to_ascii_lowercase();
+        self.inner
+            .data
+            .lock()
+            .r3
+            .blocked
+            .iter()
+            .any(|b| b.account_id == account && b.email == email)
+    }
+
+    // ---- VIPs (A18) ----
+
+    pub(super) fn r3_vips(&self) -> Vec<String> {
+        let mut vips = self.inner.data.lock().r3.vips.clone();
+        vips.sort();
+        vips
+    }
+
+    pub(super) fn r3_set_vip(&self, email: &str, vip: bool) -> Result<bool> {
+        let email = romail_core::contacts::normalize_email(email);
+        if email.is_empty() {
+            return Err(Error::Invalid("a VIP needs an address".into()));
+        }
+        let mut data = self.inner.data.lock();
+        let vips = &mut data.r3.vips;
+        let known = vips.contains(&email);
+        Ok(match (known, vip) {
+            (false, true) => {
+                vips.push(email);
+                true
+            }
+            (true, false) => {
+                vips.retain(|v| *v != email);
+                true
+            }
+            _ => false,
         })
     }
 

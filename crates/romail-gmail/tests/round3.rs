@@ -1499,6 +1499,130 @@ fn blocking_a_sender_creates_a_gmail_filter_and_a_local_rule() {
     assert!(app.inbox().contains(&back));
 }
 
+/// A18: "Block" on the contact card blocks the address (rule + Gmail
+/// filter) **and** moves its Inbox conversations to Trash in one step;
+/// undo reverses both, and unblocking later removes the rule only.
+#[test]
+fn blocking_a_contact_trashes_their_inbox_mail_and_undo_reverses_it() {
+    let app = App::start(4, Grant::Full, |_| {});
+    let id = app.id();
+    let loud = || Address::new("Loud Marketing", "Promo@Shouty.example");
+    let (_, first) = app.receive(IncomingMail::new(loud(), "BUY NOW", "!!!"));
+    let (_, second) = app.receive(IncomingMail::new(loud(), "LAST CHANCE", "!!!"));
+    // Theirs, but no longer in the Inbox: left where it is.
+    let (_, filed) =
+        app.receive(IncomingMail::new(loud(), "Receipt", "Thanks").labels(&["UNREAD"]));
+    let (_, wanted) = app.receive(IncomingMail::new(sender(), "Lunch?", "Noon?"));
+    assert!(app.inbox().contains(&first) && app.inbox().contains(&second));
+    assert!(!app.inbox().contains(&filed));
+
+    assert!(app.service.block_contact("nobody", &[id]).is_err());
+    assert!(
+        app.service.block_contact(EMAIL, &[id]).is_err(),
+        "never your own address"
+    );
+    let block = app
+        .service
+        .block_contact("promo@shouty.example", &[id, id])
+        .unwrap();
+    assert_eq!(block.email, "promo@shouty.example");
+    assert_eq!(block.blocked, [id]);
+    assert_eq!(block.accounts, [id]);
+    assert!(block.server_filter);
+    assert_eq!(block.trashed_count(), 2);
+    assert!(
+        app.store
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    let inbox = app.inbox();
+    assert!(!inbox.contains(&first) && !inbox.contains(&second));
+    assert!(inbox.contains(&wanted), "other mail stays");
+    assert!(
+        !app.summary(&filed)
+            .label_ids
+            .iter()
+            .any(|l| l.as_str() == "TRASH")
+    );
+    assert!(wait_until(WAIT, || app.outbox_empty()));
+    assert!(app.server_labels(&first).contains(&"TRASH".to_owned()));
+    assert_eq!(
+        app.mock.filters(EMAIL).len(),
+        1,
+        "the Gmail filter is there"
+    );
+
+    // Undo: the rule, its filter and the two conversations come back.
+    app.service.undo_block_contact(&block).unwrap();
+    assert!(
+        !app.store
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    let inbox = app.inbox();
+    assert!(inbox.contains(&first) && inbox.contains(&second));
+    assert!(wait_until(WAIT, || app.outbox_empty()));
+    assert!(app.mock.filters(EMAIL).is_empty());
+    assert!(!app.server_labels(&first).contains(&"TRASH".to_owned()));
+
+    // A block that existed already is not undone by the card's undo.
+    app.service
+        .block_sender(id, "promo@shouty.example")
+        .unwrap();
+    let again = app
+        .service
+        .block_contact("promo@shouty.example", &[id])
+        .unwrap();
+    assert!(again.blocked.is_empty());
+    assert_eq!(again.trashed_count(), 2);
+    app.service.undo_block_contact(&again).unwrap();
+    assert!(
+        app.store
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    assert!(app.inbox().contains(&first));
+
+    // Unblock removes the rule; nothing else moves.
+    assert_eq!(
+        app.service
+            .unblock_contact("PROMO@shouty.example", &[id])
+            .unwrap(),
+        1
+    );
+    assert!(
+        !app.store
+            .is_sender_blocked(id, "promo@shouty.example")
+            .unwrap()
+    );
+    assert_eq!(
+        app.service
+            .unblock_contact("promo@shouty.example", &[id])
+            .unwrap(),
+        0
+    );
+    assert!(app.inbox().contains(&first));
+    assert!(wait_until(WAIT, || app.outbox_empty()));
+    assert!(app.mock.filters(EMAIL).is_empty());
+}
+
+/// A18: VIPs go through the service to the store, normalised.
+#[test]
+fn vips_are_set_through_the_service() {
+    let app = App::start(0, Grant::Full, |_| {});
+    assert!(
+        app.service
+            .set_vip("Ada <Ada@Person.example>", true)
+            .unwrap()
+    );
+    assert!(!app.service.set_vip("ada@person.example", true).unwrap());
+    assert!(app.service.set_vip("not an address", true).is_err());
+    assert!(app.store.is_vip("ADA@person.example").unwrap());
+    assert_eq!(app.store.list_vips().unwrap(), ["ada@person.example"]);
+    assert!(app.service.set_vip("ada@person.example", false).unwrap());
+    assert!(app.store.list_vips().unwrap().is_empty());
+}
+
 /// Without server-side filters (here: the grant lacks the settings scope)
 /// the block still works: the worker trashes the mail itself.
 #[test]

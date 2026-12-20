@@ -7,7 +7,7 @@
 //! (`Contact::score` has a recency boost), so it is applied when reading,
 //! with `contacts::sort_contacts`, the rule every store must reproduce.
 
-use romail_core::contacts::{Contact, ContactQuery, sort_contacts};
+use romail_core::contacts::{Contact, ContactQuery, normalize_email, sort_contacts};
 use romail_core::ids::AccountId;
 use romail_core::query::AccountScope;
 use romail_core::time::Timestamp;
@@ -24,7 +24,8 @@ const AGGREGATE: &str = "SELECT email,
           WHERE c2.email = c.email AND c2.name IS NOT NULL
             AND (?1 IS NULL OR c2.account_id = ?1)
           ORDER BY c2.last_seen DESC LIMIT 1),
-        SUM(sent_count), SUM(received_count), MAX(last_seen), group_concat(account_id)
+        SUM(sent_count), SUM(received_count), MAX(last_seen), group_concat(account_id),
+        EXISTS (SELECT 1 FROM vip_contacts v WHERE v.email = c.email)
  FROM contacts c
  WHERE (?1 IS NULL OR account_id = ?1)
    AND (?2 IS NULL OR email = ?2)
@@ -47,6 +48,7 @@ fn row_to_contact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Contact> {
         received_count: clamp(r.get(3)?),
         last_seen: Timestamp(r.get(4)?),
         accounts,
+        vip: r.get(6)?,
     })
 }
 
@@ -112,4 +114,36 @@ pub(crate) fn get_contact(
         Some(row) => Some(row_to_contact(row)?),
         None => None,
     })
+}
+
+// ---- VIPs (A18) ----
+
+pub(crate) fn list_vips(conn: &Connection) -> R<Vec<String>> {
+    let mut stmt = conn.prepare_cached("SELECT email FROM vip_contacts ORDER BY email")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub(crate) fn set_vip(conn: &Connection, email: &str, vip: bool) -> R<bool> {
+    let email = normalize_email(email);
+    if email.is_empty() {
+        return Err(romail_core::Error::Invalid("a VIP needs an address".into()).into());
+    }
+    let changed = if vip {
+        conn.prepare_cached(
+            "INSERT INTO vip_contacts (email, created_at) VALUES (?1, ?2)
+             ON CONFLICT (email) DO NOTHING",
+        )?
+        .execute(params![email, Timestamp::now().0])?
+    } else {
+        conn.prepare_cached("DELETE FROM vip_contacts WHERE email = ?1")?
+            .execute(params![email])?
+    };
+    Ok(changed > 0)
+}
+
+pub(crate) fn is_vip(conn: &Connection, email: &str) -> R<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM vip_contacts WHERE email = ?1)")?
+        .query_row(params![normalize_email(email)], |r| r.get(0))?)
 }

@@ -18,7 +18,7 @@ use romail_core::ids::{AccountId, LabelId, MessageId, ThreadId, ThreadKey};
 use romail_core::model::{Account, Message, system_labels};
 use romail_core::mutation::MailAction;
 use romail_core::notify::NotificationAuthorization;
-use romail_core::notify::{CodeNotification, MailNotification, NotifyRule, should_notify};
+use romail_core::notify::{CodeNotification, MailNotification, NotifyRule, should_notify_sender};
 use romail_core::otp::{OneTimeCode, OneTimeCodeScanner, OtpInput, OtpPostAction};
 use romail_core::platform::{
     Clipboard, ClipboardToken, NotchContent, NotchPresenter, NotchRequest, Notifier, PlatformEvent,
@@ -287,12 +287,17 @@ impl Pipeline {
                 self.handle_code(&config, &account, &message, code, minute);
                 continue;
             }
-            if should_notify(
+            // A18: a VIP's mail is announced whatever the rules say (the
+            // master switch and quiet hours still hold). Codes were handled
+            // above and never reach this point.
+            let vip = store.is_vip(&message.from.email).unwrap_or(false);
+            if should_notify_sender(
                 &config.notifications,
                 account.notify,
                 &label_rules,
                 &message.label_ids,
                 minute,
+                vip,
             ) {
                 to_notify.push(message);
             }

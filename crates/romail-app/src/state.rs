@@ -31,7 +31,7 @@ use romail_core::ai::{AiEngine, AiStatus};
 use romail_core::config::AppConfig;
 use romail_core::mutation::{ActionReceipt, MailAction};
 use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
-use romail_core::service::MailService;
+use romail_core::service::{ContactBlock, MailService};
 use romail_core::shared::SharedLabel;
 use romail_core::store::{ChangeSet, MailStore};
 use romail_core::{
@@ -194,7 +194,7 @@ pub struct Mailbox {
     sync: HashMap<AccountId, SyncStatus>,
     ai_status: Option<AiStatus>,
     loading: Loading,
-    undo_stack: Vec<ActionReceipt>,
+    undo_stack: Vec<UndoEntry>,
 
     _accounts_task: Task<()>,
     label_tasks: HashMap<AccountId, Task<()>>,
@@ -207,6 +207,24 @@ impl EventEmitter<MailboxEvent> for Mailbox {}
 
 /// Undo history depth.
 const UNDO_LIMIT: usize = 50;
+
+/// One step `z` / `cmd-z` / a toast's Undo reverses.
+enum UndoEntry {
+    /// A thread action (`Mailbox::dispatch`).
+    Action(ActionReceipt),
+    /// A18: "Block" on the contact card: the blocks it created and the
+    /// conversations it moved to Trash.
+    Block(ContactBlock),
+}
+
+impl UndoEntry {
+    fn description(&self) -> String {
+        match self {
+            UndoEntry::Action(receipt) => receipt.description.clone(),
+            UndoEntry::Block(block) => format!("Blocked {}", block.email),
+        }
+    }
+}
 
 impl Mailbox {
     pub fn new(services: &Services, cx: &mut Context<Self>) -> Self {
@@ -740,10 +758,7 @@ impl Mailbox {
                         };
                         let undoable = !receipt.undo.is_empty();
                         if undoable {
-                            this.undo_stack.push(receipt);
-                            if this.undo_stack.len() > UNDO_LIMIT {
-                                this.undo_stack.remove(0);
-                            }
+                            this.push_undo(UndoEntry::Action(receipt));
                         }
                         // The checked threads have been dealt with.
                         this.set_selection(Vec::new(), cx);
@@ -842,17 +857,35 @@ impl Mailbox {
         !self.undo_stack.is_empty()
     }
 
+    fn push_undo(&mut self, entry: UndoEntry) {
+        self.undo_stack.push(entry);
+        if self.undo_stack.len() > UNDO_LIMIT {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    /// A18: remember a contact-card block so `z`, `cmd-z` and the toast's
+    /// Undo reverse it (`MailService::undo_block_contact`).
+    pub fn push_block_undo(&mut self, block: ContactBlock) {
+        self.push_undo(UndoEntry::Block(block));
+    }
+
     /// Undo the most recent action (`z`, `cmd-z`, the toast button).
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(receipt) = self.undo_stack.pop() else {
+        let Some(entry) = self.undo_stack.pop() else {
             toast::show(Toast::new("Nothing to undo"), cx);
             return;
         };
         let service = self.service.clone();
         cx.spawn(async move |_this, cx| {
-            let description = receipt.description.clone();
+            let description = entry.description();
             let result = cx
-                .background_spawn(async move { service.undo(&receipt) })
+                .background_spawn(async move {
+                    match &entry {
+                        UndoEntry::Action(receipt) => service.undo(receipt),
+                        UndoEntry::Block(block) => service.undo_block_contact(block),
+                    }
+                })
                 .await;
             cx.update(|cx| match result {
                 Ok(()) => {

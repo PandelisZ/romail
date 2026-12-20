@@ -85,6 +85,8 @@ struct Inner {
     next_mutation: i64,
     drafts: Vec<Draft>,
     settings: HashMap<String, String>,
+    /// VIP addresses (A18), normalised, sorted.
+    vips: Vec<String>,
 }
 
 /// See the module docs.
@@ -1677,6 +1679,32 @@ impl MailStore for MemoryStore {
             .boxes
             .get(&account)
             .is_some_and(|b| b.blocked.iter().any(|s| s.email == email)))
+    }
+
+    // ----- VIPs -------------------------------------------------------------
+
+    fn list_vips(&self) -> Result<Vec<String>> {
+        Ok(self.inner.lock().vips.clone())
+    }
+
+    fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
+        let email = romail_core::contacts::normalize_email(email);
+        if email.is_empty() {
+            return Err(Error::Invalid("a VIP needs an address".into()));
+        }
+        let mut inner = self.inner.lock();
+        let found = inner.vips.binary_search(&email);
+        Ok(match (found, vip) {
+            (Err(at), true) => {
+                inner.vips.insert(at, email);
+                true
+            }
+            (Ok(at), false) => {
+                inner.vips.remove(at);
+                true
+            }
+            _ => false,
+        })
     }
 
     // ----- optimistic local mutations + outbox ------------------------------

@@ -2151,24 +2151,36 @@ impl ThreadList {
     }
 
     /// A18: a person's mail starts with their card (picture, addresses,
-    /// counts, Compose / Search / Copy).
+    /// counts, Compose / Search / VIP / Block / Copy).
     fn render_contact_card(&self, cx: &App) -> Option<AnyElement> {
         let MailboxView::Contact(email) = &self.query.view else {
             return None;
         };
-        let known = self
-            .views
-            .read(cx)
-            .contacts()
-            .iter()
-            .find(|c| c.email.eq_ignore_ascii_case(email))
-            .cloned();
+        let views = self.views.read(cx);
+        let person = views
+            .person()
+            .filter(|person| person.email.eq_ignore_ascii_case(email));
+        let known = person
+            .and_then(|person| person.contact.clone())
+            .or_else(|| {
+                views
+                    .contacts()
+                    .iter()
+                    .find(|c| c.email.eq_ignore_ascii_case(email))
+                    .cloned()
+            });
+        let blocked = person.is_some_and(|person| person.is_blocked());
+        let vip = views.is_vip(email);
         let name = known
             .as_ref()
             .map(|c| c.display().to_owned())
             .unwrap_or_else(|| email.clone());
-        let mut card =
-            crate::ui::components::avatar::ContactCard::new(name, vec![email.clone().into()]);
+        let mut card = crate::ui::components::avatar::ContactCard::new(
+            name.clone(),
+            vec![email.clone().into()],
+        )
+        .vip(vip)
+        .blocked(blocked);
         if let Some(contact) = &known {
             card = card
                 .counts(contact.sent_count as u64, contact.received_count as u64)
@@ -2179,27 +2191,44 @@ impl ThreadList {
         }
         let (to, search, copy) = (email.clone(), email.clone(), email.clone());
         let mailbox = self.mailbox.clone();
+        let (vip_views, vip_email) = (self.views.clone(), email.clone());
+        let block_views = self.views.clone();
+        let unblock_views = self.views.clone();
+        // Block and Unblock act on the loaded person (their accounts).
+        let card = card
+            .on_compose(move |_, window, cx| {
+                crate::ui::composer::open_mailto(&format!("mailto:{to}"), None, window, cx);
+            })
+            .on_search(move |_, _, cx| {
+                let query = ThreadQuery::new(
+                    AccountScope::All,
+                    MailboxView::Search(format!("from:{search} OR to:{search}")),
+                );
+                mailbox.update(cx, |mailbox, cx| mailbox.set_query(query, cx));
+            })
+            .on_vip(move |_, _, cx| {
+                vip_views.update(cx, |views, cx| views.toggle_vip(&vip_email, &name, cx));
+            })
+            .on_copy(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                toast::show(Toast::copied("Address copied"), cx);
+            });
+        let card = if person.is_some() {
+            card.on_block(move |_, _, cx| {
+                block_views.update(cx, |views, cx| views.block_person(cx));
+            })
+            .on_unblock(move |_, _, cx| {
+                unblock_views.update(cx, |views, cx| views.unblock_person(cx));
+            })
+        } else {
+            card
+        };
         Some(
             div()
                 .flex_none()
                 .border_b_1()
                 .border_color(Theme::get(cx).border)
-                .child(
-                    card.on_compose(move |_, window, cx| {
-                        crate::ui::composer::open_mailto(&format!("mailto:{to}"), None, window, cx);
-                    })
-                    .on_search(move |_, _, cx| {
-                        let query = ThreadQuery::new(
-                            AccountScope::All,
-                            MailboxView::Search(format!("from:{search} OR to:{search}")),
-                        );
-                        mailbox.update(cx, |mailbox, cx| mailbox.set_query(query, cx));
-                    })
-                    .on_copy(move |_, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-                        toast::show(Toast::copied("Address copied"), cx);
-                    }),
-                )
+                .child(card)
                 .into_any_element(),
         )
     }
