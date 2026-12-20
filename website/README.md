@@ -9,3 +9,23 @@ The Website workflow publishes to https://pandelisz.github.io/romail/
 on changes to the site or its inputs on main. GitHub Pages must use
 GitHub Actions as its source. The download uses the release convention
 `vX.Y.Z/Romail-X.Y.Z.dmg` for the first version in appcast.xml.
+
+## Updating What’s new
+
+Run `npm run check:releases` from this folder with GitHub CLI installed.
+It compares the changelog with public, stable GitHub releases, checking
+version coverage, UTC dates, duplicates and screenshot files. The site
+build itself needs no GitHub access.
+
+For a new release, prepend one entry to `src/changelog.json`. Use the GitHub
+publication date, a benefit-led title, a short explanation of how to try it
+and a few concrete changes. Skip internal tooling and unreleased changes.
+Add a real screenshot from the matching version using sample accounts only.
+Save it under `docs/screenshots/` in the repository, import it in
+`src/pages/changelog.astro` and add the filename to the sources map.
+Use a descriptive alt text and keep old screenshots intact.
+
+Run the check and `npm run build`. In the preview, test
+`/romail/changelog/#vX.Y.Z`, screenshot zoom, and navigation back to
+the homepage at desktop and phone widths. The daily Codex check uses
+the same procedure. If there is no new release, no edits are needed.

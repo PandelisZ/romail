@@ -1,4 +1,5 @@
 ---
+import ScreenshotViewer from "../ScreenshotViewer.astro";
 import Speed from "../Speed.astro";
 import { Image, getImage } from "astro:assets";
 import feed from "../../../appcast.xml?raw";
@@ -112,7 +113,7 @@ const description =
       <nav aria-label="Main">
         <a href="#tour">Tour</a>
         <a href="#features">Features</a>
-        <a href="#mission">Mission</a>
+        <a href={import.meta.env.BASE_URL + "changelog/"}>What’s new</a>
         <a href="#faq">FAQ</a>
       </nav>
       <a class="get-app" href="#download">
@@ -217,24 +218,7 @@ const description =
             ))}
           </div>
         </div>
-        <dialog aria-label="Screenshot viewer">
-          <div class="viewer-tools">
-            <button id="magnify" aria-pressed="false">
-              Zoom in
-            </button>
-            <button autofocus id="close">
-              Close ×
-            </button>
-          </div>
-          <div
-            class="viewport"
-            tabindex="0"
-            role="region"
-            aria-label="Scrollable screenshot"
-          >
-            <img alt="" />
-          </div>
-        </dialog>
+        <ScreenshotViewer />
       </section>
       <section id="features">
         <div class="wrap">
@@ -382,7 +366,8 @@ const description =
         Romail
       </a>
       <a href={repo}>GitHub</a>
-      <a href={repo + "/releases"}>Release history</a>
+      <a href="#mission">Mission</a>
+      <a href={import.meta.env.BASE_URL + "changelog/"}>Changelog</a>
       <a href={repo + "/issues"}>Report a problem</a>
     </footer>
     <script>
@@ -440,34 +425,6 @@ const description =
             });
           }),
       );
-      const dialog = document.querySelector("dialog")!;
-      const zoom = dialog.querySelector("img")!;
-      const magnify = dialog.querySelector<HTMLButtonElement>("#magnify")!;
-      const viewport = dialog.querySelector<HTMLElement>(".viewport")!;
-      function setZoom(enlarged: boolean) {
-        viewport.classList.toggle("enlarged", enlarged);
-        magnify.setAttribute("aria-pressed", String(enlarged));
-        magnify.textContent = enlarged ? "Fit to screen" : "Zoom in";
-        viewport.scrollTo(0, 0);
-      }
-      shots.forEach(
-        (shot) =>
-          (shot.onclick = (event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-            event.preventDefault();
-            zoom.src = shot.href;
-            zoom.alt = shot.querySelector("img")!.alt;
-            dialog.showModal();
-            setZoom(window.innerWidth < 700);
-          }),
-      );
-      magnify.onclick = zoom.onclick = () =>
-        setZoom(!viewport.classList.contains("enlarged"));
-      dialog.querySelector<HTMLButtonElement>("#close")!.onclick = () =>
-        dialog.close();
-      dialog.onclick = (event) => {
-        if (event.target === dialog) dialog.close();
-      };
       const openSetup = () => {
         document.querySelector<HTMLDetailsElement>("#setup")!.open = true;
       };
@@ -477,7 +434,8 @@ const description =
       });
       document.querySelector<HTMLAnchorElement>('a[href="#setup"]')!.onclick =
         openSetup;
-      const links = document.querySelectorAll<HTMLAnchorElement>("nav a");
+      const links =
+        document.querySelectorAll<HTMLAnchorElement>('nav a[href^="#"]');
       const updateSection = () => {
         links.forEach((link) => {
           const rect = document

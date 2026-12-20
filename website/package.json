@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "preview": "astro preview"
+    "preview": "astro preview",
+    "check:releases": "node scripts/check-releases.mjs"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",

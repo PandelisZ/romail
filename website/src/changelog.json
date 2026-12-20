@@ -1,0 +1,41 @@
+[
+  {
+    "version": "0.2.1",
+    "date": "2026-12-20",
+    "title": "Find your favourite AI model",
+    "intro": "If you use Roder for summaries or replies, you can now pick a model by name. Open Settings → Assistant → Model and start typing. The providers you’ve signed in to appear first.",
+    "image": "model-picker.png",
+    "alt": "Romail’s model chooser showing a search field and models grouped by provider",
+    "changes": [
+      "Compare how much text each model can work with and see which ones support reasoning.",
+      "Use the arrow keys to move through matches and press Enter to choose. You can still enter a custom model name."
+    ]
+  },
+  {
+    "version": "0.2.0",
+    "date": "2026-12-20",
+    "title": "Start the day with a briefing",
+    "intro": "Press G then B to open Canvas. With the optional Roder assistant, you can see who needs a reply, what can wait and which conversations you’re waiting on. Open a thread or reply right from the briefing.",
+    "image": "canvas-light.png",
+    "alt": "The Canvas daily briefing with a summary of replies and tasks and a list of conversations that need attention",
+    "changes": [
+      "The count drops as you work through the list. Review changes under Actions taken and undo a label, archive or move to Trash.",
+      "Spot people by their photos, mark important senders as VIPs and block unwanted mail across accounts from a contact card.",
+      "Press W to inspect links. Romail now shows where many tracking links lead before you open them.",
+      "Previously opened conversations appear while new content loads. Long emails with large tables open faster, too."
+    ]
+  },
+  {
+    "version": "0.1.0",
+    "date": "2026-12-19",
+    "title": "One inbox for all your Gmail accounts",
+    "intro": "Romail’s first Mac release brings personal and work mail into one window. Search messages already on your Mac, even offline, and use shared labels to keep related conversations together.",
+    "image": "compose-rich-send-later.png",
+    "alt": "Romail’s message editor with a formatted draft and a choice of delivery times",
+    "changes": [
+      "Press E to archive, H to snooze or Z to undo. Press ? to see all the shortcuts.",
+      "Write a reply now and schedule it for later. Leave Romail running and online for on-time delivery.",
+      "Check the Outbox for messages that need another try, or edit a scheduled message before it goes out."
+    ]
+  }
+]

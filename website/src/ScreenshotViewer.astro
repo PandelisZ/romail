@@ -1,0 +1,49 @@
+<dialog aria-label="Screenshot viewer">
+  <div class="viewer-tools">
+    <button id="magnify" aria-pressed="false">
+      Zoom in
+    </button>
+    <button autofocus id="close">
+      Close ×
+    </button>
+  </div>
+  <div
+    class="viewport"
+    tabindex="0"
+    role="region"
+    aria-label="Scrollable screenshot"
+  >
+    <img alt="" />
+  </div>
+</dialog>
+<script>
+  const shots = document.querySelectorAll<HTMLAnchorElement>(".shots a");
+  const dialog = document.querySelector("dialog")!;
+  const zoom = dialog.querySelector("img")!;
+  const magnify = dialog.querySelector<HTMLButtonElement>("#magnify")!;
+  const viewport = dialog.querySelector<HTMLElement>(".viewport")!;
+  function setZoom(enlarged: boolean) {
+    viewport.classList.toggle("enlarged", enlarged);
+    magnify.setAttribute("aria-pressed", String(enlarged));
+    magnify.textContent = enlarged ? "Fit to screen" : "Zoom in";
+    viewport.scrollTo(0, 0);
+  }
+  shots.forEach(
+    (shot) =>
+      (shot.onclick = (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        zoom.src = shot.href;
+        zoom.alt = shot.querySelector("img")!.alt;
+        dialog.showModal();
+        setZoom(window.innerWidth < 700);
+      }),
+  );
+  magnify.onclick = zoom.onclick = () =>
+    setZoom(!viewport.classList.contains("enlarged"));
+  dialog.querySelector<HTMLButtonElement>("#close")!.onclick = () =>
+    dialog.close();
+  dialog.onclick = (event) => {
+    if (event.target === dialog) dialog.close();
+  };
+</script>

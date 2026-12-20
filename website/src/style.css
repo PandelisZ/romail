@@ -540,7 +540,7 @@ h1 {
   nav {
     position: static;
     transform: none;
-    gap: clamp(9px, 3vw, 14px);
+    gap: clamp(8px, 2.6vw, 14px);
     font-size: clamp(12px, 3.7vw, 14px);
   }
   header,
@@ -699,5 +699,16 @@ h1 em {
     bottom: 6px;
     right: 6px;
     padding: 4px 10px;
+  }
+}
+@media (max-width: 380px) {
+  header .brand img {
+    display: none;
+  }
+  header .brand {
+    margin: 0;
+  }
+  header nav {
+    white-space: nowrap;
   }
 }

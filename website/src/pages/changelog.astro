@@ -1,0 +1,333 @@
+---
+import { Image, getImage } from "astro:assets";
+import picker from "../../../docs/screenshots/model-picker.png";
+import canvas from "../../../docs/screenshots/canvas-light.png";
+import sendLater from "../../../docs/screenshots/compose-rich-send-later.png";
+import icon from "../../../assets/app-icon/app-icon-256.webp";
+import paper from "../../../assets/app-icon/Romail.icon/Assets/paper.png";
+import ScreenshotViewer from "../ScreenshotViewer.astro";
+import entries from "../changelog.json";
+import "../style.css";
+
+const home = import.meta.env.BASE_URL;
+const texture = await getImage({ src: paper, format: "webp", quality: 85 });
+const sources = new Map([
+  ["model-picker.png", picker],
+  ["canvas-light.png", canvas],
+  ["compose-rich-send-later.png", sendLater],
+]);
+const updates = entries.map((entry) => {
+  const shot = sources.get(entry.image);
+  if (!shot) throw new Error("Missing screenshot for " + entry.version);
+  return { ...entry, id: "v" + entry.version, shot };
+});
+const date = new Intl.DateTimeFormat("en-GB", {
+  dateStyle: "long",
+  timeZone: "UTC",
+});
+const title = "What’s new in Romail — Changelog";
+const description =
+  "See what’s changed in Romail for Mac, with screenshots and shortcuts for each release.";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta
+      property="og:image"
+      content={new URL(updates[0].shot.src, Astro.site)}
+    />
+    <link rel="canonical" href={Astro.url} />
+    <link rel="icon" href={icon.src} />
+  </head>
+  <body id="top" style={`--texture:url(${texture.src})`}>
+    <a class="skip" href="#main">
+      Skip to content
+    </a>
+    <header class="wrap">
+      <a class="brand" href={home}>
+        <img src={icon.src} width="52" height="52" alt="" /> Romail
+      </a>
+      <nav aria-label="Main">
+        <a href={home + "#tour"}>Tour</a>
+        <a href={home + "#features"}>Features</a>
+        <a href={home + "changelog/"} aria-current="page">
+          What’s new
+        </a>
+        <a href={home + "#faq"}>FAQ</a>
+      </nav>
+      <a class="get-app" href={home + "#download"}>
+        Get Romail ↗
+      </a>
+    </header>
+    <main id="main">
+      <div class="mast">
+        <div class="wrap">
+          <h1>
+            What’s <em>new.</em>
+          </h1>
+          <p>
+            On your Mac, choose <strong>Romail → Check for Updates…</strong> to
+            get the latest version.
+          </p>
+        </div>
+      </div>
+      <div class="wrap journal">
+        <aside aria-label="Release navigation">
+          <strong>Releases</strong>
+          <ol>
+            {updates.map(({ id, version }, i) => (
+              <li>
+                <a
+                  href={"#" + id}
+                  aria-current={i === 0 ? "location" : undefined}
+                >
+                  {version}
+                </a>
+              </li>
+            ))}
+          </ol>
+        </aside>
+        <div>
+          {updates.map(
+            (
+              {
+                version,
+                id,
+                shot,
+                title,
+                date: published,
+                intro,
+                changes,
+                alt,
+              },
+              i,
+            ) => (
+              <article id={id}>
+                <div class="byline">
+                  <a href={"#" + id} aria-label={"Link to version " + version}>
+                    Romail {version}
+                  </a>
+                  <time datetime={published}>
+                    {date.format(new Date(published))}
+                  </time>
+                </div>
+                <h2>{title}</h2>
+                <p>{intro}</p>
+                <div class="shots">
+                  <a
+                    href={shot.src}
+                    aria-label={"Enlarge screenshot for " + title}
+                  >
+                    <Image
+                      src={shot}
+                      alt={alt}
+                      width={Math.min(shot.width, 1680)}
+                      loading={i === 0 ? "eager" : "lazy"}
+                    />
+                    <span class="expand">Enlarge ↗</span>
+                  </a>
+                </div>
+                <ul>
+                  {changes.map((change) => (
+                    <li>{change}</li>
+                  ))}
+                </ul>
+                <a
+                  class="release"
+                  href={
+                    "https://github.com/PandelisZ/romail/releases/tag/" + id
+                  }
+                >
+                  Download {version} on GitHub ↗
+                </a>
+              </article>
+            ),
+          )}
+        </div>
+      </div>
+      <ScreenshotViewer />
+    </main>
+    <footer class="wrap">
+      <a class="brand" href={home}>
+        <img src={icon.src} width="44" height="44" alt="" /> Romail
+      </a>
+      <a href={home}>Home</a>
+      <a href={home + "#download"}>Get Romail</a>
+      <a href="#top">Back to top ↑</a>
+    </footer>
+    <script>
+      const links = [
+        ...document.querySelectorAll<HTMLAnchorElement>("aside a"),
+      ];
+      const posts = [...document.querySelectorAll("article")];
+      function current() {
+        const active = posts.findLastIndex(
+          (post) => post.getBoundingClientRect().top <= 145,
+        );
+        links.forEach((link, i) => {
+          if (i === Math.max(0, active))
+            link.setAttribute("aria-current", "location");
+          else link.removeAttribute("aria-current");
+        });
+      }
+      current();
+      addEventListener("scroll", current, { passive: true });
+    </script>
+    <style>
+      .mast {
+        background: #ff791f;
+        padding: clamp(36px, 5vw, 80px) 0;
+      }
+      .mast h1 {
+        font-size: clamp(46px, 8.4vw, 116px);
+      }
+      .mast h1 em {
+        display: inline-block;
+      }
+      .mast p {
+        max-width: 34em;
+        color: var(--ink);
+        margin-top: 22px;
+        font-size: clamp(17px, 1.5vw, 22px);
+      }
+      .journal {
+        display: grid;
+        grid-template-columns: 1fr minmax(0, 3.5fr);
+        gap: 6%;
+        max-width: 1100px;
+        align-items: start;
+      }
+      aside {
+        position: sticky;
+        top: 110px;
+        margin-top: 76px;
+        max-height: 70vh;
+        overflow: auto;
+      }
+      aside strong {
+        font-size: 20px;
+        letter-spacing: -0.04em;
+      }
+      ol {
+        list-style: none;
+        padding: 0;
+        margin: 12px 0 0;
+        font-variant-numeric: tabular-nums;
+      }
+      aside a {
+        display: inline-block;
+        padding: 10px 0;
+      }
+      article {
+        padding: 76px 0;
+        border-top: 0;
+        border-bottom: 1px solid #dbcfc0;
+        scroll-margin-top: 12px;
+      }
+      .byline {
+        display: flex;
+        gap: 18px;
+        align-items: center;
+        font-size: 15px;
+        color: #665545;
+      }
+      .byline a {
+        font-weight: 760;
+        color: #ab3600;
+      }
+      .byline a:hover,
+      .release:hover {
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      h2 {
+        font-size: clamp(34px, 4.7vw, 70px);
+        letter-spacing: -0.06em;
+        line-height: 1.06;
+        text-wrap: balance;
+        margin: 20px 0;
+      }
+      article p,
+      ul {
+        color: #443b32;
+        line-height: 1.55;
+        font-size: clamp(17px, 1.4vw, 20px);
+        font-weight: 450;
+      }
+      .shots {
+        margin: 32px 0;
+      }
+      .shots a {
+        display: block;
+        padding: clamp(12px, 3vw, 46px);
+        background: #ff791f var(--texture) top/100% 440%;
+        border-radius: 20px;
+      }
+      .shots img {
+        box-shadow: 0 12px 25px #651e0059;
+        border-radius: 10px;
+      }
+      ul {
+        padding-left: 1.2em;
+        margin-bottom: 28px;
+      }
+      ul li {
+        padding-left: 0.3em;
+        margin: 12px 0;
+      }
+      ul li::marker {
+        color: #df4700;
+      }
+      .release {
+        font-weight: 680;
+      }
+      @media (max-width: 760px) {
+        .journal {
+          display: block;
+        }
+        aside {
+          display: flex;
+          align-items: center;
+          gap: 20px;
+          position: static;
+          max-height: none;
+          margin: 12px 0 0;
+          border-bottom: 1px solid #dbcfc0;
+        }
+        aside strong {
+          font-size: 16px;
+        }
+        ol {
+          display: flex;
+          gap: 20px;
+          margin: 0;
+          overflow: auto;
+          padding: 6px;
+        }
+        article {
+          padding: 38px 0;
+        }
+        .byline {
+          font-size: 14px;
+          gap: 14px;
+        }
+        .shots {
+          margin: 24px 0;
+        }
+        .shots img {
+          border-radius: 5px;
+        }
+        .shots a {
+          border-radius: 12px;
+        }
+      }
+    </style>
+  </body>
+</html>
