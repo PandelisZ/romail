@@ -165,6 +165,16 @@ pub enum RowId {
     LearnNoteUndo,
     LearnUndo(String),
     LearnRuleDelete(i64),
+    /// "Tell Romail a new rule": not about a suggestion.
+    LearnTellFree,
+    /// "Also apply to the N you already have" (the last note's rule).
+    LearnExisting,
+    /// "Also save as a Gmail filter".
+    LearnRuleGmail(i64),
+    /// Let a paused rule run again.
+    LearnRuleResume(i64),
+    /// Take back a "don't suggest" (by the suggestion it was said about).
+    LearnPrefRemove(String),
     LearnUserMd,
     LearnMemoryMd,
     LearnFilterKind,

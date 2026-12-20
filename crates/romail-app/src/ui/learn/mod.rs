@@ -21,7 +21,7 @@
 
 pub mod band;
 
-use crate::integration::learning::{LearnSnapshot, LearningStack};
+use crate::integration::learning::{ExistingMail, LearnSnapshot, LearningStack, Told, plural};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use gpui::{
@@ -211,6 +211,12 @@ pub fn profile(cx: &App) -> Option<String> {
 /// The placeholder of the "Tell Romail" field.
 pub const REPLY_PLACEHOLDER: &str =
     "Something else? e.g. label these Rides instead, or keep them in the Inbox";
+/// The placeholder of the free "Tell Romail" field.
+pub const FREE_PLACEHOLDER: &str =
+    "e.g. always label mail from uber.com as Rides, or stop suggesting anything about substack";
+/// The id of the free "Tell Romail" field and of its note (not a
+/// suggestion).
+pub const FREE_ID: &str = "told";
 
 /// The open "Tell Romail" field: under one suggestion at a time.
 pub struct Reply {
@@ -225,13 +231,41 @@ pub struct Reply {
 /// The one-line outcome of what the user typed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeedbackNote {
-    /// The suggestion it answered.
+    /// The suggestion it answered ([`FREE_ID`] for the free field).
     pub id: String,
     pub line: String,
     /// The suggestion is gone (answered); otherwise it stays, the line
     /// under it.
     pub resolved: bool,
     pub undo: Option<Undo>,
+    /// The mail the user already has: offered, or done.
+    pub existing: ExistingMail,
+}
+
+impl FeedbackNote {
+    /// The suggestion whose rule "Also apply to the N you already have"
+    /// applies.
+    pub fn rule_source(&self) -> Option<&str> {
+        match &self.undo {
+            Some(Undo::Revision(id) | Undo::Accept(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// "Also apply to the 4 you already have".
+    pub fn offer(&self) -> Option<String> {
+        match self.existing {
+            ExistingMail::Offer(n) => Some(format!(
+                "Also apply to the {} you already have",
+                if n == 1 {
+                    "1".to_owned()
+                } else {
+                    n.to_string()
+                }
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// What the UI knows of what Romail learned, and the heartbeat timer.
@@ -250,6 +284,11 @@ pub struct LearnHub {
     pub reply: Option<Reply>,
     /// What the last thing the user typed did.
     pub note: Option<FeedbackNote>,
+    /// A free instruction waiting for its sender ("Which sender?").
+    pending_free: Option<String>,
+    /// The suggestion the keyboard is on (Canvas `j`/`k` into the band):
+    /// an index into [`Self::band_items`].
+    pub band_cursor: Option<usize>,
     _driver: Task<()>,
     /// Refreshes after any heartbeat (the demo's first one runs before
     /// the timer's).
@@ -279,6 +318,8 @@ impl LearnHub {
             collapsed: false,
             reply: None,
             note: None,
+            pending_free: None,
+            band_cursor: None,
             _driver: driver,
             _watch: watch,
         };
@@ -301,6 +342,10 @@ impl LearnHub {
             this.update(cx, |this, cx| {
                 this.snapshot = snapshot;
                 this.profile = profile;
+                // The keyboard stays in the band while there is something
+                // to rest on.
+                let len = this.band_items().len();
+                this.band_cursor = this.band_cursor.filter(|_| len > 0).map(|i| i.min(len - 1));
                 cx.notify();
             })
             .ok();
@@ -342,38 +387,117 @@ impl LearnHub {
         .detach();
     }
 
-    /// Accept: do what the suggestion says (never asks first).
+    /// Accept: do what the suggestion says (never asks first). A new rule
+    /// is announced in a note with Undo, and "Also apply to the N you
+    /// already have" when there are any.
     pub fn accept(&mut self, id: &str, source: ActivitySource, cx: &mut Context<Self>) {
-        let page: Arc<parking_lot::Mutex<Option<String>>> = Arc::default();
-        let found = page.clone();
-        let id_owned = id.to_owned();
-        self.run(
-            id,
-            cx,
-            move |stack| {
-                let (suggestion, accepted) = stack.accept(&id_owned, source)?;
-                Ok(Some(match accepted {
-                    Accepted::Rule(rule) => format!(
-                        "From now on: {} ({})",
-                        suggestion.kind.verb(),
-                        rule.matcher.describe()
-                    ),
-                    Accepted::Vip => format!("{} is a VIP now", suggestion.target),
-                    Accepted::Unsubscribed(UnsubscribeOutcome::OpenPage { url }) => {
-                        *found.lock() = Some(url);
-                        format!("Opening the unsubscribe page of {}", suggestion.target)
+        if !self.pending.insert(id.to_owned()) {
+            return;
+        }
+        cx.notify();
+        let stack = self.deps.stack.clone();
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let result = cx
+                .background_spawn(async move { stack.accept(&id_bg, source) })
+                .await;
+            let mut page = None;
+            this.update(cx, |this, cx| {
+                this.pending.remove(&id);
+                match result {
+                    Ok((suggestion, Accepted::Rule(rule), existing)) => {
+                        let what = romail_learn::feedback::rule_phrase(
+                            &rule,
+                            suggestion.label_name.as_deref(),
+                        );
+                        this.note = Some(FeedbackNote {
+                            id: id.clone(),
+                            line: format!("From now on: {what}"),
+                            resolved: true,
+                            undo: Some(Undo::Accept(id.clone())),
+                            existing,
+                        });
                     }
-                    Accepted::Unsubscribed(_) => {
-                        format!("Unsubscribed from {}", suggestion.target)
+                    Ok((suggestion, accepted, _)) => {
+                        let message = match accepted {
+                            Accepted::Vip => format!("{} is a VIP now", suggestion.target),
+                            Accepted::Unsubscribed(UnsubscribeOutcome::OpenPage { url }) => {
+                                page = Some(url);
+                                format!("Opening the unsubscribe page of {}", suggestion.target)
+                            }
+                            Accepted::Unsubscribed(_) => {
+                                format!("Unsubscribed from {}", suggestion.target)
+                            }
+                            Accepted::RuleStopped(_) => format!(
+                                "Stopped: {}",
+                                suggestion.label_name.as_deref().unwrap_or("the rule")
+                            ),
+                            Accepted::Rule(_) => unreachable!("handled above"),
+                        };
+                        toast::show(Toast::success(message), cx);
                     }
-                }))
-            },
-            move |cx| {
-                if let Some(url) = page.lock().take() {
-                    cx.open_url(&url);
+                    Err(error) => {
+                        toast::show(Toast::error(format!("That did not work: {error}")), cx);
+                    }
                 }
-            },
-        );
+                this.refresh(cx);
+            })
+            .ok();
+            if let Some(url) = page {
+                cx.update(|cx| cx.open_url(&url));
+            }
+        })
+        .detach();
+    }
+
+    /// "Also apply to the N you already have" on the current note.
+    pub fn apply_existing(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.note.clone() else {
+            return;
+        };
+        let Some(source) = note.rule_source().map(str::to_owned) else {
+            return;
+        };
+        if !self.pending.insert(source.clone()) {
+            return;
+        }
+        cx.notify();
+        let stack = self.deps.stack.clone();
+        cx.spawn(async move |this, cx| {
+            let id = source.clone();
+            let result = cx
+                .background_spawn(async move { stack.apply_existing(&id) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.pending.remove(&source);
+                match result {
+                    Ok(n) => {
+                        if let Some(note) = this.note.as_mut().filter(|n| n.id == note.id) {
+                            note.existing = ExistingMail::Applied(n);
+                            note.line =
+                                format!("{}, and to the {} you already have", note.line, plural(n));
+                        }
+                    }
+                    Err(error) => {
+                        toast::show(Toast::error(format!("That did not work: {error}")), cx);
+                    }
+                }
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Run a Settings action on what was learned, then refresh.
+    pub fn manage(
+        &mut self,
+        key: String,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&LearningStack) -> romail_core::Result<Option<String>> + Send + 'static,
+    ) {
+        self.run(&key, cx, work, |_| {});
     }
 
     pub fn dismiss(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -444,10 +568,19 @@ impl LearnHub {
             Some(old) => old.return_focus,
             None => window.focused(cx),
         };
+        let free = id == FREE_ID;
         let input = cx.new(|cx| {
             TextInput::single_line(window, cx)
-                .placeholder(REPLY_PLACEHOLDER)
-                .labelled("Tell Romail what you want instead")
+                .placeholder(if free {
+                    FREE_PLACEHOLDER
+                } else {
+                    REPLY_PLACEHOLDER
+                })
+                .labelled(if free {
+                    "Tell Romail what you want"
+                } else {
+                    "Tell Romail what you want instead"
+                })
         });
         let submit = cx.subscribe_in(
             &input,
@@ -502,7 +635,11 @@ impl LearnHub {
             window.focus(&focus, cx);
         }
         let source = source(cx);
-        self.tell(&id, text, source, cx);
+        if id == FREE_ID {
+            self.tell_free(text, source, cx);
+        } else {
+            self.tell(&id, text, source, cx);
+        }
     }
 
     /// Whether Romail is reading what the user typed about `id`.
@@ -513,23 +650,73 @@ impl LearnHub {
     /// Send the user's words about suggestion `id` (the band's field, or
     /// Settings' row) and show what they did.
     pub fn tell(&mut self, id: &str, text: String, source: ActivitySource, cx: &mut Context<Self>) {
-        if text.trim().is_empty() || !self.pending.insert(id.to_owned()) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let about = id.to_owned();
+        self.send(id, cx, move |stack| stack.tell(&about, &text, source));
+    }
+
+    /// "Tell Romail" not tied to a suggestion (Settings, the band's "Tell
+    /// Romail…"). Without a sender Romail asks back, and the next words
+    /// complete the instruction.
+    pub fn tell_free(&mut self, text: String, source: ActivitySource, cx: &mut Context<Self>) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let words = match self.pending_free.take() {
+            // "Which sender?" answered with just the sender ("uber.com",
+            // "from uber.com", "mail to me+x@…").
+            Some(before) if text.split_whitespace().count() <= 4 => {
+                let lower = text.to_lowercase();
+                let named = ["from ", "to ", "at "]
+                    .iter()
+                    .any(|w| lower.starts_with(w) || lower.contains(&format!(" {w}")));
+                if named {
+                    format!("{before} {text}")
+                } else {
+                    format!("{before} from {text}")
+                }
+            }
+            _ => text,
+        };
+        let asked = words.clone();
+        self.send(FREE_ID, cx, move |stack| stack.tell_free(&asked, source));
+        self.pending_free = Some(words);
+    }
+
+    /// Run a "Tell Romail" off the UI thread and show its note.
+    fn send(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&LearningStack) -> romail_core::Result<Told> + Send + 'static,
+    ) {
+        if !self.pending.insert(id.to_owned()) {
             return;
         }
         let stack = self.deps.stack.clone();
         let id = id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
-            let result = cx
-                .background_spawn(async move { stack.tell(&id_bg, &text, source) })
-                .await;
+            let result = cx.background_spawn(async move { work(&stack) }).await;
             let mut page = None;
             this.update(cx, |this, cx| {
                 this.pending.remove(&id);
+                let asks = matches!(&result, Ok(told) if told.applied.needs_sender);
+                if id == FREE_ID && !asks {
+                    this.pending_free = None;
+                }
                 this.note = Some(match result {
-                    Ok((_, decision, applied)) => {
-                        tracing::debug!(by = ?decision.by, outcome = ?decision.outcome, "told Romail");
+                    Ok(Told {
+                        decision,
+                        applied,
+                        existing,
+                    }) => {
+                        if let Some(decision) = decision {
+                            tracing::debug!(by = ?decision.by, outcome = ?decision.outcome, "told Romail");
+                        }
                         if let Some(UnsubscribeOutcome::OpenPage { url }) = &applied.unsubscribed {
                             page = Some(url.clone());
                         }
@@ -538,6 +725,7 @@ impl LearnHub {
                             line: applied.line,
                             resolved: applied.resolved,
                             undo: applied.undo,
+                            existing,
                         }
                     }
                     Err(error) => FeedbackNote {
@@ -545,10 +733,17 @@ impl LearnHub {
                         line: format!("That did not work: {error}"),
                         resolved: false,
                         undo: None,
+                        existing: ExistingMail::None,
                     },
                 });
-                if this.reply_for() == Some(id.as_str()) {
+                if this.reply_for() == Some(id.as_str()) && (id != FREE_ID || !asks) {
                     this.reply = None;
+                } else if let Some(reply) = this.reply.as_ref().filter(|r| r.id == id) {
+                    // "Which sender?": the field stays open, empty, for it.
+                    reply.input.update(cx, |input, cx| {
+                        input.set_text("", cx);
+                        input.set_disabled(false, cx);
+                    });
                 }
                 this.refresh(cx);
             })
@@ -567,6 +762,18 @@ impl LearnHub {
         };
         match note.undo {
             Some(Undo::Revision(id)) => self.undo(&id, cx),
+            Some(Undo::Accept(id)) => {
+                let id_owned = id.clone();
+                self.run(
+                    &id,
+                    cx,
+                    move |stack| {
+                        stack.undo(&id_owned)?;
+                        Ok(Some("Undone. The suggestion is back".to_owned()))
+                    },
+                    |_| {},
+                );
+            }
             Some(Undo::Preference(id)) => {
                 let id_owned = id.clone();
                 self.run(
@@ -600,8 +807,92 @@ impl LearnHub {
 
     pub fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
+        if self.collapsed {
+            self.band_cursor = None;
+        }
         cx.notify();
     }
+
+    // ---- the keyboard in the band (Canvas) ----
+
+    /// The suggestions the keyboard can rest on, top to bottom (those the
+    /// band shows).
+    pub fn band_items(&self) -> Vec<String> {
+        if self.collapsed {
+            return Vec::new();
+        }
+        self.snapshot
+            .open
+            .iter()
+            .take(band::SHOWN)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// The suggestion the keyboard is on.
+    pub fn band_focus(&self) -> Option<String> {
+        self.band_cursor
+            .and_then(|i| self.band_items().get(i).cloned())
+    }
+
+    /// `k` from the first block: onto the band's last suggestion. False
+    /// when there is none.
+    pub fn band_enter(&mut self, cx: &mut Context<Self>) -> bool {
+        let items = self.band_items();
+        if items.is_empty() {
+            return false;
+        }
+        self.band_cursor = Some(items.len() - 1);
+        cx.notify();
+        true
+    }
+
+    /// `j`/`k` inside the band. False when `j` walks off its bottom (the
+    /// keyboard goes back to the blocks).
+    pub fn band_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let len = self.band_items().len();
+        let Some(at) = self.band_cursor.filter(|_| len > 0) else {
+            self.band_cursor = None;
+            return false;
+        };
+        let next = at as isize + delta;
+        cx.notify();
+        if next >= len as isize {
+            self.band_cursor = None;
+            return false;
+        }
+        self.band_cursor = Some(next.max(0) as usize);
+        true
+    }
+
+    pub fn band_leave(&mut self, cx: &mut Context<Self>) {
+        if self.band_cursor.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `enter`/`a`, `d`, `t` on the suggestion the keyboard is on.
+    pub fn band_key(&mut self, key: BandKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.band_focus() else {
+            self.band_cursor = None;
+            return false;
+        };
+        match key {
+            BandKey::Accept => self.accept(&id, ActivitySource::Keyboard, cx),
+            BandKey::Dismiss => self.dismiss(&id, cx),
+            BandKey::Tell => self.open_reply(&id, window, cx),
+        }
+        // The next suggestion takes its place once the snapshot reloads.
+        true
+    }
+}
+
+/// What a key does to the band's focused suggestion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandKey {
+    Accept,
+    Dismiss,
+    Tell,
 }
 
 /// After a failed beat (nothing recorded as done), wait this long.

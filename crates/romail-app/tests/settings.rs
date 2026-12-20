@@ -1978,3 +1978,141 @@ fn the_learning_page_takes_typed_feedback_on_a_suggestion(cx: &mut TestAppContex
     assert!(row(&settings, &RowId::LearnAccept(waymo.id.clone()), cx).is_some());
     assert!(romail_learn::feedback::preferences(stack.learn.as_ref()).is_empty());
 }
+
+/// Settings › Learning manages the rules: "Tell Romail a new rule" (not
+/// about a suggestion), each rule with where it came from and how often
+/// it fired, Remove (twice), resume a paused one, "Also save as a Gmail
+/// filter", and the "don't suggest" list with Remove.
+#[gpui::test]
+fn the_learning_page_manages_rules_and_what_not_to_suggest(cx: &mut TestAppContext) {
+    use romail_app::integration::learning::LearningStack;
+
+    let provider = DemoProvider::with_size(30);
+    install(&provider, cx, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(parking_lot::RwLock::new(AppConfig {
+        paths: romail_core::config::Paths::at(dir.path()),
+        ..AppConfig::default()
+    }));
+    let stack = Arc::new(LearningStack::new(
+        Arc::new(romail_learn::memstore::MemoryLearningStore::new()),
+        provider.store(),
+        provider.service(),
+        None,
+        shared,
+        None,
+        Arc::new(|| false),
+    ));
+    cx.update(|cx| {
+        romail_app::ui::learn::install(
+            romail_app::ui::learn::LearnDeps {
+                stack: stack.clone(),
+                notify: Arc::new(|_| false),
+                clock: Arc::new(romail_core::Timestamp::now),
+                launch_delay: std::time::Duration::from_secs(3600),
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let slot: Rc<RefCell<Option<Entity<Settings>>>> = Rc::default();
+    hang_guard::arm();
+    let (_host, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let settings = cx.new(|cx| Settings::on_page(Page::Learning, window, cx));
+            *slot.borrow_mut() = Some(settings.clone());
+            Host(settings.into())
+        }
+    });
+    let settings = slot.borrow_mut().take().unwrap();
+    cx.update(|window, cx| window.focus(&settings.focus_handle(cx), cx));
+    cx.run_until_parked();
+
+    // A new rule in the user's own words, by keyboard.
+    let tell = row(&settings, &RowId::LearnTellFree, cx).expect("always there");
+    assert_eq!(tell.label, "Tell Romail a new rule");
+    select(&settings, RowId::LearnTellFree, cx);
+    keys(cx, "enter");
+    type_text(cx, "always archive mail from deals@shop.example");
+    keys(cx, "enter");
+    let rules = stack.learn.list_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    let id = rules[0].id;
+    let rule_row = row(&settings, &RowId::LearnRuleDelete(id), cx).expect("listed");
+    assert_eq!(
+        rule_row.label,
+        "Archiving mail from deals@shop.example as it arrives"
+    );
+    let help = rule_row.help.clone().unwrap_or_default();
+    assert!(
+        help.starts_with("You asked: “always archive mail from deals@shop.example”."),
+        "{help}"
+    );
+    assert!(help.contains("Hasn't fired yet"), "{help}");
+    // The outcome is under the field, with Undo.
+    let shown = settings.read_with(cx, |s, cx| {
+        s.rows(cx).into_iter().any(|r| {
+            r.label
+                .starts_with("Done: archiving mail from deals@shop.example")
+        })
+    });
+    assert!(shown);
+    assert!(row(&settings, &RowId::LearnNoteUndo, cx).is_some());
+
+    // "Also save as a Gmail filter": there, usable on a Gmail account.
+    let gmail = row(&settings, &RowId::LearnRuleGmail(id), cx).expect("offered");
+    assert_eq!(gmail.label, "Also save as a Gmail filter");
+    let caps = provider
+        .service()
+        .account_capabilities(rules[0].account)
+        .unwrap();
+    assert_eq!(gmail.disabled, !caps.server_filters);
+
+    // Paused (the user kept undoing it): said so, and it can run again.
+    romail_learn::stats::set_paused(stack.learn.as_ref(), id, true).unwrap();
+    stack.reload_rules();
+    let hub = cx.update(|_, cx| romail_app::ui::learn::hub(cx)).unwrap();
+    hub.update(cx, |h, cx| h.refresh(cx));
+    cx.run_until_parked();
+    let help = row(&settings, &RowId::LearnRuleDelete(id), cx)
+        .and_then(|r| r.help)
+        .unwrap_or_default();
+    assert!(help.contains("Paused: you kept undoing it."), "{help}");
+    select(&settings, RowId::LearnRuleResume(id), cx);
+    keys(cx, "enter");
+    assert!(!romail_learn::stats::is_paused(stack.learn.as_ref(), id));
+    assert!(row(&settings, &RowId::LearnRuleResume(id), cx).is_none());
+
+    // "Don't suggest": listed, and removable.
+    select(&settings, RowId::LearnTellFree, cx);
+    keys(cx, "enter");
+    type_text(cx, "never suggest anything about substack.com");
+    keys(cx, "enter");
+    let prefs = romail_learn::feedback::preferences(stack.learn.as_ref());
+    assert_eq!(prefs.len(), 1, "{prefs:?}");
+    let pref = RowId::LearnPrefRemove(prefs[0].suggestion.clone());
+    let pref_row = row(&settings, &pref, cx).expect("listed");
+    assert_eq!(
+        pref_row.label,
+        "Don't suggest anything about anyone at substack.com"
+    );
+    select(&settings, pref, cx);
+    keys(cx, "enter");
+    assert!(romail_learn::feedback::preferences(stack.learn.as_ref()).is_empty());
+    let user = stack.memory.read(romail_learn::memory::USER_MD);
+    assert!(!user.contains("substack.com"), "{user}");
+
+    // Remove, twice (no dialog).
+    select(&settings, RowId::LearnRuleDelete(id), cx);
+    keys(cx, "enter");
+    assert_eq!(
+        row(&settings, &RowId::LearnRuleDelete(id), cx)
+            .unwrap()
+            .label,
+        "Press again to remove this rule"
+    );
+    keys(cx, "enter");
+    assert!(stack.learn.list_rules().unwrap().is_empty());
+    assert!(row(&settings, &RowId::LearnRuleDelete(id), cx).is_none());
+}

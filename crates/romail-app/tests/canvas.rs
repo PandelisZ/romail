@@ -1434,3 +1434,130 @@ fn only_mail_with_a_list_unsubscribe_header_offers_unsubscribe(cx: &mut TestAppC
             .all(|s| !has_label(s, romail_core::system_labels::INBOX))
     );
 }
+
+/// The suggestions band above today's briefing is in reach of the block
+/// keys: `k` from the first block goes up into it, `j`/`k` walk its
+/// suggestions, `enter` accepts, `d` dismisses, `t` opens "Tell Romail",
+/// `j` off its last suggestion comes back to the blocks.
+#[gpui::test]
+fn the_suggestions_band_is_in_reach_of_the_block_keys(cx: &mut TestAppContext) {
+    use romail_app::integration::learning::LearningStack;
+    use romail_core::learn::{Suggestion, SuggestionKind, SuggestionOrigin, SuggestionState};
+    use romail_core::store::MailStore as _;
+
+    let (view, _fake, cx) = open_demo(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(romail_store::SqliteStore::open_in_memory().unwrap());
+    let account = store
+        .insert_account(&romail_core::model::NewAccount::gmail_api(
+            "me@example.com",
+            "Me",
+        ))
+        .unwrap()
+        .id;
+    let provider = DemoProvider::with_size(10);
+    let stack = Arc::new(LearningStack::new(
+        store.clone(),
+        store.clone(),
+        provider.service(),
+        None,
+        Arc::new(parking_lot::RwLock::new(romail_core::config::AppConfig {
+            paths: romail_core::config::Paths::at(dir.path()),
+            ..Default::default()
+        })),
+        None,
+        Arc::new(|| false),
+    ));
+    let now = romail_core::Timestamp::now();
+    let suggestion = |kind, target: &str, confidence| Suggestion {
+        id: Suggestion::key(kind, Some(account), target, None),
+        kind,
+        account: Some(account),
+        target: target.into(),
+        label: None,
+        label_name: None,
+        reason: "You ignored 13 of 13 emails from it in the last month".into(),
+        confidence,
+        evidence: 13,
+        state: SuggestionState::Open,
+        origin: SuggestionOrigin::Patterns,
+        created_at: now,
+        updated_at: now,
+        example: None,
+    };
+    let first = suggestion(SuggestionKind::SkipInbox, "ci@build.dev", 0.95);
+    let second = suggestion(SuggestionKind::MarkRead, "news@letter.io", 0.9);
+    let third = suggestion(SuggestionKind::SkipInbox, "alerts@ops.dev", 0.85);
+    for s in [&first, &second, &third] {
+        stack.learn.upsert_suggestion(s).unwrap();
+    }
+    cx.update(|_, cx| {
+        romail_app::ui::learn::install(
+            romail_app::ui::learn::LearnDeps {
+                stack: stack.clone(),
+                notify: Arc::new(|_| false),
+                clock: Arc::new(romail_core::Timestamp::now),
+                launch_delay: std::time::Duration::from_secs(3600),
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let hub = cx.update(|_, cx| romail_app::ui::learn::hub(cx)).unwrap();
+    let items = hub.read_with(cx, |h, _| h.band_items());
+    assert_eq!(
+        items,
+        [first.id.clone(), second.id.clone(), third.id.clone()]
+    );
+    let focus = |cx: &mut VisualTestContext| hub.read_with(cx, |h, _| h.band_focus());
+
+    // Into the band from the first block, onto its last suggestion.
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 0);
+    keys(cx, "k");
+    assert_eq!(focus(cx), Some(third.id.clone()));
+    keys(cx, "k k k");
+    assert_eq!(focus(cx), Some(first.id.clone()), "k stops at the top");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.cursor()),
+        0,
+        "the blocks stay put"
+    );
+
+    // `enter` accepts the one under the keyboard; the next takes its place.
+    keys(cx, "enter");
+    let state = |id: &str| {
+        stack
+            .learn
+            .list_suggestions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .map(|s| s.state)
+    };
+    assert_eq!(state(&first.id), Some(SuggestionState::Accepted));
+    assert_eq!(focus(cx), Some(second.id.clone()));
+    // `d` dismisses.
+    keys(cx, "d");
+    assert_eq!(state(&second.id), Some(SuggestionState::Dismissed));
+    assert_eq!(focus(cx), Some(third.id.clone()));
+    // `t` opens "Tell Romail" under it; escape closes it, back in the band.
+    keys(cx, "t");
+    assert_eq!(
+        hub.read_with(cx, |h, _| h.reply_for().map(str::to_owned)),
+        Some(third.id.clone())
+    );
+    keys(cx, "escape");
+    assert!(hub.read_with(cx, |h, _| h.reply.is_none()));
+    assert_eq!(focus(cx), Some(third.id.clone()));
+    // `j` off the last suggestion: back on the first block; j/k as before.
+    keys(cx, "j");
+    assert_eq!(focus(cx), None);
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 0);
+    keys(cx, "j");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), 1);
+    // `t` outside the band is still Today, `escape` leaves the band.
+    keys(cx, "k k");
+    assert_eq!(focus(cx), Some(third.id.clone()));
+    keys(cx, "escape");
+    assert_eq!(focus(cx), None);
+}

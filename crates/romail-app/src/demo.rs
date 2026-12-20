@@ -248,6 +248,62 @@ fn summarize(key: ThreadKey, messages: &[(Message, MessageBody)]) -> ThreadSumma
     }
 }
 
+/// A search with operators (`from:`, `in:`, `newer_than:`…), roughly as
+/// the store answers it: every term must match.
+fn search_operators(thread: &DemoThread, query: &str) -> bool {
+    use romail_core::search::{Filter, Flag, Mailbox, SearchQuery};
+    let parsed = SearchQuery::parse(query);
+    let now = Timestamp::now().0;
+    let day = 24 * 3600 * 1000;
+    let has = |text: &str, needle: &str| text.to_lowercase().contains(&needle.to_lowercase());
+    let anywhere = parsed.terms.iter().any(|t| {
+        matches!(
+            t.filter,
+            Filter::In(Mailbox::Anywhere | Mailbox::Trash | Mailbox::Spam)
+        )
+    });
+    if !anywhere
+        && (thread_in_label(thread, system_labels::TRASH)
+            || thread_in_label(thread, system_labels::SPAM))
+    {
+        return false;
+    }
+    parsed.terms.iter().all(|term| {
+        let messages = || thread.messages.iter().map(|(m, _)| m);
+        let hit = match &term.filter {
+            Filter::From(who) => messages().any(|m| has(&m.from.email, who)),
+            Filter::To(who) => {
+                messages().any(|m| m.to.iter().chain(&m.cc).any(|a| has(&a.email, who)))
+            }
+            Filter::Subject(words) => words
+                .split_whitespace()
+                .all(|w| has(&thread.summary.subject, w)),
+            Filter::Text(text) | Filter::Phrase(text) => {
+                has(&thread.summary.subject, text) || has(&thread.summary.snippet, text)
+            }
+            Filter::In(mailbox) => mailbox
+                .label_id()
+                .is_none_or(|id| thread_in_label(thread, id)),
+            Filter::Label(label) => thread_in_label(thread, label),
+            Filter::Is(Flag::Unread) => thread.summary.unread,
+            Filter::Is(Flag::Read) => !thread.summary.unread,
+            Filter::Is(Flag::Starred) => thread.summary.starred,
+            Filter::Is(Flag::Important) => thread.summary.important,
+            Filter::NewerThanDays(days) => {
+                messages().any(|m| m.date.0 >= now - i64::from(*days) * day)
+            }
+            Filter::OlderThanDays(days) => {
+                messages().any(|m| m.date.0 < now - i64::from(*days) * day)
+            }
+            Filter::After(t) => messages().any(|m| m.date >= *t),
+            Filter::Before(t) => messages().any(|m| m.date < *t),
+            Filter::HasAttachment => thread.summary.has_attachments,
+            Filter::Cc(_) | Filter::Bcc(_) | Filter::Filename(_) => false,
+        };
+        hit != term.negated
+    })
+}
+
 fn sort_key(summary: &ThreadSummary) -> (Timestamp, AccountId, &ThreadId) {
     (
         // A thread back from a snooze sorts by when it came back.
@@ -288,6 +344,9 @@ impl Data {
                 .is_some_and(|label| thread_in_label(thread, label.as_str())),
             MailboxView::Search(_) => {
                 let Some(needle) = needle else { return false };
+                if needle.contains(':') {
+                    return search_operators(thread, needle);
+                }
                 if !thread_in_label(thread, system_labels::ALL_MAIL) {
                     return false;
                 }

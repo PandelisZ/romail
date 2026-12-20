@@ -1077,7 +1077,7 @@ pub fn parse(instruction: &str, s: &Suggestion, labels: &[(LabelId, String)]) ->
         // 4. Mark read.
         for c in &clauses {
             if let Some(at) = c.positive(&["mark", "marked", "marking"])
-                && c.find(&["read"], at + 1).is_some_and(|r| r <= at + 3)
+                && c.find(&["read"], at + 1).is_some_and(|r| r <= at + 6)
             {
                 plan.mark_read = true;
             }
@@ -2048,21 +2048,23 @@ pub fn undo_revision(
         service.set_vip(&revised.target, false)?;
     }
     learn.delete_suggestion(&revised.id)?;
-    if let Some(Revision { original, replaced }) = revision(learn, &revised.id) {
-        if let Some(mut original) = original {
-            if let Some(mut rule) = replaced {
-                // The rule "stop this rule?" was about, back as it was and
-                // still waiting for an answer.
-                rule.id = 0;
-                rule.id = learn.add_rule(&rule)?;
-                stats::set_paused(learn, rule.id, true)?;
-                learn.delete_suggestion(&original.id)?;
-                original.id = crate::fights::suggestion_id(&rule);
-            }
-            original.state = SuggestionState::Open;
-            original.updated_at = now;
-            learn.upsert_suggestion(&original)?;
+    if let Some(Revision {
+        original: Some(mut original),
+        replaced,
+    }) = revision(learn, &revised.id)
+    {
+        if let Some(mut rule) = replaced {
+            // The rule "stop this rule?" was about, back as it was and
+            // still waiting for an answer.
+            rule.id = 0;
+            rule.id = learn.add_rule(&rule)?;
+            stats::set_paused(learn, rule.id, true)?;
+            learn.delete_suggestion(&original.id)?;
+            original.id = crate::fights::suggestion_id(&rule);
         }
+        original.state = SuggestionState::Open;
+        original.updated_at = now;
+        learn.upsert_suggestion(&original)?;
     }
     learn.set_learn_state(&format!("{STATE_REVISION}{}", revised.id), "")?;
     Ok(changed)

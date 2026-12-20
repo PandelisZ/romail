@@ -276,6 +276,9 @@ fn free_instructions_find_their_sender_in_the_words() {
     assert!(facts(&free).contains("no suggestion"));
     let parsed = parse("always label mail from uber.com as Rides", &free, &labels());
     assert_eq!(ignoring_existing(parsed), Some(rides()));
+    // "mark … read" with the sender in between.
+    let parsed = parse("mark everything from uber.com as read", &free, &labels());
+    assert_eq!(ignoring_existing(parsed), Some(rule(RulePlan::mark_read())));
     // Never unsubscribes; words nobody understood are said so.
     assert!(matches!(
         parse("unsubscribe from uber.com", &free, &labels()),
