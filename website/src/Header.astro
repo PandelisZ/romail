@@ -23,7 +23,19 @@ const prefix = onHome ? "" : home;
     >
       What’s new
     </a>
-    <a href={prefix + "#faq"}>FAQ</a>
+    <a
+      href={home + "docs/"}
+      aria-current={
+        Astro.url.pathname === home + "docs/"
+          ? "page"
+          : Astro.url.pathname.startsWith(home + "docs/") ||
+              Astro.url.pathname === home + "gmail-setup/"
+            ? "location"
+            : undefined
+      }
+    >
+      Docs
+    </a>
   </nav>
   <a class="get-app" href={prefix + "#download"}>
     Get Romail {onHome ? "↓" : "↗"}

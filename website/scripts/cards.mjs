@@ -36,6 +36,7 @@ p{position:absolute;left:76px;bottom:65px;font-size:36px;font-weight:550;letter-
 .stack img:nth-child(3){left:686px;top:104px}
 `;
 const cards = {
+  docs: `<h1>Romail<em>guides.</em></h1><p>Gmail for Mac</p><img class="inbox" src="${inbox}">`,
   setup: `<h1>Gmail<em>setup.</em></h1><p>Getting started on Mac</p><img class="big" src="${icon}">`,
   home: `<h1>Fast mail.<em>Full focus.</em></h1><p>Gmail for Mac</p>
     <div class="back"></div><img class="inbox" src="${inbox}"><div class="pocket"></div>`,

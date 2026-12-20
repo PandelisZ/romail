@@ -1,0 +1,213 @@
+---
+import { Image } from "astro:assets";
+import Header from "../../Header.astro";
+import Metadata from "../../Metadata.astro";
+import { library, groups } from "../../guides";
+import "../../style.css";
+const home = import.meta.env.BASE_URL;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <Metadata page="docs" />
+  </head>
+  <body id="top">
+    <Header />
+    <main id="main">
+      <div class="intro">
+        <h1>
+          Romail <em>guides.</em>
+        </h1>
+        <div id="finder" hidden>
+          <input
+            type="search"
+            aria-label="Search guides"
+            placeholder="Search guides, shortcuts and settings"
+            autocomplete="off"
+          />
+        </div>
+      </div>
+      <div class="wrap results">
+        <p id="count" role="status"></p>
+        {groups.map((group) => (
+          <section>
+            <h2>{group}</h2>
+            <div>
+              {library
+                .filter((g) => g.group === group)
+                .map((g) => (
+                  <a
+                    href={home + g.path}
+                    data-terms={
+                      "steps" in g
+                        ? [...g.steps, g.question, g.answer].join(" ")
+                        : "Google 2-step verification OAuth Workspace setup"
+                    }
+                  >
+                    <Image src={g.image} width={360} alt="" />
+                    <div>
+                      <h3>{g.title}</h3>
+                      <p>{g.summary}</p>
+                    </div>
+                    <span aria-hidden="true">↗</span>
+                  </a>
+                ))}
+            </div>
+          </section>
+        ))}
+        <p>
+          Still looking? <a href={home + "#faq"}>Read the FAQ</a> or{" "}
+          <a href={home + "changelog/"}>see what’s new</a>.
+        </p>
+      </div>
+    </main>
+    <script>
+      const finder = document.querySelector<HTMLElement>("#finder")!;
+      finder.hidden = false;
+      const field = finder.querySelector("input")!;
+      const items = Array.from(
+        document.querySelectorAll<HTMLAnchorElement>("[data-terms]"),
+        (link) => ({
+          link,
+          text: [
+            link.textContent,
+            link.dataset.terms,
+            link.closest("section")!.querySelector("h2")!.textContent,
+            link.pathname.split("/").at(-2),
+          ]
+            .join(" ")
+            .toLowerCase(),
+        }),
+      );
+      function filter() {
+        const query = field.value.toLowerCase().trim();
+        const words = query.split(/\s+/);
+        let total = 0;
+        for (const { link, text } of items) {
+          link.hidden = !words.every((word) => text.includes(word));
+          if (!link.hidden) total++;
+        }
+        document
+          .querySelectorAll("section")
+          .forEach(
+            (section) =>
+              (section.hidden = !section.querySelector("a:not([hidden])")),
+          );
+        document.querySelector("#count")!.textContent = !query
+          ? ""
+          : total
+            ? total + (total === 1 ? " guide" : " guides")
+            : "No guides found. Try “search”, “snooze” or “send later”.";
+      }
+      field.addEventListener("input", filter);
+      window.addEventListener("pageshow", filter);
+    </script>
+  </body>
+</html>
+<style>
+  h1 em {
+    animation: none;
+  }
+  .intro {
+    background: #ff791f;
+    text-align: center;
+    padding: 4vw 6% 5vw;
+  }
+  h1 {
+    font-size: clamp(46px, 9.3vw, 150px);
+  }
+  input {
+    display: block;
+    width: min(100%, 660px);
+    margin: 30px auto 10px;
+    font: 500 clamp(14px, 2vw, 19px) DM;
+    color: var(--ink);
+    padding: 20px 26px;
+    border: 0;
+    border-radius: 40px;
+    background: var(--paper);
+    box-shadow: 0 8px 25px #7f260019;
+  }
+  input::placeholder {
+    color: #645746;
+  }
+  .results {
+    padding: 36px 0 80px;
+  }
+  section:not([hidden]) {
+    display: grid;
+    grid-template-columns: 26% 1fr;
+    gap: 4%;
+    border-top: 1px solid #21191040;
+    margin-bottom: 44px;
+  }
+  h2 {
+    font-size: clamp(30px, 3vw, 46px);
+    letter-spacing: -0.055em;
+    padding: 30px 0;
+  }
+  section a:not([hidden]) {
+    display: grid;
+    grid-template-columns: 22% 1fr auto;
+    align-items: center;
+    gap: 4%;
+    padding: 28px 0;
+  }
+  section a + a {
+    border-top: 1px solid #21191022;
+  }
+  img {
+    width: 100%;
+    height: auto;
+    border-radius: 7px;
+    box-shadow: 0 6px 16px #3210001f;
+  }
+  h3 {
+    font-size: clamp(21px, 2vw, 30px);
+    letter-spacing: -0.045em;
+    line-height: 1.12;
+    margin-bottom: 7px;
+  }
+  p {
+    font-size: 16px;
+  }
+  p a {
+    text-decoration: underline;
+  }
+  span {
+    font-size: 24px;
+  }
+  #count:not(:empty) {
+    margin-bottom: 24px;
+  }
+  @media (max-width: 800px) {
+    section:not([hidden]) {
+      display: block;
+    }
+    h2 {
+      padding-bottom: 6px;
+    }
+    h1 em {
+      animation: none;
+    }
+    .intro {
+      padding-block: 30px;
+    }
+    section a:not([hidden]) {
+      grid-template-columns: 25% 1fr;
+      align-items: start;
+    }
+    span {
+      display: none;
+    }
+    p {
+      font-size: 15px;
+    }
+    img {
+      margin-top: 4px;
+    }
+  }
+</style>

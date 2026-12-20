@@ -1,3 +1,4 @@
+import { guides } from "../guides";
 import type { APIRoute } from "astro";
 import { minimum, release, repo, version } from "../release";
 
@@ -17,6 +18,11 @@ The published Mac download is version ${version} for Apple silicon and macOS ${m
 - [Optional AI](${home}#ai): Roder integration and provider access.
 - [Offline use](${home}#offline): Which actions need Romail running or online.
 
+## Romail guides
+
+- [All guides](${home}docs/)
+${guides.map((g) => `- [${g.title}](${home}docs/${g.slug}/): ${g.summary}`).join("\n")}
+
 ## Releases and documentation
 
 - [Changelog](${home}changelog/): Published features by version and date.
@@ -25,5 +31,7 @@ The published Mac download is version ${version} for Apple silicon and macOS ${m
 - [User guide](${repo}/blob/main/docs/GUIDE.md): Account setup, shortcuts and optional integrations.
 - [Source code](${repo}): Rust and GPUI implementation under the MIT licence.
 `;
-  return new Response(text, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  return new Response(text, {
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
 };

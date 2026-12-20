@@ -1,4 +1,6 @@
 ---
+import docsCard from "./cards/docs.jpg";
+import { library, type Guide } from "./guides";
 import homeCard from "./cards/home.jpg";
 import logCard from "./cards/log.jpg";
 import setupCard from "./cards/setup.jpg";
@@ -22,6 +24,13 @@ const pages = {
     card: logCard,
     alt: "What’s new in Romail. Three overlapping orange envelopes on a dark background.",
   },
+  docs: {
+    title: "Romail guides — Help with Gmail on Mac",
+    description:
+      "Learn to set up Romail, search Gmail offline, manage notifications, schedule messages and use Canvas with illustrated guides for Mac.",
+    card: docsCard,
+    alt: "Romail guides for Gmail on Mac beside a dark inbox on orange paper.",
+  },
   setup: {
     title: "How to connect Gmail to Romail on Mac",
     description:
@@ -32,9 +41,12 @@ const pages = {
 };
 interface Props {
   page: keyof typeof pages;
+  guide?: Guide;
 }
-const { page } = Astro.props;
-const { title, description, card, alt } = pages[page];
+const { page, guide } = Astro.props;
+const { card, alt } = pages[page];
+const title = guide ? guide.title + " — Romail for Mac" : pages[page].title;
+const description = guide?.summary ?? pages[page].description;
 const absolute = (path: string) => new URL(path, Astro.site).href;
 const home = absolute(import.meta.env.BASE_URL);
 const url = absolute(Astro.url.pathname);
@@ -52,7 +64,10 @@ const schema = {
       inLanguage: "en",
     },
     {
-      "@type": page === "log" ? "CollectionPage" : "WebPage",
+      "@type":
+        page === "log" || (page === "docs" && !guide)
+          ? "CollectionPage"
+          : "WebPage",
       "@id": url + "#page",
       url,
       name: title,
@@ -67,26 +82,45 @@ const schema = {
         height: card.height,
         caption: alt,
       },
-      mainEntity:
-        page === "log"
+      mainEntity: guide
+        ? {
+            "@type": "TechArticle",
+            headline: guide.title,
+            url,
+            description,
+            image: absolute(guide.image.src),
+            about: { "@id": appId },
+            inLanguage: "en",
+          }
+        : page === "docs"
           ? {
               "@type": "ItemList",
-              itemListElement: entries.map((entry, i) => ({
+              itemListElement: library.map((item, i) => ({
                 "@type": "ListItem",
                 position: i + 1,
-                item: {
-                  "@type": "Article",
-                  url: url + "#v" + entry.version,
-                  headline: entry.title,
-                  datePublished: entry.date,
-                  description: entry.intro,
-                  about: { "@id": appId },
-                },
+                name: item.title,
+                url: home + item.path,
               })),
             }
-          : page === "home"
-            ? { "@id": appId }
-            : undefined,
+          : page === "log"
+            ? {
+                "@type": "ItemList",
+                itemListElement: entries.map((entry, i) => ({
+                  "@type": "ListItem",
+                  position: i + 1,
+                  item: {
+                    "@type": "Article",
+                    url: url + "#v" + entry.version,
+                    headline: entry.title,
+                    datePublished: entry.date,
+                    description: entry.intro,
+                    about: { "@id": appId },
+                  },
+                })),
+              }
+            : page === "home"
+              ? { "@id": appId }
+              : undefined,
     },
     {
       "@type": "SoftwareApplication",
@@ -134,7 +168,7 @@ const schema = {
 <link rel="canonical" href={url} />
 <link rel="icon" href={icon.src} />
 <link rel="sitemap" type="application/xml" href={home + "sitemap-index.xml"} />
-<meta property="og:type" content="website" />
+<meta property="og:type" content={guide ? "article" : "website"} />
 <meta property="og:site_name" content="Romail" />
 <meta property="og:locale" content="en_GB" />
 <meta property="og:url" content={url} />

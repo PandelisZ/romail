@@ -38,8 +38,19 @@ the visible copy. The release feed supplies the version, download URL and
 macOS minimum for the site and the plain-text guide at `/romail/llms.txt`.
 The generated sitemap is at `/romail/sitemap-index.xml`.
 
-Run `npm run cards` with Google Chrome installed to regenerate the three
+Run `npm run cards` with Google Chrome installed to regenerate the
 1200 × 630 JPEGs from local artwork, screenshots and fonts. Review and
 commit the files in `src/cards/`. Astro fingerprints the URLs, so changing
 the artwork also changes the image URL. The Pages build uses those files
 and needs no browser.
+
+## Updating the guides
+
+Edit `src/guides.ts` to add a guide or revise its instructions. Keep published
+slugs stable, link to a related guide by slug and use screenshots with sample
+mail. Check the steps against the published Mac release. The Gmail setup
+walkthrough lives separately in `src/pages/gmail-setup.astro`.
+
+The build generates the guide pages, search list, structured data and links
+in `llms.txt`. Check the guide links with JavaScript disabled, then enable it
+to test search and screenshot zoom.
