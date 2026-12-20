@@ -890,6 +890,16 @@ impl Theme {
             self.inner_highlight(),
         ]
     }
+
+    /// A shortcut-hint badge: lifted just off whatever it overlaps. No
+    /// inner highlight (its fill is the text colour).
+    pub fn shadow_badge(&self) -> Vec<BoxShadow> {
+        let a = if self.dark { 0.55 } else { 0.20 };
+        vec![
+            shadow(0., 1., 2., hsla(0., 0., 0., a)),
+            shadow(0., 2., 6., hsla(0., 0., 0., a * 0.6)),
+        ]
+    }
 }
 
 fn shadow(x: f32, y: f32, blur: f32, color: Hsla) -> BoxShadow {

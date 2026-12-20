@@ -44,6 +44,7 @@ use crate::ui::canvas::{CanvasView, CanvasViewEvent};
 use crate::ui::command_palette::CommandPalette;
 use crate::ui::components::modal::modal_layer;
 use crate::ui::components::perf::PerfMonitor;
+use crate::ui::components::shortcut_hints;
 use crate::ui::components::toast::{self, Toast, ToastStack};
 use crate::ui::components::{
     FixedSide, Icon, IconButton, IconName, KeyHint, ModalPlacement, SplitPane, SplitState,
@@ -333,6 +334,7 @@ impl Shell {
             // Coming back to the window: the keys go to a pane, whatever
             // happened to focus meanwhile.
             cx.observe_window_activation(window, |this, window, cx| {
+                shortcut_hints::window_activation_changed(window, cx);
                 if window.is_window_active() {
                     this.restore_pane_focus(window, cx);
                 }
@@ -1954,6 +1956,7 @@ impl Render for Shell {
             });
         }
         let theme = Theme::get(cx).clone();
+        shortcut_hints::set_covered(window, self.overlay.is_some(), cx);
         let overlay = self.overlay.as_ref().map(|overlay| {
             let shell = cx.weak_entity();
             modal_layer(
@@ -1983,6 +1986,8 @@ impl Render for Shell {
             // mouse-down runs first), so this only stops the root.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default())
+            // Hold ⌘: every button shows its shortcut.
+            .map(shortcut_hints::listen)
             // ---- overlays ----
             .on_action(cx.listener(Self::cancel))
             .on_action(

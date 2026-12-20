@@ -50,6 +50,7 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::components::modal::{popover, popover_panel};
+use crate::ui::components::shortcut_hints::{self, Placement, ShortcutBadge};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::tooltip;
 use crate::ui::components::{Button, Chip, Icon, IconButton, IconName, KeyHint, ModalFrame};
@@ -291,6 +292,9 @@ struct FormatControl<'a> {
     glyph: gpui::Div,
     label: &'static str,
     keys: &'a str,
+    /// Where its shortcut badge goes: the buttons are too narrow for their
+    /// badges side by side, so every other one shows it above.
+    badge: Placement,
 }
 
 /// What the format toolbar reflects: the formatting at the caret.
@@ -458,6 +462,12 @@ impl Composer {
         // Dropped without being closed (another overlay replaced the modal,
         // the window was closed with the mouse): still keep what was written.
         subscriptions.push(cx.on_release(|this, cx| this.persist_on_release(cx)));
+        // A window of its own: hold ⌘ there to see the shortcuts.
+        if layout == ComposerLayout::Window {
+            subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+                shortcut_hints::window_activation_changed(window, cx);
+            }));
+        }
 
         let background = (service.clone(), intent.clone());
         cx.spawn_in(window, async move |this, cx| {
@@ -1477,6 +1487,7 @@ impl Composer {
             glyph,
             label,
             keys,
+            badge,
         } = control;
         let shortcut = display_keys(keys);
         div()
@@ -1505,6 +1516,7 @@ impl Composer {
                 this.focus_body(window, cx);
             }))
             .child(glyph)
+            .child(ShortcutBadge::new(id, shortcut, badge))
             .into_any_element()
     }
 
@@ -1569,13 +1581,22 @@ impl Composer {
                     InlineStyle::Code,
                 ),
             ];
-            for (id, glyph, label, keys, style) in inline {
+            let staggered = |n: usize| {
+                if n.is_multiple_of(2) {
+                    Placement::Below
+                } else {
+                    Placement::Above
+                }
+            };
+            let count = inline.len();
+            for (n, (id, glyph, label, keys, style)) in inline.into_iter().enumerate() {
                 row = row.child(self.format_button(
                     FormatControl {
                         id,
                         glyph,
                         label,
                         keys,
+                        badge: staggered(n),
                     },
                     format.inline(style),
                     theme,
@@ -1607,13 +1628,14 @@ impl Composer {
                     BlockStyle::Quote,
                 ),
             ];
-            for (id, glyph, label, keys, style) in blocks {
+            for (n, (id, glyph, label, keys, style)) in blocks.into_iter().enumerate() {
                 row = row.child(self.format_button(
                     FormatControl {
                         id,
                         glyph: div().child(glyph),
                         label,
                         keys,
+                        badge: staggered(count + n),
                     },
                     format.block == style,
                     theme,
@@ -2249,6 +2271,7 @@ impl Render for Composer {
                     .footer(footer),
             ),
             ComposerLayout::Window => root
+                .map(shortcut_hints::listen)
                 .role(Role::Form)
                 .aria_label(title.clone())
                 .size_full()

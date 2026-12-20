@@ -98,7 +98,8 @@ pub fn modal_layer(
                     .min_h_0()
                     .min_w_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(content),
+                    // Holding ⌘ under a dialog: only its controls show keys.
+                    .child(super::shortcut_hints::scope(content)),
             ),
     )
     .priority(1)

@@ -13,6 +13,7 @@
 //! | Person bubble | [`Avatar`] |
 //! | Count / status pill | [`Badge`], label pill: [`Chip`] |
 //! | Shortcut label | [`KeyHint`] |
+//! | Hold-⌘ shortcut badges on a hand-built control | [`shortcut_hints::badge`] |
 //! | Hover hint | [`tooltip::text`] / `.tooltip(..)` on `Button`/`IconButton` |
 //! | Floating glass panel, card, well | [`glass::panel`], [`glass::card`], [`glass::well`] |
 //! | Empty list / first-run message with a picture | [`EmptyState`] |
@@ -38,6 +39,7 @@ pub mod modal;
 pub mod motion;
 pub mod perf;
 pub mod scroll;
+pub mod shortcut_hints;
 pub mod split;
 pub mod toast;
 pub mod toolbar_overflow;
