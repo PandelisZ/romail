@@ -6,6 +6,40 @@
     <description>Updates for Romail</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.0</title>
+      <pubDate>Sun, 20 Dec 2026 09:19:16 GMT</pubDate>
+      <sparkle:version>42</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.2.0&lt;/h3&gt;
+&lt;h4&gt;New&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;**Canvas** — a daily briefing page written by Roder: what needs you, what can wait, and everything it did on your behalf, with undo. It can act on your mail (archive, label, trash) and run shell commands in its own workspace.&lt;/li&gt;
+&lt;li&gt;**Profile pictures** in the conversation list, the reader and the contact card (looked up and cached; turn the list&amp;#x27;s off in Settings › General).&lt;/li&gt;
+&lt;li&gt;**VIP senders** always notify you. **Block** on the contact card sends a sender&amp;#x27;s mail to Trash on every account, with Undo.&lt;/li&gt;
+&lt;li&gt;**Links show where they really go** — tracking redirects (Google, Outlook SafeLinks, Proofpoint, LinkedIn, Slack and more) are unwrapped locally, labels stay on one line, and the link picker (`w`) can open the real destination.&lt;/li&gt;
+&lt;li&gt;**Smoother assistant** — answers flow in evenly with a soft fade and a breathing caret instead of arriving in bursts.&lt;/li&gt;
+&lt;li&gt;Glass animations for the command palette, toasts and panels; easier-to-read HTML mail with inline images.&lt;/li&gt;
+&lt;li&gt;Native Windows build (preview).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Improved&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Opening an email is instant: the cached conversation shows first while bodies download, and more bodies are downloaded ahead of time.&lt;/li&gt;
+&lt;li&gt;A conversation is marked read as soon as it shows in the reading pane.&lt;/li&gt;
+&lt;li&gt;The Canvas &amp;quot;need you&amp;quot; badge drops as soon as you read, reply to, archive, delete or snooze one of those conversations.&lt;/li&gt;
+&lt;li&gt;Very large emails with long tables open several times faster.&lt;/li&gt;
+&lt;li&gt;Open at login, update settings, a faster sidebar with hundreds of labels, and many smaller fixes.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.2.0.dmg, open it and drag Romail to Applications. Requires macOS 14 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;938663d96bb7170a40871c56323f15556db18995841f89ae2eac2cdb93da691c  Romail-0.2.0.zip&lt;/p&gt;
+&lt;p&gt;971305dbc0aafd1f74413c628434113a34b9de9f8f2e60eece757f1a8fd2708a  Romail-0.2.0.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.2.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.2.0/Romail-0.2.0.zip" length="22640076" type="application/octet-stream" sparkle:edSignature="jxY+5eQ98qtQHGYzVs6MhMKh4zv6gSZ3JGSi/9OG0UCWUWrRmJy+d/YZGyQMFq4Qjs7kV/sIDzNPnYo3bVt5DA==" />
+    </item>
+    <item>
       <title>Version 0.1.0</title>
       <pubDate>Sat, 19 Dec 2026 19:39:33 GMT</pubDate>
       <sparkle:version>17</sparkle:version>
