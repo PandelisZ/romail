@@ -130,8 +130,8 @@ pub enum RowId {
     AiEnabled,
     RoderPath,
     AiModel,
-    /// The model picker filled from Roder (A21); `AiModel` is the free-text
-    /// fallback.
+    /// The model picker filled from Roder (A21): opens a searchable list;
+    /// `AiModel` is the reference as text.
     AiModelChoice,
     AiRecheck,
     // ---- canvas agent (A21) ----
@@ -214,6 +214,13 @@ pub enum Control {
         customized: bool,
         recording: bool,
     },
+    /// A value chosen from a list that opens over Settings (the model
+    /// picker): `enter` or a click opens it.
+    Menu {
+        value: String,
+        /// Faint text after the value (the provider).
+        detail: String,
+    },
     /// A row that opens to show more rows below it.
     Disclosure {
         open: bool,
@@ -278,6 +285,8 @@ impl Row {
             | Control::Button { .. }
             | Control::Toggle(_) => String::new(),
             Control::Info(value) => value.clone(),
+            Control::Menu { value, detail } if detail.is_empty() => value.clone(),
+            Control::Menu { value, detail } => format!("{value}, {detail}"),
             Control::Choice { options, selected } => {
                 options.get(*selected).cloned().unwrap_or_default()
             }
@@ -408,6 +417,21 @@ impl Row {
             },
         )
     }
+    pub fn menu(
+        id: RowId,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            id,
+            label,
+            Control::Menu {
+                value: value.into(),
+                detail: detail.into(),
+            },
+        )
+    }
     pub fn button(id: RowId, label: impl Into<String>) -> Self {
         Self::new(id, label, Control::Button { danger: false })
     }
@@ -484,7 +508,9 @@ impl Row {
             Control::Swatches { colors, selected } if !colors.is_empty() => Some(Value::Index(
                 selected.map_or(0, |at| (at + 1) % colors.len()),
             )),
-            Control::Button { .. } | Control::Keys { .. } => Some(Value::Press),
+            Control::Button { .. } | Control::Keys { .. } | Control::Menu { .. } => {
+                Some(Value::Press)
+            }
             _ => None,
         }
     }
@@ -555,6 +581,10 @@ mod tests {
         );
         let text = Row::text(RowId::AiModel, "Model", "", "default", TextKind::Plain);
         assert_eq!(text.activated(), None, "enter edits instead");
+        let menu = Row::menu(RowId::AiModelChoice, "Model", "GPT-6.3 Astra", "Codex");
+        assert_eq!(menu.activated(), Some(Value::Press), "enter opens the list");
+        assert_eq!(menu.adjusted(1), None);
+        assert_eq!(menu.spoken(), "Model, GPT-6.3 Astra, Codex");
     }
 
     #[test]

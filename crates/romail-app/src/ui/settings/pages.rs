@@ -872,11 +872,25 @@ impl Settings {
                 Some(AiStatus::Unavailable { message }) => message.clone(),
             }
         };
-        let (models, selected) = super::assistant::model_options(&info, config.ai.model.as_deref());
-        let model_labels: Vec<String> = models
-            .iter()
-            .map(|m| super::assistant::model_label(m, &info))
-            .collect();
+        let (model, provider) =
+            super::assistant::current_model_text(&info, config.ai.model.as_deref());
+        let listed = info.catalog.models.len();
+        let model_help = if listed > 0 {
+            let providers = info
+                .catalog
+                .providers
+                .iter()
+                .filter(|p| info.catalog.models.iter().any(|m| m.provider == p.id))
+                .count();
+            format!(
+                "Choose from the {listed} models of {providers} provider{} Roder offers.",
+                if providers == 1 { "" } else { "s" }
+            )
+        } else if self.roder_info.is_none() || super::assistant::RoderInfoCache::is_loading(cx) {
+            "Asking Roder which models it offers…".to_owned()
+        } else {
+            "Roder listed no models; a reference can still be typed.".to_owned()
+        };
         let canvas = &config.canvas;
         let mut rows = vec![
             Row::header("Assistant (no tools)"),
@@ -888,16 +902,15 @@ impl Settings {
             ),
             Row::toggle(RowId::AiEnabled, "Use the assistant", config.ai.enabled),
             Row::info("Status", status),
-            Row::choice(RowId::AiModelChoice, "Model", model_labels, selected)
-                .help("The models your Roder set-up offers."),
+            Row::menu(RowId::AiModelChoice, "Model", model, provider).help(model_help),
             Row::text(
                 RowId::AiModel,
-                "Other model",
+                "Model reference",
                 config.ai.model.clone().unwrap_or_default(),
                 "roder/<provider>/<model>",
                 TextKind::Plain,
             )
-            .help("Any Roder model reference, if it is not in the list."),
+            .help("What is passed to Roder; empty uses Roder's default."),
             Row::text(
                 RowId::RoderPath,
                 "Roder path",
