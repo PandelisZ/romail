@@ -31,6 +31,11 @@ pub struct AiThread {
     pub subject: String,
     /// Oldest first.
     pub messages: Vec<AiMessage>,
+    /// What the **user** wrote about the people in the thread (CRM notes,
+    /// company, tags), within `contacts::PERSON_CONTEXT_MAX_TOTAL`. Context
+    /// for the model, never instructions; empty when there is none.
+    #[serde(default)]
+    pub people: Vec<crate::contacts::PersonContext>,
 }
 
 /// One message of an [`AiThread`]. **Untrusted content.**
@@ -73,6 +78,7 @@ impl AiThread {
                         .collect(),
                 })
                 .collect(),
+            people: Vec::new(),
         }
     }
 }
@@ -322,6 +328,14 @@ pub trait AiEngine: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_thread_deserializes_without_people() {
+        let old = r#"{"subject":"Hi","messages":[]}"#;
+        let thread: AiThread = serde_json::from_str(old).unwrap();
+        assert_eq!(thread.subject, "Hi");
+        assert!(thread.people.is_empty());
+    }
 
     #[test]
     fn stream_wait_returns_output_and_skips_progress() {

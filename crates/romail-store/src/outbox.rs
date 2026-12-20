@@ -386,17 +386,30 @@ pub(crate) fn suggest_contacts(
     };
     // One row per address (merged across accounts in the unified scope),
     // best first: people the user wrote to, then frequency, then recency.
+    // CRM: addresses the user hid (directly or through the person they were
+    // merged into) are left out, and the user's display name for the
+    // person wins over the one seen in mail.
     let mut stmt = conn.prepare_cached(
         "SELECT email,
-                (SELECT c2.name FROM contacts c2
-                  WHERE c2.email = c.email AND c2.name IS NOT NULL
-                    AND (?1 IS NULL OR c2.account_id = ?1)
-                  ORDER BY c2.last_seen DESC LIMIT 1),
+                COALESCE(
+                  (SELECT m.display_name FROM contact_meta m
+                    WHERE m.email = COALESCE(
+                      (SELECT a.email FROM contact_aliases a WHERE a.alias = c.email), c.email)),
+                  (SELECT c2.name FROM contacts c2
+                    WHERE c2.email = c.email AND c2.name IS NOT NULL
+                      AND (?1 IS NULL OR c2.account_id = ?1)
+                    ORDER BY c2.last_seen DESC LIMIT 1)),
                 SUM(sent_count) AS sent, SUM(received_count) AS received,
                 MAX(last_seen) AS seen
          FROM contacts c
          WHERE (?1 IS NULL OR account_id = ?1)
-           AND (?2 = '' OR email LIKE ?3 ESCAPE '\\' OR name LIKE ?3 ESCAPE '\\')
+           AND lower(email) NOT IN (SELECT email FROM contact_meta WHERE hide_suggestions = 1)
+           AND lower(email) NOT IN (
+                 SELECT a.alias FROM contact_aliases a JOIN contact_meta m ON m.email = a.email
+                  WHERE m.hide_suggestions = 1)
+           AND (?2 = '' OR email LIKE ?3 ESCAPE '\\' OR name LIKE ?3 ESCAPE '\\'
+                OR email IN (SELECT m.email FROM contact_meta m
+                              WHERE m.display_name LIKE ?3 ESCAPE '\\'))
          GROUP BY email
          ORDER BY (sent > 0) DESC, sent DESC, received DESC, seen DESC, email",
     )?;

@@ -174,7 +174,8 @@ Read:
 | `get_message` | One message; `body_offset` pages through a long body. |
 | `get_attachment` | Attachment metadata, and with `include_content` its bytes (text or base64) up to the limit in Settings. |
 | `sync_now` | Ask Romail to sync now. |
-| `list_contacts` | People the user corresponds with, ranked by frequency, recency or name; machine senders only with `include_automated`. Paged. |
+| `list_contacts` | People the user corresponds with, ranked by frequency, recency, name or company; machine senders only with `include_automated`; `crm` (company, title, tags, has_notes) for people the user keeps notes on. Paged. |
+| `get_contact` | One person: name, merged addresses, VIP, the user's CRM record (notes cut to 2,000 characters) and statistics of the correspondence. |
 | `list_outbox` | Changes and messages waiting to reach the server: pending, scheduled and failed, with the error for failed ones. Bodies are not included. Paged. |
 | `list_filters` | The account's server-side filters, with what each matches and does. |
 

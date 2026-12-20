@@ -1610,12 +1610,22 @@ fn blocking_a_contact_trashes_their_inbox_mail_and_undo_reverses_it() {
 #[test]
 fn vips_are_set_through_the_service() {
     let app = App::start(0, Grant::Full, |_| {});
+    let rx = app.service.subscribe();
     assert!(
         app.service
             .set_vip("Ada <Ada@Person.example>", true)
             .unwrap()
     );
     assert!(!app.service.set_vip("ada@person.example", true).unwrap());
+    // The change is announced once, for the normalised address.
+    let announced: Vec<Vec<String>> = drain(&rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            ServiceEvent::ContactsChanged { emails } => Some(emails),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, vec![vec!["ada@person.example".to_string()]]);
     assert!(app.service.set_vip("not an address", true).is_err());
     assert!(app.store.is_vip("ADA@person.example").unwrap());
     assert_eq!(app.store.list_vips().unwrap(), ["ada@person.example"]);

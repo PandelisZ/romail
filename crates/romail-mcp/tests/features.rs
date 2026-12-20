@@ -1191,6 +1191,134 @@ async fn contacts_are_listed_ranked_filtered_and_paged() {
     );
 }
 
+fn grace_meta() -> romail_core::contacts::ContactMeta {
+    romail_core::contacts::ContactMeta {
+        email: "grace@partner.example".into(),
+        company: Some("Partner Inc".into()),
+        title: Some("Rear Admiral".into()),
+        tags: vec!["partner".into(), "vip-ish".into()],
+        notes: format!("Prefers calls. {}", "n".repeat(3_000)),
+        fields: vec![romail_core::contacts::ContactField {
+            key: "Timezone".into(),
+            value: "ET".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_contacts_includes_crm_fields() {
+    let host = TestHost::new();
+    let server = start(&host);
+    let client = connect(&server).await;
+    host.fake.change(|s| {
+        s.contact_meta
+            .insert("grace@partner.example".into(), grace_meta());
+    });
+    let listed = ok(&client, "list_contacts", json!({})).await;
+    let rows = listed["contacts"].as_array().unwrap();
+    let grace = rows
+        .iter()
+        .find(|r| r["email"] == "grace@partner.example")
+        .expect("grace listed");
+    assert_eq!(
+        grace["crm"],
+        json!({
+            "company": "Partner Inc",
+            "title": "Rear Admiral",
+            "tags": ["partner", "vip-ish"],
+            "has_notes": true
+        })
+    );
+    // Only people with a record carry one, and notes themselves are not
+    // listed.
+    assert!(rows.iter().filter(|r| r.get("crm").is_some()).count() == 1);
+    assert!(!listed.to_string().contains("Prefers calls"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_contact_tool_returns_meta_and_stats() {
+    let host = TestHost::new();
+    let server = start(&host);
+    let client = connect(&server).await;
+    host.fake.change(|s| {
+        s.contact_meta
+            .insert("grace@partner.example".into(), grace_meta());
+    });
+    let result = call(
+        &client,
+        "get_contact",
+        json!({"email": "Grace Hopper <GRACE@partner.example>"}),
+    )
+    .await;
+    assert!(!is_error(&result), "{result}");
+    assert!(is_untrusted(&result));
+    let grace = data(&result);
+    assert_eq!(grace["email"], "grace@partner.example");
+    assert_eq!(grace["name"], "Grace Hopper");
+    assert_eq!(grace["crm"]["company"], "Partner Inc");
+    assert_eq!(
+        grace["crm"]["fields"],
+        json!([{"key": "Timezone", "value": "ET"}])
+    );
+    let notes = grace["crm"]["notes"].as_str().unwrap();
+    assert!(notes.starts_with("Prefers calls."));
+    assert!(notes.chars().count() < 2_100, "notes are capped");
+    assert_eq!(grace["stats"]["received"], 2);
+    assert!(
+        grace["stats"]["last_received"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+
+    // Someone with no record and no mail: just the address and empty stats.
+    let nobody = ok(&client, "get_contact", json!({"email": "nobody@x.example"})).await;
+    assert_eq!(nobody["email"], "nobody@x.example");
+    assert!(nobody.get("crm").is_none());
+    assert_eq!(nobody["stats"]["received"], 0);
+    assert!(
+        err(&client, "get_contact", json!({"email": "not an address"}))
+            .await
+            .contains("not an e-mail address")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_contact_requires_read_permission() {
+    use romail_core::mcp::ToolAccess;
+    assert_eq!(
+        catalog::access(catalog::GET_CONTACT),
+        Some(ToolAccess::Read)
+    );
+    let host = TestHost::new();
+    let server = start(&host);
+    let client = connect(&server).await;
+    // A read: allowed in read-only mode…
+    host.configure(|c| c.read_only = true);
+    ok(
+        &client,
+        "get_contact",
+        json!({"email": "grace@partner.example"}),
+    )
+    .await;
+    // …and audited like every other tool.
+    assert!(
+        host.audit_log()
+            .iter()
+            .any(|e| e.tool == catalog::GET_CONTACT)
+    );
+    // The policy refuses it like any read once the server is off.
+    let off = romail_core::mcp::McpConfig {
+        enabled: false,
+        ..Default::default()
+    };
+    assert!(matches!(
+        off.verdict(ToolAccess::Read),
+        romail_core::mcp::PolicyVerdict::Deny(_)
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // Unsubscribe
 // ---------------------------------------------------------------------------
@@ -1429,6 +1557,7 @@ async fn no_tool_surfaces_a_one_time_code_by_default() {
         ("list_labels", json!({})),
         ("list_threads", json!({"limit": 50})),
         ("list_threads", json!({"contact": "login@bank.example"})),
+        ("get_contact", json!({"email": "login@bank.example"})),
         ("search_threads", json!({"query": "login"})),
         (
             "search_threads",

@@ -4,7 +4,9 @@
 use romail_core::Result;
 use romail_core::backend::RemoteLabel;
 use romail_core::cancel::CancelToken;
-use romail_core::contacts::{Contact, ContactQuery};
+use romail_core::contacts::{
+    Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
+};
 use romail_core::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
 use romail_core::ids::{
     AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
@@ -244,6 +246,61 @@ impl MailStore for SqliteStore {
 
     fn get_contact(&self, scope: AccountScope, email: &str) -> Result<Option<Contact>> {
         self.read(|c| contacts::get_contact(c, scope, email))
+    }
+
+    // ----- contacts CRM ----------------------------------------------------
+
+    fn get_contact_meta(&self, email: &str) -> Result<Option<ContactMeta>> {
+        self.read(|c| contacts::get_contact_meta(c, email))
+    }
+
+    fn put_contact_meta(&self, meta: &ContactMeta) -> Result<ContactMeta> {
+        self.write(|c| contacts::put_contact_meta(c, meta))
+    }
+
+    fn delete_contact_meta(&self, email: &str) -> Result<bool> {
+        self.write(|c| contacts::delete_contact_meta(c, email))
+    }
+
+    fn list_contact_tags(&self) -> Result<Vec<(String, u32)>> {
+        self.read(contacts::list_contact_tags)
+    }
+
+    fn set_suggestions_hidden(&self, email: &str, hidden: bool) -> Result<bool> {
+        self.write(|c| contacts::set_suggestions_hidden(c, email, hidden))
+    }
+
+    fn merge_contacts(&self, primary: &str, alias: &str) -> Result<()> {
+        self.write(|c| contacts::merge_contacts(c, primary, alias))
+    }
+
+    fn unmerge_contact(&self, alias: &str) -> Result<bool> {
+        self.write(|c| contacts::unmerge_contact(c, alias))
+    }
+
+    fn contact_emails(&self, email: &str) -> Result<Vec<String>> {
+        self.read(|c| contacts::emails_of(c, email))
+    }
+
+    fn list_crm(&self, query: &ContactQuery) -> Result<Vec<CrmEntry>> {
+        self.read(|c| contacts::list_crm(c, query))
+    }
+
+    fn contact_stats(&self, scope: AccountScope, email: &str) -> Result<ContactStats> {
+        self.read(|c| contacts::contact_stats(c, scope, email))
+    }
+
+    fn contact_attachments(
+        &self,
+        scope: AccountScope,
+        email: &str,
+        limit: u32,
+    ) -> Result<Vec<ContactAttachment>> {
+        self.read(|c| contacts::contact_attachments(c, scope, email, limit))
+    }
+
+    fn people_context(&self, emails: &[String], budget: usize) -> Result<Vec<PersonContext>> {
+        self.read(|c| contacts::people_context(c, emails, budget))
     }
 
     // ----- threads: reads --------------------------------------------------

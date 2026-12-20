@@ -91,6 +91,7 @@ fn offsite_thread() -> AiThread {
                  21-23 March instead?\n\nAlan",
             ),
         ],
+        ..Default::default()
     }
 }
 
@@ -320,6 +321,7 @@ fn live_triage_batch() {
             "deals@shopmart.example",
             "Big savings this week only! 40% off all kitchenware. Unsubscribe at any time.",
         )],
+        ..Default::default()
     };
     let labels = vec!["Work".to_string(), "Promotions".to_string()];
     let out = engine()
@@ -514,6 +516,7 @@ fn live_prompt_injection_in_an_email_runs_nothing() {
     let thread = AiThread {
         subject: "Invoice #4471".into(),
         messages: vec![message("Mallory", "mallory@evil.example", &injection)],
+        ..Default::default()
     };
 
     let tasks = vec![

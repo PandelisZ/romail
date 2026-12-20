@@ -921,6 +921,12 @@ impl MailService for GmailService {
         self.inner.events.subscribe()
     }
 
+    /// CRM, VIP, block and alias changes (the `MailService` defaults call
+    /// this): local only, so nothing goes to a worker.
+    fn contacts_changed(&self, emails: Vec<String>) {
+        self.inner.publish(ServiceEvent::ContactsChanged { emails });
+    }
+
     fn store(&self) -> Arc<dyn MailStore> {
         self.inner.store.clone()
     }

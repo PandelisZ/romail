@@ -357,3 +357,50 @@ CREATE TABLE IF NOT EXISTS vip_contacts (
     created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
+
+/// v9: the contacts CRM. **May be renumbered at merge**: the activity
+/// branch also claims v9, so this is likely to become v10.
+///
+/// Like `vip_contacts`, every table is keyed by the normalised address
+/// (`contacts::normalize_email`) with no account foreign key, so the user's
+/// data survives account removal and mail leaving the cache.
+///
+/// * `contact_meta`: one row per person that has user data, keyed by the
+///   primary address; `fields_json` is `serde_json(Vec<ContactField>)`.
+/// * `contact_tags`: the tags of a `contact_meta` row (case-insensitively
+///   unique per person).
+/// * `contact_aliases`: merged addresses; `alias` is never itself a
+///   primary (`email`) of another row.
+///
+/// Idempotent (a test may rewind `user_version`).
+pub(crate) const V9_CRM: &str = "
+CREATE TABLE IF NOT EXISTS contact_meta (
+    email            TEXT PRIMARY KEY NOT NULL,
+    display_name     TEXT,
+    company          TEXT,
+    title            TEXT,
+    phone            TEXT,
+    website          TEXT,
+    notes            TEXT NOT NULL DEFAULT '',
+    fields_json      TEXT NOT NULL DEFAULT '[]',
+    hide_suggestions INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS contact_tags (
+    email TEXT NOT NULL,
+    tag   TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (email, tag)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS contact_tags_tag ON contact_tags (tag);
+
+CREATE TABLE IF NOT EXISTS contact_aliases (
+    alias      TEXT PRIMARY KEY NOT NULL,
+    email      TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS contact_aliases_email ON contact_aliases (email);
+";

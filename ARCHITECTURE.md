@@ -1960,6 +1960,27 @@ received from, recency boost; `is_automated` sinks no-reply senders).
 `MailStore::list_contacts(ContactQuery)` / `get_contact`; a contact's
 conversations are `MailboxView::Contact(email)`, an ordinary thread list.
 
+**CRM (schema v9, may be renumbered at merge).** The user's own data about
+people, keyed by the normalised address and never by account (like
+`vip_contacts`), so it survives account removal and mail leaving the cache;
+nothing of it is queued for a mail server. `contact_meta` (`ContactMeta`:
+display name, company, title, phone, website, notes, custom fields as JSON,
+"hide from suggestions"), `contact_tags`, and `contact_aliases` (merged
+addresses pointing at a primary; `MailStore::merge_contacts` folds the
+alias's record into the primary's). `MailStore::list_crm` is the people list
+(the contacts aggregate folded over aliases, plus people that only have a
+record, filtered by `ContactFilter` and sorted by `sort_crm`);
+`contact_stats` / `contact_attachments` are computed on demand from the
+cached messages (nothing is added to the sync write path);
+`MailboxView::Contact` covers every address of the person; composer
+suggestions leave hidden people out and prefer the CRM display name.
+`people_context` gives the AI what the user wrote about the people in a
+thread (`AiThread::people`, rendered inside the thread's data block, capped
+at `PERSON_CONTEXT_MAX_TOTAL`). `MailService::{update_contact_meta,
+add_contact_note, set_suggestions_hidden, merge_contacts, unmerge_contact}`
+and the VIP/block defaults end in `contacts_changed`, which the services
+publish as `ServiceEvent::ContactsChanged`.
+
 ### Shortcut customisation (`romail_core::keys`)
 
 Action id = GPUI action name. `[keymap]` (`KeymapOverrides`: action id →

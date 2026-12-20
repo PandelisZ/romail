@@ -516,7 +516,8 @@ fn a_v6_database_gains_the_waiting_view_failure_column_and_clean_contacts() {
     }
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 8);
+    // v9 (contacts CRM) may be renumbered at merge.
+    assert_eq!(SCHEMA_VERSION, 9);
     assert_eq!(
         waiting_ids(&s, AccountScope::One(a), WAITING_DEFAULT_DAYS),
         ["t-wait"]

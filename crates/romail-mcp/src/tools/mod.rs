@@ -239,6 +239,7 @@ pub(crate) fn plan(ctx: &Ctx, tool: &str, args: Value) -> ToolResult<Plan> {
         names::TRASH => write::trash(ctx, args),
         names::DELETE_LABEL => write::delete_label(ctx, args),
         catalog::LIST_CONTACTS => read::list_contacts(ctx, args),
+        catalog::GET_CONTACT => read::get_contact(ctx, args),
         catalog::SNOOZE => write::snooze(ctx, args),
         catalog::UNSNOOZE => write::unsnooze(ctx, args),
         catalog::MUTE => write::mute(ctx, args),

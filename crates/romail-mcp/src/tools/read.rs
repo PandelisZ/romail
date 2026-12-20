@@ -9,7 +9,7 @@ use super::{
 use crate::redact::hide;
 use romail_core::account::{ConnectionKind, Feature};
 use romail_core::cancel::CancelToken;
-use romail_core::contacts::{ContactOrder, ContactQuery};
+use romail_core::contacts::{ContactMeta, ContactOrder, ContactQuery};
 use romail_core::ids::{AccountId, MessageId, ThreadId, ThreadKey};
 use romail_core::labels::ReservedLabel;
 use romail_core::model::{
@@ -520,6 +520,7 @@ pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 include_automated,
                 limit: limit + 1,
                 offset,
+                filter_by: Default::default(),
             })?;
             let more = contacts.len() > limit as usize;
             contacts.truncate(limit as usize);
@@ -550,6 +551,11 @@ pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                         ),
                     );
                     put(&mut m, "automated", json!(c.is_automated()));
+                    // The user's own notes about the person, in brief (a
+                    // store without the CRM simply has none).
+                    if let Some(meta) = ctx.store.get_contact_meta(&c.email).ok().flatten() {
+                        m.insert("crm".into(), crm_brief(&meta));
+                    }
                     Value::Object(m)
                 })
                 .collect();
@@ -561,6 +567,137 @@ pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
             }
             // Display names are whatever the senders chose to call
             // themselves.
+            Ok(Output::untrusted(Value::Object(out)))
+        }),
+    })
+}
+
+/// `{company, title, tags, has_notes}` of a CRM record, empty parts left
+/// out.
+fn crm_brief(meta: &ContactMeta) -> Value {
+    let mut m = Map::new();
+    put(&mut m, "company", json!(meta.company));
+    put(&mut m, "title", json!(meta.title));
+    put(&mut m, "tags", json!(meta.tags));
+    put(&mut m, "has_notes", json!(!meta.notes.trim().is_empty()));
+    Value::Object(m)
+}
+
+// ---------------------------------------------------------------------------
+// get_contact
+// ---------------------------------------------------------------------------
+
+/// Notes longer than this are cut in `get_contact`.
+const MAX_CONTACT_NOTES: usize = 2_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetContactArgs {
+    email: String,
+    account: Option<String>,
+}
+
+pub(super) fn get_contact(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
+    let a: GetContactArgs = parse(args)?;
+    let email = contact_address(&a.email)?;
+    let (scope, _) = resolve_scope(ctx, a.account.as_deref())?;
+    Ok(Plan {
+        account: match scope {
+            AccountScope::One(id) => Some(id),
+            AccountScope::All => None,
+        },
+        // An address is not mail content.
+        audit: format!("email={}", super::truncate_chars(&email, 120)),
+        confirm: None,
+        run: Box::new(move |ctx| {
+            let accounts = ctx.store.list_accounts()?;
+            let emails = ctx.store.contact_emails(&email)?;
+            let primary = emails.first().cloned().unwrap_or_else(|| email.clone());
+            let mut out = Map::new();
+            out.insert("email".into(), json!(primary));
+            put(
+                &mut out,
+                "aliases",
+                json!(emails.get(1..).unwrap_or_default()),
+            );
+            if let Some(c) = ctx.store.get_contact(scope, &primary)? {
+                put(
+                    &mut out,
+                    "name",
+                    json!(
+                        c.name
+                            .as_deref()
+                            .map(|n| super::truncate_chars(n.trim(), 200))
+                    ),
+                );
+                out.insert(
+                    "accounts".into(),
+                    Value::Array(
+                        c.accounts
+                            .iter()
+                            .map(|id| account_ref(&accounts, *id))
+                            .collect(),
+                    ),
+                );
+                put(&mut out, "automated", json!(c.is_automated()));
+            }
+            put(
+                &mut out,
+                "vip",
+                json!(ctx.store.is_vip(&primary).unwrap_or(false)),
+            );
+            if let Some(meta) = ctx.store.get_contact_meta(&primary)? {
+                let mut m = Map::new();
+                put(&mut m, "display_name", json!(meta.display_name));
+                put(&mut m, "company", json!(meta.company));
+                put(&mut m, "title", json!(meta.title));
+                put(&mut m, "phone", json!(meta.phone));
+                put(&mut m, "website", json!(meta.website));
+                put(&mut m, "tags", json!(meta.tags));
+                put(
+                    &mut m,
+                    "notes",
+                    json!(super::truncate_chars(&meta.notes, MAX_CONTACT_NOTES)),
+                );
+                if !meta.fields.is_empty() {
+                    m.insert(
+                        "fields".into(),
+                        Value::Array(
+                            meta.fields
+                                .iter()
+                                .map(|f| json!({"key": f.key, "value": f.value}))
+                                .collect(),
+                        ),
+                    );
+                }
+                put(
+                    &mut m,
+                    "hidden_from_suggestions",
+                    json!(meta.hide_from_suggestions),
+                );
+                out.insert("crm".into(), Value::Object(m));
+            }
+            let st = ctx.store.contact_stats(scope, &primary)?;
+            let mut m = Map::new();
+            m.insert("received".into(), json!(st.received_messages));
+            m.insert("sent".into(), json!(st.sent_messages));
+            m.insert("threads".into(), json!(st.threads));
+            put(&mut m, "first_contact", json!(st.first_contact.map(iso)));
+            put(&mut m, "last_received", json!(st.last_received.map(iso)));
+            put(&mut m, "last_sent", json!(st.last_sent.map(iso)));
+            put(
+                &mut m,
+                "their_typical_reply_secs",
+                json!(st.their_reply_secs),
+            );
+            put(&mut m, "my_typical_reply_secs", json!(st.my_reply_secs));
+            m.insert(
+                "attachments_received".into(),
+                json!(st.attachments_received),
+            );
+            m.insert("attachments_sent".into(), json!(st.attachments_sent));
+            out.insert("stats".into(), Value::Object(m));
+            // Names come from the senders; notes are the user's own.
             Ok(Output::untrusted(Value::Object(out)))
         }),
     })

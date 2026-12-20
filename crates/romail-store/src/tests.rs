@@ -2874,6 +2874,7 @@ fn derived_data_stays_consistent_under_random_operations() {
 
 /// Account tags, label preferences and edits, shared labels, the MCP audit
 /// trail and the v3 migration.
+mod crm;
 mod round3;
 mod round4;
 mod tags_and_shared;
