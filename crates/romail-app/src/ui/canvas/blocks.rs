@@ -454,10 +454,8 @@ impl CanvasView {
                         }),
                 )
         };
-        let actions = div()
-            .flex_none()
-            .flex()
-            .items_center()
+        // Pressing a control is not a press on the title bar.
+        let actions = crate::ui::chrome::pane_controls()
             .gap(space::S1)
             .when(matches!(self.target, Target::Day(_)), |el| {
                 el.child(
@@ -535,7 +533,8 @@ impl CanvasView {
                             this.update(cx, |this, cx| this.new_page(cx)).ok();
                         }
                     }),
-            );
+            )
+            .child(crate::ui::chrome::assistant_button("canvas-assistant", cx));
         // Measures the pane for the next frame; when the strip drawn does
         // not fit what was measured (a resize, the assistant opening), one
         // more frame draws the right one.
@@ -554,7 +553,9 @@ impl CanvasView {
             .absolute()
             .inset_0()
         };
-        div()
+        let header = div()
+            .id("canvas-header")
+            .debug_selector(|| "canvas-header".to_owned())
             .relative()
             .flex_none()
             .w_full()
@@ -568,6 +569,10 @@ impl CanvasView {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(measure)
+            .children(crate::ui::chrome::leading_controls(
+                crate::ui::shell::Pane::Canvas,
+                cx,
+            ))
             .child(canvas_mark(px(30.), true, cx))
             .child(
                 div()
@@ -598,8 +603,9 @@ impl CanvasView {
                         )
                     }),
             )
-            .child(actions)
-            .into_any_element()
+            .child(actions);
+        // The window's title bar here (see `crate::ui::chrome`).
+        crate::ui::chrome::drag_area(header).into_any_element()
     }
 
     fn render_day_strip(&self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

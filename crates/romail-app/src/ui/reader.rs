@@ -591,6 +591,9 @@ pub struct Reader {
     /// Width of the pane at the last draw. Read in `render`, never while
     /// the list lays its rows out (its state is borrowed then).
     pane_width: f32,
+    /// Room the window controls take in the top row when the reader
+    /// starts the window (see `crate::ui::chrome`), as of the last frame.
+    leading_width: f32,
     /// Whether the window has no room for the list beside the reader (A8):
     /// the toolbar then leads with a back button.
     list_hidden: bool,
@@ -695,6 +698,7 @@ impl Reader {
             rows_drawn: 0,
             text_bytes_drawn: 0,
             pane_width: 0.,
+            leading_width: 0.,
             list_hidden: false,
             toolbar_menu: None,
             selection_summary: None,
@@ -2402,8 +2406,11 @@ impl Reader {
         } else {
             0.
         };
+        // The assistant's button and, when the reader starts the window,
+        // the window controls (see `render_header_row`).
+        let chrome = 36. + self.leading_width;
         // Padding (2 × 12), the status text (~90) and two dividers.
-        px((self.pane_width - 24. - 90. - 18. - back - switch).max(0.))
+        px((self.pane_width - 24. - 90. - 18. - back - switch - chrome).max(0.))
     }
 
     /// Labels of the actions behind the "…" button (tests).
@@ -2417,6 +2424,50 @@ impl Reader {
             .iter()
             .map(|(item, _)| item.label)
             .collect()
+    }
+
+    /// The pane's top row, the window's title bar here (see
+    /// [`crate::ui::chrome`]): the conversation's toolbar and its status
+    /// when one is open, and the assistant's show / hide button.
+    fn render_header_row(
+        &self,
+        toolbar: Option<(impl IntoElement, impl IntoElement)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::ui::chrome;
+        let theme = Theme::get(cx);
+        let leading = chrome::leading_controls(crate::ui::shell::Pane::Reader, cx);
+        let (toolbar, status) = match toolbar {
+            Some((toolbar, status)) => (Some(toolbar), Some(status)),
+            None => (None, None),
+        };
+        chrome::header_row("reader-header", cx)
+            .justify_between()
+            .gap(space::S2)
+            .px(space::S3)
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .children(leading)
+                    .children(toolbar.map(|toolbar| chrome::pane_controls().child(toolbar))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::S2)
+                    .children(status.map(|status| chrome::pane_controls().child(status)))
+                    .child(
+                        chrome::controls().child(chrome::assistant_button("reader-assistant", cx)),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// The toolbar (A8): every action is reachable. What does not fit goes
@@ -4130,6 +4181,7 @@ impl Render for Reader {
         self.rows_drawn = 0;
         self.text_bytes_drawn = 0;
         self.pane_width = f32::from(self.list.viewport_bounds().size.width);
+        self.leading_width = crate::ui::chrome::leading_width(crate::ui::shell::Pane::Reader, cx);
         // The list sits beside the reader only when the window has room for
         // both (shell `visible_panes`).
         self.list_hidden = self.pane_width > 0.
@@ -4144,7 +4196,18 @@ impl Render for Reader {
             // per-conversation toolbar.
             _ if self.selection_summary.is_some() => {
                 let summary = self.selection_summary.clone().unwrap_or_default();
-                self.render_selection_summary(&summary, cx)
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_header_row(None::<(gpui::Div, gpui::Div)>, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_selection_summary(&summary, cx)),
+                    )
+                    .into_any_element()
             }
             Some(thread) => {
                 // Only the rows in (and just around) the pane are built and
@@ -4162,52 +4225,48 @@ impl Render for Reader {
                         .size_full(),
                     )
                     .child(list_scrollbar(&self.list, cx));
+                let status = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .text_size(text::XS)
+                    .children(self.render_view_switch(cx))
+                    .text_color(if self.error.is_some() {
+                        theme.danger
+                    } else {
+                        theme.text_faint
+                    })
+                    .children(
+                        if self.error.is_some() {
+                            Some("Could not refresh")
+                        } else if self.loading {
+                            Some("Loading…")
+                        } else {
+                            None
+                        }
+                        .map(|status| a11y::text("reader-status", status)),
+                    );
+                let toolbar = self.render_toolbar(thread.detail.summary.starred, cx);
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .h(px(36.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(space::S3)
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .bg(theme.surface)
-                            .child(self.render_toolbar(thread.detail.summary.starred, cx))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S2)
-                                    .text_size(text::XS)
-                                    .children(self.render_view_switch(cx))
-                                    .text_color(if self.error.is_some() {
-                                        theme.danger
-                                    } else {
-                                        theme.text_faint
-                                    })
-                                    .children(
-                                        if self.error.is_some() {
-                                            Some("Could not refresh")
-                                        } else if self.loading {
-                                            Some("Loading…")
-                                        } else {
-                                            None
-                                        }
-                                        .map(|status| a11y::text("reader-status", status)),
-                                    ),
-                            ),
-                    )
+                    .child(self.render_header_row(Some((toolbar, status)), cx))
                     .child(div().flex_1().min_h_0().child(area))
                     .into_any_element()
             }
-            None if self.shows_home(cx) => div().size_full().into_any_element(),
-            None => self.render_empty(cx),
+            None if self.shows_home(cx) => div()
+                .size_full()
+                .child(self.render_header_row(None::<(gpui::Div, gpui::Div)>, cx))
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.render_header_row(None::<(gpui::Div, gpui::Div)>, cx))
+                .child(div().flex_1().min_h_0().child(self.render_empty(cx)))
+                .into_any_element(),
         };
         let shows_home = self.thread.is_none() && self.shows_home(cx);
         let reader = cx.weak_entity();
@@ -4333,7 +4392,16 @@ impl Render for Reader {
         .children(inline)
         .children(picker)
         .when(shows_home, |el| {
-            el.child(div().absolute().inset_0().child(self.home.clone()))
+            // Under the pane's top row, which stays the title bar.
+            el.child(
+                div()
+                    .absolute()
+                    .top(theme.titlebar_height)
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .child(self.home.clone()),
+            )
         })
     }
 }

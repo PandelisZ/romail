@@ -79,6 +79,8 @@ pub enum IconName {
     Layout,
     /// Plain text lines (the Designed / Readable switch).
     Text,
+    /// The assistant panel's show / hide button (a panel at the right).
+    AssistantPanel,
 }
 
 impl IconName {
@@ -142,10 +144,11 @@ impl IconName {
             IconName::Code => "Code",
             IconName::Layout => "Designed layout",
             IconName::Text => "Text",
+            IconName::AssistantPanel => "Assistant panel",
         }
     }
 
-    pub const ALL: [IconName; 58] = [
+    pub const ALL: [IconName; 59] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -204,6 +207,7 @@ impl IconName {
         IconName::Code,
         IconName::Layout,
         IconName::Text,
+        IconName::AssistantPanel,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -268,6 +272,7 @@ impl IconName {
             IconName::Code => "icons/code.svg",
             IconName::Layout => "icons/layout.svg",
             IconName::Text => "icons/text.svg",
+            IconName::AssistantPanel => "icons/assistant-panel.svg",
         }
     }
 
@@ -423,6 +428,9 @@ impl IconName {
                 r#"<rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/>"#
             }
             IconName::Text => r#"<path d="M17 6H3"/><path d="M21 12H3"/><path d="M15 18H3"/>"#,
+            IconName::AssistantPanel => {
+                r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="M8.5 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/>"#
+            }
         }
     }
 
@@ -603,6 +611,7 @@ mod tests {
                 Code => 55,
                 Layout => 56,
                 Text => 57,
+                AssistantPanel => 58,
             }
         }
         for (ix, name) in IconName::ALL.into_iter().enumerate() {

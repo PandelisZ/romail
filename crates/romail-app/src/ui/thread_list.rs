@@ -2516,21 +2516,95 @@ impl ThreadList {
         )
     }
 
+    /// The pane's top rows: the title row (the window's title bar here,
+    /// see [`crate::ui::chrome`]) and the search field under it.
     fn render_header(&self, cx: &App) -> AnyElement {
+        let theme = Theme::get(cx);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(self.render_title_row(cx))
+            .child(self.render_search_field(cx))
+            .into_any_element()
+    }
+
+    /// The search "field": a button, the real input lives in the search
+    /// overlay (`/`). While results are listed it shows what was searched
+    /// for, as a search field would.
+    fn render_search_field(&self, cx: &App) -> AnyElement {
+        let theme = Theme::get(cx);
+        let searched: Option<SharedString> = match &self.mailbox.read(cx).query().view {
+            MailboxView::Search(text) => Some(text.clone().into()),
+            _ => None,
+        };
+        div()
+            .px(space::S3)
+            .pb(space::S2)
+            .child(
+                div()
+                    .a11y(
+                        "list-search",
+                        Role::Button,
+                        match &searched {
+                            Some(text) => {
+                                SharedString::from(format!("Search mail, showing {text}"))
+                            }
+                            None => "Search mail".into(),
+                        },
+                    )
+                    .aria_keyshortcuts("/")
+                    .debug_selector(|| "list-search".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .w_full()
+                    .h(theme.control_height)
+                    .px(space::S2)
+                    .rounded(radius::MD)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.control_fill)
+                    .text_size(text::SM)
+                    .text_color(theme.text_muted)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.control_fill_hover))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::keymap::Search), cx)
+                    })
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(13.))
+                            .color(theme.text_muted),
+                    )
+                    .child(match searched {
+                        Some(text) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(text),
+                        None => div().flex_1().min_w_0().truncate().child("Search mail"),
+                    })
+                    .child(crate::ui::components::KeyHint::new("/").subtle()),
+            )
+            .into_any_element()
+    }
+
+    fn render_title_row(&self, cx: &App) -> AnyElement {
+        use crate::ui::chrome;
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let selected = mailbox.selection().len();
-        let frame = div()
-            .h(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
+        let leading = chrome::leading_controls(crate::ui::shell::Pane::ThreadList, cx);
+        let frame = chrome::header_row("list-header", cx)
             .gap(space::S2)
-            .pl(space::S4)
+            .when(leading.is_none(), |el| el.pl(space::S4))
+            .when(leading.is_some(), |el| el.pl(space::S3))
             .pr(space::S2)
-            .border_b_1()
-            .border_color(theme.border);
+            .children(leading);
         if selected > 0 {
             // The bulk bar: what the single keys do, for the mouse.
             let key = |keys: &str| display_keys(keys);
@@ -2538,17 +2612,16 @@ impl ThreadList {
                 .bg(theme.accent_subtle)
                 .child(
                     div()
-                        .flex_none()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(text::BASE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.accent)
                         .child(a11y::text("bulk-count", format!("{selected} selected"))),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
+                    crate::ui::chrome::pane_controls()
                         .gap(space::S0_5)
                         .child(
                             IconButton::new("bulk-archive", IconName::Archive)
@@ -2629,6 +2702,11 @@ impl ThreadList {
             .current_account()
             .filter(|_| mailbox.accounts().len() > 1)
             .map(|account| (account.tag().to_owned(), theme.account_tag(account)));
+        // Every account's mail, said when the sidebar is not there to.
+        let all_accounts = self.aux.is_none()
+            && mailbox.current_account().is_none()
+            && mailbox.accounts().len() > 1
+            && !crate::ui::chrome::sidebar_column_shown(cx);
         // A18: a person's mail is reached from Contacts; the way back is a
         // breadcrumb ("Contacts ›" before their name).
         let in_contact = self.aux.is_none() && matches!(self.query.view, MailboxView::Contact(_));
@@ -2637,13 +2715,13 @@ impl ThreadList {
             .child(
                 div()
                     .flex()
+                    .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap(space::S2)
                     .when(in_contact, |el| {
                         el.child(
-                            div()
-                                .id("list-breadcrumb-contacts")
+                            crate::ui::chrome::control(div().id("list-breadcrumb-contacts"))
                                 .role(Role::Link)
                                 .aria_label("Back to Contacts")
                                 .flex()
@@ -2685,6 +2763,15 @@ impl ThreadList {
                                 .text_color(theme.text_muted)
                                 .child(div().size(px(7.)).rounded_full().bg(color))
                                 .child(tag),
+                        )
+                    })
+                    .when(all_accounts, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(text::XS)
+                                .text_color(theme.text_faint)
+                                .child(a11y::text("list-scope", "All accounts")),
                         )
                     }),
             )

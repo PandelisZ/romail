@@ -1960,28 +1960,45 @@ impl Sidebar {
                     })),
             )
         });
-        div()
+        let sync_keys = crate::keymap::display_keys("cmd-r");
+        let status = div()
             .id("sidebar-status")
             .role(Role::Button)
-            .aria_label(format!("Status: {}", line.text))
+            .aria_label(format!("Status: {}. Sync now", line.text))
+            .aria_keyshortcuts(sync_keys.clone())
             .aria_expanded(open)
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(space::S1_5)
             .h(px(28.))
-            .mx(space::S2)
-            .mb(space::S1)
-            .px(space::S3)
+            .pl(space::S3)
+            .pr(space::S1)
             .rounded(crate::theme::radius::MD)
             .text_size(text::XS)
             .text_color(text_color)
             .cursor_pointer()
             .hover(|style| style.bg(theme.surface_hover))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.status_open = !this.status_open;
-                cx.notify();
-            }))
+            // A click checks for new mail now (the title bar's old refresh
+            // button); a right-click lists each account's state.
+            .tooltip(crate::ui::components::tooltip::text(
+                "Sync now · right-click for details",
+                Some(&sync_keys),
+            ))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::keymap::SyncNow), cx))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.status_open = !this.status_open;
+                    cx.notify();
+                }),
+            )
+            .child(crate::ui::components::shortcut_hints::ShortcutBadge::new(
+                "sidebar-status",
+                sync_keys,
+                crate::ui::components::shortcut_hints::Placement::Below,
+            ))
             .child(
                 div()
                     .flex_none()
@@ -2009,7 +2026,25 @@ impl Sidebar {
                     el.child(crate::ui::help::shortcut_keys::ShortcutKeys::display(&[key]).subtle())
                 },
             )
-            .children(popover)
+            .children(popover);
+        // Settings sits beside the status, at the foot of the sidebar.
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::S0_5)
+            .mx(space::S2)
+            .mb(space::S1)
+            .child(status)
+            .child(
+                crate::ui::components::IconButton::new(
+                    "sidebar-settings",
+                    crate::ui::components::IconName::Settings,
+                )
+                .small()
+                .tooltip("Settings", Some(&crate::keymap::display_keys("cmd-,")))
+                .action(Box::new(crate::keymap::OpenSettings)),
+            )
             .into_any_element()
     }
 

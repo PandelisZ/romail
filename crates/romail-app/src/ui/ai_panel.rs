@@ -1368,11 +1368,8 @@ impl Render for AiPanel {
             .flex_col()
             .bg(theme.surface)
             .child(
-                div()
-                    .h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
+                // The window's title bar here (see `crate::ui::chrome`).
+                crate::ui::chrome::header_row("ai-header", cx)
                     .justify_between()
                     .px(space::S3)
                     .border_b_1()
@@ -1382,6 +1379,10 @@ impl Render for AiPanel {
                             .flex()
                             .items_center()
                             .gap(space::S2)
+                            .children(crate::ui::chrome::leading_controls(
+                                crate::ui::shell::Pane::AiPanel,
+                                cx,
+                            ))
                             .child(Icon::new(IconName::Sparkles).color(theme.accent))
                             .child(
                                 div()
@@ -1404,10 +1405,12 @@ impl Render for AiPanel {
                                     .child(a11y::text("ai-status", status_text)),
                             )
                             .child(
-                                IconButton::new("ai-close", IconName::Close)
-                                    .small()
-                                    .tooltip("Close assistant", Some(&display_keys("cmd-j")))
-                                    .action(Box::new(crate::keymap::CloseAiPanel)),
+                                crate::ui::chrome::controls().child(
+                                    IconButton::new("ai-close", IconName::Close)
+                                        .small()
+                                        .tooltip("Close assistant", Some(&display_keys("cmd-j")))
+                                        .action(Box::new(crate::keymap::CloseAiPanel)),
+                                ),
                             ),
                     ),
             )
