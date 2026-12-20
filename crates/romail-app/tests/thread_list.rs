@@ -2646,3 +2646,265 @@ fn the_palette_toggles_vip_for_the_person_on_screen(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(provider.list_vips().unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Day sections
+// ---------------------------------------------------------------------------
+
+use romail_app::ui::thread_list::days::{self, DayGroup};
+
+/// The headers the list draws over its loaded first rows, as `(row,
+/// label)`.
+fn day_headers(list: &Entity<ThreadList>, cx: &mut VisualTestContext) -> Vec<(usize, String)> {
+    list.update(cx, |list, cx| {
+        let rows = list.len().min(PAGE_SIZE);
+        let starts: Vec<(usize, DayGroup)> = (0..rows)
+            .filter_map(|ix| list.day_header(ix, cx).map(|group| (ix, group)))
+            .collect();
+        starts
+            .into_iter()
+            .map(|(ix, group)| (ix, list.day_label(group).to_string()))
+            .collect()
+    })
+}
+
+/// The headers agree with the rows: exactly where a row's section differs
+/// from the one above it (computed afresh from the loaded rows).
+fn assert_headers_match_rows(list: &Entity<ThreadList>, cx: &mut VisualTestContext) {
+    let groups: Vec<DayGroup> = list.read_with(cx, |list, _| {
+        (0..list.len().min(PAGE_SIZE))
+            .map(|ix| {
+                list.row_display(ix)
+                    .and_then(|row| row.day)
+                    .expect("loaded")
+            })
+            .collect()
+    });
+    let expected: Vec<(usize, String)> = days::section_starts(&groups)
+        .into_iter()
+        .map(|(ix, group)| (ix, group.label()))
+        .collect();
+    assert_eq!(day_headers(list, cx), expected);
+}
+
+#[gpui::test]
+fn the_inbox_is_split_into_day_sections(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let headers = day_headers(&list, cx);
+    assert_eq!(
+        headers.first(),
+        Some(&(0, "Today".to_owned())),
+        "{headers:?}"
+    );
+    assert!(
+        headers.len() >= 3,
+        "demo mail spans several days: {headers:?}"
+    );
+    assert!(headers.iter().any(|(_, label)| label == "Yesterday"));
+    assert_headers_match_rows(&list, cx);
+    // Drawn above their first row; the row keeps its own height.
+    let row_height = cx.update(|_, cx| romail_app::theme::Theme::get(cx).row_height);
+    for (ix, _) in headers.iter().take_while(|(ix, _)| *ix < 8) {
+        let header = bounds(cx, format!("day-header-{ix}")).expect("the header is drawn");
+        let row = bounds(cx, format!("thread-row-{ix}")).expect("the row is drawn");
+        assert_eq!(header.bottom(), row.top(), "row {ix} sits under its header");
+        assert_eq!(row.size.height, row_height);
+    }
+    // Rows inside a section have none.
+    let inside = (1..8)
+        .find(|ix| !headers.iter().any(|(at, _)| at == ix))
+        .unwrap();
+    assert!(bounds(cx, format!("day-header-{inside}")).is_none());
+    // Nothing sticks at the top of an unscrolled list.
+    assert!(bounds(cx, "day-header-sticky".into()).is_none());
+}
+
+#[gpui::test]
+fn j_and_k_step_over_headers_and_indices_stay_the_threads(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let (start, _) = day_headers(&list, cx)[1].clone();
+    let above = row(&shell, cx, start - 1);
+    let first = row(&shell, cx, start);
+    list.update(cx, |list, cx| list.select(start - 1, cx));
+    cx.run_until_parked();
+    keys(cx, "j");
+    assert_eq!(
+        selected(&shell, cx),
+        start,
+        "one key, one row: never a header"
+    );
+    assert_eq!(cursor_thread(&shell, cx).key, first.key);
+    let cursor = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).cursor().cloned());
+    assert_eq!(
+        cursor,
+        Some(first.key.clone()),
+        "the mailbox cursor is the row"
+    );
+    keys(cx, "k");
+    assert_eq!(cursor_thread(&shell, cx).key, above.key);
+
+    // A click on a row under a header selects that row (scrolled to the
+    // middle of the list first, clear of the status bar).
+    list.update(cx, |list, cx| list.select(start + 8, cx));
+    cx.run_until_parked();
+    let at = bounds(cx, format!("thread-row-{start}")).unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(selected(&shell, cx), start);
+
+    // A checked range across a section boundary holds exactly its rows.
+    keys(cx, "k");
+    keys(cx, "shift-j shift-j");
+    let checked = selection(&shell, cx);
+    let expected: Vec<ThreadKey> = (start - 1..=start + 1)
+        .map(|ix| row(&shell, cx, ix).key)
+        .collect();
+    assert_eq!(checked.len(), 3);
+    assert!(expected.iter().all(|key| checked.contains(key)));
+    keys(cx, "escape");
+}
+
+#[gpui::test]
+fn archiving_a_whole_section_takes_its_header_away(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let headers = day_headers(&list, cx);
+    let at = headers
+        .iter()
+        .position(|(_, label)| label == "Yesterday")
+        .expect("demo mail from yesterday");
+    let (start, _) = headers[at];
+    let end = headers.get(at + 1).map(|(ix, _)| *ix).unwrap();
+    let len_before = list.read_with(cx, |list, _| list.len());
+
+    // Archive one row of it: the section stays, headers follow the rows.
+    list.update(cx, |list, cx| list.select(start, cx));
+    cx.run_until_parked();
+    keys(cx, "e");
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |list, _| list.len()), len_before - 1);
+    assert_headers_match_rows(&list, cx);
+    let remaining = end - start - 1;
+    if remaining > 0 {
+        assert!(day_headers(&list, cx).iter().any(|(_, l)| l == "Yesterday"));
+        // Archive the rest of the section at once.
+        list.update(cx, |list, cx| list.select(start, cx));
+        cx.run_until_parked();
+        for _ in 1..remaining {
+            keys(cx, "shift-j");
+        }
+        keys(cx, "e");
+        cx.run_until_parked();
+    }
+    let headers = day_headers(&list, cx);
+    assert!(
+        !headers.iter().any(|(_, label)| label == "Yesterday"),
+        "an emptied section has no header: {headers:?}"
+    );
+    assert_headers_match_rows(&list, cx);
+    // Undo brings the rows and their header back.
+    keys(cx, "z");
+    cx.run_until_parked();
+    if remaining > 0 {
+        keys(cx, "z");
+        cx.run_until_parked();
+    }
+    assert!(day_headers(&list, cx).iter().any(|(_, l)| l == "Yesterday"));
+    assert_headers_match_rows(&list, cx);
+}
+
+#[gpui::test]
+fn the_outbox_contacts_and_the_setting_have_no_headers(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    // An auxiliary view is not in date order of conversations.
+    show_view(&shell, SideView::Contacts, cx);
+    assert!(!list.update(cx, |list, cx| list.day_headers_shown(cx)));
+    assert!(bounds(cx, "day-header-0".into()).is_none());
+    show_view(&shell, SideView::Outbox, cx);
+    assert!(!list.update(cx, |list, cx| list.day_headers_shown(cx)));
+    keys(cx, "g i");
+    assert!(bounds(cx, "day-header-0".into()).is_some());
+
+    // Search results are in date order: they have headers.
+    let word = row(&shell, cx, 0)
+        .subject
+        .split_whitespace()
+        .max_by_key(|word| word.len())
+        .unwrap()
+        .to_owned();
+    shell.update(cx, |shell, cx| {
+        shell.mailbox().update(cx, |mailbox, cx| {
+            mailbox.set_query(
+                ThreadQuery::new(AccountScope::All, MailboxView::Search(word)),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        day_headers(&list, cx).first(),
+        Some(&(0, "Today".to_owned()))
+    );
+    keys(cx, "g i");
+
+    // The setting turns them off, and the rows move up into their place.
+    let row_top = bounds(cx, "thread-row-0".into()).unwrap().top();
+    cx.update(|_, cx| {
+        romail_app::ui::settings::prefs::update_config(cx, |config| {
+            config.list.day_headers = false;
+        });
+    });
+    cx.run_until_parked();
+    assert!(day_headers(&list, cx).is_empty());
+    assert!(bounds(cx, "day-header-0".into()).is_none());
+    let moved = bounds(cx, "thread-row-0".into()).unwrap().top();
+    assert_eq!(
+        row_top - moved,
+        romail_app::ui::thread_list::DAY_HEADER_HEIGHT
+    );
+    cx.update(|_, cx| {
+        romail_app::ui::settings::prefs::update_config(cx, |config| {
+            config.list.day_headers = true;
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "thread-row-0".into()).unwrap().top(), row_top);
+}
+
+#[gpui::test]
+fn the_section_header_sticks_and_never_covers_the_cursor(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_with(DemoProvider::with_size(200), cx);
+    let list = list(&shell, cx);
+    // Down the list: the top row's section sticks at the top.
+    list.update(cx, |list, cx| list.select(60, cx));
+    cx.run_until_parked();
+    let sticky = bounds(cx, "day-header-sticky".into()).expect("a sticky header");
+    let cursor = bounds(cx, "thread-row-60".into()).expect("the cursor row is drawn");
+    assert!(cursor.top() >= sticky.bottom());
+    // Up with `k` until the cursor reaches the top of the list: each row
+    // comes into view below the sticky header, not under it.
+    for _ in 0..30 {
+        keys(cx, "k");
+        let ix = selected(&shell, cx);
+        let row = bounds(cx, format!("thread-row-{ix}")).expect("the cursor row is drawn");
+        if let Some(sticky) = bounds(cx, "day-header-sticky".into()) {
+            assert!(
+                row.top() >= sticky.bottom() - gpui::px(0.5),
+                "row {ix} at {:?} is under the sticky header at {:?}",
+                row.top(),
+                sticky.bottom()
+            );
+        }
+    }
+    // The top again: only the first row's own header.
+    keys(cx, "g g");
+    assert!(bounds(cx, "day-header-sticky".into()).is_none());
+    assert!(bounds(cx, "day-header-0".into()).is_some());
+    // A new day re-files the rows without disturbing anything.
+    list.update(cx, |list, cx| list.on_date_changed(cx));
+    cx.run_until_parked();
+    assert_headers_match_rows(&list, cx);
+}

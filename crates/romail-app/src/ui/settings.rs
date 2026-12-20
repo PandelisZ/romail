@@ -876,6 +876,7 @@ impl Settings {
                     prefs::set_density(*density, cx);
                 }
             }
+            (R::DayHeaders, V::Bool(on)) => self.config(cx, |c| c.list.day_headers = on),
             (R::UndoSend, V::Index(i)) => self.config(cx, |c| {
                 let (values, _) = presets_with(c.sync.undo_send_secs, &UNDO_WINDOWS);
                 if let Some(v) = values.get(i) {

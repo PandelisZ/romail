@@ -538,6 +538,23 @@ impl Default for AvatarConfig {
     }
 }
 
+/// `[list]`: how the conversation list is laid out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListConfig {
+    /// Split the list into day sections ("Today", "Yesterday",
+    /// "Friday 18 December", then months) with a small header above each.
+    /// **On by default**, also for a config file written before the key
+    /// existed. Display only.
+    pub day_headers: bool,
+}
+
+impl Default for ListConfig {
+    fn default() -> Self {
+        Self { day_headers: true }
+    }
+}
+
 /// `[sidebar]`: the order of the sidebar's mailboxes and which of its
 /// entries are hidden. Entries are named by stable keys the app defines
 /// (`"inbox"`, `"snoozed"`, `"canvas"`, `"account:ada@example.com"`), never
@@ -675,6 +692,8 @@ pub struct AppConfig {
     pub updates: crate::update::UpdateConfig,
     /// `[sidebar]`: mailbox order and hidden entries.
     pub sidebar: SidebarConfig,
+    /// `[list]`: the conversation list's layout (day sections).
+    pub list: ListConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `romail --demo`: accounts come from the in-process mock Gmail server.
@@ -855,6 +874,21 @@ mod tests {
         assert!(text.contains("load_remote_images = false"), "{text}");
         let back: AppConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.reading, chosen);
+    }
+
+    /// `[list] day_headers` is on unless a config turns it off; a file
+    /// written before the key existed loads with it on.
+    #[test]
+    fn day_headers_default_on_and_old_configs_load() {
+        let old: AppConfig = toml::from_str("[reading]\nfull_html = false\n").unwrap();
+        assert!(old.list.day_headers);
+        let off: AppConfig = toml::from_str("[list]\nday_headers = false\n").unwrap();
+        assert!(!off.list.day_headers);
+        let text = toml::to_string(&off).unwrap();
+        assert!(
+            text.contains("[list]") && text.contains("day_headers = false"),
+            "{text}"
+        );
     }
 
     /// Only the user's own data directory reaches the existing Keychain

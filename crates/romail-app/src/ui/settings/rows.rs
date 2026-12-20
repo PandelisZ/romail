@@ -17,6 +17,8 @@ pub enum RowId {
     // ---- general ----
     Theme,
     Density,
+    /// `[list] day_headers`: day sections in the conversation list.
+    DayHeaders,
     UndoSend,
     PollActive,
     PollIdle,
