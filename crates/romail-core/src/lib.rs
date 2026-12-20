@@ -58,6 +58,7 @@ pub mod notify;
 pub mod otp;
 pub mod platform;
 pub mod query;
+pub mod quote;
 pub mod richtext;
 pub mod search;
 pub mod service;

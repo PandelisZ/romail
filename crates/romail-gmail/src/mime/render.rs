@@ -63,6 +63,37 @@ pub fn render_body(body: &MessageBody) -> RenderedBody {
     }
 }
 
+/// The text a reply quotes: the `text/plain` part as the sender wrote it
+/// (its own line breaks and blank lines, not reflowed), unless it is a stub
+/// next to a much fuller HTML part ("view this message in a browser"); then,
+/// as for an HTML-only message, the readable text of the HTML part (the
+/// blocks the reader's Readable view shows, a blank line between
+/// paragraphs, line breaks kept). See [`romail_core::quote`].
+pub fn quotable_text(body: &MessageBody) -> String {
+    let plain = body.plain.as_deref().filter(|p| !p.trim().is_empty());
+    let html = body.html.as_deref().filter(|h| !h.trim().is_empty());
+    let from_html = |html: &str| romail_core::quote::readable_text(&html_to_blocks(html));
+    let text = match (plain, html) {
+        (Some(plain), Some(html)) => {
+            let rendered = html_to_blocks(html);
+            let plain_chars = plain
+                .split_whitespace()
+                .map(|w| w.chars().count())
+                .sum::<usize>();
+            let html_chars = text_chars(&rendered);
+            if html_chars > 200 && plain_chars * 10 < html_chars {
+                romail_core::quote::readable_text(&rendered)
+            } else {
+                plain.to_owned()
+            }
+        }
+        (Some(plain), None) => plain.to_owned(),
+        (None, Some(html)) => from_html(html),
+        (None, None) => String::new(),
+    };
+    text.replace("\r\n", "\n").trim_end().to_owned()
+}
+
 /// **(R1)** The display form of a body. The HTML part wins (it keeps the
 /// structure of newsletters, receipts and notifications) unless
 /// `options.prefer_plain` is set or its conversion is degenerate: no text,

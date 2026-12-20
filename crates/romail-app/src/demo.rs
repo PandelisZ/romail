@@ -58,6 +58,17 @@ use std::time::Duration;
 /// a non-virtualised list would be visibly slow.
 pub const DEFAULT_THREADS_PER_ACCOUNT: usize = 2_000;
 
+/// "Sun, Dec 20, 2026 at 5:36 PM" in local time, as the Gmail service
+/// writes it in a reply's attribution.
+fn attribution_date(ts: Timestamp) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ts.as_millis())
+        .single()
+        .map(|date| date.format("%a, %b %-d, %Y at %-I:%M %p").to_string())
+        .unwrap_or_default()
+}
+
 const UNSUPPORTED: &str = "not available with the in-memory demo provider";
 
 // ---------------------------------------------------------------------------
@@ -1991,7 +2002,9 @@ impl MailService for DemoProvider {
         draft.in_reply_to = original.rfc822_message_id.clone();
         draft.references = original.references.clone();
         draft.references.extend(original.rfc822_message_id.clone());
-        let text = body.plain.unwrap_or_default();
+        // The same rules as the real service: the plain part as written,
+        // or the readable text of an HTML-only message.
+        let text = romail_gmail::mime::quotable_text(&body);
         match mode {
             ComposeMode::Forward => {
                 draft.subject = forward_subject(&original.subject);
@@ -2006,11 +2019,11 @@ impl MailService for DemoProvider {
                 draft.to = to;
                 draft.cc = cc;
                 draft.subject = reply_subject(&original.subject);
-                let quoted: Vec<String> = text.lines().map(|line| format!("> {line}")).collect();
                 draft.quoted = Some(format!(
-                    "{} wrote:\n{}",
-                    original.from.display(),
-                    quoted.join("\n")
+                    "On {}, {} wrote:\n{}",
+                    attribution_date(original.date),
+                    original.from.to_header(),
+                    romail_core::quote::cite(&text)
                 ));
             }
         }

@@ -28,6 +28,9 @@ actions!(
         PopOut,
         /// `cmd-shift-e`: put the quoted original into the editable body.
         EditQuotedText,
+        /// `cmd-alt-e`: show or hide a long quoted original (it is sent in
+        /// full either way).
+        ToggleQuotedText,
         /// `cmd-alt-backspace`: remove the attachment added last.
         RemoveLastAttachment,
         /// `cmd-shift-enter`: choose when the message is sent.
@@ -49,6 +52,7 @@ pub mod keys {
     pub const NEXT_FROM: &str = "cmd-shift-f";
     pub const POP_OUT: &str = "cmd-shift-o";
     pub const EDIT_QUOTE: &str = "cmd-shift-e";
+    pub const TOGGLE_QUOTE: &str = "cmd-alt-e";
     pub const REMOVE_ATTACHMENT: &str = "cmd-alt-backspace";
     pub const SEND_LATER: &str = "cmd-shift-enter";
     pub const EDIT_LINK: &str = "cmd-shift-u";
@@ -85,6 +89,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new(keys::NEXT_FROM, NextFromAccount, composer),
             KeyBinding::new(keys::POP_OUT, PopOut, composer),
             KeyBinding::new(keys::EDIT_QUOTE, EditQuotedText, composer),
+            KeyBinding::new(keys::TOGGLE_QUOTE, ToggleQuotedText, composer),
             KeyBinding::new(keys::REMOVE_ATTACHMENT, RemoveLastAttachment, composer),
             KeyBinding::new(keys::SEND_LATER, SendLater, composer),
             KeyBinding::new(keys::EDIT_LINK, EditLink, composer),

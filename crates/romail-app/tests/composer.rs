@@ -778,10 +778,12 @@ fn an_edited_quote_becomes_quote_lines(cx: &mut TestAppContext) {
     type_text(cx, "Thanks");
     keys(cx, "cmd-a cmd-b");
     let quoted = draft_of(&reply, cx).quoted.expect("a reply quotes");
-    // Untouched, the quote is sent below the text, escaped, as before.
+    // Untouched, the quote is sent below the text: the attribution, then
+    // the original in a cite blockquote.
     let html = draft_html(&draft_of(&reply, cx)).unwrap();
+    assert!(html.starts_with("<p><b>Thanks</b></p><p>On "), "{html}");
     assert!(
-        html.starts_with("<p><b>Thanks</b></p><blockquote><pre>"),
+        html.contains("wrote:</p><blockquote type=\"cite\"><p>"),
         "{html}"
     );
 
@@ -1235,4 +1237,275 @@ fn a_mailto_link_opens_a_prefilled_composer_and_sends_nothing(cx: &mut TestAppCo
             .update(|window, cx| romail_app::ui::composer::open_mailto(hostile, None, window, cx));
         assert!(!opened, "{hostile} is refused");
     }
+}
+
+// ---- replying to long HTML-only mail: the quote and the scrolling column ----
+
+/// The corpus mail of this kind: a long multilingual notification with an
+/// HTML part only.
+const MULTILINGUAL_HTML_ONLY: &str = "25-multilingual-notice-html-only.eml";
+
+fn corpus_body(name: &str) -> romail_core::MessageBody {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mail_corpus")
+        .join(name);
+    let raw = std::fs::read(path).unwrap();
+    let parsed = romail_gmail::mime::parse_rfc822(&raw).unwrap();
+    assert!(parsed.body.plain.is_none(), "the sample is HTML only");
+    parsed.body
+}
+
+/// Reply to the cursor thread's newest message after giving it `body`.
+fn reply_to_body(
+    shell: &Entity<Shell>,
+    provider: &DemoProvider,
+    body: &romail_core::MessageBody,
+    cx: &mut VisualTestContext,
+) -> Entity<Composer> {
+    let thread = cursor_thread(shell, cx);
+    let detail = provider.load_thread(&thread.key).unwrap();
+    let last = detail.messages.last().unwrap().message.id.clone();
+    provider
+        .put_body(thread.key.account_id, &last, body)
+        .unwrap();
+    keys(cx, "r");
+    composer(cx)
+}
+
+/// Draw the window again (and once more for what the first frame asked
+/// for, such as scrolling the caret into view).
+fn redraw(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_reply_to_long_html_only_mail_quotes_its_paragraphs(cx: &mut TestAppContext) {
+    use romail_app::ui::composer::{QUOTE_FOLD_LINES, QuoteBody};
+    use romail_core::quote::QuoteBlock;
+    let (shell, provider, cx) = open_shell(cx);
+    let reply = reply_to_body(&shell, &provider, &corpus_body(MULTILINGUAL_HTML_ONLY), cx);
+    let draft = draft_of(&reply, cx);
+    let quoted = draft.quoted.clone().expect("a reply quotes the original");
+    let mut lines = quoted.lines();
+    let attribution = lines.next().unwrap();
+    assert!(
+        attribution.starts_with("On ") && attribution.ends_with("wrote:"),
+        "{attribution}"
+    );
+    // Plain text (and the text part): `>` on every line, paragraphs apart,
+    // the sender's line breaks kept.
+    let cited: Vec<&str> = lines.collect();
+    assert!(cited.iter().all(|line| line.starts_with('>')), "{quoted}");
+    for expected in [
+        "> Hello,",
+        "> What is changing:",
+        "> - The payment schedule moves from monthly to every two weeks.",
+        "> Thank you,",
+        "> The Appstore Team",
+        "> 開発者の皆様",
+        "> 主な変更点:",
+        "> 尊敬的开发者：",
+    ] {
+        assert!(cited.contains(&expected), "{expected:?} in {quoted}");
+    }
+    let paragraph_breaks = cited.iter().filter(|line| **line == ">").count();
+    assert!(paragraph_breaks >= 15, "paragraphs stay apart: {quoted}");
+    assert!(
+        quoted.contains("> Hello,\n>\n> We are writing"),
+        "a blank quoted line between paragraphs: {quoted}"
+    );
+
+    // Formatted, the quote is shown as paragraphs without `>` markers,
+    // folded at first because it is long.
+    assert!(QUOTE_FOLD_LINES < cited.len());
+    let view = reply.read_with(cx, |c, cx| c.quote_view(cx)).unwrap();
+    assert!(view.long && view.collapsed);
+    assert_eq!(view.body, QuoteBody::Hidden);
+    assert_eq!(view.head, [attribution]);
+    keys(cx, "cmd-alt-e");
+    let view = reply.read_with(cx, |c, cx| c.quote_view(cx)).unwrap();
+    assert!(!view.collapsed);
+    let QuoteBody::Rich(blocks) = view.body else {
+        panic!("formatted quote: {:?}", view.body);
+    };
+    let [QuoteBlock::Cited(paragraphs)] = blocks.as_slice() else {
+        panic!("one cited original: {blocks:?}");
+    };
+    let shown: Vec<&Vec<String>> = paragraphs
+        .iter()
+        .map(|block| match block {
+            QuoteBlock::Paragraph(lines) => lines,
+            other => panic!("only paragraphs: {other:?}"),
+        })
+        .collect();
+    assert!(shown.len() >= 15, "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .flat_map(|p| p.iter())
+            .all(|line| !line.starts_with('>')),
+        "no `>` markers in the formatted quote: {shown:?}"
+    );
+    assert!(shown.iter().any(|p| p.as_slice() == ["Hello,"]));
+    assert!(
+        shown
+            .iter()
+            .any(|p| p.first().map(String::as_str) == Some("What is changing:") && p.len() == 4),
+        "line breaks inside a paragraph are kept: {shown:?}"
+    );
+    // Folding again; the whole quote is sent either way.
+    keys(cx, "cmd-alt-e");
+    assert!(reply.read_with(cx, |c, _| c.quote_collapsed()));
+    assert_eq!(
+        draft_of(&reply, cx).quoted.as_deref(),
+        Some(quoted.as_str())
+    );
+
+    // The HTML part: the attribution, then the original in a cite
+    // blockquote, paragraph by paragraph.
+    type_text(cx, "Noted");
+    keys(cx, "cmd-a cmd-b");
+    let draft = draft_of(&reply, cx);
+    let html = draft_html(&draft).unwrap();
+    assert!(
+        html.contains("wrote:</p><blockquote type=\"cite\"><p>"),
+        "{html}"
+    );
+    assert!(html.contains("<p>Hello,</p>"), "{html}");
+    assert!(
+        html.contains("<p>Thank you,<br>The Appstore Team</p>"),
+        "{html}"
+    );
+    let (_, cited_html) = html.split_once("<blockquote").unwrap();
+    assert!(
+        !cited_html.contains("&gt;"),
+        "no markers in the HTML: {html}"
+    );
+    assert!(!html.contains("<pre>"), "{html}");
+    // The text part of the message as it is sent: `>` on every line.
+    let raw =
+        romail_gmail::mime::build_rfc822(&draft, &romail_core::Address::bare("me@example.com"))
+            .unwrap();
+    let sent = romail_gmail::mime::parse_rfc822(&raw).unwrap().body;
+    let text = sent.plain.expect("a text part");
+    let text = text.replace("\r\n", "\n");
+    let (written, quote) = text.split_once("wrote:\n").expect("the attribution");
+    assert!(written.starts_with("Noted"), "{text}");
+    assert!(
+        quote.trim_end().lines().all(|line| line.starts_with('>')),
+        "{text}"
+    );
+    assert!(quote.contains("> Hello,\n>\n> We are writing"), "{text}");
+    assert!(sent.html.unwrap().contains("<blockquote type=\"cite\">"));
+
+    // Plain-text mode shows exactly the lines that are sent.
+    keys(cx, "cmd-shift-t cmd-alt-e");
+    let view = reply.read_with(cx, |c, cx| c.quote_view(cx)).unwrap();
+    let QuoteBody::Plain(text) = view.body else {
+        panic!("plain quote: {:?}", view.body);
+    };
+    assert!(text.lines().all(|line| line.starts_with('>')), "{text}");
+    assert_eq!(text.lines().count(), cited.len());
+    keys(cx, "cmd-shift-backspace");
+}
+
+#[gpui::test]
+fn the_reply_area_is_a_few_lines_above_the_quote(cx: &mut TestAppContext) {
+    use romail_app::ui::composer::REPLY_ROWS;
+    let (shell, provider, cx) = open_shell(cx);
+    let reply = reply_to_body(&shell, &provider, &corpus_body(MULTILINGUAL_HTML_ONLY), cx);
+    redraw(cx);
+    let rows = body_of(&reply, cx).read_with(cx, |input, _| input.min_rows_value());
+    assert_eq!(rows, REPLY_ROWS);
+    // The quote starts right below those lines, inside the scrolling
+    // column, not under a page of empty space.
+    let (column, caret) = reply.read_with(cx, |c, cx| {
+        (
+            c.body_scroll().bounds(),
+            c.body().read(cx).caret_bounds().expect("painted"),
+        )
+    });
+    let below_caret = column.bottom() - caret.bottom();
+    assert!(
+        below_caret > caret.size.height * 8.,
+        "most of the column is left for the quote: {column:?} {caret:?}"
+    );
+    drop(reply);
+    keys(cx, "escape");
+
+    // A new message still gets a full page to write on.
+    keys(cx, "c");
+    let fresh = composer(cx);
+    let rows = body_of(&fresh, cx).read_with(cx, |input, _| input.min_rows_value());
+    assert!(rows > REPLY_ROWS * 3, "{rows}");
+    keys(cx, "escape");
+}
+
+#[gpui::test]
+fn the_body_and_quote_scroll_with_the_wheel_and_the_caret(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let reply = reply_to_body(&shell, &provider, &corpus_body(MULTILINGUAL_HTML_ONLY), cx);
+    keys(cx, "cmd-alt-e");
+    redraw(cx);
+    let handle = reply.read_with(cx, |c, _| c.body_scroll().clone());
+    assert!(
+        handle.max_offset().y > gpui::px(100.),
+        "the expanded quote is taller than the column: {:?}",
+        handle.max_offset()
+    );
+    assert_eq!(handle.offset().y, gpui::px(0.));
+
+    // The wheel (or trackpad) over the column scrolls it.
+    let column = handle.bounds();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: column.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-240.))),
+        ..Default::default()
+    });
+    redraw(cx);
+    assert!(
+        handle.offset().y < gpui::px(-100.),
+        "scrolled down: {:?}",
+        handle.offset()
+    );
+
+    // Typing at the top brings the caret back into view...
+    type_text(cx, "Thanks");
+    redraw(cx);
+    let caret = |cx: &mut VisualTestContext| {
+        reply.read_with(cx, |c, cx| c.body().read(cx).caret_bounds().unwrap())
+    };
+    let column = handle.bounds();
+    let at = caret(cx);
+    assert!(
+        at.top() >= column.top() && at.bottom() <= column.bottom(),
+        "the caret is in view: {at:?} in {column:?}"
+    );
+    // ...and a body longer than the column keeps the caret at its end in
+    // view as it grows, scrolling past the top.
+    for _ in 0..30 {
+        keys(cx, "enter");
+        type_text(cx, "more");
+    }
+    redraw(cx);
+    let column = handle.bounds();
+    let at = caret(cx);
+    assert!(handle.offset().y < gpui::px(0.), "{:?}", handle.offset());
+    assert!(
+        at.top() >= column.top() && at.bottom() <= column.bottom() + gpui::px(1.),
+        "the caret at the end is in view: {at:?} in {column:?}"
+    );
+    // Keyboard motion: back to the start of the text scrolls up again.
+    keys(cx, "cmd-up");
+    redraw(cx);
+    let column = handle.bounds();
+    let at = caret(cx);
+    assert!(
+        at.top() >= column.top() - gpui::px(1.) && at.bottom() <= column.bottom(),
+        "the caret at the start is in view: {at:?} in {column:?}"
+    );
+    keys(cx, "cmd-shift-backspace");
 }

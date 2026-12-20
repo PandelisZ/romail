@@ -849,28 +849,20 @@ fn format_date(ts: Timestamp) -> String {
     }
 }
 
+/// The text of the original to quote: its plain part as written, or the
+/// readable text of an HTML-only message (paragraphs and line breaks kept).
 fn body_text(body: Option<&MessageBody>) -> String {
-    body.map(|b| mime::render_body(b).to_plain_text())
-        .unwrap_or_default()
-        .trim_end()
-        .to_owned()
+    body.map(mime::quotable_text).unwrap_or_default()
 }
 
+/// The attribution line, then the original with `> ` on every line.
 fn quote_for_reply(message: &Message, body: Option<&MessageBody>) -> String {
     let mut out = format!(
         "On {}, {} wrote:\n",
         format_date(message.date),
         message.from.to_header()
     );
-    for line in body_text(body).lines() {
-        if line.starts_with('>') {
-            out.push('>');
-        } else {
-            out.push_str("> ");
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
+    out.push_str(&romail_core::quote::cite(&body_text(body)));
     out.trim_end().to_owned()
 }
 
@@ -2261,12 +2253,12 @@ mod tests {
             header.starts_with("On ") && header.ends_with("\"Ada\" <ada@example.org> wrote:"),
             "{header}"
         );
-        assert_eq!(lines.collect::<Vec<_>>(), vec!["> Hello", ">> older"]);
+        assert_eq!(lines.collect::<Vec<_>>(), vec!["> Hello", ">", ">> older"]);
         let forward = quote_for_forward(&message, Some(&body));
         assert!(forward.starts_with(
             "---------- Forwarded message ---------\nFrom: \"Ada\" <ada@example.org>\nDate: "
         ));
-        assert!(forward.contains("\nSubject: Plans\nTo: me@example.org\n\nHello\n> older"));
+        assert!(forward.contains("\nSubject: Plans\nTo: me@example.org\n\nHello\n\n> older"));
         // No body cached: header only, no panic.
         assert!(quote_for_reply(&message, None).ends_with("wrote:"));
     }

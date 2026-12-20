@@ -16,7 +16,9 @@
 //! body (bold, italic, underline, strikethrough, inline code, lists,
 //! quotes and links; a toolbar and `cmd-b` / `cmd-i` / `cmd-u` and friends;
 //! `cmd-shift-u` edits a link; `cmd-shift-t` switches to plain text), the
-//! quoted original (collapsed; `cmd-shift-e` makes it editable), send later
+//! quoted original (below a reply area of a few lines, inside the same
+//! scrolling column; a long one is folded to its attribution, `cmd-alt-e`
+//! shows it; `cmd-shift-e` makes it editable), send later
 //! (`cmd-shift-enter`: presets or a typed time; a scheduled message that is
 //! reopened is taken off the schedule while it is edited and put back on it
 //! when the composer closes, unless it is sent, rescheduled or unscheduled),
@@ -50,6 +52,7 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::components::modal::{popover, popover_panel};
+use crate::ui::components::scroll;
 use crate::ui::components::shortcut_hints::{self, Placement, ShortcutBadge};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::tooltip;
@@ -57,18 +60,19 @@ use crate::ui::components::{Button, Chip, Icon, IconButton, IconName, KeyHint, M
 use crate::ui::text_input::rich::normalize_link;
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent, format_keys};
 use draft_ops::{
-    attachment_from_path, inline_quote, merge_attachments, quote_content, quote_preview,
-    same_content, swap_signature, title_for, total_attachment_bytes, validate_for_send,
+    attachment_from_path, inline_quote, merge_attachments, quote_content, same_content,
+    swap_signature, title_for, total_attachment_bytes, validate_for_send,
 };
 use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, FontWeight, PathPromptOptions, Role, SharedString,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
-    anchored, deferred, div, point, prelude::*, px, size,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, PathPromptOptions, Role, ScrollHandle,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, anchored, deferred, div, point, prelude::*, px, size,
 };
 use recipients::{RecipientEvent, RecipientField};
 use romail_core::ai::{AiEvent, AiOutput, AiRequest, AiTask, RewriteStyle};
 use romail_core::query::AccountScope;
+use romail_core::quote::{QuoteBlock, split_quote};
 use romail_core::richtext::{BlockStyle, InlineStyle, RichText};
 use romail_core::service::{MailService, validate_send_time};
 use romail_core::{
@@ -77,7 +81,7 @@ use romail_core::{
 use schedule::{Picked, SendLaterPicker};
 use send::{
     EditLink, EditQuotedText, KeepUnscheduled, NextFromAccount, PopOut, RemoveLastAttachment,
-    SendLater, TogglePlainText,
+    SendLater, TogglePlainText, ToggleQuotedText,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,8 +89,18 @@ use std::time::Duration;
 
 /// Pause in typing after which the draft is saved.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(1200);
-/// Lines of quoted text shown before "… n more lines".
-const QUOTE_PREVIEW_LINES: usize = 4;
+/// A quoted original longer than this many lines starts folded to its
+/// attribution and a "Show quoted text" toggle (display only: it is always
+/// sent in full).
+pub const QUOTE_FOLD_LINES: usize = 12;
+/// Height of the reply area above a quoted original, in lines: room to
+/// write, then the quote, not a page of empty space.
+pub const REPLY_ROWS: usize = 3;
+/// Height of the modal's scrolling column (body and quote), when the
+/// window has room for it.
+const COLUMN_HEIGHT: f32 = 380.;
+/// Tallest the inline composer's scrolling column gets.
+const INLINE_COLUMN_MAX: f32 = 320.;
 /// Width of the header labels (From / To / Subject), so the fields line up.
 const LABEL_WIDTH: f32 = 52.;
 
@@ -131,6 +145,31 @@ impl ComposeIntent {
             _ => ComposeMode::New,
         }
     }
+}
+
+/// What the composer shows of a quoted original ([`Composer::quote_view`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuoteView {
+    /// A reply's attribution or a forward's header.
+    pub head: Vec<String>,
+    pub body: QuoteBody,
+    /// Lines of the quoted text below the head.
+    pub lines: usize,
+    /// Longer than [`QUOTE_FOLD_LINES`]: it has a show / hide toggle.
+    pub long: bool,
+    /// Folded to the head and the toggle.
+    pub collapsed: bool,
+}
+
+/// The quoted text as shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuoteBody {
+    /// Folded away.
+    Hidden,
+    /// Plain-text mode: the lines as sent, `> ` in front of each.
+    Plain(String),
+    /// Formatted: paragraphs behind a rule, no `>` markers.
+    Rich(Vec<QuoteBlock>),
 }
 
 /// How the composer is presented.
@@ -239,6 +278,18 @@ fn prepare_content(
                 .map(|m| m.message.id.clone())
                 .ok_or_else(|| romail_core::Error::not_found("the thread has no messages"))?,
         };
+        // Screenshots of a reply to real mail: the corpus `.eml` the reader
+        // shows in place of the message (`ROMAIL_READER_SAMPLE`) is what
+        // gets quoted.
+        #[cfg(feature = "screenshot")]
+        if let Ok(path) = std::env::var("ROMAIL_READER_SAMPLE")
+            && path.ends_with(".eml")
+            && let Some(body) = crate::ui::reader::sample::eml_message_body(&path)
+        {
+            service
+                .store()
+                .put_body(thread.account_id, &message, &body)?;
+        }
         service.new_reply(thread, &message, mode)
     };
     match intent {
@@ -351,6 +402,11 @@ pub struct Composer {
     bcc: Entity<RecipientField>,
     subject: Entity<TextInput>,
     body: Entity<TextInput>,
+    /// The scrolling column with the body, the quoted original and the
+    /// attachments (the header, toolbar and footer stay put).
+    body_scroll: ScrollHandle,
+    /// A long quoted original is shown in full.
+    quote_expanded: bool,
     show_cc: bool,
     sending: bool,
     switching_from: bool,
@@ -415,18 +471,20 @@ impl Composer {
         let cc = cx.new(|cx| RecipientField::new("Cc", window, cx));
         let bcc = cx.new(|cx| RecipientField::new("Bcc", window, cx));
         let subject = cx.new(|cx| TextInput::single_line(window, cx).labelled("Subject"));
-        let (rows, height) = match layout {
-            ComposerLayout::Modal => (10, 300.),
-            ComposerLayout::Window => (14, 420.),
-            ComposerLayout::Inline => (5, 220.),
+        // The body grows with its text inside the scrolling column; a reply
+        // or forward starts with a few lines above the quoted original.
+        let rows = match intent.mode() {
+            ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward => REPLY_ROWS,
+            ComposeMode::New => Self::new_message_rows(layout),
         };
+        let body_scroll = ScrollHandle::new();
         let body = cx.new(|cx| {
             TextInput::multi_line(window, cx)
                 .rich_text()
                 .placeholder("Write your message…")
                 .labelled("Message")
                 .min_rows(rows)
-                .max_height(px(height))
+                .scroll_within(&body_scroll)
         });
         let format = FormatState::read(body.read(cx));
 
@@ -502,6 +560,8 @@ impl Composer {
             bcc,
             subject,
             body,
+            body_scroll,
+            quote_expanded: false,
             show_cc: false,
             sending: false,
             switching_from: false,
@@ -543,9 +603,18 @@ impl Composer {
             .update(cx, |field, cx| field.set_addresses(&draft.bcc, cx));
         self.subject
             .update(cx, |input, cx| input.set_text(draft.subject.clone(), cx));
-        self.body.update(cx, |input, cx| match &draft.rich {
-            Some(document) => input.load_document(document, cx),
-            None => input.load_document(&RichText::from_plain(&draft.body), cx),
+        let quoting = draft.quoted.as_deref().is_some_and(|q| !q.is_empty());
+        let rows = if quoting {
+            REPLY_ROWS
+        } else {
+            Self::new_message_rows(self.layout)
+        };
+        self.body.update(cx, |input, cx| {
+            match &draft.rich {
+                Some(document) => input.load_document(document, cx),
+                None => input.load_document(&RichText::from_plain(&draft.body), cx),
+            }
+            input.set_min_rows(rows, cx);
         });
         self.show_cc = !draft.cc.is_empty() || !draft.bcc.is_empty();
         // An existing draft opens where writing continues.
@@ -563,7 +632,73 @@ impl Composer {
         cx.notify();
     }
 
+    /// Height of the body of a message without a quote, in lines: about
+    /// the scrolling column of the layout.
+    fn new_message_rows(layout: ComposerLayout) -> usize {
+        match layout {
+            ComposerLayout::Modal => 14,
+            ComposerLayout::Window => 14,
+            ComposerLayout::Inline => 5,
+        }
+    }
+
     // ---- reading ----
+
+    /// The scrolling column holding the body and the quoted original.
+    pub fn body_scroll(&self) -> &ScrollHandle {
+        &self.body_scroll
+    }
+    /// Whether the quoted original is long enough to be folded.
+    pub fn quote_is_long(&self) -> bool {
+        self.draft
+            .as_ref()
+            .and_then(|draft| {
+                let quoted = draft.quoted.as_deref().filter(|q| !q.is_empty())?;
+                Some(
+                    split_quote(quoted, draft.mode == ComposeMode::Forward).lines
+                        > QUOTE_FOLD_LINES,
+                )
+            })
+            .unwrap_or(false)
+    }
+    /// Whether the quoted original is folded to its attribution.
+    pub fn quote_collapsed(&self) -> bool {
+        self.quote_is_long() && !self.quote_expanded
+    }
+
+    /// What the quote block under the body shows, `None` without a quote.
+    pub fn quote_view(&self, cx: &App) -> Option<QuoteView> {
+        let draft = self.draft.as_ref()?;
+        let quoted = draft.quoted.as_deref().filter(|q| !q.is_empty())?;
+        let parts = split_quote(quoted, draft.mode == ComposeMode::Forward);
+        let long = parts.lines > QUOTE_FOLD_LINES;
+        let collapsed = long && !self.quote_expanded;
+        let body = if collapsed {
+            QuoteBody::Hidden
+        } else if self.is_plain_text(cx) {
+            // Exactly the lines the text part carries.
+            let lines: Vec<&str> = quoted
+                .trim_end()
+                .lines()
+                .skip_while(|line| !line.starts_with('>') && draft.mode != ComposeMode::Forward)
+                .collect();
+            let text = if draft.mode == ComposeMode::Forward {
+                lines[parts.head.len().min(lines.len())..].join("\n")
+            } else {
+                lines.join("\n")
+            };
+            QuoteBody::Plain(text.trim_start_matches('\n').to_owned())
+        } else {
+            QuoteBody::Rich(parts.blocks)
+        };
+        Some(QuoteView {
+            head: parts.head,
+            body,
+            lines: parts.lines,
+            long,
+            collapsed,
+        })
+    }
 
     pub fn layout(&self) -> ComposerLayout {
         self.layout
@@ -1275,6 +1410,15 @@ impl Composer {
         }
         open_window(ComposeIntent::Adopt(Box::new(draft)), cx);
         self.finish(cx);
+    }
+
+    /// `cmd-alt-e` or the "Show quoted text" button: unfold or fold a long
+    /// quoted original. Only what is shown changes.
+    fn toggle_quote(&mut self, _: &ToggleQuotedText, _: &mut Window, cx: &mut Context<Self>) {
+        if self.quote_is_long() {
+            self.quote_expanded = !self.quote_expanded;
+            cx.notify();
+        }
     }
 
     /// `cmd-shift-e`: make the quoted original part of the editable text.
@@ -1989,63 +2133,35 @@ impl Composer {
             );
             rows
         };
-        div()
+        let quote = quoted
+            .and_then(|_| self.quote_view(cx))
+            .map(|view| self.render_quote(view, &theme));
+        // The body, the quoted original and the attachments scroll together
+        // (wheel, trackpad, and the caret: typing or moving it scrolls the
+        // column so it stays in view); the header and toolbar stay put.
+        let column = div()
+            .id("composer-scroll")
             .flex()
             .flex_col()
-            .min_h_0()
-            .text_size(text::BASE)
-            .children(self.render_schedule_banner(&theme))
-            .children(header)
-            .child(self.render_toolbar(&theme, cx))
+            .w_full()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.body_scroll)
             .child(
                 div()
+                    .flex_none()
                     .px(space::S4)
                     .py(space::S2)
+                    .min_w_0()
                     .child(TextField::new(&self.body).borderless())
                     .children(self.render_link_popover(&theme, cx)),
             )
-            .when_some(quoted, |el, quoted| {
-                let (preview, hidden) = quote_preview(&quoted, QUOTE_PREVIEW_LINES);
-                el.child(
-                    div()
-                        .mx(space::S4)
-                        .mb(space::S2)
-                        .pl(space::S3)
-                        .border_l_2()
-                        .border_color(theme.border_strong)
-                        .text_size(text::SM)
-                        .text_color(theme.text_faint)
-                        .child(preview)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .pt(space::S1)
-                                .when(hidden > 0, |el| {
-                                    el.child(format!(
-                                        "… {} quoted",
-                                        format::count_noun(
-                                            hidden as u64,
-                                            "more line",
-                                            "more lines"
-                                        )
-                                    ))
-                                })
-                                .child(
-                                    Button::new("composer-edit-quote", "Edit quoted text")
-                                        .ghost()
-                                        .small()
-                                        .key(display_keys(send::keys::EDIT_QUOTE))
-                                        .action(Box::new(EditQuotedText)),
-                                ),
-                        ),
-                )
-            })
+            .children(quote)
             .when(!attachments.is_empty(), |el| {
                 el.child(
                     div()
                         .flex()
+                        .flex_none()
                         .flex_wrap()
                         .items_center()
                         .gap(space::S1)
@@ -2063,13 +2179,156 @@ impl Composer {
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
+                        .flex_none()
                         .px(space::S4)
                         .pb(space::S2)
                         .text_size(text::SM)
                         .text_color(theme.danger)
                         .child(error),
                 )
+            });
+        let column = match self.layout {
+            // The modal keeps one size while the text grows; it gives way
+            // when the window is short.
+            ComposerLayout::Modal => div()
+                .h(px(COLUMN_HEIGHT))
+                .flex_shrink_1()
+                .child(column.flex_1().min_h_0()),
+            ComposerLayout::Window => div().flex_1().child(column.flex_1().min_h_0()),
+            // Under a conversation: as tall as its content, up to a limit.
+            ComposerLayout::Inline => div().child(column.max_h(px(INLINE_COLUMN_MAX))),
+        }
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .min_w_0()
+        .child(scroll::scrollbar(&self.body_scroll, cx));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .text_size(text::BASE)
+            .children(
+                self.render_schedule_banner(&theme)
+                    .map(|banner| div().flex_none().child(banner)),
+            )
+            .children(header.into_iter().map(|row| div().flex_none().child(row)))
+            .child(div().flex_none().child(self.render_toolbar(&theme, cx)))
+            .child(column)
+    }
+
+    /// The quoted original under the body. Formatted: the attribution, then
+    /// the original's paragraphs set off by a rule on the left, without
+    /// `>` markers. Plain text: exactly the lines that are sent, `> ` in
+    /// front of each. Longer than [`QUOTE_FOLD_LINES`]: only the attribution
+    /// and a "Show quoted text (n lines)" toggle until it is unfolded.
+    fn render_quote(&self, view: QuoteView, theme: &Theme) -> AnyElement {
+        let QuoteView {
+            head,
+            body,
+            lines,
+            long,
+            collapsed,
+        } = view;
+        let head = (!head.is_empty()).then(|| {
+            div()
+                .min_w_0()
+                .text_color(theme.text_faint)
+                .child(head.join("\n"))
+        });
+        let body: Option<AnyElement> = match body {
+            QuoteBody::Hidden => None,
+            QuoteBody::Plain(text) => Some(div().min_w_0().child(text).into_any_element()),
+            QuoteBody::Rich(blocks) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .min_w_0()
+                    .children(Self::quote_blocks(&blocks, theme))
+                    .into_any_element(),
+            ),
+        };
+        let toggle = long.then(|| {
+            let label = if collapsed {
+                format!(
+                    "Show quoted text ({})",
+                    format::count_noun(lines as u64, "line", "lines")
+                )
+            } else {
+                "Hide quoted text".to_owned()
+            };
+            Button::new("composer-quote-toggle", label)
+                .ghost()
+                .small()
+                .icon(if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .key(display_keys(send::keys::TOGGLE_QUOTE))
+                .action(Box::new(ToggleQuotedText))
+        });
+        div()
+            .id("composer-quote")
+            .role(Role::Group)
+            .aria_label(if collapsed {
+                "Quoted text, hidden"
+            } else {
+                "Quoted text"
             })
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(space::S2)
+            .mx(space::S4)
+            .mb(space::S3)
+            .min_w_0()
+            .text_size(text::SM)
+            .text_color(theme.text_muted)
+            .children(head)
+            .children(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::S2)
+                    .children(toggle)
+                    .child(
+                        Button::new("composer-edit-quote", "Edit quoted text")
+                            .ghost()
+                            .small()
+                            .key(display_keys(send::keys::EDIT_QUOTE))
+                            .action(Box::new(EditQuotedText)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Quoted paragraphs as text blocks; each deeper level behind a rule.
+    fn quote_blocks(blocks: &[QuoteBlock], theme: &Theme) -> Vec<AnyElement> {
+        blocks
+            .iter()
+            .map(|block| match block {
+                QuoteBlock::Paragraph(lines) => {
+                    div().min_w_0().child(lines.join("\n")).into_any_element()
+                }
+                QuoteBlock::Cited(inner) => div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .min_w_0()
+                    .pl(space::S3)
+                    .border_l_2()
+                    .border_color(theme.border_strong)
+                    .children(Self::quote_blocks(inner, theme))
+                    .into_any_element(),
+            })
+            .collect()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -2206,6 +2465,7 @@ impl Render for Composer {
             .on_action(cx.listener(Self::next_from))
             .on_action(cx.listener(Self::pop_out))
             .on_action(cx.listener(Self::edit_quote))
+            .on_action(cx.listener(Self::toggle_quote))
             .on_action(cx.listener(Self::attach))
             .on_action(cx.listener(Self::ai_rewrite))
             .on_action(cx.listener(Self::ai_cancel))
@@ -2299,7 +2559,15 @@ impl Render for Composer {
                             .child(div().min_w_0().truncate().child(title)),
                     )
                 })
-                .child(div().flex_1().min_h_0().overflow_hidden().child(form))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(form),
+                )
                 .child(
                     div()
                         .flex()

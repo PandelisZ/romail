@@ -201,13 +201,6 @@ pub fn quote_content(quoted: &str) -> Content {
     content
 }
 
-/// The first `max_lines` lines of the quoted text and how many were left out.
-pub fn quote_preview(quoted: &str, max_lines: usize) -> (String, usize) {
-    let lines: Vec<&str> = quoted.lines().collect();
-    let shown = lines.len().min(max_lines);
-    (lines[..shown].join("\n"), lines.len() - shown)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,10 +342,8 @@ mod tests {
     }
 
     #[test]
-    fn quotes_can_be_previewed_and_inlined() {
+    fn quotes_can_be_inlined() {
         let quoted = "Ada wrote:\n> one\n> two\n> three";
-        assert_eq!(quote_preview(quoted, 2), ("Ada wrote:\n> one".into(), 2));
-        assert_eq!(quote_preview(quoted, 9).1, 0);
         assert_eq!(
             inline_quote("Thanks!\n", quoted),
             format!("Thanks!\n\n{quoted}")
