@@ -27,8 +27,8 @@ use gpui::{
 use romail_avatars::AvatarSlot;
 use romail_canvas::actions::{ActionKindTag, ActionRecord};
 use romail_canvas::blocks::{
-    ActionEntry, AgentState, Block, CanvasIcon, ChartKind, EmbedAction, MailRef, SenderEntry, Span,
-    StatItem, TimelineItem, TimelineKind, Tone,
+    ActionEntry, AgentState, Block, CanvasIcon, ChartKind, EmbedAction, MailRef, Span, StatItem,
+    TimelineItem, TimelineKind, Tone,
 };
 use romail_canvas::doc::{BlockId, BlockNode};
 use romail_core::Timestamp;
@@ -289,8 +289,8 @@ fn card_title(icon: IconName, tint: Option<Hsla>, title: &str, theme: &Theme) ->
 }
 
 /// A sender stack's discs and how much each overlaps the one before.
-const STACK_DISC: f32 = 32.;
-const STACK_OVERLAP: f32 = 9.;
+pub(super) const STACK_DISC: f32 = 32.;
+pub(super) const STACK_OVERLAP: f32 = 9.;
 
 /// Height of the drag grip in the gutter.
 const GRIP: f32 = 20.;
@@ -374,7 +374,7 @@ impl CanvasView {
         })
     }
 
-    fn spans(
+    pub(super) fn spans(
         &self,
         id: impl Into<gpui::ElementId>,
         spans: &[Span],
@@ -1838,9 +1838,7 @@ impl CanvasView {
                 )))
                 .into_any_element(),
             Block::ThreadEmbed { .. } => self.render_embed(ix, node, theme, cx),
-            Block::SenderStack { title, senders } => {
-                self.render_senders(title.as_deref(), senders, theme, cx)
-            }
+            Block::SenderStack { .. } => self.render_senders(ix, node, theme, cx),
             Block::Timeline { title, items } => {
                 self.render_timeline(title.as_deref(), items, theme, cx)
             }
@@ -2287,212 +2285,6 @@ impl CanvasView {
                         .children(buttons),
                 )
             })
-            .into_any_element()
-    }
-
-    fn render_senders(
-        &mut self,
-        title: Option<&str>,
-        senders: &[SenderEntry],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // Up to four overlapping discs, the last a "+N" for the rest. Each
-        // is round (logos inset on their plate, nothing cut off) and ringed
-        // in the card's own colour, so neighbours stay apart.
-        let (shown, more) = model::avatar_stack(senders.len());
-        let ring = theme.surface_raised;
-        let disc = px(STACK_DISC);
-        let stack = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .children(senders.iter().take(shown).enumerate().map(|(i, s)| {
-                div().when(i > 0, |el| el.ml(px(-STACK_OVERLAP))).child(
-                    Avatar::new(
-                        s.name
-                            .clone()
-                            .unwrap_or_else(|| model::name_from_email(&s.email)),
-                    )
-                    .email(s.email.clone())
-                    .size(disc)
-                    .slot(AvatarSlot::ReaderHeader)
-                    .outline(ring)
-                    .round()
-                    .edge(theme.border),
-                )
-            }))
-            .when_some(more, |el, more| {
-                let ring_width = crate::ui::components::avatar::outline_width(disc);
-                el.child(
-                    div()
-                        .ml(px(-STACK_OVERLAP))
-                        .size(disc)
-                        .rounded_full()
-                        .bg(ring)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .size(disc - ring_width * 2.)
-                                .rounded_full()
-                                .bg(crate::theme::composite(theme.surface_active, ring))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(text::XS)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child(format!("+{more}")),
-                        ),
-                )
-            });
-        let total: u32 = senders.iter().map(|s| s.count).sum();
-        let rows = senders.iter().enumerate().map(|(i, s)| {
-            let name = s
-                .name
-                .clone()
-                .unwrap_or_else(|| model::name_from_email(&s.email));
-            let email = s.email.clone();
-            let first = s.threads.first().cloned();
-            div()
-                .id(("sender", i))
-                .flex()
-                .items_start()
-                .gap(space::S3)
-                .px(space::S2)
-                .py(space::S2)
-                .rounded(radius::CONTROL)
-                .hover(|el| el.bg(theme.surface_hover))
-                .cursor_pointer()
-                .child(
-                    Avatar::new(name.clone())
-                        .email(email.clone())
-                        .size(px(26.))
-                        .slot(AvatarSlot::CanvasStack)
-                        .edge(theme.border),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(space::S2)
-                                .child(
-                                    div()
-                                        .id("name")
-                                        .text_size(text::BODY)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .hover(|el| el.text_color(theme.accent_text))
-                                        .child(name)
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.stop_propagation();
-                                            cx.emit(super::CanvasViewEvent::OpenContact(
-                                                email.clone(),
-                                            ));
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(text::SM)
-                                        .text_color(theme.text_faint)
-                                        .child(s.email.clone()),
-                                ),
-                        )
-                        .when(!s.summary.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_size(text::BASE)
-                                    .line_height(px(19.))
-                                    .text_color(theme.text_muted)
-                                    .child(self.spans(("sender-summary", i), &s.summary, cx)),
-                            )
-                        }),
-                )
-                .when_some(model::count_badge(s.count), |el, count| {
-                    el.child(
-                        div()
-                            .id("count")
-                            .flex_none()
-                            .min_w(px(22.))
-                            .h(px(20.))
-                            .px(space::S1_5)
-                            .rounded_full()
-                            .bg(theme.surface_active)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(text::XS)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
-                            .tooltip(tooltip::text(format!("{count} messages"), None))
-                            .child(count),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(thread) = &first {
-                        cx.stop_propagation();
-                        this.open_ref(thread, cx);
-                    }
-                }))
-        });
-        let rows: Vec<_> = rows.collect();
-        glass::card(cx)
-            .w_full()
-            .px(space::S2)
-            .pt(space::S3)
-            .pb(space::S2)
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(space::S2)
-                    .pb(space::S3)
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(stack)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(text::BODY)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(title.unwrap_or("People").to_owned()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text::SM)
-                                    .text_color(theme.text_faint)
-                                    .child(format!(
-                                        "{} {} · {} {}",
-                                        senders.len(),
-                                        if senders.len() == 1 {
-                                            "person"
-                                        } else {
-                                            "people"
-                                        },
-                                        total,
-                                        if total == 1 { "message" } else { "messages" }
-                                    )),
-                            ),
-                    ),
-            )
-            .child(glass::hairline(cx))
-            .child(div().py(space::S1).flex().flex_col().children(rows))
             .into_any_element()
     }
 
