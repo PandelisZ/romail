@@ -479,8 +479,9 @@ pub struct ReadingConfig {
     /// "Show emails as designed (full HTML)": HTML mail is laid out by an
     /// HTML/CSS engine (litehtml, `romail-html`) and drawn by the app, as
     /// its sender designed it. Nothing in it runs and no link is followed
-    /// without a click. **Off by default**: the readable renderer is the
-    /// default.
+    /// without a click. **On by default** (user decision), also for a
+    /// config file written before the key existed; off shows the readable
+    /// renderer (text restyled for reading, no remote images).
     pub full_html: bool,
     /// "Load remote images": let a message shown as designed load its
     /// `http(s)` images (HTTPS only, `http` upgraded; never cookies). **On
@@ -494,7 +495,7 @@ impl Default for ReadingConfig {
     fn default() -> Self {
         Self {
             prefer_plain_text: false,
-            full_html: false,
+            full_html: true,
             load_remote_images: true,
         }
     }
@@ -707,12 +708,12 @@ mod tests {
         assert!(matches!(err, Error::Config(ref m) if m.contains("ROMAIL_GOOGLE_CLIENT_ID")));
     }
 
-    /// `[reading]`: full HTML is opt-in, remote images in it default on,
-    /// and a config written before the setting existed still loads.
+    /// `[reading]`: full HTML and its remote images default on, and a
+    /// config written before the settings existed gets them on too.
     #[test]
-    fn full_html_is_off_by_default_and_round_trips() {
+    fn full_html_is_on_by_default_and_round_trips() {
         let reading = ReadingConfig::default();
-        assert!(!reading.full_html);
+        assert!(reading.full_html);
         assert!(reading.load_remote_images);
         assert!(!reading.prefer_plain_text);
         assert_eq!(AppConfig::default().reading, reading);
@@ -720,7 +721,7 @@ mod tests {
         // Old configs: no new keys, or no `[reading]` at all.
         let old: AppConfig = toml::from_str("[reading]\nprefer_plain_text = true\n").unwrap();
         assert!(old.reading.prefer_plain_text);
-        assert!(!old.reading.full_html);
+        assert!(old.reading.full_html);
         assert!(old.reading.load_remote_images);
         // The key this setting had before it was renamed still loads.
         let renamed: AppConfig =
@@ -731,7 +732,7 @@ mod tests {
 
         let chosen = ReadingConfig {
             prefer_plain_text: false,
-            full_html: true,
+            full_html: false,
             load_remote_images: false,
         };
         let config = AppConfig {
@@ -739,7 +740,7 @@ mod tests {
             ..AppConfig::default()
         };
         let text = toml::to_string(&config).unwrap();
-        assert!(text.contains("full_html = true"), "{text}");
+        assert!(text.contains("full_html = false"), "{text}");
         assert!(text.contains("load_remote_images = false"), "{text}");
         let back: AppConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.reading, chosen);

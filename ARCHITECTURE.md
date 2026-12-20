@@ -677,14 +677,14 @@ Client id/secret come only from the user (Settings UI, config file, or env
 
 Mail is hostile input. These rules are not negotiable.
 
-1. **No scripts; no remote content unless the user opts in.** By default
-   `MessageBody::html` is stored raw and is only ever fed to `render_body`,
-   which parses it and emits `RenderedBody` (blocks of text spans with a
-   fixed set of style flags). That readable view makes no network request
+1. **No scripts; remote content only in full HTML, as the user chose.**
+   `MessageBody::html` is stored raw. The readable view feeds it to
+   `render_body`, which parses it and emits `RenderedBody` (blocks of text
+   spans with a fixed set of style flags). That view makes no network request
    because of message content: remote images become `ImagePlaceholder`,
    tracking pixels vanish, CSS is ignored,
    `<script>/<style>/<iframe>/<object>/<form>` content is dropped.
-   The one exception is full HTML (`[reading] full_html`, off by default;
+   The one exception is full HTML (`[reading] full_html`, on by default;
    `crates/romail-html`, `romail-app/src/ui/reader/designed.rs`). The HTML
    goes through litehtml's email preparation (charset decoding, legacy
    attributes to CSS, its sanitiser: no `script`, `iframe`, `object`,
@@ -700,7 +700,8 @@ Mail is hostile input. These rules are not negotiable.
    click, through the reader's normal link path (rule 2). TLS validation is
    never relaxed.
 2. **Links open only on explicit user action** (click/keyboard on a link, with
-   the real target shown). Only `http:`, `https:` and `mailto:` survive
+   the real target shown). Only `http:`, `https:` and `mailto:` (and, in
+   full HTML, `tel:` with a plausible number) survive
    sanitisation; `javascript:`, `data:`, `file:` and friends are dropped. When
    the visible text looks like a URL that differs from the target, show the
    target.

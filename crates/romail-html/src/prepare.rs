@@ -7,6 +7,8 @@ pub const LINK_ATTRIBUTE: &str = "data-romail-link";
 
 /// Longest link target kept (longer ones are not links).
 const MAX_URL_BYTES: usize = 8 * 1024;
+/// Longest phone number (with its pauses, extension and PIN) taken.
+const MAX_PHONE_BYTES: usize = 64;
 
 /// Mail HTML ready for [`crate::layout`].
 #[derive(Clone, Debug, Default)]
@@ -34,6 +36,9 @@ pub fn prepare(html: &str) -> Prepared {
     // to CSS, then the sanitiser.
     let decoded = litehtml::html::decode_html(html.as_bytes());
     let sanitized = litehtml::html::sanitize_html(&litehtml::html::preprocess_attrs(&decoded));
+    // litehtml would give a row of one-word cells' spare width to its last
+    // cell (`cells`).
+    let sanitized = crate::cells::spread_cells(&sanitized);
     let nonce = random_u32();
     let link_attribute = format!("{LINK_ATTRIBUTE}-{nonce:08x}");
     let image_marker = format!("#romail-link-{nonce:08x}-");
@@ -52,10 +57,11 @@ fn random_u32() -> u32 {
     hasher.finish() as u32
 }
 
-/// What a click on a link with this `href` opens: `http`, `https` and
-/// `mailto` targets only (trimmed, with the tabs and line breaks browsers
-/// ignore removed); anything else (`javascript:`, `data:`, `file:`,
-/// relative paths, fragments) is not a link.
+/// What a click on a link with this `href` opens: `http`, `https`,
+/// `mailto` and `tel` targets only (trimmed, with the tabs and line breaks
+/// browsers ignore removed; a phone number only of the characters dial
+/// strings use); anything else (`javascript:`, `data:`, `file:`, relative
+/// paths, fragments) is not a link.
 pub fn link_target(href: &str) -> Option<String> {
     let cleaned: String = href
         .trim_matches(|c: char| c.is_whitespace() || c.is_control())
@@ -81,6 +87,15 @@ pub fn link_target(href: &str) -> Option<String> {
             Some(format!("{scheme}:{rest}"))
         }
         "mailto" if !rest.is_empty() => Some(format!("mailto:{rest}")),
+        "tel" => {
+            let number: String = rest.chars().filter(|c| *c != ' ').collect();
+            let dialable = number.len() <= MAX_PHONE_BYTES
+                && number.chars().any(|c| c.is_ascii_digit())
+                && number
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+-.()/;,=#*".contains(c));
+            dialable.then(|| format!("tel:{number}"))
+        }
         _ => None,
     }
 }
@@ -201,7 +216,7 @@ fn tag_links(html: &str, attribute: &str, image_marker: &str) -> (String, Vec<St
     (out, links)
 }
 
-fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
+pub(crate) fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
     let needle = needle.as_bytes();
     haystack
         .as_bytes()
@@ -210,7 +225,7 @@ fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
 }
 
 /// Index of the `>` closing the tag at `start`, outside quotes.
-fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut quote = None;
     for (i, &b) in bytes.iter().enumerate().skip(start + 1) {
         match (quote, b) {
@@ -224,7 +239,7 @@ fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn tag_name(inner: &str) -> &str {
+pub(crate) fn tag_name(inner: &str) -> &str {
     let end = inner
         .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
         .unwrap_or(inner.len());
@@ -233,7 +248,10 @@ fn tag_name(inner: &str) -> &str {
 
 /// The value of attribute `name` in a tag's attribute text, and where the
 /// value sits in that text (empty range after the name when it has none).
-fn attribute_value(attributes: &str, name: &str) -> Option<(String, std::ops::Range<usize>)> {
+pub(crate) fn attribute_value(
+    attributes: &str,
+    name: &str,
+) -> Option<(String, std::ops::Range<usize>)> {
     let bytes = attributes.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

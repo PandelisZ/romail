@@ -437,6 +437,9 @@ fn open_with(
     cx.update(|cx| {
         let mut services = Services::from_demo(&provider, DemoAi::instant());
         services.service = service.clone();
+        // HTML mail opens as designed by default; most of these tests are
+        // about the readable renderer, the full-HTML ones turn it back on.
+        services.config.reading.full_html = false;
         AppState::install(services, cx);
         app::init(
             &LaunchOptions {
@@ -4069,8 +4072,8 @@ fn full_html_is_laid_out_and_drawn_natively_and_each_message_can_switch(cx: &mut
     let (fixture, remote, _key, last, cx) = open_designed(cx);
     let reader = fixture.reader.clone();
 
-    // Off by default: the readable view, nothing laid out or fetched, but
-    // the switch is offered on the HTML message.
+    // The fixture starts readable: nothing laid out or fetched, but the
+    // switch is offered on the HTML message.
     reader.read_with(cx, |reader, _| {
         assert!(!reader.shows_designed(last));
         assert!(reader.can_show_designed(last));
@@ -4345,6 +4348,135 @@ fn keys_keep_working_after_a_click_in_the_page(cx: &mut TestAppContext) {
     assert!(reader.read_with(cx, |reader, _| reader.scroll_top()) < after);
 }
 
+/// HTML mail opens as designed by default, laid out with the thread: it is
+/// on screen laid out at once (no placeholder, no readable view first) and
+/// at the width it is drawn at (no second layout).
+#[gpui::test]
+fn html_mail_opens_as_designed_by_default_already_laid_out(cx: &mut TestAppContext) {
+    let html = Arc::new(DESIGNED_HTML.to_owned());
+    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+    cx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    set_reading(cx, |reading| {
+        *reading = romail_core::config::ReadingConfig::default()
+    });
+    assert!(cx.update(|_, cx| AppState::get(cx).config.reading.full_html));
+    let details = inbox_details(&fixture.provider);
+    // Something read first: the pane has its width.
+    read_thread(&fixture, &details[5].summary.key, cx);
+    let key = details[3].summary.key.clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    read_thread(&fixture, &key, cx);
+    let reader = fixture.reader.clone();
+    let (prelaid, shown, last) = reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        let last = thread.messages.len() - 1;
+        assert!(reader.shows_designed(last));
+        (
+            thread.prelaid[last]
+                .clone()
+                .expect("laid out with the thread"),
+            reader.designed_layout(last).unwrap(),
+            last,
+        )
+    });
+    // The banner arrived after: that is the only new layout.
+    let page = cx.debug_bounds("message-designed").expect("drawn");
+    assert!(
+        (f32::from(page.size.width) - prelaid.layout().width).abs() <= 0.5,
+        "laid out at {} for a page {} wide",
+        prelaid.layout().width,
+        page.size.width
+    );
+    assert_eq!(shown.width, prelaid.layout().width);
+    // Its open time is the time laying it out with the thread took (a
+    // refresh of the thread lays it out again; the page keeps its first).
+    let open = reader.read_with(cx, |reader, _| reader.designed_open_time(last));
+    assert!(open.is_some_and(|open| open < Duration::from_secs(5)));
+    // "Readable view" is one click away.
+    reader.update(cx, |reader, cx| reader.toggle_designed(last, cx));
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| assert!(!reader.shows_designed(last)));
+}
+
+/// A phone number in mail shown as designed is a link, opened by the
+/// system's handler (as a web link is) on a click.
+#[gpui::test]
+fn a_phone_number_link_opens_through_the_system(cx: &mut TestAppContext) {
+    let html = Arc::new(
+        "<p>Questions? Call <a href=\"tel:+14155550142\">+1 415-555-0142</a>.</p>".to_owned(),
+    );
+    let (fixture, cx) = open_with(|service| service.html_body = Some(html.clone()), cx);
+    cx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    set_reading(cx, |reading| reading.full_html = true);
+    let key = inbox_details(&fixture.provider)[3].summary.key.clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    read_thread(&fixture, &key, cx);
+    let reader = fixture.reader.clone();
+    let (last, layout) = reader.read_with(cx, |reader, _| {
+        let last = reader.thread().unwrap().messages.len() - 1;
+        (last, reader.designed_layout(last).expect("laid out"))
+    });
+    let link = layout
+        .links
+        .iter()
+        .find(|link| link.href == "tel:+14155550142")
+        .expect("the phone link");
+    let rect = link.rects[0];
+    let on_link = designed_point(
+        &reader,
+        last,
+        rect.x + rect.width / 2.,
+        rect.y + rect.height / 2.,
+        cx,
+    );
+    cx.simulate_click(on_link, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("tel:+14155550142"));
+}
+
+/// Fixture 10's navigation bar: four links spread over the 600 px
+/// column, not bunched together on its left (litehtml gives a row of
+/// one-word cells' spare width to the last cell; `romail_html::cells`).
+#[gpui::test]
+fn a_navigation_bar_of_one_word_links_is_spread_out(cx: &mut TestAppContext) {
+    let (parsed, _) = corpus("10-marketing-heavy-tables-html.eml");
+    let (fixture, cx) = open_with(
+        |service| service.corpus_body = Some(parsed.body.clone()),
+        cx,
+    );
+    cx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    set_reading(cx, |reading| reading.full_html = true);
+    let key = inbox_details(&fixture.provider)[3].summary.key.clone();
+    read_thread(&fixture, &key, cx);
+    let layout = fixture.reader.read_with(cx, |reader, _| {
+        let last = reader.thread().unwrap().messages.len() - 1;
+        reader.designed_layout(last).expect("laid out")
+    });
+    let mut nav: Vec<(f32, f32)> = ["/men", "/women", "/kids", "/gear"]
+        .iter()
+        .map(|end| {
+            let link = layout
+                .links
+                .iter()
+                .find(|link| link.href.ends_with(end))
+                .unwrap_or_else(|| panic!("the {end} link"));
+            (link.rects[0].x, link.rects[0].right())
+        })
+        .collect();
+    nav.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in nav.windows(2) {
+        assert!(
+            pair[1].0 - pair[0].1 > 40.,
+            "the links touch or bunch up: {nav:?}"
+        );
+    }
+    // Over most of the 600 px column.
+    assert!(nav[3].1 - nav[0].0 > 350., "{nav:?}");
+}
+
 /// Every message of the mail corpus with an HTML part lays out and draws
 /// as designed (no panic, a page with text), `cid:` images from its own
 /// parts included.
@@ -4478,5 +4610,75 @@ fn designed_open_time_of_a_large_html_mail() {
             keys(cx, "space");
         }
         eprintln!("designed 1 MB paging: {}", perf.report());
+    });
+}
+
+/// Open time of typical corpus mail (a newsletter, a receipt, a marketing
+/// mail of nested tables) as designed and readable, text measured by
+/// CoreText. Prints its numbers:
+///
+/// ```text
+/// cargo test -p romail-app --release --test reader corpus_open_time -- --nocapture --ignored
+/// ```
+#[test]
+#[ignore = "a measurement; run by hand"]
+fn corpus_open_time_designed_and_readable() {
+    fn run(cx: &mut TestAppContext, name: &'static str) {
+        let (parsed, _) = corpus(name);
+        let (fixture, cx) = open_with(
+            |service| service.corpus_body = Some(parsed.body.clone()),
+            cx,
+        );
+        cx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let details = inbox_details(&fixture.provider);
+        let reader = fixture.reader.clone();
+        let mut readable = Vec::new();
+        let mut designed = Vec::new();
+        let mut layout = Vec::new();
+        // Alternate between conversations (each opened fresh), after one
+        // to warm the fonts.
+        read_thread(&fixture, &details[0].summary.key, cx);
+        for round in 0..6 {
+            for full_html in [false, true] {
+                set_reading(cx, |reading| reading.full_html = full_html);
+                let key = details[1 + round * 2 + usize::from(full_html)]
+                    .summary
+                    .key
+                    .clone();
+                let started = Instant::now();
+                read_thread(&fixture, &key, cx);
+                let wall = started.elapsed();
+                if full_html {
+                    designed.push(wall);
+                    let last = reader.read_with(cx, |r, _| r.thread().unwrap().messages.len() - 1);
+                    if let Some(open) = reader.read_with(cx, |r, _| r.designed_open_time(last)) {
+                        layout.push(open);
+                    }
+                } else {
+                    readable.push(wall);
+                }
+            }
+        }
+        let median = |times: &mut Vec<Duration>| {
+            times.sort();
+            times.get(times.len() / 2).map_or(f64::NAN, |t| ms(*t))
+        };
+        eprintln!(
+            "{name}: open readable {:.1} ms, designed {:.1} ms (of which prepare + layout {:.1} ms), median of {}",
+            median(&mut readable),
+            median(&mut designed),
+            median(&mut layout),
+            readable.len()
+        );
+    }
+    with_real_text_system("corpus_open_time_newsletter", |cx| {
+        run(cx, "01-newsletter-substack.eml")
+    });
+    with_real_text_system("corpus_open_time_receipt", |cx| {
+        run(cx, "02b-receipt-html-only.eml")
+    });
+    with_real_text_system("corpus_open_time_marketing", |cx| {
+        run(cx, "10-marketing-heavy-tables-html.eml")
     });
 }

@@ -1,9 +1,16 @@
 //! **Full HTML** ("Show emails as designed", `[reading] full_html`).
 //!
 //! An HTML message can be shown as its sender designed it instead of in the
-//! readable renderer. Off by default; one click away per message ("Show as
-//! designed" / "Readable view"); a message that cannot be laid out falls
-//! back to readable.
+//! readable renderer. On by default; the readable view is one click away
+//! per message ("Readable view" / "Show as designed"); a message that
+//! cannot be laid out falls back to readable.
+//!
+//! * **Opening** never flashes: a message of normal size (an HTML part of
+//!   up to [`PRELAY_MAX_BYTES`]) is laid out with its thread, on the
+//!   thread's background load at the pane's width ([`prelay`]: about 2 to
+//!   3 ms for the corpus' newsletters and receipts), so it appears laid
+//!   out. Larger mail shows the white page at a placeholder height until
+//!   its layout is ready; it never shows the readable view first.
 //!
 //! * **Layout** is litehtml's (`romail-html`): the sender's HTML goes
 //!   through litehtml's email preparation (charset, legacy attributes, the
@@ -48,8 +55,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Height of a message shown as designed until it is laid out.
-pub const PLACEHOLDER_HEIGHT: f32 = 160.;
+/// Height of a message shown as designed until it is laid out (only large
+/// mail: the rest is laid out with the thread, [`prelay`]).
+pub const PLACEHOLDER_HEIGHT: f32 = 480.;
+/// HTML parts up to this size are laid out with the thread, before it is
+/// shown; larger ones show a placeholder until their layout is ready.
+pub const PRELAY_MAX_BYTES: usize = 256 * 1024;
+/// The reader's card around the page, each side: margin, padding, border.
+const CARD_INSET: f32 = 16. + 12. + 1.;
 /// Largest HTML part shown as designed; bigger ones stay readable.
 pub const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 /// Layouts (widths) kept per message.
@@ -91,6 +104,68 @@ impl DesignedState {
     }
 }
 
+/// What laying out with the thread needs (made on the UI thread).
+#[derive(Clone)]
+pub struct Prelay {
+    /// The width the page will be drawn at (from the reader's pane).
+    width: f32,
+    measure: measure::GpuiMeasure,
+}
+
+/// A message laid out with its thread.
+pub struct Prelaid {
+    prepared: Arc<Prepared>,
+    layout: Arc<Layout>,
+    width: f32,
+    /// Preparing and laying it out took this long.
+    elapsed: Duration,
+}
+
+impl Prelaid {
+    /// The layout made with the thread.
+    pub fn layout(&self) -> &Arc<Layout> {
+        &self.layout
+    }
+
+    /// How long preparing and laying it out took.
+    pub fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+}
+
+/// Lay out, with the thread and off the UI thread, the messages that will
+/// be shown as designed as it opens (expanded by default, an HTML part of
+/// at most [`PRELAY_MAX_BYTES`]).
+pub fn prelay(mut thread: LoadedThread, prelay: Option<&Prelay>) -> LoadedThread {
+    let Some(prelay) = prelay else {
+        return thread;
+    };
+    let expanded = super::default_expanded(&thread.detail);
+    thread.prelaid = thread
+        .messages
+        .iter()
+        .zip(expanded)
+        .map(|(display, open)| {
+            let html = display
+                .html
+                .as_ref()
+                .filter(|html| html.len() <= PRELAY_MAX_BYTES);
+            let html = html.filter(|_| open)?;
+            let started = Instant::now();
+            let prepared = Arc::new(romail_html::prepare(html));
+            let layout =
+                romail_html::layout(&prepared, prelay.width, &prelay.measure, &|_| None).ok()?;
+            Some(Arc::new(Prelaid {
+                prepared,
+                layout: Arc::new(layout),
+                width: prelay.width,
+                elapsed: started.elapsed(),
+            }))
+        })
+        .collect();
+    thread
+}
+
 /// One laid-out width of a document.
 struct Laid {
     width: f32,
@@ -122,7 +197,7 @@ struct Doc {
     image_tasks: Vec<Task<()>>,
     image_bytes: usize,
     view: Rc<RefCell<ViewState>>,
-    /// When the document was asked for, until its first layout is drawn.
+    /// When the document was asked for, until its first layout is ready.
     opened: Option<Instant>,
     /// How long the first layout took to be ready (prepare + layout).
     pub(super) first_layout: Option<Duration>,
@@ -250,6 +325,17 @@ impl Reader {
         cx.notify();
     }
 
+    /// What [`prelay`] needs, when HTML mail opens as designed and the
+    /// pane's width is known.
+    pub(super) fn designed_prelay(&self, cx: &mut App) -> Option<Prelay> {
+        let reading = &AppState::get(cx).config.reading;
+        let width = self.pane_width - 2. * CARD_INSET;
+        (reading.full_html && width > 1.).then(|| Prelay {
+            width,
+            measure: measure::GpuiMeasure::new(cx),
+        })
+    }
+
     /// Before the rows are built: the settings as they are now.
     pub(super) fn sync_designed_settings(&mut self, cx: &App) {
         let reading = &AppState::get(cx).config.reading;
@@ -304,6 +390,24 @@ impl Reader {
         };
         self.designed.next_id += 1;
         let doc_id = self.designed.next_id;
+        // Laid out with the thread: ready now.
+        if let Some(prelaid) = thread.prelaid.get(index).cloned().flatten() {
+            let wanted = prelaid.layout.images.clone();
+            let mut doc = self.new_doc(doc_id, entry, None);
+            doc.prepared = Some(prelaid.prepared.clone());
+            doc.width = Some(prelaid.width);
+            doc.layouts.push(Laid {
+                width: prelaid.width,
+                epoch: 0,
+                layout: prelaid.layout.clone(),
+            });
+            doc.shown = Some(prelaid.layout.clone());
+            doc.opened = None;
+            doc.first_layout = Some(prelaid.elapsed);
+            self.designed.docs.insert(id.clone(), doc);
+            self.load_designed_images(&id, wanted, cx);
+            return;
+        }
         let message = id.clone();
         let task = cx.spawn(async move |this, cx| {
             let prepared = cx
@@ -321,28 +425,35 @@ impl Reader {
             })
             .ok();
         });
-        self.designed.docs.insert(
+        let doc = self.new_doc(doc_id, entry, Some(task));
+        self.designed.docs.insert(id, doc);
+    }
+
+    fn new_doc(
+        &self,
+        id: u64,
+        entry: &romail_core::MessageWithBody,
+        prepare: Option<Task<()>>,
+    ) -> Doc {
+        Doc {
             id,
-            Doc {
-                id: doc_id,
-                remote: self.designed.remote,
-                account: entry.message.account_id,
-                attachments: entry.message.attachments.clone().into(),
-                prepared: None,
-                _prepare: Some(task),
-                width: None,
-                layouts: Vec::new(),
-                shown: None,
-                job: None,
-                epoch: 0,
-                images: Rc::default(),
-                image_tasks: Vec::new(),
-                image_bytes: 0,
-                view: Rc::default(),
-                opened: Some(Instant::now()),
-                first_layout: None,
-            },
-        );
+            remote: self.designed.remote,
+            account: entry.message.account_id,
+            attachments: entry.message.attachments.clone().into(),
+            prepared: None,
+            _prepare: prepare,
+            width: None,
+            layouts: Vec::new(),
+            shown: None,
+            job: None,
+            epoch: 0,
+            images: Rc::default(),
+            image_tasks: Vec::new(),
+            image_bytes: 0,
+            view: Rc::default(),
+            opened: Some(Instant::now()),
+            first_layout: None,
+        }
     }
 
     /// The element of `message` was drawn `width` wide.

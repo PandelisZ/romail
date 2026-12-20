@@ -42,6 +42,24 @@ fn links_are_policed() {
         link_target("mailto:a@b.example"),
         Some("mailto:a@b.example".into())
     );
+    // Phone numbers, with pauses, extensions and PINs.
+    assert_eq!(
+        link_target("tel:+1 415-555-0142"),
+        Some("tel:+1415-555-0142".into())
+    );
+    assert_eq!(
+        link_target("TEL:+1-415-555-0177;482913552#"),
+        Some("tel:+1-415-555-0177;482913552#".into())
+    );
+    for bad in [
+        "tel:",
+        "tel:call-me",
+        "tel:+1<script>",
+        "tel:+1%0a2",
+        "tel:+1\"onclick",
+    ] {
+        assert_eq!(link_target(bad), None, "{bad:?}");
+    }
     for bad in [
         "javascript:alert(1)",
         " JaVaScRiPt:alert(1)",
@@ -373,4 +391,61 @@ fn dump() {
             _ => {}
         }
     }
+}
+
+/// litehtml gives all the spare width of a row of one-word cells to the
+/// last cell; such rows get equal widths (`cells`), so a navigation bar
+/// is spread out as in a browser.
+#[test]
+fn rows_of_one_word_cells_are_spread_out() {
+    let nav = "<table width=\"600\"><tr>\
+         <td align=\"center\"><a href=\"https://s.example/men\">MEN</a></td>\
+         <td align=\"center\"><a href=\"https://s.example/women\">WOMEN</a></td>\
+         <td align=\"center\"><a href=\"https://s.example/kids\">KIDS</a></td>\
+         <td align=\"center\"><a href=\"https://s.example/gear\">GEAR</a></td>\
+         </tr></table>";
+    let prepared = prepare(nav);
+    let laid = super::layout(&prepared, 600., &Fixed, &|_| None).unwrap();
+    let mut lefts: Vec<(f32, f32)> = laid
+        .links
+        .iter()
+        .map(|link| (link.rects[0].x, link.rects[0].right()))
+        .collect();
+    lefts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(lefts.len(), 4);
+    for pair in lefts.windows(2) {
+        assert!(
+            pair[1].0 - pair[0].1 > 60.,
+            "links touch or bunch: {lefts:?}"
+        );
+    }
+    // Each centred in a quarter of the table.
+    for (index, (left, right)) in lefts.iter().enumerate() {
+        let centre = (left + right) / 2.;
+        let expected = 150. * index as f32 + 75. + 8.;
+        assert!(
+            (centre - expected).abs() < 6.,
+            "{index}: {centre} vs {expected}"
+        );
+    }
+
+    // Left alone: a table as wide as its content, a row with a width or a
+    // span, cells of several words.
+    for html in [
+        "<table><tr><td>A</td><td>B</td></tr></table>",
+        "<table width=\"100%\"><tr><td width=\"20%\">A</td><td>B</td></tr></table>",
+        "<table width=\"100%\"><tr><td colspan=\"2\">A</td><td>B</td></tr></table>",
+        "<table width=\"100%\"><tr><td>Two words</td><td>B</td></tr></table>",
+        "<table width=\"100%\"><tr><td>A</td></tr></table>",
+    ] {
+        assert_eq!(crate::cells::spread_cells(html), html);
+    }
+    assert_eq!(
+        crate::cells::spread_cells(
+            "<table style=\"width:100%\"><tr><td><img src=a></td><TD>&nbsp;B&nbsp;</TD>\
+             <td>C</td></tr></table>"
+        ),
+        "<table style=\"width:100%\"><tr><td width=\"33.333%\"><img src=a></td>\
+         <TD width=\"33.333%\">&nbsp;B&nbsp;</TD><td width=\"33.333%\">C</td></tr></table>"
+    );
 }

@@ -108,10 +108,15 @@ pub fn plain_label(text: &str) -> String {
         .collect()
 }
 
-/// Link targets the reader is willing to hand to the system.
+/// Link targets the reader is willing to hand to the system (`tel:` only
+/// comes from mail shown as designed, whose link policy checked the
+/// number: `romail_html::link_target`).
 pub fn is_safe_link(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
 }
 
 /// The host a web address points at (`www.` dropped, lower-cased). Works on
@@ -2149,10 +2154,11 @@ mod tests {
     }
 
     #[test]
-    fn only_web_and_mail_links_are_safe() {
+    fn only_web_mail_and_phone_links_are_safe() {
         assert!(is_safe_link("https://example.com/a?b=c"));
         assert!(is_safe_link("HTTP://example.com"));
         assert!(is_safe_link("mailto:someone@example.com"));
+        assert!(is_safe_link("tel:+14155550142"));
         for bad in [
             "javascript:alert(1)",
             "file:///etc/passwd",

@@ -242,9 +242,10 @@ impl Settings {
                 config.reading.full_html,
             )
             .help(
-                "Show HTML mail laid out as its sender designed it, on a white page. \
-                 Nothing in it runs and links open in your browser. Off shows Romail's \
-                 readable view. Each message can switch either way.",
+                "HTML mail is laid out as its sender designed it, on a white page. Nothing \
+                 in it runs and links open in your browser. Turn this off to read mail in \
+                 Romail's readable view instead: the text restyled for reading, without \
+                 remote images. Each message can switch either way.",
             ),
         );
         rows.push(

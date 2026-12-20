@@ -26,15 +26,15 @@
 //! A thread is marked read when it is opened from the list (the shell does
 //! that) and when the reader takes focus while showing an unread thread.
 //!
-//! **Security:** by default this view never renders HTML or fetches
-//! anything. It draws the sanitised block model that
-//! `MailService::render_body` returns. The one exception is opt-in: with
-//! Settings > Reading "Show emails as designed" (or "Show as designed" on
-//! one message), an HTML message is laid out by litehtml and drawn by the
-//! app instead ([`designed`]: sanitised, nothing runs, no style sheet or
-//! font is fetched; remote images unless "Load remote images" is off). Links
-//! open only on a click or through the `w` picker and only for `http`,
-//! `https` and `mailto`; attachments are fetched, previewed, opened or saved
+//! **Security:** the readable view never renders HTML or fetches anything.
+//! It draws the sanitised block model that `MailService::render_body`
+//! returns. The one exception, on by default: with Settings > Reading
+//! "Show emails as designed" (or "Show as designed" on one message), an
+//! HTML message is laid out by litehtml and drawn by the app instead
+//! ([`designed`]: sanitised, nothing runs, no style sheet or font is
+//! fetched; remote images unless "Load remote images" is off). Links open
+//! only on a click or through the `w` picker and only for `http`, `https`,
+//! `mailto` (and `tel` from a message shown as designed); attachments are fetched, previewed, opened or saved
 //! only when asked, and files that would run code are never opened
 //! (`ARCHITECTURE.md` §6, [`attachments`]).
 //!
@@ -178,6 +178,9 @@ pub struct LoadedThread {
     /// (R7) The `cid:` images the bodies show, to fetch after the thread is
     /// on screen.
     pub inline_requests: Vec<inline_images::InlineRequest>,
+    /// Messages shown as designed, laid out with the thread (empty until
+    /// [`designed::prelay`] ran; `None` for the others).
+    pub prelaid: Vec<Option<Arc<designed::Prelaid>>>,
 }
 
 /// One item of the reader's virtualised list. A conversation is flattened
@@ -530,6 +533,7 @@ fn prepare_thread(
         detail,
         messages,
         inline_requests,
+        prelaid: Vec::new(),
     }
 }
 
@@ -1224,6 +1228,10 @@ impl Reader {
         let options = crate::integration::ui::backend(cx)
             .map(|backend| backend.config().reading.render_options())
             .unwrap_or_default();
+        // Normal-size mail shown as designed is laid out with the thread, so
+        // it appears laid out (no placeholder, no swap).
+        let prelay = self.designed_prelay(cx);
+        let early_prelay = prelay.clone();
         cx.spawn(async move |this, cx| {
             // Draw what the cache has at once (headers, snippets, the bodies
             // already downloaded); the rest follows from the network.
@@ -1237,6 +1245,7 @@ impl Reader {
                         early_me.as_deref(),
                         &early_options,
                     )
+                    .map(|thread| designed::prelay(thread, early_prelay.as_ref()))
                 })
                 .await;
             if let Some(thread) = early {
@@ -1258,6 +1267,7 @@ impl Reader {
             let loaded = cx
                 .background_spawn(async move {
                     load_thread(service.as_ref(), &key, me.as_deref(), &options)
+                        .map(|thread| designed::prelay(thread, prelay.as_ref()))
                 })
                 .await;
             this.update(cx, |this, cx| {

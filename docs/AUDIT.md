@@ -829,8 +829,8 @@ mistakes. The choices are: on by default with an easy off switch, opt-in, or
 not now (Canvas still classifies for the briefing). Estimated effort:
 medium.
 
-**D2. "Load images" per sender (remote images).** Update: the opt-in full
-HTML view (Settings > Reading, off by default; litehtml, drawn natively)
+**D2. "Load images" per sender (remote images).** Update: the full HTML
+view (Settings > Reading, on by default; litehtml, drawn natively)
 loads remote images while "Load remote images" is on (the default), over
 HTTPS through one cookieless, per-host-limited fetcher with a disk cache;
 the readable view still never does, and the per-sender choice below is not

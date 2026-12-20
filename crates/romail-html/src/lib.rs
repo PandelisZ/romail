@@ -21,6 +21,7 @@
 //! built, laid out, drawn and dropped inside one [`layout`] call, and calls
 //! are serialised by a lock, so it can run on any background thread.
 
+mod cells;
 mod container;
 mod prepare;
 
