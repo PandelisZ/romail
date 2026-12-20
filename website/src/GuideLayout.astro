@@ -1,0 +1,234 @@
+---
+import Header from "./Header.astro";
+import Metadata from "./Metadata.astro";
+import ScreenshotViewer from "./ScreenshotViewer.astro";
+import { groups, library, type Guide } from "./guides";
+import "./style.css";
+interface Props {
+  guide?: Guide;
+}
+const { guide } = Astro.props;
+const home = import.meta.env.BASE_URL;
+const current = guide ?? library[0];
+const next = library.find(
+  (item) => item.path === "docs/" + (guide?.related ?? "accounts") + "/",
+)!;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <Metadata page={guide ? "docs" : "setup"} guide={guide} />
+  </head>
+  <body id="top">
+    <Header />
+    <div class="wrap layout">
+      <aside aria-label="Romail guides">
+        <a class="all" href={home + "docs/"}>
+          ← All guides
+        </a>
+        {groups.map((group) => (
+          <div>
+            <strong>{group}</strong>
+            {library
+              .filter((item) => item.group === group)
+              .map((item) => (
+                <a
+                  href={home + item.path}
+                  aria-current={
+                    Astro.url.pathname === home + item.path ? "page" : undefined
+                  }
+                >
+                  {item.title}
+                </a>
+              ))}
+          </div>
+        ))}
+      </aside>
+      <main id="main" class="guide">
+        <div class="crumb">
+          <a href={home + "docs/"}>Romail guides</a> / {current.group}
+        </div>
+        <h1>{current.title}</h1>
+        <slot />
+        <div class="more">
+          <a href={home + "docs/"}>← All guides</a>
+          <a href={home + next.path}>{next.title} →</a>
+        </div>
+      </main>
+    </div>
+    <ScreenshotViewer />
+    <script>
+      const sidebar = document.querySelector("aside")!;
+      const current = sidebar.querySelector<HTMLElement>(
+        '[aria-current="page"]',
+      );
+      if (
+        current &&
+        current.offsetTop + current.offsetHeight > sidebar.clientHeight
+      ) {
+        sidebar.scrollTop = current.offsetTop - sidebar.clientHeight / 2;
+      }
+      const links = Array.from(
+        document.querySelectorAll<HTMLAnchorElement>(".jump a"),
+      );
+      const headings = Array.from(document.querySelectorAll("main h2[id]"));
+      function indicate() {
+        const atBottom =
+          window.innerHeight + scrollY >=
+          document.documentElement.scrollHeight - 1;
+        const active =
+          headings.filter((h) => h.getBoundingClientRect().top <= 135).at(-1) ??
+          headings[0];
+        const hash =
+          atBottom && links.some((link) => link.hash === location.hash)
+            ? location.hash
+            : "#" + active.id;
+        for (const link of links) {
+          if (link.hash === hash) link.setAttribute("aria-current", "location");
+          else link.removeAttribute("aria-current");
+        }
+      }
+      indicate();
+      addEventListener("scroll", indicate, { passive: true });
+      addEventListener("hashchange", indicate);
+    </script>
+  </body>
+</html>
+<style>
+  .layout {
+    display: grid;
+    grid-template-columns: 25% minmax(0, 780px);
+    gap: 7%;
+    padding: 48px 0 90px;
+  }
+  aside {
+    align-self: start;
+    position: sticky;
+    top: 104px;
+    max-height: calc(100vh - 124px);
+    overflow: auto;
+    padding: 8px 20px 16px 8px;
+    margin: -8px;
+    border-right: 1px solid #21191021;
+    font-size: 15px;
+  }
+  aside div {
+    margin-top: 22px;
+  }
+  aside a {
+    display: block;
+    color: #66594c;
+    padding: 5px 0;
+    line-height: 1.35;
+  }
+  aside a:hover {
+    color: #af3900;
+  }
+  aside strong {
+    display: block;
+    margin-bottom: 5px;
+  }
+  aside [aria-current],
+  .all {
+    color: var(--ink);
+  }
+  .crumb {
+    color: #66594c;
+    margin-bottom: 20px;
+    font-size: 15px;
+  }
+  .all,
+  .guide :global(a:not(.shots a)) {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    text-decoration-color: #e35a12;
+  }
+  h1 {
+    font-size: clamp(40px, 4.7vw, 68px);
+    letter-spacing: -0.06em;
+    text-wrap: balance;
+  }
+  .guide :global(.lead) {
+    font-size: clamp(19px, 1.7vw, 23px);
+    margin: 18px 0;
+    letter-spacing: -0.022em;
+  }
+  .guide :global(h2) {
+    font-size: clamp(25px, 2.55vw, 34px);
+    margin: 38px 0 16px;
+    letter-spacing: -0.042em;
+    scroll-margin-top: 25px;
+  }
+  .guide :global(ol) {
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+  .guide :global(li) {
+    position: relative;
+    counter-increment: step;
+    padding: 0 0 16px 42px;
+    font-size: 18px;
+    font-weight: 460;
+    line-height: 1.65;
+  }
+  .guide :global(li:before) {
+    content: counter(step);
+    position: absolute;
+    top: 1px;
+    left: 0;
+    background: #ff791f;
+    border-radius: 50%;
+    font-size: 14px;
+    font-weight: 750;
+    width: 28px;
+    line-height: 28px;
+    text-align: center;
+  }
+  .guide :global(.shots) {
+    margin: 28px 0 36px;
+  }
+  .guide :global(p) {
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+  }
+  .guide :global(.jump) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 22px;
+    border-block: 1px solid #21191021;
+    padding: 14px 0;
+    font-size: 15px;
+  }
+  .more {
+    border-top: 1px solid #21191033;
+    margin-top: 48px;
+    padding-top: 22px;
+    display: flex;
+    gap: 20px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  @media (max-width: 820px) {
+    aside {
+      display: none;
+    }
+    .layout {
+      display: block;
+      padding: 28px 0 60px;
+    }
+    .guide :global(li),
+    .guide :global(p) {
+      font-size: 17px;
+    }
+    .guide :global(li) {
+      padding-left: 36px;
+    }
+    .crumb {
+      font-size: 14px;
+    }
+  }
+</style>

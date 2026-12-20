@@ -1,3 +1,5 @@
+import reply from "../../docs/screenshots/reply.png";
+import reading from "../../docs/screenshots/reader-newsletter.png";
 import setup from "../../docs/screenshots/add-account.png";
 import accounts from "../../docs/screenshots/settings-account-imap.png";
 import search from "../../docs/screenshots/search.png";
@@ -14,6 +16,16 @@ import model from "../../docs/screenshots/model-picker.png";
 export const guides = [
   {
     slug: "accounts",
+    blurb:
+      "Add a second inbox, switch accounts and choose how much mail to keep offline.",
+    reference: {
+      title: "Move between inboxes",
+      rows: [
+        ["⌘0", "Show mail from all connected accounts."],
+        ["⌘1 … ⌘9", "Focus on one account by its position in the sidebar."],
+        ["G then I", "Go to the inbox for your current selection."],
+      ],
+    },
     group: "Getting started",
     title: "Switch Gmail accounts",
     summary:
@@ -25,7 +37,7 @@ export const guides = [
       "Press Command–comma to open Settings. Choose Accounts, then Add Account.",
       "Connect the second Gmail address using its own Google app password or your configured Google sign-in.",
       "Select the account in Settings. Give it a short name and a colour you’ll recognise in the combined inbox.",
-      "Return to the sidebar and select All accounts. Press ⌘2 to check the second account on its own.",
+      "In the sidebar, select All accounts. Press ⌘2 to check the second account on its own.",
     ],
     question: "How much mail is available offline?",
     answer:
@@ -34,6 +46,22 @@ export const guides = [
   },
   {
     slug: "search",
+    blurb: "Find a file by sender, narrow a search and look up older mail.",
+    reference: {
+      title: "Searches to try",
+      rows: [
+        ["has:attachment is:unread", "Unread messages with a file attached."],
+        ["subject:receipt", "Messages with “receipt” in the subject."],
+        [
+          "from:sam has:attachment",
+          "Files from a sender matching “sam”. Replace sam with an address.",
+        ],
+        [
+          '"project plan" -draft',
+          "The exact phrase “project plan” without the word “draft”.",
+        ],
+      ],
+    },
     group: "Getting started",
     title: "Find mail and attachments",
     summary:
@@ -47,13 +75,24 @@ export const guides = [
       "Add subject:budget to look for a budget file. Use J and K to move through matches and Return to open one.",
       "Press U to return to the results.",
     ],
-    question: "How do I exclude a word?",
+    question: "Why can’t I find an older message?",
     answer:
-      'Try "project plan" -draft to find the exact phrase while excluding messages containing the word draft. Add is:unread to see only unread matches.',
+      "Start with ⌘0 and try just the sender’s address. If you’re offline, only downloaded messages appear. Reconnect to search Gmail, or increase Mail on this Mac in Settings → Accounts before you travel.",
     related: "select",
   },
   {
     slug: "shortcuts",
+    blurb: "Learn the default keys, change a binding or fix a conflict.",
+    reference: {
+      title: "A first pass through your inbox",
+      rows: [
+        ["J / K", "Move to the next or previous conversation."],
+        ["Return / U", "Open a conversation or return to the list."],
+        ["E / S", "Archive a conversation or give it a star."],
+        ["Shift–U", "Mark the current thread unread."],
+        ["⌘K", "Find an action by name and run it."],
+      ],
+    },
     group: "Getting started",
     title: "Change keyboard shortcuts",
     summary:
@@ -74,6 +113,20 @@ export const guides = [
   },
   {
     slug: "select",
+    blurb:
+      "Select a batch of messages and label, move or archive them together.",
+    reference: {
+      title: "Which action should I use?",
+      rows: [
+        ["L", "Apply a label and keep the conversations where they are."],
+        ["V", "Move the selection to another label."],
+        [
+          "E",
+          "Remove conversations from the inbox. They’re still in All Mail.",
+        ],
+        ["G then A", "Open All Mail to find archived conversations."],
+      ],
+    },
     group: "Managing your inbox",
     title: "Organise several threads at once",
     summary:
@@ -93,6 +146,16 @@ export const guides = [
   },
   {
     slug: "snooze",
+    blurb:
+      "Bring mail back tomorrow, end a snooze early or quiet a noisy thread.",
+    reference: {
+      title: "Change your mind later",
+      rows: [
+        ["G then Z", "Open Snoozed to see conversations waiting to return."],
+        ["Shift–H", "Bring the selected snoozed thread back now."],
+        ["M", "Mute a thread. Press M again on the same thread to unmute it."],
+      ],
+    },
     group: "Managing your inbox",
     title: "Snooze or mute a conversation",
     summary:
@@ -103,7 +166,7 @@ export const guides = [
     steps: [
       "Select the conversation in the message list and press H.",
       "Choose a time tomorrow from the snooze menu. The conversation leaves your inbox.",
-      "Open Snoozed in the sidebar to find the thread before it returns.",
+      "Press G then Z to open Snoozed. Select the conversation and press Shift–H if you want it back early.",
     ],
     question: "Why hasn’t a snoozed message returned?",
     answer:
@@ -112,8 +175,24 @@ export const guides = [
   },
   {
     slug: "notifications",
+    blurb: "Set quiet hours, choose VIPs and check missing alerts.",
+    reference: {
+      title: "Fine-tune new mail alerts",
+      rows: [
+        ["Accounts", "Choose which inboxes should interrupt you."],
+        ["Labels", "Set a rule for mail under a particular label."],
+        [
+          "Quiet hours",
+          "Choose the part of the day when alerts should stay quiet.",
+        ],
+        [
+          "Per-sync limit",
+          "Limit how many notifications arrive together when mail catches up.",
+        ],
+      ],
+    },
     group: "Managing your inbox",
-    title: "Choose who gets your attention",
+    title: "Manage notifications and VIPs",
     summary:
       "Make a sender a VIP for new mail alerts. Use Settings → Notifications to set quiet hours and rules for accounts and labels.",
     image: contacts,
@@ -131,6 +210,22 @@ export const guides = [
   },
   {
     slug: "codes",
+    blurb:
+      "Paste an email verification code or recover the last one you copied.",
+    reference: {
+      title: "Where the code appears",
+      rows: [
+        [
+          "Clipboard",
+          "Paste with ⌘V. If you copied something else, use ⌘⇧V in Romail first.",
+        ],
+        [
+          "Screen",
+          "Look near the notch or at the top of the display on Macs without a notch.",
+        ],
+        ["Notification", "The code is hidden in the notification by default."],
+      ],
+    },
     group: "Managing your inbox",
     title: "Copy a sign-in code",
     summary:
@@ -141,7 +236,7 @@ export const guides = [
     steps: [
       "Keep Romail running while you request a verification code by email.",
       "When the code appears at the top of your screen, return to the sign-in field and paste with ⌘V.",
-      "If you copied something else, switch back to Romail and press Command–Shift–V. Return to the sign-in field and paste again.",
+      "If you copied something else, switch back to Romail and press Command–Shift–V. Switch back to the sign-in field and paste again.",
     ],
     question: "Why did the code disappear?",
     answer:
@@ -149,8 +244,92 @@ export const guides = [
     related: "notifications",
   },
   {
+    slug: "reading",
+    blurb: "Switch reading layouts or block remote images in newsletters.",
+    reference: {
+      title: "Choose a reading view",
+      rows: [
+        [
+          "Designed",
+          "Keep the layout, colours and formatting supplied by the sender.",
+        ],
+        ["Readable", "Read styled text without fetching external content."],
+        [
+          "Remote images",
+          "When enabled in Designed view, loading an image can tell the sender when you opened the message.",
+        ],
+      ],
+    },
+    group: "Reading and writing",
+    title: "Read mail without remote images",
+    summary:
+      "Choose Readable in the message toolbar for a text view that never loads remote content. To keep the original layout, you can block remote images separately.",
+    image: reading,
+    alt: "A newsletter open in Romail’s message reader with the layout controls above the message.",
+    heading: "Block remote images by default",
+    steps: [
+      "Press Command–comma and choose Reading.",
+      "Leave Show emails as designed (full HTML) on to keep the sender’s layout. Turn off Load remote images.",
+      "Open a newsletter. Images embedded in the message can still appear. To switch to styled text, choose Readable in the toolbar.",
+    ],
+    question: "Why does a newsletter look different in Readable?",
+    answer:
+      "Readable removes the sender’s layout and lists embedded images as attachments. Choose Designed to restore the layout. Your remote image setting still applies.",
+    related: "notifications",
+  },
+  {
+    slug: "reply",
+    blurb: "Reply inline, include everyone or pick up an unfinished message.",
+    reference: {
+      title: "Writing shortcuts",
+      rows: [
+        ["C", "Start a fresh email."],
+        ["R / A", "Reply to the sender or reply to everyone."],
+        ["Shift–R", "Write beneath the open conversation."],
+        ["F", "Forward the message to someone new."],
+        ["⌘⇧A", "Attach a file in the composer."],
+        ["⌘⇧C", "Show Cc and Bcc fields in the composer."],
+        ["G then D", "Open Drafts."],
+      ],
+    },
+    group: "Reading and writing",
+    title: "Reply, forward or start a draft",
+    summary:
+      "Press R to reply to the sender or Shift–R to write directly beneath the conversation. Use A for Reply All when everyone needs the answer.",
+    image: reply,
+    alt: "A reply being written beneath the original conversation in Romail.",
+    heading: "Reply without losing your place",
+    steps: [
+      "Open the conversation with Return. Press Shift–R to start an inline reply so you can refer to the message above.",
+      "Check the recipients. If the reply should include everyone, use Reply All from the conversation instead.",
+      "Write your reply. Press ⌘Return to send now, or ⌘⇧Return to pick a time for later.",
+    ],
+    question: "Can I undo a send?",
+    answer:
+      "Press Z while the undo option is still available. Once that window closes, Romail can’t recall a delivered message. To find an unfinished message, press G then D to open Drafts.",
+    related: "send-later",
+  },
+  {
     slug: "send-later",
-    group: "Writing and sending",
+    blurb: "Choose a delivery time, edit a scheduled message or cancel it.",
+    reference: {
+      title: "What happens at delivery time?",
+      rows: [
+        [
+          "Mac awake and online",
+          "Romail sends the message when it’s due. Check Sent to confirm.",
+        ],
+        [
+          "App closed or Mac asleep",
+          "Delivery waits until Romail is running again. Keep your Mac awake for a time-sensitive send.",
+        ],
+        [
+          "Message open for editing",
+          "Delivery stays paused. Closing the editor restores the scheduled time unless you cancel it.",
+        ],
+      ],
+    },
+    group: "Reading and writing",
     title: "Schedule an email for later",
     summary:
       "Press ⌘⇧Return in the composer to choose a delivery time. Keep Romail running and online for the message to leave on time.",
@@ -169,7 +348,24 @@ export const guides = [
   },
   {
     slug: "outbox",
-    group: "Writing and sending",
+    blurb:
+      "Check delivery, correct an address and retry without sending twice.",
+    reference: {
+      title: "Where to look for a message",
+      rows: [
+        ["Drafts", "An unfinished message you haven’t sent yet."],
+        ["Scheduled", "Mail waiting for its chosen delivery time."],
+        [
+          "Outbox",
+          "An outgoing message still waiting to send or needing attention.",
+        ],
+        [
+          "Sent",
+          "Check here before retrying a message with uncertain delivery.",
+        ],
+      ],
+    },
+    group: "Reading and writing",
     title: "Fix a message stuck in Outbox",
     summary:
       "Press G then O to open Outbox. Select the message and read the error before you retry, especially if delivery is uncertain.",
@@ -188,6 +384,24 @@ export const guides = [
   },
   {
     slug: "assistant",
+    blurb: "Connect Roder, sign in to a provider and choose a model.",
+    reference: {
+      title: "Check your setup",
+      rows: [
+        [
+          "⌘J",
+          "Open the assistant panel. If Roder is missing, start with the installation check below.",
+        ],
+        [
+          "Settings → Assistant",
+          "Review your model and provider before sharing mail.",
+        ],
+        [
+          "G then B",
+          "Open Canvas for a daily briefing. Review Canvas permissions before you use it.",
+        ],
+      ],
+    },
     group: "Optional AI",
     title: "Set up the AI assistant",
     summary:
@@ -207,6 +421,19 @@ export const guides = [
   },
   {
     slug: "canvas",
+    blurb: "Review a briefing, ask about today’s mail and inspect changes.",
+    reference: {
+      title: "Navigate a briefing",
+      rows: [
+        ["[ / ]", "Move to the previous or next day."],
+        ["I", "Ask a question on the current page."],
+        ["Refresh", "Rewrite today’s briefing using the latest mail."],
+        [
+          "Actions taken",
+          "Review changes. Select an entry and press Z when undo is available.",
+        ],
+      ],
+    },
     group: "Optional AI",
     title: "Read your daily Canvas briefing",
     summary:
@@ -232,6 +459,7 @@ export const library = [
   {
     group: "Getting started",
     title: "Connect Gmail to Romail",
+    blurb: "Install Romail, create an app password and check your first sync.",
     summary:
       "Install the Mac app, create a Google app password and troubleshoot sign-in.",
     image: setup,

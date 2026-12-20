@@ -1,194 +1,103 @@
 ---
 import { Image } from "astro:assets";
-import Header from "../Header.astro";
-import Metadata from "../Metadata.astro";
-import ScreenshotViewer from "../ScreenshotViewer.astro";
+import GuideLayout from "../GuideLayout.astro";
 import account from "../../../docs/screenshots/add-account.png";
 import { minimum, repo } from "../release";
-import "../style.css";
 const home = import.meta.env.BASE_URL;
 ---
 
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width" />
-    <Metadata page="setup" />
-  </head>
-  <body id="top">
-    <Header />
-    <main id="main">
-      <div class="mast">
-        <div class="wrap">
-          <h1>
-            Connect <em>Gmail.</em>
-          </h1>
-          <p>
-            To add Gmail to Romail on your Mac, enter your email address and a
-            Google app password. You’ll need 2-Step Verification on your Google
-            Account.
-          </p>
-        </div>
-      </div>
-      <div class="wrap guide">
-        <div>
-          <a href={home+"docs/"}>← All Romail guides</a>
-          <h2>Set up your first account</h2>
-          <ol>
-            <li>
-              <strong>Install Romail.</strong>{" "}
-              <a href={home + "#download"}>Download the Mac app</a>, open the
-              disk image and drag Romail into Applications. The download
-              requires Apple silicon and macOS {minimum} or later.
-            </li>
-            <li>
-              <strong>Create an app password.</strong> Check that you’re signed
-              in to the Google Account you want to add. Turn on{" "}
-              <a href="https://myaccount.google.com/signinoptions/two-step-verification">
-                2-Step Verification
-              </a>
-              , then open{" "}
-              <a href="https://myaccount.google.com/apppasswords">
-                App passwords
-              </a>
-              . Name the new password Romail and copy it.
-            </li>
-            <li>
-              <strong>Connect your inbox.</strong> Open Romail and choose Add
-              Account. Enter your Gmail address, paste the app password and
-              select Connect. Keep your regular Google password private.
-            </li>
-          </ol>
-          <p>
-            Your newest conversations arrive first. Send yourself a message and
-            check that it appears in both Romail and Gmail before switching
-            over.{" "}
-            <a href={repo + "#limitations"}>
-              Check compatibility and limitations
-            </a>
-            .
-          </p>
-        </div>
-        <div class="shots">
-          <a href={account.src} aria-label="Enlarge the Add account window">
-            <Image
-              src={account}
-              width={1450}
-              alt="Romail’s Add account window showing the email address and app password fields and the Connect button"
-              loading="eager"
-            />
-            <span class="expand">Enlarge ↗</span>
-          </a>
-        </div>
-      </div>
-      <section class="wrap answers">
-        <h2 id="multiple-accounts">How do I add a second Gmail account?</h2>
-        <p>
-          Open Settings → Accounts, choose Add Account and repeat the steps with
-          the other Google Account. Use All accounts for a unified inbox or
-          select one address in the sidebar.
-        </p>
-        <h2 id="missing-password">Why can’t I see App passwords?</h2>
-        <p>
-          Check that 2-Step Verification is on. Google may restrict app
-          passwords for managed work or school accounts, accounts with Advanced
-          Protection, or accounts that use only security keys. See{" "}
-          <a href="https://support.google.com/accounts/answer/185833">
-            Google’s app password guide
-          </a>{" "}
-          or ask your administrator which sign-in methods are allowed.
-        </p>
-        <h2 id="sign-in">Can I sign in through my browser?</h2>
-        <p>
-          Yes, if you configure your own Google Cloud project. Follow the{" "}
-          <a href={repo + "#with-the-gmail-api-and-your-own-oauth-client"}>
-            Gmail API setup instructions
-          </a>{" "}
-          and use Advanced in the Add account window.
-        </p>
-        <h2 id="password-change">Why did my app password stop working?</h2>
-        <p>
-          Google revokes app passwords when you change your Google Account
-          password. Create a new one for Romail and update it in Settings →
-          Accounts.
-        </p>
-        <h2 id="storage">Where does Romail keep my mail?</h2>
-        <p>
-          Romail stores the app password in macOS Keychain and keeps a
-          searchable copy of synced messages on your Mac.{" "}
-          <a href={home + "#privacy"}>
-            Learn about remote images and optional AI features
-          </a>
-          .
-        </p>
-      </section>
-      <ScreenshotViewer />
-    </main>
-    <footer class="wrap">
-      <a href={home} class="brand">
-        Romail
+<GuideLayout>
+  <p class="lead">
+    Connect your first inbox with a Gmail address and a Google app password.
+    You’ll need 2-Step Verification on your Google Account.
+  </p>
+  <div class="jump">
+    <a href="#steps">Setup steps</a>
+    <a href="#multiple-accounts">Second account</a>
+    <a href="#missing-password">Missing app passwords</a>
+    <a href="#sign-in">Browser sign-in</a>
+    <a href="#password-change">Password changes</a>
+    <a href="#storage">Privacy</a>
+  </div>
+  <h2 id="steps">Set up your first account</h2>
+  <ol>
+    <li>
+      <strong>Install Romail.</strong>{" "}
+      <a href={home + "#download"}>Download the Mac app</a>, open the disk image
+      and drag Romail into Applications. The download requires Apple silicon and
+      macOS {minimum} or later.
+    </li>
+    <li>
+      <strong>Create an app password.</strong> Check that you’re signed in to
+      the Google Account you want to add. Turn on{" "}
+      <a href="https://myaccount.google.com/signinoptions/two-step-verification">
+        2-Step Verification
       </a>
-      <a href={home + "changelog/"}>What’s new</a>
-      <a href={home + "#download"}>Get Romail ↗</a>
-    </footer>
-  </body>
-</html>
-<style>
-  .mast {
-    background: #ff791f;
-    padding: clamp(40px, 5vw, 74px) 0;
-  }
-  .mast p {
-    margin-top: 24px;
-    max-width: 54ch;
-    color: var(--ink);
-    font-size: clamp(18px, 1.6vw, 24px);
-  }
-  .guide {
-    display: grid;
-    grid-template-columns: 45% 50%;
-    justify-content: space-between;
-    align-items: center;
-    padding-block: clamp(48px, 6vw, 96px);
-  }
-  h2 {
-    font-size: clamp(32px, 3vw, 48px);
-    letter-spacing: -0.05em;
-    margin-bottom: 18px;
-    line-height: 1.1;
-  }
-  ol {
-    padding-left: 1.25em;
-    font-size: 18px;
-  }
-  li {
-    padding: 0 0 18px 0.3em;
-    font-weight: 430;
-  }
-  li::marker {
-    color: #a73700;
-    font-weight: 700;
-  }
-  li a {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .answers {
-    border-top: 1px solid #d7cfc5;
-    padding: 12px 0 72px;
-  }
-  .answers h2 {
-    font-size: clamp(24px, 2.5vw, 36px);
-    margin: 44px 0 12px;
-  }
-  .answers p {
-    max-width: 68ch;
-  }
-  @media (max-width: 900px) {
-    .guide {
-      grid-template-columns: 1fr;
-      gap: 36px;
-    }
-  }
-</style>
+      , then open{" "}
+      <a href="https://myaccount.google.com/apppasswords">App passwords</a>.
+      Name the new password Romail and copy it.
+    </li>
+    <li>
+      <strong>Connect your inbox.</strong> Open Romail and choose Add Account.
+      Enter your Gmail address, paste the app password and select Connect. Keep
+      your regular Google password private.
+    </li>
+  </ol>
+  <p>
+    Your newest conversations arrive first. Send yourself a message and check
+    that it appears in both Romail and Gmail before switching over.{" "}
+    <a href={repo + "#limitations"}>Check compatibility and limitations</a>.
+  </p>
+  <div class="shots">
+    <a href={account.src} aria-label="Enlarge the Add account window">
+      <Image
+        src={account}
+        width={1450}
+        alt="Romail’s Add account window showing the email address and app password fields and the Connect button"
+        loading="eager"
+      />
+      <span class="expand">Enlarge ↗</span>
+    </a>
+  </div>
+  <section>
+    <h2 id="multiple-accounts">How do I add a second Gmail account?</h2>
+    <p>
+      Open Settings → Accounts, choose Add Account and repeat the steps with the
+      other Google Account. Use All accounts for a unified inbox or select one
+      address in the sidebar.{" "}
+      <a href={home + "docs/accounts/"}>Learn how to switch accounts</a>.
+    </p>
+    <h2 id="missing-password">Why can’t I see App passwords?</h2>
+    <p>
+      Check that 2-Step Verification is on. Google may restrict app passwords
+      for managed work or school accounts, accounts with Advanced Protection, or
+      accounts that use only security keys. See{" "}
+      <a href="https://support.google.com/accounts/answer/185833">
+        Google’s app password guide
+      </a>{" "}
+      or ask your administrator which sign-in methods are allowed.
+    </p>
+    <h2 id="sign-in">Can I sign in through my browser?</h2>
+    <p>
+      Yes, if you configure your own Google Cloud project. Follow the{" "}
+      <a href={repo + "#with-the-gmail-api-and-your-own-oauth-client"}>
+        Gmail API setup instructions
+      </a>{" "}
+      and use Advanced in the Add account window.
+    </p>
+    <h2 id="password-change">Why did my app password stop working?</h2>
+    <p>
+      Google revokes app passwords when you change your Google Account password.
+      Create a new one for Romail and update it in Settings → Accounts.
+    </p>
+    <h2 id="storage">Where does Romail keep my mail?</h2>
+    <p>
+      Romail stores the app password in macOS Keychain and keeps a searchable
+      copy of synced messages on your Mac.{" "}
+      <a href={home + "#privacy"}>
+        Learn about remote images and optional AI features
+      </a>
+      .
+    </p>
+  </section>
+</GuideLayout>
