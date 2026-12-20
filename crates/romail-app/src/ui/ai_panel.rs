@@ -36,6 +36,7 @@ pub mod compose;
 pub mod context;
 pub mod markdown;
 pub mod run;
+pub mod stream;
 pub mod summary;
 
 pub use run::AiRunState;
@@ -47,6 +48,7 @@ use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Accessible as _};
 use crate::ui::command_palette::open_thread;
+use crate::ui::components::motion;
 use crate::ui::components::scroll::scroll_by;
 use crate::ui::components::{
     Badge, BadgeTone, Button, Chip, Icon, IconButton, IconName, KeyHint, ScrollArea,
@@ -58,7 +60,7 @@ use compose::{AiComposer, AssistChanged, AssistPhase};
 use context::ai_thread;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
-    ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
+    ScrollHandle, StyledText, Subscription, Task, Window, div, prelude::*, px,
 };
 use romail_core::ai::{
     AiEvent, AiOutput, AiRequest, AiStatus, AiTask, TriageAction, TriagePriority, TriageSuggestion,
@@ -210,6 +212,10 @@ pub struct AiPanel {
 
     conversation_thread: Option<ThreadKey>,
     conversation: Vec<Exchange>,
+    /// How far each answer has flowed onto the screen ([`stream`]).
+    reveals: Vec<stream::StreamReveal>,
+    /// When the current "Thinking…" shimmer started.
+    thinking_since: Option<std::time::Instant>,
     ask: Option<RunHandle>,
 
     triage: Vec<TriageItem>,
@@ -269,6 +275,8 @@ impl AiPanel {
             summary_thread: None,
             conversation_thread: None,
             conversation: Vec::new(),
+            reveals: Vec::new(),
+            thinking_since: None,
             ask: None,
             triage: Vec::new(),
             triage_state: AiRunState::Idle,
@@ -480,6 +488,7 @@ impl AiPanel {
         if self.conversation_thread.as_ref() != Some(&key) {
             // A different thread is a different conversation.
             self.conversation.clear();
+            self.reveals.clear();
             self.conversation_thread = Some(key.clone());
         }
         let history: Vec<(String, String)> = self
@@ -543,8 +552,11 @@ impl AiPanel {
             self.state = exchange.state.clone();
             self.output = exchange.answer.clone();
         }
-        // Keep the newest text in view while it streams.
-        scroll_by(&self.scroll, px(1.0e6));
+        // Keep the newest text in view while it streams (the frames of
+        // the reveal follow it from here), unless the reader scrolled up.
+        if self.follow_stream() {
+            scroll_by(&self.scroll, px(1.0e6));
+        }
         cx.notify();
     }
 
@@ -952,20 +964,68 @@ impl AiPanel {
         )
     }
 
-    fn render_conversation(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_conversation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = Theme::get(cx).clone();
-        self.conversation
+        let prefs = motion::prefs(cx);
+        let now = motion::now(cx);
+        // Answers already there when the panel first shows them are not
+        // replayed; new ones flow in.
+        while self.reveals.len() < self.conversation.len() {
+            let index = self.reveals.len();
+            let exchange = &self.conversation[index];
+            self.reveals.push(if exchange.state.is_running() {
+                stream::StreamReveal::new()
+            } else {
+                stream::StreamReveal::settled(exchange.answer.chars().count())
+            });
+        }
+        self.reveals.truncate(self.conversation.len());
+        let thinking = self
+            .conversation
             .iter()
-            .enumerate()
-            .map(|(turn, exchange)| {
-                let (note, color) = match &exchange.state {
-                    AiRunState::Running if exchange.answer.is_empty() => {
-                        (Some("Thinking…".to_owned()), theme.text_faint)
-                    }
-                    AiRunState::Cancelled => (Some("Stopped.".to_owned()), theme.text_faint),
-                    AiRunState::Failed(message) => (Some(message.clone()), theme.danger),
-                    _ => (None, theme.text_faint),
+            .any(|exchange| exchange.state.is_running() && exchange.answer.is_empty());
+        if thinking {
+            self.thinking_since.get_or_insert(now);
+        } else {
+            self.thinking_since = None;
+        }
+        let thinking_since = self.thinking_since.unwrap_or(now);
+        let mut animating = thinking && !prefs.reduce_motion;
+        let mut elements = Vec::with_capacity(self.conversation.len());
+        for (turn, exchange) in self.conversation.iter().enumerate() {
+            let running = exchange.state.is_running();
+            let frame =
+                self.reveals[turn].step(exchange.answer.chars().count(), running, now, prefs);
+            animating |= frame.animating;
+            let (note, color) = match &exchange.state {
+                AiRunState::Cancelled => (Some("Stopped.".to_owned()), theme.text_faint),
+                AiRunState::Failed(message) => (Some(message.clone()), theme.danger),
+                _ => (None, theme.text_faint),
+            };
+            let thinking_line = (running && exchange.answer.is_empty()).then(|| {
+                let label = "Thinking…";
+                let highlights = if prefs.reduce_motion {
+                    Vec::new()
+                } else {
+                    stream::shimmer(label, now, thinking_since, theme.text_faint, theme.text)
                 };
+                div()
+                    .text_size(text::SM)
+                    .text_color(theme.text_faint)
+                    .a11y_text(("ai-note", turn), label)
+                    .child(StyledText::new(label).with_highlights(highlights))
+            });
+            // The card grows in softly as its first words arrive.
+            let card_opacity = if exchange.answer.is_empty() || frame.chars >= 12 {
+                1.
+            } else {
+                0.55 + 0.45 * (frame.chars as f32 / 12.)
+            };
+            elements.push(
                 div()
                     .flex()
                     .flex_col()
@@ -986,14 +1046,20 @@ impl AiPanel {
                                 .p(space::S3)
                                 .rounded(radius::LG)
                                 .border_1()
-                                .border_color(theme.border)
+                                .border_color(if running {
+                                    theme.accent.alpha(0.28)
+                                } else {
+                                    theme.border
+                                })
                                 .bg(theme.background)
+                                .opacity(card_opacity)
                                 .text_size(text::BASE)
                                 .line_height(px(20.))
                                 .text_color(theme.text)
-                                .child(markdown::render(&exchange.answer, cx)),
+                                .child(markdown::render_stream(&exchange.answer, Some(frame), cx)),
                         )
                     })
+                    .children(thinking_line)
                     .when_some(note, |el, note| {
                         el.child(
                             div()
@@ -1002,9 +1068,23 @@ impl AiPanel {
                                 .child(a11y::text(("ai-note", turn), note)),
                         )
                     })
-                    .into_any_element()
-            })
-            .collect()
+                    .into_any_element(),
+            );
+        }
+        if animating {
+            // Follow the text as it flows, unless the reader scrolled up.
+            if self.follow_stream() {
+                scroll_by(&self.scroll, px(1.0e6));
+            }
+            window.request_animation_frame();
+        }
+        elements
+    }
+
+    /// The conversation is scrolled to (or within a line of) its end.
+    fn follow_stream(&self) -> bool {
+        let max = self.scroll.max_offset().y;
+        -self.scroll.offset().y >= max - px(28.)
     }
 
     fn render_triage(&self, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1237,7 +1317,7 @@ impl Render for AiPanel {
             .and_then(|status| self.render_unavailable(status, cx));
         let usable = unavailable.is_none();
         let busy = self.is_busy(cx);
-        let conversation = self.render_conversation(cx);
+        let conversation = self.render_conversation(window, cx);
         let focused = self.input.focus_handle(cx).is_focused(window);
         let triage = self.render_triage(focused, cx);
         let draft_note = self.render_draft_note(cx);
