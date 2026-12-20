@@ -28,6 +28,17 @@ fn icon(kind: SuggestionKind) -> IconName {
 }
 
 /// "Unsubscribe from news@letter.io", "Label mail from x as Bills", ...
+/// A reason as a sentence (reasons are written without a full stop), so
+/// another sentence can follow it.
+pub fn sentence(reason: &str) -> String {
+    let reason = reason.trim_end();
+    if reason.ends_with(['.', '!', '?']) {
+        reason.to_owned()
+    } else {
+        format!("{reason}.")
+    }
+}
+
 pub fn title(s: &Suggestion) -> String {
     let who = if s.target.contains('@') {
         s.target.clone()
@@ -121,7 +132,7 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                 &format!("learn-auto-{}", s.id),
                 IconName::Check,
                 learned(s),
-                format!("{} Romail does this by itself now.", s.reason),
+                format!("{} Romail does this by itself now.", sentence(&s.reason)),
                 vec![
                     Button::new(format!("learn-undo-{}", s.id), "Undo")
                         .small()

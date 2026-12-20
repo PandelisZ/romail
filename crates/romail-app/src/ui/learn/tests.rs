@@ -276,3 +276,14 @@ fn mailbox_actions_are_recorded_with_their_source(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(starred.source, ActivitySource::Keyboard);
 }
+
+#[test]
+fn reasons_read_as_sentences_before_what_follows() {
+    use crate::ui::learn::band::sentence;
+    assert_eq!(
+        sentence("You labelled 7 of 7 emails from a@b.c as Follow up"),
+        "You labelled 7 of 7 emails from a@b.c as Follow up."
+    );
+    assert_eq!(sentence("Already one. "), "Already one.");
+    assert_eq!(sentence("Really?"), "Really?");
+}

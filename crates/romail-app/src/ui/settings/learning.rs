@@ -197,13 +197,13 @@ impl Settings {
             for s in &snapshot.automated {
                 rows.push(
                     Row::button(RowId::LearnUndo(s.id.clone()), band::learned(s))
-                        .help(format!("{} Press to undo.", s.reason)),
+                        .help(format!("{} Press to undo.", band::sentence(&s.reason))),
                 );
             }
             for s in &snapshot.open {
                 rows.push(
                     Row::button(RowId::LearnAccept(s.id.clone()), band::title(s))
-                        .help(format!("{} Press to accept.", s.reason)),
+                        .help(format!("{} Press to accept.", band::sentence(&s.reason))),
                 );
                 rows.push(Row::button(RowId::LearnDismiss(s.id.clone()), "Dismiss").indent(1));
             }
