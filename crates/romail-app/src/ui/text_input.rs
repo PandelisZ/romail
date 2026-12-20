@@ -181,10 +181,12 @@ pub fn rich_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(format_keys::INDENT, Indent, r),
         KeyBinding::new(format_keys::OUTDENT, Outdent, r),
         KeyBinding::new(format_keys::PASTE_PLAIN, PastePlain, Some(CONTEXT)),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-shift-v", PastePlain, Some(CONTEXT)),
     ]
 }
 
-/// The editing keymap (macOS conventions), as `(keys, context, action)`.
+/// The editing keymap, as `(keys, context, action)`.
 /// Exposed so tests and the help overlay can inspect it.
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
@@ -211,6 +213,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-right", LineEnd, c),
         KeyBinding::new("home", LineStart, c),
         KeyBinding::new("end", LineEnd, c),
+        #[cfg(not(windows))]
         KeyBinding::new("ctrl-a", LineStart, c),
         KeyBinding::new("ctrl-e", LineEnd, c),
         KeyBinding::new("cmd-shift-left", SelectToLineStart, c),
@@ -228,6 +231,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-z", Undo, c),
         KeyBinding::new("cmd-shift-z", Redo, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-y", Redo, c),
+        #[cfg(not(windows))]
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
         KeyBinding::new("tab", FocusNextField, c),
         KeyBinding::new("shift-tab", FocusPrevField, c),
@@ -236,7 +242,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-enter", Newline, m),
         KeyBinding::new("up", Up, m),
         KeyBinding::new("down", Down, m),
+        #[cfg(not(windows))]
         KeyBinding::new("ctrl-p", Up, m),
+        #[cfg(not(windows))]
         KeyBinding::new("ctrl-n", Down, m),
         KeyBinding::new("shift-up", SelectUp, m),
         KeyBinding::new("shift-down", SelectDown, m),
@@ -245,8 +253,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 
 /// Install the editing keymap. Called once from `app::init`.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys(key_bindings());
-    cx.bind_keys(rich_key_bindings());
+    crate::keymap::bind_local_keys(cx, key_bindings());
+    crate::keymap::bind_local_keys(cx, rich_key_bindings());
 }
 
 /// Emitted by [`TextInput`]. Subscribe with `cx.subscribe(&input, ..)`.
@@ -1728,10 +1736,11 @@ impl TextInput {
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
-        window: &mut Window,
+        _window: &mut Window,
         _: &mut Context<Self>,
     ) {
-        window.show_character_palette();
+        #[cfg(target_os = "macos")]
+        _window.show_character_palette();
     }
 
     // ---- mouse ----

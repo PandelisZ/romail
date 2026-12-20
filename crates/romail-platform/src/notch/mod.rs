@@ -19,6 +19,40 @@ use layout::ContentSize;
 use romail_core::otp::OneTimeCode;
 use romail_core::platform::{NotchContent, NotchRequest};
 
+#[cfg(not(target_os = "macos"))]
+pub use unavailable::NotchPanel;
+
+#[cfg(not(target_os = "macos"))]
+mod unavailable {
+    use super::NotchRequest;
+    use romail_core::event::EventBus;
+    use romail_core::platform::{Clipboard, NotchPresenter, PlatformEvent};
+    use romail_core::{Error, Result};
+    use std::sync::Arc;
+
+    pub struct NotchPanel;
+
+    impl NotchPanel {
+        pub fn new(_: Arc<EventBus<PlatformEvent>>) -> Self {
+            Self
+        }
+
+        pub fn with_clipboard(self, _: Arc<dyn Clipboard>) -> Self {
+            self
+        }
+    }
+
+    impl NotchPresenter for NotchPanel {
+        fn show(&self, _: &NotchRequest) -> Result<()> {
+            Err(Error::Io(
+                "the notch popup is only available on macOS".into(),
+            ))
+        }
+
+        fn dismiss(&self) {}
+    }
+}
+
 /// Which glyph the popup shows in its coloured tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {

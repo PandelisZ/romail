@@ -403,8 +403,13 @@ impl LabelPicker {
             (PickerKind::Move, n) => format!("Move {n} conversations to…"),
         };
         let picker = cx.new(|cx| {
-            let picker = Picker::new(placeholder, items, window, cx)
-                .empty_text("No labels match. Create one with ⌘⇧N.");
+            let shortcut = crate::keymap::hint::<crate::keymap::NewLabel>();
+            let empty_text = if shortcut.is_empty() {
+                "No labels match.".to_owned()
+            } else {
+                format!("No labels match. Create one with {shortcut}.")
+            };
+            let picker = Picker::new(placeholder, items, window, cx).empty_text(empty_text);
             match kind {
                 PickerKind::Label => picker
                     .confirm_hint("apply or remove")

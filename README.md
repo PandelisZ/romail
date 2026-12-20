@@ -1,7 +1,7 @@
 # Romail
 
-A fast, keyboard-first mail client for Gmail on macOS, written in Rust with
-[GPUI](https://github.com/zed-industries/gpui). Mail is cached in a local
+A fast, keyboard-first mail client for Gmail on macOS and Windows, written in
+Rust with [GPUI](https://github.com/zed-industries/gpui). Mail is cached in a local
 SQLite database, so the inbox is on screen before any network work starts
 and every action applies instantly and syncs in the background.
 
@@ -29,6 +29,8 @@ API and a mock IMAP/SMTP server). See
 
 ## Build
 
+### macOS
+
 Requirements: macOS 14 or later, the Rust toolchain named in
 `rust-toolchain.toml` (installed by `rustup` on first build), Xcode command
 line tools (`xcode-select --install`) for the widget and for signing.
@@ -49,6 +51,20 @@ binary and signs everything ad-hoc. `scripts/bundle.sh --help` lists the options
 Notifications, the widget and the `romail://` link scheme need the bundled
 app: macOS ties all three to a bundle identifier. The bare binary from
 `cargo run` works for everything else and says so in the log.
+
+### Windows x64 preview
+
+Build from the Visual Studio Developer PowerShell with the C++ Build Tools,
+a Windows SDK that includes `fxc.exe`, CMake, NASM, and `rustup` available.
+
+```powershell
+cargo build --locked --release --workspace --target x86_64-pc-windows-msvc
+.\target\x86_64-pc-windows-msvc\release\romail.exe --demo
+```
+
+The release executable opens as a Windows desktop app. Windows uses Ctrl for
+the Command shortcuts shown below and stores account secrets in Windows
+Credential Manager.
 
 ## Try it without a Google account: demo mode
 
@@ -417,4 +433,6 @@ the widget, `apple/` holds the Swift sources of the widget.
   accepted the message, the retry can send it again (Gmail files the sent
   copy itself, which the retry finds; plain servers get it appended only
   after a confirmed send).
-- macOS only (14+), tested on Apple silicon.
+- The macOS build requires macOS 14 or later and was tested on Apple silicon.
+  The Windows x64 preview was tested in demo mode. Notifications, the Dock
+  badge, the widget, and the notch popup are macOS integrations.

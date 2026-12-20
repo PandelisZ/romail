@@ -2254,22 +2254,24 @@ impl Render for Composer {
                 .text_color(theme.text)
                 .font_family(theme.font_ui.clone())
                 .text_size(text::BASE)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .h(theme.titlebar_height)
-                        // Room for the traffic lights.
-                        .pl(px(78.))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .bg(theme.sidebar)
-                        .pr(space::S4)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(div().min_w_0().truncate().child(title)),
-                )
+                .when(!cfg!(windows), |root| {
+                    root.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(theme.titlebar_height)
+                            // Room for the traffic lights.
+                            .pl(px(78.))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .bg(theme.sidebar)
+                            .pr(space::S4)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(div().min_w_0().truncate().child(title)),
+                    )
+                })
                 .child(div().flex_1().min_h_0().overflow_hidden().child(form))
                 .child(
                     div()
@@ -2339,7 +2341,7 @@ pub fn open_window(intent: ComposeIntent, cx: &mut App) {
         ))),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
-            appears_transparent: true,
+            appears_transparent: !cfg!(windows),
             traffic_light_position: Some(point(px(13.), px(13.))),
         }),
         window_min_size: Some(size(px(480.), px(380.))),

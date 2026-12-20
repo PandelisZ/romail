@@ -109,20 +109,21 @@ fn selection_replaces_and_handles_multibyte_text(cx: &mut TestAppContext) {
 #[gpui::test]
 fn copy_cut_and_paste_use_the_clipboard(cx: &mut TestAppContext) {
     let (input, cx) = open(cx, TextInput::single_line);
+    let modifier = if cfg!(windows) { "ctrl" } else { "cmd" };
     type_text(cx, "alpha beta");
-    cx.simulate_keystrokes("alt-shift-left cmd-c");
+    cx.simulate_keystrokes(&format!("alt-shift-left {modifier}-c"));
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("beta".to_owned())
     );
-    cx.simulate_keystrokes("cmd-x");
+    cx.simulate_keystrokes(&format!("{modifier}-x"));
     assert_eq!(text(&input, cx), "alpha ");
-    cx.simulate_keystrokes("cmd-v cmd-v");
+    cx.simulate_keystrokes(&format!("{modifier}-v {modifier}-v"));
     assert_eq!(text(&input, cx), "alpha betabeta");
 
     // A single-line field flattens pasted line breaks.
     cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo\r\nthree".into()));
-    cx.simulate_keystrokes("cmd-a cmd-v");
+    cx.simulate_keystrokes(&format!("{modifier}-a {modifier}-v"));
     let pasted = text(&input, cx);
     assert!(
         !pasted.contains('\n') && !pasted.contains('\r'),

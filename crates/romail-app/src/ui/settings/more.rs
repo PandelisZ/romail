@@ -1217,7 +1217,7 @@ impl Settings {
                     let defaults: Vec<String> = keymap::default_shortcuts()
                         .iter()
                         .filter(|s| s.id() == action && !s.alias && !s.keys.is_empty())
-                        .filter_map(|s| romail_core::keys::normalize_keys(s.keys).ok())
+                        .map(|s| s.spec().keys)
                         .collect();
                     defaults == [keys.clone()]
                 };

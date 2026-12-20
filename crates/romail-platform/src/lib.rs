@@ -60,6 +60,8 @@
 pub mod activity;
 pub mod appearance;
 pub mod clipboard;
+#[cfg(windows)]
+pub mod credentials;
 pub mod fake;
 pub mod keychain;
 #[cfg(target_os = "macos")]

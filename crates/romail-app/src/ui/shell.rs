@@ -1121,7 +1121,7 @@ impl Shell {
         });
         // Full-screen windows have no traffic lights to leave room for, and
         // neither has a toolbar that starts to the right of the sidebar.
-        let lights = if leading_window_controls && !window.is_fullscreen() {
+        let lights = if !cfg!(windows) && leading_window_controls && !window.is_fullscreen() {
             TRAFFIC_LIGHTS_WIDTH
         } else {
             16.
@@ -1146,11 +1146,14 @@ impl Shell {
             .bg(theme.glass_chrome)
             .border_b_1()
             .border_color(theme.border)
-            .window_control_area(WindowControlArea::Drag)
-            .on_click(|event, window, _| {
-                if event.click_count() == 2 {
-                    window.titlebar_double_click();
-                }
+            .when(!cfg!(windows), |toolbar| {
+                toolbar
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_click(|event, window, _| {
+                        if event.click_count() == 2 {
+                            window.titlebar_double_click();
+                        }
+                    })
             })
             .child(
                 div()
@@ -1430,20 +1433,22 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(
+            .when(!cfg!(windows), |sidebar| {
                 // Room for the traffic lights; drags the window like a title bar.
-                div()
-                    .id("sidebar-titlebar")
-                    .flex_none()
-                    .h(theme.titlebar_height)
-                    .bg(theme.glass_sidebar)
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_click(|event, window, _| {
-                        if event.click_count() == 2 {
-                            window.titlebar_double_click();
-                        }
-                    }),
-            )
+                sidebar.child(
+                    div()
+                        .id("sidebar-titlebar")
+                        .flex_none()
+                        .h(theme.titlebar_height)
+                        .bg(theme.glass_sidebar)
+                        .window_control_area(WindowControlArea::Drag)
+                        .on_click(|event, window, _| {
+                            if event.click_count() == 2 {
+                                window.titlebar_double_click();
+                            }
+                        }),
+                )
+            })
             .child(div().flex_1().min_h_0().child(self.sidebar.clone()));
         SplitPane::new(
             "sidebar-split",

@@ -168,6 +168,7 @@ impl Stack {
                 notifier: fakes.notifier.clone(),
                 widget: Some(fakes.widget.clone()),
                 events,
+                #[cfg(unix)]
                 termination: None,
             },
         };

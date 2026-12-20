@@ -479,8 +479,8 @@ pub fn sign_in(service: &GmailService, mock: &MockGmail, email: &str) -> Result<
 /// The app uses [`BackendParts::native`]; tests pass fakes and temp paths.
 pub struct BackendParts {
     pub tokens: Arc<dyn TokenStore>,
-    /// The MCP token and the IMAP accounts' app passwords: the Keychain in
-    /// the app, a memory store in demo mode and tests.
+    /// The MCP token and IMAP app passwords use the system credential store
+    /// in the app and a memory store in demo mode.
     pub secrets: Arc<dyn SecretStore>,
     /// Which certificate authorities IMAP / SMTP connections trust. Always
     /// the public roots in the app; demo mode and tests add the mock
@@ -539,6 +539,12 @@ impl BackendParts {
                 Arc::new(MemorySecretStore::default()),
             )
         } else {
+            #[cfg(windows)]
+            {
+                let credentials = Arc::new(romail_platform::credentials::WindowsCredentialStore);
+                (credentials.clone(), credentials)
+            }
+            #[cfg(not(windows))]
             (
                 romail_gmail::default_token_store(&config.paths),
                 Arc::new(romail_platform::keychain::KeychainSecretStore::new()),
@@ -556,6 +562,7 @@ impl BackendParts {
                 widget,
                 // Once per process; a second backend in the same process
                 // (never in the app) simply has no signal guard.
+                #[cfg(unix)]
                 termination: romail_platform::signals::install(events.clone()).ok(),
                 events,
             },

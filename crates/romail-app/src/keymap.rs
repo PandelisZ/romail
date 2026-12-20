@@ -31,6 +31,7 @@ use gpui::{
     actions,
 };
 use romail_core::keys::{self, BindingSpec, ConflictKind, KeymapOverrides};
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 /// Context names (see the table above).
@@ -284,9 +285,10 @@ impl Shortcut {
     }
     /// This default as a [`BindingSpec`] (keys in the canonical spelling).
     pub fn spec(&self) -> BindingSpec {
+        let shortcuts = platform_keys(self.keys);
         BindingSpec {
             action: self.id().to_owned(),
-            keys: keys::normalize_keys(self.keys).unwrap_or_else(|_| self.keys.to_owned()),
+            keys: keys::normalize_keys(&shortcuts).unwrap_or_else(|_| shortcuts.into_owned()),
             context: self.context.map(str::to_owned),
         }
     }
@@ -294,10 +296,62 @@ impl Shortcut {
 
 const SWITCH_ACCOUNT: &str = "romail::SwitchAccount";
 
+pub(crate) fn platform_keys(keys: &str) -> Cow<'_, str> {
+    if cfg!(windows) && keys.contains("cmd-") {
+        Cow::Owned(keys.replace("cmd-", "ctrl-"))
+    } else {
+        Cow::Borrowed(keys)
+    }
+}
+
+pub(crate) fn primary_modifier(modifiers: gpui::Modifiers) -> bool {
+    modifiers.platform || (cfg!(windows) && modifiers.control)
+}
+
+/// Register pane-specific bindings, with Control equivalents on Windows.
+pub(crate) fn bind_local_keys(cx: &mut App, bindings: impl IntoIterator<Item = KeyBinding>) {
+    #[cfg(windows)]
+    let bindings = {
+        use gpui::AsKeystroke;
+
+        bindings
+            .into_iter()
+            .flat_map(|binding| {
+                let strokes = binding.keystrokes();
+                let uses_command = strokes.iter().any(|stroke| {
+                    let modifiers = stroke.as_keystroke().modifiers;
+                    modifiers.platform && !modifiers.control
+                });
+                let equivalent = uses_command
+                    .then(|| {
+                        let keys = strokes
+                            .iter()
+                            .map(|stroke| stroke.as_keystroke().unparse(gpui::OperatingSystem::Mac))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        KeyBinding::load(
+                            &platform_keys(&keys),
+                            binding.action().boxed_clone(),
+                            binding.predicate(),
+                            false,
+                            binding.action_input(),
+                            cx,
+                        )
+                        .ok()
+                    })
+                    .flatten();
+                std::iter::once(binding).chain(equivalent)
+            })
+            .collect::<Vec<_>>()
+    };
+    cx.bind_keys(bindings);
+}
+
 /// Human form of GPUI keystroke syntax: `"cmd-enter"` -> `⌘↵`,
 /// `"g i"` -> `g i` (keystrokes of a sequence stay space-separated).
 pub fn display_keys(keys: &str) -> String {
-    keys.split(' ')
+    platform_keys(keys)
+        .split(' ')
         .filter(|k| !k.is_empty())
         .map(display_keystroke)
         .collect::<Vec<_>>()
@@ -331,7 +385,17 @@ fn display_keystroke(keystroke: &str) -> String {
     };
     // One order whatever the spelling (`cmd-shift-a` and the canonical
     // `shift-cmd-a` of a saved override both read `⌘⇧a`).
-    for (name, symbol) in [("ctrl", "⌃"), ("alt", "⌥"), ("cmd", "⌘"), ("shift", "⇧")] {
+    let labels = if cfg!(windows) {
+        [
+            ("ctrl", "Ctrl+"),
+            ("alt", "Alt+"),
+            ("cmd", "Win+"),
+            ("shift", "Shift+"),
+        ]
+    } else {
+        [("ctrl", "⌃"), ("alt", "⌥"), ("cmd", "⌘"), ("shift", "⇧")]
+    };
+    for (name, symbol) in labels {
         if modifiers.contains(&name) {
             out.push_str(symbol);
         }
@@ -340,6 +404,12 @@ fn display_keystroke(keystroke: &str) -> String {
         if !matches!(*m, "ctrl" | "alt" | "cmd" | "shift") {
             out.push_str(m);
         }
+    }
+    if cfg!(windows) && !modifiers.is_empty() {
+        let mut characters = key.chars();
+        out.extend(characters.next().into_iter().flat_map(char::to_uppercase));
+        out.push_str(characters.as_str());
+        return out;
     }
     out.push_str(match key {
         "enter" => "↵",
@@ -742,7 +812,7 @@ impl EffectiveShortcut {
     fn from_default(shortcut: &Shortcut, customized: bool) -> Self {
         Self {
             action: shortcut.id(),
-            keys: shortcut.keys.to_owned(),
+            keys: platform_keys(shortcut.keys).into_owned(),
             context: shortcut.context,
             title: shortcut.title,
             section: shortcut.section,
@@ -771,7 +841,7 @@ pub fn overrides() -> KeymapOverrides {
 fn valid_override(shortcut: &Shortcut, keys: &[String]) -> Option<Vec<String>> {
     keys.iter()
         .map(|k| {
-            keys::normalize_keys(k)
+            keys::normalize_keys(&platform_keys(&k.to_ascii_lowercase()))
                 .ok()
                 .filter(|k| keys::validate_binding(k, shortcut.context).is_ok())
         })
@@ -898,7 +968,8 @@ pub fn check_binding(action: &str, keys: &str) -> Result<(String, Vec<String>), 
         .iter()
         .find(|s| s.id() == action && s.customizable())
         .ok_or(BindingProblem::NotCustomizable)?;
-    let keys = keys::normalize_keys(keys).map_err(|e| BindingProblem::Invalid(e.to_string()))?;
+    let keys = keys::normalize_keys(&platform_keys(&keys.to_ascii_lowercase()))
+        .map_err(|e| BindingProblem::Invalid(e.to_string()))?;
     keys::validate_binding(&keys, shortcut.context)
         .map_err(|e| BindingProblem::Invalid(e.to_string()))?;
     let effective = effective_shortcuts();
@@ -1156,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_displayed_with_mac_symbols() {
+    fn key_labels_use_the_platform_modifiers() {
         let shortcuts = default_shortcuts();
         let display = |keys: &str| {
             shortcuts
@@ -1165,14 +1236,23 @@ mod tests {
                 .map(Shortcut::display_keys)
                 .unwrap()
         };
-        assert_eq!(display("cmd-enter"), "⌘↵");
-        assert_eq!(display("cmd-shift-backspace"), "⌘⇧⌫");
+        if cfg!(windows) {
+            assert_eq!(display("cmd-enter"), "Ctrl+Enter");
+            assert_eq!(display("cmd-shift-backspace"), "Ctrl+Shift+Backspace");
+            assert_eq!(display("shift-u"), "Shift+U");
+            assert_eq!(display_keys("cmd--"), "Ctrl+-");
+            assert_eq!(display_keys("cmd-k"), "Ctrl+K");
+            assert_eq!(keys_of(ToggleCommandPalette.name()), ["ctrl-k"]);
+        } else {
+            assert_eq!(display("cmd-enter"), "⌘↵");
+            assert_eq!(display("cmd-shift-backspace"), "⌘⇧⌫");
+            assert_eq!(display("shift-u"), "⇧u");
+            assert_eq!(display_keys("cmd--"), "⌘-");
+            assert_eq!(display_keys("cmd-k"), "⌘k");
+        }
         assert_eq!(display("g i"), "g i");
-        assert_eq!(display("shift-u"), "⇧u");
         assert_eq!(display("escape"), "esc");
-        assert_eq!(display_keystroke("cmd--"), "⌘-");
         assert_eq!(display_keystroke("-"), "-");
-        assert_eq!(display_keys("cmd-k"), "⌘k");
         assert_eq!(display_keys("g  i"), "g i");
         assert_eq!(display_keys_for("romail::Archive").as_deref(), Some("e"));
         assert_eq!(
@@ -1287,7 +1367,7 @@ mod tests {
             // Kept in the canonical spelling.
             assert_eq!(
                 keys_of(Archive.name()),
-                [keys::normalize_keys("cmd-shift-e").unwrap()]
+                [keys::normalize_keys(&platform_keys("cmd-shift-e")).unwrap()]
             );
             assert_eq!(hint::<Archive>(), display_keys("cmd-shift-e"));
             assert_eq!(
@@ -1373,7 +1453,10 @@ mod tests {
         );
         // A free key is accepted in its canonical spelling.
         let (keys, _) = check_binding(Archive.name(), "shift-cmd-e").unwrap();
-        assert_eq!(keys, keys::normalize_keys("cmd-shift-e").unwrap());
+        assert_eq!(
+            keys,
+            keys::normalize_keys(&platform_keys("cmd-shift-e")).unwrap()
+        );
     }
 
     #[test]

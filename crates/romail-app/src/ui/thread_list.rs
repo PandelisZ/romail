@@ -1476,7 +1476,7 @@ impl ThreadList {
                 let modifiers = event.modifiers();
                 if modifiers.shift {
                     this.extend_to(ix, cx);
-                } else if modifiers.platform {
+                } else if crate::keymap::primary_modifier(modifiers) {
                     this.toggle_index(ix, cx);
                 } else {
                     this.select(ix, cx);

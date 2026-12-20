@@ -614,8 +614,8 @@ fn details_quotes_links_and_copy_work_from_the_keyboard(cx: &mut TestAppContext)
     keys(cx, "q");
     assert!(!reader.read_with(cx, |reader, _| reader.quotes_shown(cursor)));
 
-    // `cmd-c` copies the message as text, quoted part included.
-    keys(cx, "cmd-c");
+    // Copy the message as text, quoted part included.
+    keys(cx, if cfg!(windows) { "ctrl-c" } else { "cmd-c" });
     let copied = cx
         .read_from_clipboard()
         .and_then(|item| item.text())

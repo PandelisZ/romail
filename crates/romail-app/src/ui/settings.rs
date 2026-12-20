@@ -38,7 +38,7 @@ pub mod pages;
 pub mod prefs;
 pub mod rows;
 
-use crate::keymap::{AddAccount, Cancel, Confirm, SelectNext, SelectPrev, display_keys};
+use crate::keymap::{self, AddAccount, Cancel, Confirm, SelectNext, SelectPrev, display_keys};
 use crate::persist;
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, ThemeMode, hex_color, radius, space, text};
@@ -1207,7 +1207,7 @@ impl Settings {
         let modifiers = event.keystroke.modifiers;
         if self.editing.is_some() {
             // `cmd-enter` saves a multi-line value (plain `enter` is a line break).
-            if key == "enter" && modifiers.platform {
+            if key == "enter" && keymap::primary_modifier(modifiers) {
                 self.commit_edit(window, cx);
                 cx.stop_propagation();
             }

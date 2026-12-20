@@ -182,8 +182,9 @@ impl McpRuntime {
 /// bundle: `Romail.app/Contents/MacOS/romail-mcp`; in a build tree:
 /// `target/<profile>/romail-mcp`).
 pub fn bridge_path() -> PathBuf {
+    let name = format!("romail-mcp{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("romail-mcp")))
-        .unwrap_or_else(|| PathBuf::from("romail-mcp"))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
+        .unwrap_or_else(|| PathBuf::from(name))
 }

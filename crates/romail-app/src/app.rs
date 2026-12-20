@@ -51,8 +51,8 @@ Options:
   --light | --dark       Force a theme (default: follow the system)
   --window-size <WxH>    Open the window at this size, e.g. 1440x900
   --keys <KEYSTROKES>    After start-up, type these keystrokes (GPUI syntax,
-                         space separated, e.g. \"j j enter\" or \"cmd-k\")
-  --perf                 Show the frame-time overlay (also cmd-alt-p)
+                         space separated, e.g. \"j j enter\")
+  --perf                 Show the frame-time overlay
   --perf-report <SECS>   Move through the list for SECS seconds from the moment
                          the window opens (so during the first sync and the
                          download of older mail), print the frame build times
@@ -494,9 +494,9 @@ pub fn main_window_options(options: &LaunchOptions, cx: &App) -> WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("Romail".into()),
-            // The app draws a unified toolbar; the system draws only the
-            // traffic lights, on the glass sidebar.
-            appears_transparent: true,
+            // GPUI uses the system caption buttons on Windows. The unified
+            // toolbar sits beneath that caption.
+            appears_transparent: !cfg!(windows),
             traffic_light_position: Some(point(px(TRAFFIC_LIGHTS.0), px(TRAFFIC_LIGHTS.1))),
         }),
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
@@ -587,7 +587,7 @@ fn automate(
                 .ok();
         }
         for key in keys {
-            let Some(keystroke) = parse_keystroke(&key) else {
+            let Some(keystroke) = parse_keystroke(&keymap::platform_keys(&key)) else {
                 continue;
             };
             window
