@@ -84,6 +84,8 @@ actions!(
         TogglePerfOverlay,
         /// `cmd-alt-t`: cycle System → Light → Dark.
         ToggleTheme,
+        /// `cmd-shift-alt-t`: cycle colour theme (Default, Paper, Nord, Forest, Rosé Pine, custom).
+        CycleColorTheme,
         // ---- generic ----
         /// `escape`: close the topmost overlay / leave the reader / clear selection.
         Cancel,
@@ -587,6 +589,13 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             None,
             ToggleTheme,
             "Switch theme (system / light / dark)",
+            Application
+        ),
+        shortcut!(
+            "cmd-shift-alt-t",
+            None,
+            CycleColorTheme,
+            "Next colour theme",
             Application
         ),
         shortcut!("cmd-n", None, Compose, "Compose", Compose),

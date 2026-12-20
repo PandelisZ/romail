@@ -48,7 +48,9 @@ Options:
                          after start-up (shows the one-time-code popup)
   --mcp                  Turn the built-in MCP server on for this run
   --data-dir <DIR>       Store the database, attachments and UI state in DIR
-  --light | --dark       Force a theme (default: follow the system)
+  --light | --dark       Force light or dark appearance (default: follow system)
+  --theme <NAME>         Select a colour theme (default, paper, nord, forest,
+                         rose-pine, or a custom theme from themes/)
   --window-size <WxH>    Open the window at this size, e.g. 1440x900
   --keys <KEYSTROKES>    After start-up, type these keystrokes (GPUI syntax,
                          space separated, e.g. \"j j enter\")
@@ -86,6 +88,8 @@ pub struct LaunchOptions {
     pub data_dir: Option<PathBuf>,
     /// `Some(true)` = dark, `Some(false)` = light, `None` = follow the system.
     pub dark: Option<bool>,
+    /// Colour theme id (`--theme <NAME>`): overrides saved/config theme name.
+    pub theme: Option<String>,
     pub window_size: Option<(f32, f32)>,
     /// Keystrokes to type once the window is up (automation).
     pub keys: Vec<String>,
@@ -203,6 +207,7 @@ impl LaunchOptions {
                 "-h" | "--help" => options.help = true,
                 "--dark" => options.dark = Some(true),
                 "--light" => options.dark = Some(false),
+                "--theme" => options.theme = Some(value("a theme name")?),
                 "--perf" => options.perf = true,
                 "--mcp" => options.mcp = true,
                 _ => return Err(format!("unknown argument `{arg}`")),
@@ -224,15 +229,28 @@ impl LaunchOptions {
         Some(if self.demo { base.demo() } else { base })
     }
 
-    fn theme_mode(&self, saved: &UiState) -> ThemeMode {
+    fn theme_mode(&self, saved: &UiState, config: Option<&romail_core::config::UiConfig>) -> ThemeMode {
         match self.dark {
             Some(true) => ThemeMode::Dark,
             Some(false) => ThemeMode::Light,
             None => saved
                 .theme
                 .as_deref()
+                .or_else(|| config.map(|ui| ui.theme.as_str()))
                 .map_or(ThemeMode::System, ThemeMode::from_config),
         }
+    }
+
+    fn theme_name<'a>(
+        &'a self,
+        saved: &'a UiState,
+        config: Option<&'a romail_core::config::UiConfig>,
+    ) -> &'a str {
+        self.theme
+            .as_deref()
+            .or(saved.theme_name.as_deref())
+            .or_else(|| config.and_then(|ui| ui.theme_name.as_deref()))
+            .unwrap_or(crate::theme::DEFAULT_THEME_ID)
     }
 }
 
@@ -248,6 +266,18 @@ pub const SCREENSHOT_SUPPORTED: bool = cfg!(feature = "screenshot");
 /// Must run on the main thread before the application starts (the
 /// notification delegate is installed here).
 pub fn open_backend(options: &LaunchOptions) -> romail_core::Result<Backend> {
+    let events = Arc::new(romail_core::event::EventBus::new());
+    let notifier = Arc::new(romail_platform::notifications::UserNotifier::new(
+        events.clone(),
+    ));
+    open_backend_with(options, events, notifier)
+}
+
+fn open_backend_with(
+    options: &LaunchOptions,
+    events: Arc<romail_core::event::EventBus<romail_core::platform::PlatformEvent>>,
+    notifier: Arc<dyn romail_core::platform::Notifier>,
+) -> romail_core::Result<Backend> {
     let paths = options.paths().ok_or_else(|| {
         romail_core::Error::Config("cannot determine where to keep Romail's data".into())
     })?;
@@ -260,7 +290,9 @@ pub fn open_backend(options: &LaunchOptions) -> romail_core::Result<Backend> {
             threads: options.demo_threads,
             code_after: options.demo_code_after.map(Duration::from_secs),
         };
-        let mut backend = Backend::open_demo(config, &demo, BackendParts::native)?;
+        let mut backend = Backend::open_demo(config, &demo, move |cfg| {
+            BackendParts::native_with(cfg, events, notifier)
+        })?;
         // Automation needs the same canvas every time: the scripted one.
         let automation = options.screenshot.is_some()
             || options.perf_report.is_some()
@@ -270,7 +302,7 @@ pub fn open_backend(options: &LaunchOptions) -> romail_core::Result<Backend> {
             integration::canvas::DemoCanvas::from_env(automation, |name| std::env::var(name).ok());
         Ok(backend)
     } else {
-        let parts = BackendParts::native(&config);
+        let parts = BackendParts::native_with(&config, events, notifier);
         Backend::open(config, parts)
     }
 }
@@ -281,31 +313,41 @@ pub fn run(options: LaunchOptions) {
     if let Some(quit) = options.startup_trace {
         crate::startup::enable(quit);
     }
-    let backend = match open_backend(&options) {
-        Ok(backend) => Arc::new(backend),
-        Err(error) => {
-            eprintln!("romail: cannot start: {error}");
-            std::process::exit(1);
-        }
-    };
-    crate::startup::mark(crate::startup::BACKEND_OPEN);
-    {
-        // Read the first page of mail while AppKit and GPUI start.
-        let services = backend.services();
-        crate::startup::prefetch(
-            services.store,
-            services.service,
-            crate::ui::thread_list::PAGE_SIZE as u32,
-        );
-    }
-    // A screenshot run must be reproducible: no saved bounds, nothing written.
+    crate::startup::set_launching();
+    // Install the notification delegate on the main thread before NSApplication
+    // finishes launching, then open SQLite + prefetch the first page on a
+    // background thread IN PARALLEL with the ~90 ms GPUI / AppKit startup.
+    let platform_events = Arc::new(romail_core::event::EventBus::new());
+    let notifier: Arc<dyn romail_core::platform::Notifier> = Arc::new(
+        romail_platform::notifications::UserNotifier::new(platform_events.clone()),
+    );
     let state_file = match options.screenshot {
         Some(_) => None,
         None => options
             .paths()
             .map(|paths| paths.data_dir.join(persist::FILE_NAME)),
     };
-    let saved = state_file.as_deref().map(UiState::load).unwrap_or_default();
+    let startup_handle = {
+        let options = options.clone();
+        let events = platform_events.clone();
+        let state_file = state_file.clone();
+        std::thread::Builder::new()
+            .name("romail-startup".into())
+            .spawn(move || {
+                let saved = state_file.as_deref().map(UiState::load).unwrap_or_default();
+                let backend = open_backend_with(&options, events, notifier).map(Arc::new)?;
+                crate::startup::mark(crate::startup::BACKEND_OPEN);
+                let services = backend.services();
+                crate::startup::prefetch_now(
+                    services.store,
+                    services.service,
+                    crate::ui::thread_list::PAGE_SIZE as u32,
+                );
+                Ok::<_, romail_core::Error>((backend, saved))
+            })
+            .expect("could not spawn startup thread")
+    };
+
     // A2: closing the window keeps Romail running (sync, notifications,
     // the one-time-code popup, the canvas schedule); the Dock icon, a link
     // or a notification brings the window back, and cmd-q quits.
@@ -318,12 +360,25 @@ pub fn run(options: LaunchOptions) {
     }
     crate::startup::mark("gpui_created");
     // `romail://` links (widget rows, other apps) arrive here.
-    let link_events = backend.pipeline.events().clone();
+    let link_events = platform_events;
     application.on_open_urls(move |urls| {
         romail_platform::urls::dispatch(&urls, &link_events);
     });
+    let mut startup_handle = Some(startup_handle);
     application.run(move |cx: &mut App| {
         crate::startup::mark(crate::startup::APP_READY);
+        let (backend, saved) = match startup_handle
+            .take()
+            .expect("startup handle")
+            .join()
+            .expect("startup thread panicked")
+        {
+            Ok(ready) => ready,
+            Err(error) => {
+                eprintln!("romail: cannot start: {error}");
+                std::process::exit(1);
+            }
+        };
         persist::install(state_file, saved, cx);
         AppState::install(backend.services(), cx);
         crate::startup::mark("state_installed");
@@ -337,18 +392,25 @@ pub fn run(options: LaunchOptions) {
             cx,
         );
         crate::startup::mark("init_done");
-        integration::ui::install(backend.clone(), cx);
-        crate::updates::install(&options, cx);
+        integration::ui::install_core(backend.clone(), cx);
         {
             let reopen = options.clone();
             integration::ui::set_reopen(move |cx| reopen_main_window(&reopen, cx), cx);
         }
         crate::startup::mark(crate::startup::APP_INIT);
+        let first_frame = crate::startup::on_first_frame();
         let open = open_main_window(&options, cx);
         cx.spawn(async move |cx| match open.await {
             Ok(window) => {
-                // The window has painted from the cache; only now start the
-                // sync workers and everything else that needs the network.
+                // Wait for the first frame to paint & present before running
+                // AppKit menu bar setup (20-30 ms), avatars DB, observers,
+                // Sparkle, learning, and background sync workers. Bounded so
+                // an occluded window still finishes initializing.
+                let fallback = cx
+                    .background_executor()
+                    .timer(Duration::from_millis(250));
+                futures::future::select(std::pin::pin!(first_frame.recv()), std::pin::pin!(fallback))
+                    .await;
                 let starting = backend.clone();
                 let offline = options.offline;
                 let started = std::thread::Builder::new()
@@ -357,15 +419,6 @@ pub fn run(options: LaunchOptions) {
                         if offline {
                             tracing::info!("--offline: showing the cache, nothing is synced");
                             return;
-                        }
-                        // Let the first page reach the screen before the
-                        // workers compete for the disk and the CPU (bounded:
-                        // an empty mailbox never paints a page).
-                        let deadline = std::time::Instant::now() + Duration::from_millis(400);
-                        while !crate::startup::reached(crate::startup::FIRST_PAGE_PRESENTED)
-                            && std::time::Instant::now() < deadline
-                        {
-                            std::thread::sleep(Duration::from_millis(5));
                         }
                         if let Err(error) = starting.start() {
                             tracing::error!(%error, "background services failed to start");
@@ -377,6 +430,9 @@ pub fn run(options: LaunchOptions) {
                 cx.update(|cx| {
                     cx.activate(true);
                     install_menus(cx);
+                    crate::theme::watch_system(cx);
+                    integration::ui::install_deferred(cx);
+                    crate::updates::install(&options, cx);
                     integration::ui::main_window_ready(window, cx);
                     let events = backend.pipeline.events().clone();
                     romail_platform::urls::dispatch(&options.links, &events);
@@ -399,8 +455,20 @@ pub fn run(options: LaunchOptions) {
 /// beforehand (`AppState`, the UI-state store) are left alone.
 pub fn init(options: &LaunchOptions, cx: &mut App) {
     let saved = persist::get(cx);
-    let mode = options.theme_mode(&saved);
-    Theme::install(Theme::resolve(mode, cx.window_appearance()), cx);
+    let (ui_cfg, themes_dir) = cx
+        .try_global::<AppState>()
+        .map(|s| (Some(s.config.ui.clone()), Some(s.config.paths.themes_dir())))
+        .unwrap_or((None, None));
+    let mode = options.theme_mode(&saved, ui_cfg.as_ref());
+    let theme_id = options.theme_name(&saved, ui_cfg.as_ref());
+    let spec = Arc::new(
+        crate::theme::load_theme_by_id(theme_id, themes_dir.as_deref())
+            .unwrap_or_else(crate::theme::default_theme),
+    );
+    Theme::install(
+        Theme::resolve_with_spec(spec, mode, cx.window_appearance()),
+        cx,
+    );
     crate::startup::mark("theme_installed");
     keymap::bind_default_keys(cx);
     text_input::bind_keys(cx);
@@ -575,7 +643,11 @@ fn open_main_window(
         (None, Some(ui)) => (ui.translucency, ui.high_contrast),
         (None, None) => (None, None),
     };
-    crate::theme::follow_system(translucency, high_contrast, cx);
+    if crate::startup::launching() {
+        crate::theme::apply_system_snapshot(translucency, high_contrast, cx);
+    } else {
+        crate::theme::follow_system(translucency, high_contrast, cx);
+    }
     crate::startup::mark("system_theme_followed");
     let window_options = main_window_options(options, cx);
     crate::startup::mark(crate::startup::WINDOW_REQUESTED);
@@ -1018,12 +1090,16 @@ mod tests {
 
         let saved = UiState {
             theme: Some("dark".into()),
+            theme_name: Some("nord".into()),
             ..UiState::default()
         };
-        assert_eq!(real.theme_mode(&saved), ThemeMode::Dark, "saved choice");
-        assert_eq!(real.theme_mode(&UiState::default()), ThemeMode::System);
-        let forced = parse(&["--light"]).unwrap();
-        assert_eq!(forced.theme_mode(&saved), ThemeMode::Light, "flag wins");
+        assert_eq!(real.theme_mode(&saved, None), ThemeMode::Dark, "saved choice");
+        assert_eq!(real.theme_mode(&UiState::default(), None), ThemeMode::System);
+        let forced = parse(&["--light", "--theme", "paper"]).unwrap();
+        assert_eq!(forced.theme_mode(&saved, None), ThemeMode::Light, "flag wins");
+        assert_eq!(real.theme_name(&saved, None), "nord");
+        assert_eq!(forced.theme_name(&saved, None), "paper", "flag wins");
+        assert_eq!(real.theme_name(&UiState::default(), None), "default");
     }
 
     #[test]

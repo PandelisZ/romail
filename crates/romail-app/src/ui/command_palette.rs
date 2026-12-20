@@ -86,6 +86,8 @@ pub enum PaletteTarget {
     /// `None` is the unified view.
     Account(Option<AccountId>),
     Thread(ThreadKey),
+    /// Switch to a colour theme by id.
+    Theme(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,6 +474,28 @@ impl CommandPalette {
         };
         items.sort_by_key(|item| order(item).unwrap_or(usize::MAX));
 
+        // Colour themes (5 built-in + custom themes from `<data_dir>/themes/`).
+        let themes_dir = crate::ui::settings::themes_dir(cx);
+        for spec in crate::theme::discover_themes(themes_dir.as_deref()) {
+            let active = spec.id == theme.id.as_ref();
+            let preview = spec.preview(theme.dark, theme.env.accent);
+            items.push(PaletteItem {
+                target: PaletteTarget::Theme(spec.id),
+                title: format!("Theme: {}", spec.name),
+                detail: if active {
+                    format!("Active · {}", spec.description)
+                } else {
+                    spec.description
+                },
+                keys: String::new(),
+                kind: Kind::Command,
+                icon: IconName::Dot,
+                color: Some(preview.accent),
+                recent: false,
+                thread_scoped: false,
+            });
+        }
+
         // Shared labels, then labels per account.
         for shared in mailbox.shared_labels() {
             items.push(PaletteItem {
@@ -800,6 +824,17 @@ impl CommandPalette {
             PaletteTarget::Thread(key) => {
                 cx.emit(DismissEvent);
                 open_thread(&self.mailbox, key, window, cx);
+            }
+            PaletteTarget::Theme(id) => {
+                cx.emit(DismissEvent);
+                let spec = crate::ui::settings::set_color_theme(&id, cx);
+                crate::ui::components::toast::show(
+                    crate::ui::components::toast::Toast::new(format!(
+                        "Colour theme: {}",
+                        spec.name
+                    )),
+                    cx,
+                );
             }
         }
     }

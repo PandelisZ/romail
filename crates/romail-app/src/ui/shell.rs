@@ -56,7 +56,9 @@ use crate::ui::reader::Reader;
 use crate::ui::search::SearchBar;
 use crate::ui::settings::mcp_confirm::McpConfirm;
 use crate::ui::settings::rows::RowId as SettingsRow;
-use crate::ui::settings::{Page as SettingsPage, Settings, set_theme_mode};
+use crate::ui::settings::{
+    Page as SettingsPage, Settings, cycle_color_theme, set_theme_mode,
+};
 use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
@@ -1429,6 +1431,11 @@ impl Shell {
         toast::show(Toast::new(format!("Theme: {}", mode.label())), cx);
     }
 
+    fn cycle_color_theme(&mut self, cx: &mut Context<Self>) {
+        let spec = cycle_color_theme(cx);
+        toast::show(Toast::new(format!("Colour theme: {}", spec.name)), cx);
+    }
+
     /// What the window header calls the list on screen. The Outbox,
     /// Scheduled and Contacts lists take the place of the mailbox in the
     /// list pane, so they name the header while they are shown.
@@ -2005,7 +2012,10 @@ fn save_window_bounds(window: &Window, cx: &mut App) {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !crate::startup::reached(crate::startup::FIRST_FRAME) {
-            window.on_next_frame(|_, _| crate::startup::mark(crate::startup::FIRST_FRAME));
+            window.on_next_frame(|_, _| {
+                crate::startup::mark(crate::startup::FIRST_FRAME);
+                crate::startup::notify_first_frame();
+            });
         }
         self.perf.begin_frame();
         if let Some(pane) = self.focused_pane(window, cx) {
@@ -2358,6 +2368,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &km::ToggleTheme, _, cx| {
                 this.toggle_theme(cx);
+            }))
+            .on_action(cx.listener(|this, _: &km::CycleColorTheme, _, cx| {
+                this.cycle_color_theme(cx);
             }))
             .size_full()
             .flex()

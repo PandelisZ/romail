@@ -2,7 +2,7 @@
 //! Pure reads; changing a value is `Settings::apply` in the parent module.
 
 use super::prefs::{self, Density, describe_minute, describe_seconds, presets_with};
-use super::rows::{Row, RowId, TextKind};
+use super::rows::{Row, RowId, TextKind, ThemeOption};
 use super::{Page, Settings};
 use crate::brand::Illustration;
 use crate::format;
@@ -162,9 +162,30 @@ impl Settings {
 
     fn general_rows(&self, cx: &App) -> Vec<Row> {
         let config = &AppState::get(cx).config;
-        let mode = Theme::get(cx).mode;
+        let current_theme = Theme::get(cx);
+        let mode = current_theme.mode;
         let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
         let density = prefs::density(cx);
+        let theme_options: Vec<ThemeOption> = self
+            .themes
+            .iter()
+            .map(|spec| ThemeOption {
+                id: spec.id.clone(),
+                name: spec.name.clone(),
+                description: spec.description.clone(),
+                builtin: spec.builtin,
+            })
+            .collect();
+        let active_theme_idx = self
+            .themes
+            .iter()
+            .position(|spec| spec.id == current_theme.id.as_ref())
+            .unwrap_or(0);
+        let active_theme_desc = self
+            .themes
+            .get(active_theme_idx)
+            .map(|spec| spec.description.clone())
+            .unwrap_or_default();
         let mut rows = vec![
             Row::header("Appearance"),
             Row::choice(
@@ -180,6 +201,16 @@ impl Settings {
                 Density::ALL.iter().position(|d| *d == density).unwrap_or(0),
             )
             .help("Height of the rows in the conversation list."),
+            Row::themes(
+                RowId::ColorTheme,
+                "Colour theme",
+                theme_options,
+                active_theme_idx,
+            )
+            .help(active_theme_desc),
+            Row::button(RowId::OpenThemesFolder, "Open themes folder…").help(
+                "Add custom .toml themes in this folder; an example template is created for you.",
+            ),
             Row::toggle(
                 RowId::DayHeaders,
                 "Group conversations by day",

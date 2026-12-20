@@ -65,7 +65,9 @@ pub struct LearningStack {
     /// Whether Roder is busy with something the user asked for.
     busy: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The learned rules, for the pipeline (reloaded after every change).
-    rules: RwLock<Vec<LearnedRule>>,
+    /// `None` until first read or [`Self::reload_rules`], so startup never
+    /// blocks on SQLite before the first frame.
+    rules: RwLock<Option<Vec<LearnedRule>>>,
     /// One beat at a time.
     beating: Mutex<()>,
     /// Signalled after a beat changed what is shown (the UI listens; at
@@ -96,7 +98,6 @@ impl LearningStack {
             },
             record,
         );
-        let rules = learn.list_rules().unwrap_or_default();
         Self {
             learn,
             mail,
@@ -106,7 +107,7 @@ impl LearningStack {
             config,
             ai,
             busy,
-            rules: RwLock::new(rules),
+            rules: RwLock::new(None),
             beating: Mutex::new(()),
             changed: async_channel::bounded(1),
         }
@@ -179,10 +180,19 @@ impl LearningStack {
         Ok(outcome)
     }
 
-    fn reload_rules(&self) {
+    pub fn reload_rules(&self) {
         if let Ok(rules) = self.learn.list_rules() {
-            *self.rules.write() = rules;
+            *self.rules.write() = Some(rules);
         }
+    }
+
+    fn current_rules(&self) -> Vec<LearnedRule> {
+        if let Some(rules) = self.rules.read().as_ref() {
+            return rules.clone();
+        }
+        let loaded = self.learn.list_rules().unwrap_or_default();
+        *self.rules.write() = Some(loaded.clone());
+        loaded
     }
 
     pub fn snapshot(&self, now: Timestamp) -> LearnSnapshot {
@@ -191,7 +201,7 @@ impl LearningStack {
             open: suggest::open_for_display(&all),
             automated: suggest::recent_automations(&all, now, ANNOUNCE_DAYS),
             runs: self.learn.list_runs(RUNS_SHOWN).unwrap_or_default(),
-            rules: self.rules.read().clone(),
+            rules: self.current_rules(),
         }
     }
 
@@ -255,7 +265,7 @@ impl LearningStack {
     /// Apply the learned rules to mail that just arrived (pipeline thread).
     /// Returns the conversations that left the Inbox (not announced).
     pub fn on_new_mail(&self, messages: &[Message]) -> HashSet<ThreadKey> {
-        let rules = self.rules.read().clone();
+        let rules = self.current_rules();
         if rules.is_empty() {
             return HashSet::new();
         }

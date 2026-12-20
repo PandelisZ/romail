@@ -1139,9 +1139,21 @@ fn subject_or_none(subject: &str) -> String {
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Loads only while on screen; a newer load supersedes one in
-        // flight (generation guard).
+        // flight (generation guard). During cold start, wait until after the
+        // first frame so Home's queries do not compete with first paint.
         if self.stale {
-            self.load(cx);
+            if crate::startup::launching() {
+                let home = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    let _ = home.update(cx, |this, cx| {
+                        if this.stale {
+                            this.load(cx);
+                        }
+                    });
+                });
+            } else {
+                self.load(cx);
+            }
         }
         let theme = Theme::get(cx).clone();
         let sections = Sections::read(cx);

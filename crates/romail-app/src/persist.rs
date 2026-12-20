@@ -40,6 +40,9 @@ pub struct UiState {
     pub sidebar_hidden: bool,
     /// `"system"`, `"light"` or `"dark"`; `None` = use the config file.
     pub theme: Option<String>,
+    /// Selected colour theme id (`"default"`, `"paper"`, `"nord"`, `"forest"`,
+    /// `"rose-pine"`, or a custom theme slug from `themes/`).
+    pub theme_name: Option<String>,
 }
 
 impl UiState {

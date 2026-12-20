@@ -156,6 +156,23 @@ pub fn install(cx: &mut App) {
     if !cx.has_global::<AppState>() {
         return;
     }
+    // Start-up: apply prefetched settings synchronously so the first frame
+    // already has the saved density with no extra DB query or second layout.
+    if let Some(first) = crate::startup::take_prefs() {
+        if let Some(value) = first.density {
+            let density = Density::from_setting(&value);
+            cx.global_mut::<Prefs>().density = density;
+            apply_density(density, cx);
+        }
+        if let Some(json) = first.send_later
+            && let Ok(times) = serde_json::from_str::<SendLaterTimes>(&json)
+        {
+            let times = times.normalized();
+            cx.global_mut::<Prefs>().send_later = times;
+            apply_send_later(times);
+        }
+        return;
+    }
     let store = AppState::store(cx);
     cx.spawn(async move |cx| {
         let (density, send_later) = cx

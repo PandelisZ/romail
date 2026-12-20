@@ -108,6 +108,7 @@ pub fn menu_bar() -> Vec<MenuSpec> {
                 item!("Assistant", ToggleAiPanel),
                 Separator,
                 item!("Switch Theme", ToggleTheme),
+                item!("Next Colour Theme", CycleColorTheme),
                 item!("Performance Overlay", TogglePerfOverlay),
             ],
         },

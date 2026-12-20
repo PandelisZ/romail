@@ -157,6 +157,37 @@ pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Directory containing custom `.toml` themes for the current data directory.
+pub fn themes_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<AppState>()
+        .map(|state| state.config.paths.themes_dir())
+}
+
+/// Change the active colour theme everywhere and remember it in `ui-state.json`
+/// and `config.toml`.
+pub fn set_color_theme(id: &str, cx: &mut App) -> std::sync::Arc<crate::theme::ThemeSpec> {
+    let dir = themes_dir(cx);
+    let spec = Theme::set_by_id(id, dir.as_deref(), cx);
+    let saved_id = spec.id.clone();
+    persist::update(cx, move |state| state.theme_name = Some(saved_id));
+    let config_id = spec.id.clone();
+    prefs::update_config(cx, move |config| config.ui.theme_name = Some(config_id));
+    cx.refresh_windows();
+    spec
+}
+
+/// Cycle to the next available colour theme (built-in + custom) and remember it.
+pub fn cycle_color_theme(cx: &mut App) -> std::sync::Arc<crate::theme::ThemeSpec> {
+    let dir = themes_dir(cx);
+    let spec = Theme::cycle_theme(dir.as_deref(), cx);
+    let saved_id = spec.id.clone();
+    persist::update(cx, move |state| state.theme_name = Some(saved_id));
+    let config_id = spec.id.clone();
+    prefs::update_config(cx, move |config| config.ui.theme_name = Some(config_id));
+    cx.refresh_windows();
+    spec
+}
+
 /// The pages, in the order of the left column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -310,6 +341,9 @@ pub struct Settings {
     mcp_token: Option<Result<String, String>>,
     mcp_snippets: Vec<(String, String)>,
     mcp_status: Option<McpServerStatus>,
+    /// Available colour themes (5 built-in + custom `.toml` files), discovered
+    /// once when Settings opens so rendering never touches the filesystem.
+    pub(super) themes: Vec<crate::theme::ThemeSpec>,
     /// Capabilities, retention, rules and the shortcut recorder (`more.rs`).
     extra: more::Extra,
     /// Settings › Learning (`learning.rs`).
@@ -437,6 +471,7 @@ impl Settings {
             mcp_token: None,
             mcp_snippets: Vec::new(),
             mcp_status: None,
+            themes: crate::theme::discover_themes(themes_dir(cx).as_deref()),
             extra: more::Extra::default(),
             learning: learning::PageState::default(),
             _subscriptions: subscriptions,
@@ -888,6 +923,33 @@ impl Settings {
             (R::Density, V::Index(i)) => {
                 if let Some(density) = Density::ALL.get(i) {
                     prefs::set_density(*density, cx);
+                }
+            }
+            (R::ColorTheme, V::Index(i)) => {
+                if let Some(spec) = self.themes.get(i).cloned() {
+                    set_color_theme(&spec.id, cx);
+                }
+            }
+            (R::OpenThemesFolder, V::Press) => {
+                if let Some(dir) = themes_dir(cx) {
+                    match crate::theme::ensure_themes_folder(&dir) {
+                        Ok(()) => {
+                            self.themes = crate::theme::discover_themes(Some(&dir));
+                            #[cfg(target_os = "macos")]
+                            let _ = std::process::Command::new("open").arg(&dir).spawn();
+                            toast::show(
+                                Toast::new(format!("Themes folder: {}", dir.display())),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            toast::show(
+                                Toast::error(format!("Could not create themes folder: {error}")),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
                 }
             }
             (R::DayHeaders, V::Bool(on)) => self.config(cx, |c| c.list.day_headers = on),
@@ -1743,6 +1805,88 @@ impl Settings {
                         .child(arrow(at + 1 < options.len(), "›"))
                         .into_any_element()
                 }
+            }
+            Control::Themes {
+                options,
+                selected: at,
+            } => {
+                let dark = theme.dark;
+                let sys_accent = theme.env.accent;
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .max_w(px(430.))
+                    .gap(space::S1_5)
+                    .children(options.iter().enumerate().map(|(option, item)| {
+                        let id = id.clone();
+                        let active = option == *at;
+                        let preview = self
+                            .themes
+                            .get(option)
+                            .map(|spec| spec.preview(dark, sys_accent));
+                        let (bg_dot, surface_dot, accent_dot) = match preview {
+                            Some(p) => (p.background, p.surface, p.accent),
+                            None => (theme.background, theme.sidebar_solid, theme.accent),
+                        };
+                        div()
+                            .a11y(
+                                ("settings-theme", index * 64 + option),
+                                Role::RadioButton,
+                                item.name.clone(),
+                            )
+                            .aria_toggled(if active {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .px(space::S2)
+                            .h(px(26.))
+                            .rounded(radius::MD)
+                            .border_1()
+                            .border_color(if active {
+                                theme.border_focused
+                            } else {
+                                theme.border_strong
+                            })
+                            .bg(if active {
+                                theme.accent_subtle
+                            } else {
+                                theme.control_fill
+                            })
+                            .text_size(text::SM)
+                            .text_color(if active {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            })
+                            .when(!active, |el| {
+                                el.hover(|style| style.bg(theme.surface_hover))
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.cursor = Some(id.clone());
+                                this.apply(id.clone(), Value::Index(option), window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .overflow_hidden()
+                                    .rounded(radius::FULL)
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                                    .child(div().w(px(6.)).h(px(12.)).bg(bg_dot))
+                                    .child(div().w(px(5.)).h(px(12.)).bg(surface_dot))
+                                    .child(div().w(px(6.)).h(px(12.)).bg(accent_dot)),
+                            )
+                            .child(item.name.clone())
+                    }))
+                    .into_any_element()
             }
             Control::Swatches {
                 colors,

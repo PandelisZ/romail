@@ -53,9 +53,14 @@ pub struct Extractor;
 
 impl Extractor {
     pub fn new() -> Self {
-        // Compile the patterns now rather than on the first message.
-        LazyLock::force(&LEXICON);
+        // Patterns compile lazily on first scan (or via `Extractor::warm` on
+        // a background thread after the first frame), keeping cold start fast.
         Extractor
+    }
+
+    /// Pre-compile the regex lexicon on a background thread after startup.
+    pub fn warm() {
+        LazyLock::force(&LEXICON);
     }
 }
 

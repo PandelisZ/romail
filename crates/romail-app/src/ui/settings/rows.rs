@@ -17,6 +17,10 @@ pub enum RowId {
     // ---- general ----
     Theme,
     Density,
+    /// Colour theme preset (Default, Paper, Nord, Forest, Rosé Pine, or custom).
+    ColorTheme,
+    /// Open `<data_dir>/themes/` in Finder and ensure the sample template exists.
+    OpenThemesFolder,
     /// `[list] day_headers`: day sections in the conversation list.
     DayHeaders,
     UndoSend,
@@ -228,6 +232,11 @@ pub enum Control {
         options: Vec<String>,
         selected: usize,
     },
+    /// Colour theme selector (built-in and custom themes with mini-palette previews).
+    Themes {
+        options: Vec<ThemeOption>,
+        selected: usize,
+    },
     /// Colour picker. `None` is "no colour".
     Swatches {
         colors: Vec<Option<String>>,
@@ -286,6 +295,15 @@ impl Control {
     }
 }
 
+/// One selectable colour theme entry inside [`Control::Themes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeOption {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub builtin: bool,
+}
+
 /// The picture of a [`Control::Art`] row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
@@ -335,6 +353,10 @@ impl Row {
             Control::Choice { options, selected } => {
                 options.get(*selected).cloned().unwrap_or_default()
             }
+            Control::Themes { options, selected } => options
+                .get(*selected)
+                .map(|t| t.name.clone())
+                .unwrap_or_default(),
             Control::Swatches { colors, selected } => {
                 match selected.and_then(|at| colors.get(at)) {
                     Some(Some(color)) => format!("colour {color}"),
@@ -445,6 +467,15 @@ impl Row {
     ) -> Self {
         Self::new(id, label, Control::Swatches { colors, selected })
     }
+    pub fn themes(
+        id: RowId,
+        label: impl Into<String>,
+        options: Vec<ThemeOption>,
+        selected: usize,
+    ) -> Self {
+        let selected = selected.min(options.len().saturating_sub(1));
+        Self::new(id, label, Control::Themes { options, selected })
+    }
     pub fn text(
         id: RowId,
         label: impl Into<String>,
@@ -554,6 +585,9 @@ impl Row {
             Control::Choice { options, selected } if !options.is_empty() => {
                 Some(Value::Index((selected + 1) % options.len()))
             }
+            Control::Themes { options, selected } if !options.is_empty() => {
+                Some(Value::Index((selected + 1) % options.len()))
+            }
             Control::Swatches { colors, selected } if !colors.is_empty() => Some(Value::Index(
                 selected.map_or(0, |at| (at + 1) % colors.len()),
             )),
@@ -576,6 +610,10 @@ impl Row {
                 (wanted != *on).then_some(Value::Bool(wanted))
             }
             Control::Choice { options, selected } => {
+                let next = selected.checked_add_signed(delta)?;
+                (next < options.len()).then_some(Value::Index(next))
+            }
+            Control::Themes { options, selected } => {
                 let next = selected.checked_add_signed(delta)?;
                 (next < options.len()).then_some(Value::Index(next))
             }

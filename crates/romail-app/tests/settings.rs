@@ -1853,3 +1853,55 @@ fn the_learning_page_sets_recording_automation_and_the_heartbeat(cx: &mut TestAp
     });
     assert!(off, "says why the log is empty");
 }
+
+#[gpui::test]
+fn colour_theme_picker_steps_through_default_and_custom_themes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let themes_dir = dir.path().join("themes");
+    std::fs::create_dir_all(&themes_dir).unwrap();
+    std::fs::write(
+        themes_dir.join("sunset.toml"),
+        r##"
+name = "Sunset"
+description = "Warm dusk custom theme"
+appearance = "dark"
+background = "#1b141a"
+accent = "#f2845c"
+"##,
+    )
+    .unwrap();
+
+    let provider = DemoProvider::with_size(20);
+    let data_dir = dir.path().to_path_buf();
+    install(&provider, cx, move |config| {
+        config.paths = romail_core::config::Paths::at(data_dir);
+    });
+    let slot: Rc<RefCell<Option<Entity<Settings>>>> = Rc::default();
+    hang_guard::arm();
+    let (_host, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let settings = cx.new(|cx| Settings::on_page(Page::General, window, cx));
+            *slot.borrow_mut() = Some(settings.clone());
+            Host(settings.into())
+        }
+    });
+    let settings = slot.borrow_mut().take().unwrap();
+    cx.update(|window, cx| window.focus(&settings.focus_handle(cx), cx));
+    cx.run_until_parked();
+
+    select(&settings, RowId::ColorTheme, cx);
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "default");
+
+    // Step through Paper, Nord, Forest, Rosé Pine, and the custom Sunset theme.
+    let expected = ["paper", "nord", "forest", "rose-pine", "sunset"];
+    for id in expected {
+        keys(cx, "right");
+        assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), id);
+        assert_eq!(config(cx).ui.theme_name.as_deref(), Some(id));
+    }
+
+    // Enter wraps back to Default.
+    keys(cx, "enter");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "default");
+}
