@@ -153,6 +153,7 @@ fn context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
         cfg,
         drafts: drafts.clone(),
         journal: Default::default(),
+        share_crm: true,
     }
 }
 
@@ -160,10 +161,16 @@ fn context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
 pub(crate) const CANVAS_CLIENT: &str = "Romail Canvas";
 
 /// The canvas agent's context: one-time codes are withheld whatever
-/// `expose_one_time_codes` says.
-fn canvas_context(host: &dyn McpHost, drafts: &Arc<DraftAliases>) -> Ctx {
+/// `expose_one_time_codes` says, and a scheduled run nobody asked for
+/// gets no CRM data (`Ctx::share_crm`).
+fn canvas_context(
+    host: &dyn McpHost,
+    drafts: &Arc<DraftAliases>,
+    principal: &CanvasPrincipal,
+) -> Ctx {
     let mut ctx = context(host, drafts);
     ctx.redactor = Redactor::new(false, host.code_scanner());
+    ctx.share_crm = !principal.unattended;
     ctx
 }
 
@@ -273,7 +280,7 @@ pub(crate) fn call_canvas_tool(
     }
     // There is nothing to confirm: a confirmation id is meaningless here.
     args.remove("confirmation_id");
-    let ctx = canvas_context(host, drafts);
+    let ctx = canvas_context(host, drafts, principal);
     let plan = match tools::plan(&ctx, name, Value::Object(args)) {
         Ok(plan) => plan,
         Err(e) => {

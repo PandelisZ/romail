@@ -631,8 +631,13 @@ fn render_message(index: usize, total: usize, m: &AiMessage, collapse: bool) -> 
 
 /// Render a thread as text within `budget` characters. The newest messages
 /// are kept; if older ones do not fit they are dropped and the omission is
-/// stated.
+/// stated. The people block (when there is one) is taken out of the same
+/// budget before the messages are fitted, so adding it never makes the
+/// thread longer than the budget allows.
 pub fn render_thread(thread: &AiThread, budget: usize) -> String {
+    let people = (!thread.people.is_empty()).then(|| render_people(&thread.people));
+    // The block and the newline before it.
+    let budget = budget.saturating_sub(people.as_ref().map_or(0, |p| p.chars().count() + 1));
     let total = thread.messages.len();
     let collapse = total > 1;
     let mut kept: Vec<String> = Vec::new();
@@ -668,9 +673,9 @@ pub fn render_thread(thread: &AiThread, budget: usize) -> String {
         out.push('\n');
         out.push_str(rendered);
     }
-    if !thread.people.is_empty() {
+    if let Some(people) = people {
         out.push('\n');
-        out.push_str(&render_people(&thread.people));
+        out.push_str(&people);
     }
     out
 }
@@ -1098,6 +1103,33 @@ mod tests {
         assert!(block.contains("[... truncated by Romail ...]"));
         let p = build_with_nonce(&AiTask::Summarize { thread: t }, NONCE);
         assert!(data_region(&p).contains("[... truncated by Romail ...]"));
+    }
+
+    #[test]
+    fn people_block_comes_out_of_the_thread_budget() {
+        let long = "word ".repeat(2_000);
+        let mut t = thread(&[&long, &long, &long]);
+        let budget = 6_000;
+        let without = render_thread(&t, budget);
+        t.people = (0..20)
+            .map(|i| PersonContext {
+                email: format!("p{i}@x.test"),
+                notes: "n".repeat(1_000),
+                ..Default::default()
+            })
+            .collect();
+        let with = render_thread(&t, budget);
+        assert!(with.contains(PEOPLE_HEADING));
+        // The block replaced message text; it did not come on top of it
+        // (one more "omitted" line at most).
+        assert!(
+            with.chars().count() <= without.chars().count() + 80,
+            "{} > {}",
+            with.chars().count(),
+            without.chars().count()
+        );
+        // A budget smaller than the block still renders (newest message cut).
+        assert!(render_thread(&t, 100).contains(PEOPLE_HEADING));
     }
 
     #[test]

@@ -126,8 +126,16 @@ pub(crate) fn get_contact(
 
 // ---- VIPs (A18) ----
 
+/// Every VIP address: the flagged ones and the aliases of a flagged person
+/// (a merged address is the person it belongs to), so a pane that checks
+/// an address against this list agrees with [`is_vip`].
 pub(crate) fn list_vips(conn: &Connection) -> R<Vec<String>> {
-    let mut stmt = conn.prepare_cached("SELECT email FROM vip_contacts ORDER BY email")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT email FROM vip_contacts
+         UNION
+         SELECT a.alias FROM contact_aliases a JOIN vip_contacts v ON v.email = a.email
+         ORDER BY 1",
+    )?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -204,7 +212,7 @@ fn sort_tags(tags: &mut [String]) {
 }
 
 const META_COLS: &str = "email, display_name, company, title, phone, website, notes, \
-     fields_json, hide_suggestions, created_at, updated_at";
+     fields_json, created_at, updated_at";
 
 fn row_to_meta(r: &rusqlite::Row<'_>) -> rusqlite::Result<ContactMeta> {
     Ok(ContactMeta {
@@ -217,13 +225,45 @@ fn row_to_meta(r: &rusqlite::Row<'_>) -> rusqlite::Result<ContactMeta> {
         notes: r.get(6)?,
         fields: from_json::<Vec<ContactField>>(&r.get::<_, String>(7)?),
         tags: Vec::new(),
-        hide_from_suggestions: r.get(8)?,
-        created_at: Timestamp(r.get(9)?),
-        updated_at: Timestamp(r.get(10)?),
+        hide_from_suggestions: false,
+        created_at: Timestamp(r.get(8)?),
+        updated_at: Timestamp(r.get(9)?),
     })
 }
 
-/// The stored record of exactly `primary` (no alias resolution).
+/// Whether exactly `email` is hidden from composer suggestions.
+fn is_hidden(conn: &Connection, email: &str) -> R<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM contact_hidden WHERE email = ?1)")?
+        .query_row(params![email], |r| r.get(0))?)
+}
+
+/// Hide exactly `email` from suggestions, or show it again. Returns
+/// whether anything changed.
+fn set_hidden_row(conn: &Connection, email: &str, hidden: bool) -> R<bool> {
+    let changed = if hidden {
+        conn.prepare_cached(
+            "INSERT INTO contact_hidden (email, created_at) VALUES (?1, ?2)
+             ON CONFLICT (email) DO NOTHING",
+        )?
+        .execute(params![email, Timestamp::now().0])?
+    } else {
+        conn.prepare_cached("DELETE FROM contact_hidden WHERE email = ?1")?
+            .execute(params![email])?
+    };
+    Ok(changed > 0)
+}
+
+fn hidden_set(conn: &Connection) -> R<HashSet<String>> {
+    let mut stmt = conn.prepare_cached("SELECT email FROM contact_hidden")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
+}
+
+/// The stored record of exactly `primary` (no alias resolution), with
+/// `hide_from_suggestions` telling whether that address is hidden (a
+/// hidden address without other data reads as a record holding only the
+/// flag).
 fn load_meta(conn: &Connection, primary: &str) -> R<Option<ContactMeta>> {
     let meta = conn
         .prepare_cached(&format!(
@@ -231,9 +271,15 @@ fn load_meta(conn: &Connection, primary: &str) -> R<Option<ContactMeta>> {
         ))?
         .query_row(params![primary], row_to_meta)
         .optional()?;
+    let hidden = is_hidden(conn, primary)?;
     let Some(mut meta) = meta else {
-        return Ok(None);
+        return Ok(hidden.then(|| {
+            let mut meta = ContactMeta::new(primary, Timestamp::ZERO);
+            meta.hide_from_suggestions = true;
+            meta
+        }));
     };
+    meta.hide_from_suggestions = hidden;
     let mut stmt = conn.prepare_cached("SELECT tag FROM contact_tags WHERE email = ?1")?;
     let tags = stmt.query_map(params![primary], |r| r.get::<_, String>(0))?;
     meta.tags = tags.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -300,19 +346,28 @@ pub(crate) fn put_contact_meta(conn: &Connection, meta: &ContactMeta) -> R<Conta
         None => meta.created_at,
     };
     meta.updated_at = now.max(meta.created_at);
+    // The flag is the primary address's own row in `contact_hidden`.
+    set_hidden_row(conn, &meta.email, meta.hide_from_suggestions)?;
     if meta.is_empty() {
+        delete_meta_rows(conn, &meta.email)?;
+        return Ok(meta);
+    }
+    let mut data = meta.clone();
+    data.hide_from_suggestions = false;
+    if data.is_empty() {
+        // Only the flag: no record row.
         delete_meta_rows(conn, &meta.email)?;
         return Ok(meta);
     }
     conn.prepare_cached(
         "INSERT INTO contact_meta (email, display_name, company, title, phone, website, notes,
-                                   fields_json, hide_suggestions, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                   fields_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (email) DO UPDATE SET
              display_name = excluded.display_name, company = excluded.company,
              title = excluded.title, phone = excluded.phone, website = excluded.website,
              notes = excluded.notes, fields_json = excluded.fields_json,
-             hide_suggestions = excluded.hide_suggestions, updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at",
     )?
     .execute(params![
         meta.email,
@@ -323,7 +378,6 @@ pub(crate) fn put_contact_meta(conn: &Connection, meta: &ContactMeta) -> R<Conta
         meta.website,
         meta.notes,
         to_json(&meta.fields),
-        meta.hide_from_suggestions,
         meta.created_at.0,
         meta.updated_at.0,
     ])?;
@@ -356,20 +410,14 @@ pub(crate) fn list_contact_tags(conn: &Connection) -> R<Vec<(String, u32)>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Per address: aliases are not resolved, so hiding a dead alias leaves
+/// the person's other addresses suggested.
 pub(crate) fn set_suggestions_hidden(conn: &Connection, email: &str, hidden: bool) -> R<bool> {
     let email = normalize_email(email);
     if email.is_empty() {
         return Err(invalid("A contact needs an e-mail address."));
     }
-    let primary = resolve_primary(conn, &email)?;
-    let mut meta =
-        load_meta(conn, &primary)?.unwrap_or_else(|| ContactMeta::new(&primary, Timestamp::ZERO));
-    if meta.hide_from_suggestions == hidden {
-        return Ok(false);
-    }
-    meta.hide_from_suggestions = hidden;
-    put_contact_meta(conn, &meta)?;
-    Ok(true)
+    set_hidden_row(conn, &email, hidden)
 }
 
 pub(crate) fn merge_contacts(conn: &Connection, primary: &str, alias: &str) -> R<()> {
@@ -396,6 +444,23 @@ pub(crate) fn merge_contacts(conn: &Connection, primary: &str, alias: &str) -> R
             "{alias} is already an address of {owner}; unmerge it first."
         )));
     }
+    // Check the folded record before anything is written: storing it
+    // would cut what does not fit, and the alias's row is deleted.
+    let merged = match load_meta(conn, &alias)? {
+        Some(theirs) => {
+            let mine = load_meta(conn, &primary)?
+                .unwrap_or_else(|| ContactMeta::new(&primary, Timestamp::ZERO));
+            let merged = mine.merged_with(theirs);
+            if merged.exceeds_caps() {
+                return Err(invalid(format!(
+                    "Merging would cut what you wrote about {alias} and {primary} (too many notes, \
+                     tags or fields for one contact). Shorten one of them first."
+                )));
+            }
+            Some(merged)
+        }
+        None => None,
+    };
     let now = Timestamp::now();
     // The alias's own aliases become the primary's.
     conn.prepare_cached("UPDATE contact_aliases SET email = ?1 WHERE email = ?2")?
@@ -404,23 +469,28 @@ pub(crate) fn merge_contacts(conn: &Connection, primary: &str, alias: &str) -> R
         "INSERT INTO contact_aliases (alias, email, created_at) VALUES (?1, ?2, ?3)",
     )?
     .execute(params![alias, primary, now.0])?;
-    if let Some(theirs) = load_meta(conn, &alias)? {
-        let mine = load_meta(conn, &primary)?
-            .unwrap_or_else(|| ContactMeta::new(&primary, Timestamp::ZERO));
+    if let Some(merged) = merged {
+        // Hidden flags are per address and stay where they are.
         delete_meta_rows(conn, &alias)?;
-        put_contact_meta(conn, &mine.merged_with(theirs))?;
+        put_contact_meta(conn, &merged)?;
     }
     let vip = |email: &str| -> R<bool> {
         Ok(conn
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM vip_contacts WHERE email = ?1)")?
             .query_row(params![email], |r| r.get(0))?)
     };
-    if vip(&alias)? && !vip(&primary)? {
-        conn.prepare_cached(
-            "INSERT INTO vip_contacts (email, created_at) VALUES (?1, ?2)
-             ON CONFLICT (email) DO NOTHING",
-        )?
-        .execute(params![primary, now.0])?;
+    if vip(&alias)? {
+        if !vip(&primary)? {
+            conn.prepare_cached(
+                "INSERT INTO vip_contacts (email, created_at) VALUES (?1, ?2)
+                 ON CONFLICT (email) DO NOTHING",
+            )?
+            .execute(params![primary, now.0])?;
+        }
+        // The flag lives on the primary only: `set_vip` resolves aliases,
+        // so a row left here could never be removed while merged.
+        conn.prepare_cached("DELETE FROM vip_contacts WHERE email = ?1")?
+            .execute(params![alias])?;
     }
     Ok(())
 }
@@ -447,6 +517,7 @@ pub(crate) fn list_crm(conn: &Connection, query: &ContactQuery) -> R<Vec<CrmEntr
     let aliases = load_aliases(conn)?;
     let metas = load_all_metas(conn)?;
     let vips: HashSet<String> = list_vips(conn)?.into_iter().collect();
+    let hidden = hidden_set(conn)?;
 
     // One pass over the per-address aggregate, folded into primaries.
     struct Folded {
@@ -525,7 +596,7 @@ pub(crate) fn list_crm(conn: &Connection, query: &ContactQuery) -> R<Vec<CrmEntr
             title: meta.and_then(|m| m.title.clone()),
             tags: meta.map(|m| m.tags.clone()).unwrap_or_default(),
             has_notes: meta.is_some_and(|m| !m.notes.trim().is_empty()),
-            hide_from_suggestions: meta.is_some_and(|m| m.hide_from_suggestions),
+            hide_from_suggestions: hidden.contains(&email),
             aliases,
             contact,
         };
@@ -593,7 +664,11 @@ fn person_messages(
         scope_param(scope),
         flags::TRASH | flags::SPAM | flags::DRAFT
     ])?;
-    let mut out = Vec::new();
+    let mut out: Vec<PersonMessage> = Vec::new();
+    // One message stored more than once (sent to two of the user's
+    // accounts, or kept in two folders) counts once: keyed by its
+    // Message-ID, the copy that says who wrote to whom wins.
+    let mut by_id: HashMap<String, usize> = HashMap::new();
     while let Some(r) = rows.next()? {
         let message_flags: i64 = r.get(5)?;
         let from: String = r.get(8)?;
@@ -611,7 +686,7 @@ fn person_messages(
         } else {
             None
         };
-        out.push(PersonMessage {
+        let message = PersonMessage {
             rowid: r.get(0)?,
             account: r.get(1)?,
             thread: r.get(2)?,
@@ -620,7 +695,27 @@ fn person_messages(
             from_me,
             message_id: r.get(6)?,
             in_reply_to: r.get(7)?,
-        });
+        };
+        let key = message
+            .message_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        match key {
+            Some(key) => match by_id.get(&key) {
+                Some(&at) => {
+                    if out[at].from_me.is_none() && message.from_me.is_some() {
+                        out[at] = message;
+                    }
+                }
+                None => {
+                    by_id.insert(key, out.len());
+                    out.push(message);
+                }
+            },
+            None => out.push(message),
+        }
     }
     Ok(out)
 }

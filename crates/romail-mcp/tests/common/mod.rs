@@ -1010,6 +1010,36 @@ impl MailStore for Fake {
         let email = romail_core::contacts::normalize_email(email);
         Ok(self.state.lock().contact_meta.get(&email).cloned())
     }
+    /// The people list: the contacts with their CRM record, `sort_crm`.
+    fn list_crm(&self, query: &ContactQuery) -> Result<Vec<romail_core::contacts::CrmEntry>> {
+        let contacts = self.list_contacts(&ContactQuery {
+            offset: 0,
+            limit: 500,
+            ..query.clone()
+        })?;
+        let metas = self.state.lock().contact_meta.clone();
+        let mut entries: Vec<romail_core::contacts::CrmEntry> = contacts
+            .into_iter()
+            .map(|contact| {
+                let meta = metas.get(&contact.email);
+                romail_core::contacts::CrmEntry {
+                    display_name: meta.and_then(|m| m.display_name.clone()),
+                    company: meta.and_then(|m| m.company.clone()),
+                    title: meta.and_then(|m| m.title.clone()),
+                    tags: meta.map(|m| m.tags.clone()).unwrap_or_default(),
+                    has_notes: meta.is_some_and(|m| !m.notes.is_empty()),
+                    contact,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        romail_core::contacts::sort_crm(&mut entries, query.order, Timestamp::now());
+        Ok(entries
+            .into_iter()
+            .skip(query.offset as usize)
+            .take(query.limit.clamp(1, 500) as usize)
+            .collect())
+    }
     fn get_contact(&self, scope: AccountScope, email: &str) -> Result<Option<Contact>> {
         let email = romail_core::contacts::normalize_email(email);
         Ok(self

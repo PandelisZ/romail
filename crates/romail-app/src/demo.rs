@@ -1062,7 +1062,16 @@ impl MailStore for DemoProvider {
     }
 
     fn list_vips(&self) -> Result<Vec<String>> {
-        Ok(self.r3_vips())
+        // The aliases of a VIP are VIPs too (as in the SQLite store).
+        let mut vips = self.r3_vips();
+        let aliases: Vec<String> = vips
+            .iter()
+            .flat_map(|vip| self.crm_emails(vip).into_iter().skip(1))
+            .collect();
+        vips.extend(aliases);
+        vips.sort();
+        vips.dedup();
+        Ok(vips)
     }
 
     fn set_vip(&self, email: &str, vip: bool) -> Result<bool> {
@@ -1239,7 +1248,13 @@ impl MailStore for DemoProvider {
                         .display()
                         .to_lowercase()
                         .split_whitespace()
-                        .any(|word| word.starts_with(&prefix));
+                        .any(|word| word.starts_with(&prefix))
+                    // The user's own name for the person finds them too.
+                    || data.crm.display_name(&person.email).is_some_and(|name| {
+                        name.to_lowercase()
+                            .split_whitespace()
+                            .any(|word| word.starts_with(&prefix))
+                    });
                 if !matches {
                     continue;
                 }
@@ -1254,18 +1269,13 @@ impl MailStore for DemoProvider {
         }
         counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.email.cmp(&b.0.email)));
         drop(data);
-        // CRM: hidden people are left out; the user's name for them wins.
+        // CRM: hidden addresses are left out. The name stays the one seen
+        // in mail: a suggestion becomes a recipient in the headers.
         Ok(counts
             .into_iter()
             .map(|(address, _)| address)
             .filter(|address| !self.crm_hidden(&address.email))
             .take(limit as usize)
-            .map(|mut address| {
-                if let Some(name) = self.crm_display_name(&address.email) {
-                    address.name = Some(name);
-                }
-                address
-            })
             .collect())
     }
 
@@ -3327,7 +3337,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_hides_suggestions_and_prefers_crm_names() {
+    fn demo_hides_suggestions_and_finds_crm_names_without_sending_them() {
         let p = DemoProvider::with_size(40);
         let top = p.suggest_contacts(AccountScope::All, "", 50).unwrap();
         let first = top[0].email.clone();
@@ -3335,13 +3345,34 @@ mod tests {
         let after = p.suggest_contacts(AccountScope::All, "", 50).unwrap();
         assert!(!after.iter().any(|a| a.email.eq_ignore_ascii_case(&first)));
         assert!(MailService::set_suggestions_hidden(&p, &first, false).unwrap());
-        let second = after[0].email.clone();
-        let mut meta = romail_core::contacts::ContactMeta::new(&second, Timestamp::ZERO);
+        let second = after[0].clone();
+        let mut meta = romail_core::contacts::ContactMeta::new(&second.email, Timestamp::ZERO);
         meta.display_name = Some("Someone Special".into());
         p.update_contact_meta(&meta).unwrap();
-        let named = p.suggest_contacts(AccountScope::All, "", 50).unwrap();
-        let found = named.iter().find(|a| a.email == second).unwrap();
-        assert_eq!(found.name.as_deref(), Some("Someone Special"));
+        // The private name finds them, but the suggestion (a future
+        // recipient header) keeps the name seen in mail.
+        let named = p
+            .suggest_contacts(AccountScope::All, "special", 50)
+            .unwrap();
+        let found = named.iter().find(|a| a.email == second.email).unwrap();
+        assert_eq!(found.name, second.name);
+    }
+
+    #[test]
+    fn demo_merging_a_vip_alias_keeps_vip_state_consistent() {
+        let p = DemoProvider::with_size(10);
+        MailService::set_vip(&p, "b@x.example", true).unwrap();
+        MailService::merge_contacts(&p, "a@x.example", "b@x.example").unwrap();
+        assert_eq!(
+            MailStore::list_vips(&p).unwrap(),
+            ["a@x.example", "b@x.example"]
+        );
+        MailService::set_vip(&p, "a@x.example", false).unwrap();
+        assert!(!MailStore::is_vip(&p, "b@x.example").unwrap());
+        assert!(MailStore::list_vips(&p).unwrap().is_empty());
+        // Hiding the alias leaves the person's record alone.
+        MailService::set_suggestions_hidden(&p, "b@x.example", true).unwrap();
+        assert_eq!(p.get_contact_meta("a@x.example").unwrap(), None);
     }
 
     fn inbox(scope: AccountScope) -> ThreadQuery {

@@ -174,6 +174,12 @@ pub enum Choice {
     CopyAddress {
         email: String,
     },
+    /// The contact sheet ("Edit contact details…", "Add note…").
+    EditContact {
+        email: String,
+        name: String,
+        note: bool,
+    },
 }
 
 struct HostedChoice {
@@ -427,6 +433,17 @@ impl Reader {
             Choice::CopyAddress { email } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(email));
                 toast::show(Toast::copied("Address copied"), cx);
+            }
+            Choice::EditContact { email, name, note } => {
+                let start = if note {
+                    crate::ui::contact_sheet::Start::Note
+                } else {
+                    crate::ui::contact_sheet::Start::Details
+                };
+                // The picker that was answered closes first.
+                cx.defer_in(window, move |_, window, cx| {
+                    crate::ui::contact_sheet::open(&email, Some(&name), start, window, cx);
+                });
             }
         }
     }
@@ -702,9 +719,10 @@ impl Reader {
         let scope = self.mailbox.read(cx).scope();
         let address = email.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (contact, blocked) = cx
+            let (contact, blocked, meta) = cx
                 .background_spawn(async move {
                     let contact = store.get_contact(scope, &address).ok().flatten();
+                    let meta = store.get_contact_meta(&address).ok().flatten();
                     let blocked = store
                         .list_blocked_senders(AccountScope::One(account))
                         .map(|blocked| {
@@ -713,11 +731,18 @@ impl Reader {
                                 .any(|sender| sender.email.eq_ignore_ascii_case(&address))
                         })
                         .unwrap_or(false);
-                    (contact, blocked)
+                    (contact, blocked, meta)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                let (title, rows) = sender_card(account, &email, &name, contact.as_ref(), blocked);
+                let (title, rows) = sender_card(
+                    account,
+                    &email,
+                    &name,
+                    contact.as_ref(),
+                    meta.as_ref(),
+                    blocked,
+                );
                 this.open_choice(title, rows, "choose", window, cx);
             })
             .ok();
@@ -861,12 +886,14 @@ fn one_word_host(destination: &str) -> String {
         .collect()
 }
 
-/// Title and rows of the sender card.
+/// Title and rows of the sender card. `meta`: what the user noted about
+/// them (its title and company join the card's title).
 pub fn sender_card(
     account: AccountId,
     email: &str,
     name: &str,
     contact: Option<&Contact>,
+    meta: Option<&romail_core::contacts::ContactMeta>,
     blocked: bool,
 ) -> (String, Vec<(PickerItem, Choice)>) {
     let history = match contact {
@@ -891,12 +918,54 @@ pub fn sender_card(
     } else {
         format!("{name} <{email}>")
     };
-    let title = format!("{who} · {history}");
+    let role: Vec<&str> = meta
+        .map(|m| {
+            [m.title.as_deref(), m.company.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect()
+        })
+        .unwrap_or_default();
+    let title = if role.is_empty() {
+        format!("{who} · {history}")
+    } else {
+        format!("{who} · {} · {history}", role.join(", "))
+    };
+    let shown_name = if name.trim().is_empty() {
+        email.to_owned()
+    } else {
+        name.to_owned()
+    };
+    let has_details = meta.is_some_and(|m| !m.is_empty());
     let mut rows = vec![
         (
             PickerItem::new("Show conversations", email.to_owned()).icon(IconName::Mail),
             Choice::ShowConversations {
                 email: email.to_owned(),
+            },
+        ),
+        (
+            PickerItem::new(
+                "Edit contact details…",
+                if has_details {
+                    "Notes, company, tags"
+                } else {
+                    "No details yet"
+                },
+            )
+            .icon(IconName::User),
+            Choice::EditContact {
+                email: email.to_owned(),
+                name: shown_name.clone(),
+                note: false,
+            },
+        ),
+        (
+            PickerItem::new("Add note…", "Dated, kept on this Mac").icon(IconName::Compose),
+            Choice::EditContact {
+                email: email.to_owned(),
+                name: shown_name,
+                note: true,
             },
         ),
         (

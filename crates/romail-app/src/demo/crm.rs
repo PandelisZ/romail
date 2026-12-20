@@ -20,6 +20,8 @@ pub(super) struct Crm {
     metas: HashMap<String, ContactMeta>,
     /// Alias -> primary.
     aliases: HashMap<String, String>,
+    /// Addresses hidden from composer suggestions (per address).
+    hidden: HashSet<String>,
 }
 
 impl Crm {
@@ -55,12 +57,41 @@ impl Crm {
             None => meta.created_at,
         };
         meta.updated_at = now.max(meta.created_at);
-        if meta.is_empty() {
+        if meta.hide_from_suggestions {
+            self.hidden.insert(meta.email.clone());
+        } else {
+            self.hidden.remove(&meta.email);
+        }
+        let mut data = meta.clone();
+        data.hide_from_suggestions = false;
+        if data.is_empty() {
             self.metas.remove(&meta.email);
         } else {
-            self.metas.insert(meta.email.clone(), meta.clone());
+            self.metas.insert(meta.email.clone(), data);
         }
         Ok(meta)
+    }
+
+    /// The user's display name for the person `email` belongs to.
+    pub(super) fn display_name(&self, email: &str) -> Option<&str> {
+        self.metas
+            .get(&self.primary(email))
+            .and_then(|m| m.display_name.as_deref())
+    }
+
+    /// The record of exactly `primary`, with its hidden flag.
+    fn get(&self, primary: &str) -> Option<ContactMeta> {
+        let hidden = self.hidden.contains(primary);
+        match self.metas.get(primary) {
+            Some(meta) => Some(ContactMeta {
+                hide_from_suggestions: hidden,
+                ..meta.clone()
+            }),
+            None => hidden.then(|| ContactMeta {
+                hide_from_suggestions: true,
+                ..ContactMeta::new(primary, Timestamp::ZERO)
+            }),
+        }
     }
 }
 
@@ -126,7 +157,7 @@ impl Data {
 impl DemoProvider {
     pub(super) fn crm_get_meta(&self, email: &str) -> Option<ContactMeta> {
         let data = self.inner.data.lock();
-        data.crm.metas.get(&data.crm.primary(email)).cloned()
+        data.crm.get(&data.crm.primary(email))
     }
 
     pub(super) fn crm_put_meta(&self, meta: &ContactMeta) -> Result<ContactMeta> {
@@ -155,39 +186,28 @@ impl DemoProvider {
         counts
     }
 
+    /// Per address, like the SQLite store: aliases are not resolved.
     pub(super) fn crm_set_hidden(&self, email: &str, hidden: bool) -> Result<bool> {
-        let mut data = self.inner.data.lock();
-        let primary = data.crm.primary(email);
-        let mut meta = data
-            .crm
-            .metas
-            .get(&primary)
-            .cloned()
-            .unwrap_or_else(|| ContactMeta::new(&primary, Timestamp::ZERO));
-        if meta.hide_from_suggestions == hidden {
-            return Ok(false);
+        let email = normalize_email(email);
+        if email.is_empty() {
+            return Err(Error::Invalid("A contact needs an e-mail address.".into()));
         }
-        meta.hide_from_suggestions = hidden;
-        data.crm.put(&meta)?;
-        Ok(true)
+        let mut data = self.inner.data.lock();
+        Ok(if hidden {
+            data.crm.hidden.insert(email)
+        } else {
+            data.crm.hidden.remove(&email)
+        })
     }
 
-    /// Whether composer suggestions leave `email` out.
+    /// Whether composer suggestions leave exactly `email` out.
     pub(super) fn crm_hidden(&self, email: &str) -> bool {
-        let data = self.inner.data.lock();
-        data.crm
-            .metas
-            .get(&data.crm.primary(email))
-            .is_some_and(|m| m.hide_from_suggestions)
-    }
-
-    /// The user's display name for the person `email` belongs to.
-    pub(super) fn crm_display_name(&self, email: &str) -> Option<String> {
-        let data = self.inner.data.lock();
-        data.crm
-            .metas
-            .get(&data.crm.primary(email))
-            .and_then(|m| m.display_name.clone())
+        self.inner
+            .data
+            .lock()
+            .crm
+            .hidden
+            .contains(&normalize_email(email))
     }
 
     pub(super) fn crm_merge(&self, primary: &str, alias: &str) -> Result<()> {
@@ -219,23 +239,32 @@ impl DemoProvider {
                     "{alias} is already an address of {owner}; unmerge it first."
                 ));
             }
+            let merged = crm.metas.get(&alias).cloned().map(|theirs| {
+                crm.get(&primary)
+                    .unwrap_or_else(|| ContactMeta::new(&primary, Timestamp::ZERO))
+                    .merged_with(theirs)
+            });
+            if merged.as_ref().is_some_and(ContactMeta::exceeds_caps) {
+                return invalid(format!(
+                    "Merging would cut what you wrote about {alias} and {primary} (too many notes, \
+                     tags or fields for one contact). Shorten one of them first."
+                ));
+            }
             for target in crm.aliases.values_mut() {
                 if *target == alias {
                     *target = primary.clone();
                 }
             }
             crm.aliases.insert(alias.clone(), primary.clone());
-            if let Some(theirs) = crm.metas.remove(&alias) {
-                let mine = crm
-                    .metas
-                    .get(&primary)
-                    .cloned()
-                    .unwrap_or_else(|| ContactMeta::new(&primary, Timestamp::ZERO));
-                crm.put(&mine.merged_with(theirs))?;
+            if let Some(merged) = merged {
+                crm.metas.remove(&alias);
+                crm.put(&merged)?;
             }
         }
         if vip_alias {
             self.r3_set_vip(&primary, true)?;
+            // The flag lives on the primary only.
+            self.r3_set_vip(&alias, false)?;
         }
         Ok(())
     }
@@ -302,6 +331,7 @@ impl DemoProvider {
                 contact.accounts.dedup();
                 contact.vip = vips.contains(&email);
                 let meta = crm.metas.get(&email);
+                let hidden = crm.hidden.contains(&email);
                 let aliases = crm.emails_of(&email).split_off(1);
                 CrmEntry {
                     display_name: meta.and_then(|m| m.display_name.clone()),
@@ -309,7 +339,7 @@ impl DemoProvider {
                     title: meta.and_then(|m| m.title.clone()),
                     tags: meta.map(|m| m.tags.clone()).unwrap_or_default(),
                     has_notes: meta.is_some_and(|m| !m.notes.trim().is_empty()),
-                    hide_from_suggestions: meta.is_some_and(|m| m.hide_from_suggestions),
+                    hide_from_suggestions: hidden,
                     aliases,
                     contact,
                 }

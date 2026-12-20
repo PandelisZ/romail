@@ -371,6 +371,9 @@ CREATE TABLE IF NOT EXISTS vip_contacts (
 ///   unique per person).
 /// * `contact_aliases`: merged addresses; `alias` is never itself a
 ///   primary (`email`) of another row.
+/// * `contact_hidden`: addresses never offered in composer suggestions.
+///   Per address, not per person: hiding a dead alias leaves the person's
+///   other addresses suggested, and a merge or unmerge changes nothing here.
 ///
 /// Idempotent (a test may rewind `user_version`).
 pub(crate) const V9_CRM: &str = "
@@ -383,7 +386,6 @@ CREATE TABLE IF NOT EXISTS contact_meta (
     website          TEXT,
     notes            TEXT NOT NULL DEFAULT '',
     fields_json      TEXT NOT NULL DEFAULT '[]',
-    hide_suggestions INTEGER NOT NULL DEFAULT 0,
     created_at       INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL
 ) WITHOUT ROWID;
@@ -403,4 +405,9 @@ CREATE TABLE IF NOT EXISTS contact_aliases (
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS contact_aliases_email ON contact_aliases (email);
+
+CREATE TABLE IF NOT EXISTS contact_hidden (
+    email      TEXT PRIMARY KEY NOT NULL,
+    created_at INTEGER NOT NULL
+) WITHOUT ROWID;
 ";

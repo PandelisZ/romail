@@ -1237,6 +1237,43 @@ async fn list_contacts_includes_crm_fields() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn list_contacts_orders_by_the_company_the_user_noted() {
+    let host = TestHost::new();
+    let server = start(&host);
+    let client = connect(&server).await;
+    let everyone = ok(&client, "list_contacts", json!({"order": "name"})).await;
+    let emails: Vec<String> = everyone["contacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["email"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(emails.len() >= 2, "{emails:?}");
+    // The last by name gets a company: it moves to the front.
+    let last = emails.last().unwrap().clone();
+    host.fake.change(|s| {
+        s.contact_meta.insert(
+            last.clone(),
+            romail_core::contacts::ContactMeta {
+                email: last.clone(),
+                company: Some("Aardvark Ltd".into()),
+                ..Default::default()
+            },
+        );
+    });
+    let by_company = ok(&client, "list_contacts", json!({"order": "company"})).await;
+    let rows = by_company["contacts"].as_array().unwrap();
+    assert_eq!(rows[0]["email"], json!(last));
+    assert_eq!(rows[0]["crm"]["company"], json!("Aardvark Ltd"));
+    // People without a company follow, by name.
+    let rest: Vec<&str> = rows[1..]
+        .iter()
+        .map(|r| r["email"].as_str().unwrap())
+        .collect();
+    assert_eq!(rest, emails[..emails.len() - 1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn get_contact_tool_returns_meta_and_stats() {
     let host = TestHost::new();
     let server = start(&host);

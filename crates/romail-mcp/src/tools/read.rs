@@ -513,7 +513,7 @@ pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         run: Box::new(move |ctx| {
             let accounts = ctx.store.list_accounts()?;
             // One more than asked for, to know whether there is a next page.
-            let mut contacts = ctx.store.list_contacts(&ContactQuery {
+            let query = ContactQuery {
                 scope,
                 filter,
                 order,
@@ -521,7 +521,19 @@ pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 limit: limit + 1,
                 offset,
                 filter_by: Default::default(),
-            })?;
+            };
+            // The company is the user's CRM data: that order comes from the
+            // people list (`sort_crm`); a store without the CRM falls back
+            // to the plain list, where it is the name order.
+            let mut contacts = if order == ContactOrder::Company {
+                match ctx.store.list_crm(&query) {
+                    Ok(entries) => entries.into_iter().map(|e| e.contact).collect(),
+                    Err(_) => ctx.store.list_contacts(&query)?,
+                }
+            } else {
+                ctx.store.list_contacts(&query)?
+            };
+            let share_crm = ctx.share_crm;
             let more = contacts.len() > limit as usize;
             contacts.truncate(limit as usize);
             let rows: Vec<Value> = contacts
@@ -552,8 +564,11 @@ pub(super) fn list_contacts(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                     );
                     put(&mut m, "automated", json!(c.is_automated()));
                     // The user's own notes about the person, in brief (a
-                    // store without the CRM simply has none).
-                    if let Some(meta) = ctx.store.get_contact_meta(&c.email).ok().flatten() {
+                    // store without the CRM simply has none). Never in a
+                    // run nobody asked for (`Ctx::share_crm`).
+                    if share_crm
+                        && let Some(meta) = ctx.store.get_contact_meta(&c.email).ok().flatten()
+                    {
                         m.insert("crm".into(), crm_brief(&meta));
                     }
                     Value::Object(m)

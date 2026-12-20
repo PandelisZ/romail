@@ -243,7 +243,9 @@ pub struct ContactMeta {
     /// Sorted case-insensitively, without case-insensitive duplicates; the
     /// case the user typed is kept.
     pub tags: Vec<String>,
-    /// Never offer this address in composer autocomplete.
+    /// Never offer the primary address in composer autocomplete. Hiding
+    /// is per address (`MailStore::set_suggestions_hidden`): an alias can
+    /// be hidden on its own while the person stays suggested.
     pub hide_from_suggestions: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -355,12 +357,43 @@ impl ContactMeta {
             && !self.hide_from_suggestions
     }
 
+    /// Whether [`ContactMeta::sanitized`] would drop anything of this
+    /// record: notes longer than [`Self::MAX_NOTES`], more than
+    /// [`Self::MAX_TAGS`] distinct tags or more than [`Self::MAX_FIELDS`]
+    /// distinct field keys (case ignored, as `sanitized` folds them). A
+    /// merge checks it before anything is written, so merging never loses
+    /// data silently.
+    pub fn exceeds_caps(&self) -> bool {
+        let mut tags: Vec<String> = Vec::new();
+        for tag in &self.tags {
+            let tag = cap_chars(tag.trim(), Self::MAX_TAG_LEN)
+                .trim_end()
+                .to_lowercase();
+            if !tag.is_empty() && !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for field in &self.fields {
+            let key = cap_chars(field.key.trim(), Self::MAX_FIELD)
+                .trim_end()
+                .to_lowercase();
+            if !key.is_empty() && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        self.notes.trim().chars().count() > Self::MAX_NOTES
+            || tags.len() > Self::MAX_TAGS
+            || keys.len() > Self::MAX_FIELDS
+    }
+
     /// Fold the record of a merged address (`alias`) into this one (the
     /// primary's): the primary's scalar values win, notes are joined under
     /// a `— merged from {alias} —` line, tags and fields are unions (the
-    /// primary's field wins on the same key), hiding from suggestions on
-    /// either side hides the person, and the earlier `created_at` is kept.
-    /// The result is not sanitised.
+    /// primary's field wins on the same key), and the earlier `created_at`
+    /// is kept. Hiding from suggestions is per address and is not carried
+    /// over: the primary keeps its own flag. The result is not sanitised;
+    /// check [`ContactMeta::exceeds_caps`] before storing it.
     pub fn merged_with(self, alias: ContactMeta) -> ContactMeta {
         let mut out = self;
         let pick = |mine: &mut Option<String>, theirs: Option<String>| {
@@ -389,7 +422,6 @@ impl ContactMeta {
                 out.fields.push(field);
             }
         }
-        out.hide_from_suggestions |= alias.hide_from_suggestions;
         if alias.created_at != Timestamp::ZERO
             && (out.created_at == Timestamp::ZERO || alias.created_at < out.created_at)
         {
@@ -1056,6 +1088,37 @@ mod tests {
             sample(130, true, "h", Some("g")),
         ];
         assert_eq!(reply_medians(&samples).1, Some(25));
+    }
+
+    #[test]
+    fn exceeds_caps_spots_what_sanitized_would_cut() {
+        let mut meta = ContactMeta::new("a@x", Timestamp::ZERO);
+        assert!(!meta.exceeds_caps());
+        meta.notes = "n".repeat(ContactMeta::MAX_NOTES);
+        assert!(!meta.exceeds_caps());
+        meta.notes.push('n');
+        assert!(meta.exceeds_caps());
+        meta.notes.clear();
+        meta.tags = (0..ContactMeta::MAX_TAGS)
+            .map(|i| format!("t{i}"))
+            .collect();
+        meta.tags.push("T0".into());
+        assert!(!meta.exceeds_caps(), "a case-insensitive repeat is not new");
+        meta.tags.push("one more".into());
+        assert!(meta.exceeds_caps());
+        meta.tags.clear();
+        meta.fields = (0..=ContactMeta::MAX_FIELDS)
+            .map(|i| ContactField {
+                key: format!("k{i}"),
+                value: String::new(),
+            })
+            .collect();
+        assert!(meta.exceeds_caps());
+        // Merging keeps the primary's hidden flag only.
+        let mut alias = ContactMeta::new("b@x", Timestamp::ZERO);
+        alias.hide_from_suggestions = true;
+        let merged = ContactMeta::new("a@x", Timestamp::ZERO).merged_with(alias);
+        assert!(!merged.hide_from_suggestions);
     }
 
     #[test]

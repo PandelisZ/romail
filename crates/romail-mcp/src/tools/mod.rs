@@ -160,6 +160,13 @@ pub(crate) struct Ctx {
     pub drafts: Arc<DraftAliases>,
     /// What this call changed, for the canvas "actions taken" record.
     pub journal: Journal,
+    /// Whether results may carry what the user wrote about people in the
+    /// CRM (company, title, tags in `list_contacts`). Off for a scheduled
+    /// canvas run nobody asked for: its results go to the model provider
+    /// unattended. `get_contact`, the explicit "everything about this
+    /// person" tool, is a Read tool for MCP clients and is not offered to
+    /// the canvas agent at all.
+    pub share_crm: bool,
 }
 
 /// **(Round 4)** What one tool call did: the undo actions of every

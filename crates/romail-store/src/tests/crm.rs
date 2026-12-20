@@ -58,7 +58,12 @@ fn migration_v9_creates_crm_tables() {
     let (_dir, s) = file_store();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
     s.with_reader(|c| {
-        for table in ["contact_meta", "contact_tags", "contact_aliases"] {
+        for table in [
+            "contact_meta",
+            "contact_tags",
+            "contact_aliases",
+            "contact_hidden",
+        ] {
             let exists: bool = c
                 .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1")
                 .unwrap()
@@ -403,10 +408,12 @@ fn hidden_contact_excluded_from_suggest_contacts() {
     assert!(!s.set_suggestions_hidden("ada@x.example", true).unwrap());
     let emails: Vec<String> = suggested(&s, "").into_iter().map(|a| a.email).collect();
     assert_eq!(emails, ["bob@x.example", "ada@work.example"]);
-    // Hiding a person hides their merged addresses too.
+    // Hiding is per address: a merge does not spread it to the person's
+    // other addresses.
     s.merge_contacts("ada@x.example", "ada@work.example")
         .unwrap();
-    assert!(suggested(&s, "ada").is_empty());
+    let emails: Vec<String> = suggested(&s, "ada").into_iter().map(|a| a.email).collect();
+    assert_eq!(emails, ["ada@work.example"]);
     // Showing again removes the (otherwise empty) record.
     assert!(s.set_suggestions_hidden("ada@x.example", false).unwrap());
     assert_eq!(s.get_contact_meta("ada@x.example").unwrap(), None);
@@ -414,7 +421,44 @@ fn hidden_contact_excluded_from_suggest_contacts() {
 }
 
 #[test]
-fn suggest_contacts_prefers_crm_display_name() {
+fn hiding_an_alias_keeps_the_primary_suggested() {
+    let s = store();
+    let a = account(&s, ME);
+    apply(
+        &s,
+        a,
+        vec![
+            received(a, "r1", "t1", "Ada <ada@new.example>", T0),
+            received(a, "r2", "t2", "Ada <ada@old.example>", T0 + 1),
+        ],
+    );
+    s.merge_contacts("ada@new.example", "ada@old.example")
+        .unwrap();
+    assert!(s.set_suggestions_hidden("ada@old.example", true).unwrap());
+    let emails: Vec<String> = suggested(&s, "ada").into_iter().map(|a| a.email).collect();
+    assert_eq!(emails, ["ada@new.example"]);
+    // The person's record does not carry the alias's flag.
+    assert_eq!(s.get_contact_meta("ada@old.example").unwrap(), None);
+    let entry = s
+        .list_crm(&all_people())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.contact.email == "ada@new.example")
+        .unwrap();
+    assert!(!entry.hide_from_suggestions);
+    // Hiding the primary is its own flag, kept through a metadata save.
+    assert!(s.set_suggestions_hidden("ada@new.example", true).unwrap());
+    let mut m = s.get_contact_meta("ada@new.example").unwrap().unwrap();
+    assert!(m.hide_from_suggestions);
+    m.company = Some("Engines".into());
+    s.put_contact_meta(&m).unwrap();
+    assert!(suggested(&s, "ada").is_empty());
+    assert!(s.set_suggestions_hidden("ada@old.example", false).unwrap());
+    assert_eq!(suggested(&s, "ada").len(), 1);
+}
+
+#[test]
+fn suggest_contacts_never_offers_the_private_crm_name() {
     let s = store();
     let a = account(&s, ME);
     apply(
@@ -423,14 +467,19 @@ fn suggest_contacts_prefers_crm_display_name() {
         vec![received(a, "r1", "t1", "A. L. <ada@x.example>", T0)],
     );
     let mut m = meta("ada@x.example");
-    m.display_name = Some("Ada Lovelace".into());
+    m.display_name = Some("Ada (owes 5k, slow payer)".into());
     s.put_contact_meta(&m).unwrap();
+    // A suggestion becomes a recipient chip, which goes into the headers
+    // of the message: it carries the name seen in mail.
+    let found = suggested(&s, "ada");
+    assert_eq!(found, vec![Address::new("A. L.", "ada@x.example")]);
     assert_eq!(
-        suggested(&s, "ada"),
-        vec![Address::new("Ada Lovelace", "ada@x.example")]
+        found[0].to_string(),
+        Address::new("A. L.", "ada@x.example").to_string()
     );
-    // The CRM name is searchable too.
-    assert_eq!(suggested(&s, "lovel").len(), 1);
+    assert!(!found[0].to_string().contains("owes"));
+    // The CRM name still finds the person.
+    assert_eq!(suggested(&s, "slow"), found);
 }
 
 #[test]
@@ -613,9 +662,86 @@ fn set_vip_on_alias_marks_primary() {
     let s = store();
     s.merge_contacts("a@x", "b@x").unwrap();
     assert!(s.set_vip("B@x", true).unwrap());
-    assert_eq!(s.list_vips().unwrap(), ["a@x"]);
+    // The alias is listed too, so a pane matching addresses exactly
+    // agrees with `is_vip`.
+    assert_eq!(s.list_vips().unwrap(), ["a@x", "b@x"]);
     assert!(s.is_vip("b@x").unwrap() && s.is_vip("a@x").unwrap());
     assert!(!s.set_vip("a@x", true).unwrap());
+    // Un-VIP through the alias clears the person.
+    assert!(s.set_vip("b@x", false).unwrap());
+    assert!(s.list_vips().unwrap().is_empty());
+    assert!(!s.is_vip("a@x").unwrap());
+}
+
+#[test]
+fn merging_a_vip_alias_moves_the_flag_to_the_primary() {
+    let s = store();
+    s.set_vip("b@x", true).unwrap();
+    s.merge_contacts("a@x", "b@x").unwrap();
+    let rows: Vec<String> = s
+        .with_reader(|c| {
+            let mut stmt = c.prepare("SELECT email FROM vip_contacts").unwrap();
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(rows, ["a@x"], "no row left on the alias");
+    assert_eq!(s.list_vips().unwrap(), ["a@x", "b@x"]);
+    // Un-VIP the primary: nobody is a VIP any more.
+    assert!(s.set_vip("a@x", false).unwrap());
+    assert!(!s.is_vip("b@x").unwrap());
+    assert!(s.list_vips().unwrap().is_empty());
+    // Same through the alias when the primary was the VIP.
+    s.set_vip("c@x", true).unwrap();
+    s.merge_contacts("c@x", "d@x").unwrap();
+    assert!(s.list_vips().unwrap().contains(&"d@x".to_owned()));
+    assert!(s.set_vip("d@x", false).unwrap());
+    assert!(!s.is_vip("c@x").unwrap());
+}
+
+#[test]
+fn merging_near_cap_records_is_refused_without_losing_data() {
+    let s = store();
+    let mut a = meta("a@x");
+    a.notes = "a".repeat(15_000);
+    a.tags = (0..25).map(|i| format!("a{i:02}")).collect();
+    s.put_contact_meta(&a).unwrap();
+    let mut b = meta("b@x");
+    b.notes = "b".repeat(8_000);
+    s.put_contact_meta(&b).unwrap();
+    let err = s.merge_contacts("a@x", "b@x").unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    // Nothing changed: both records and no alias.
+    assert_eq!(s.contact_emails("b@x").unwrap(), ["b@x"]);
+    assert_eq!(
+        s.get_contact_meta("b@x").unwrap().unwrap().notes.len(),
+        8_000
+    );
+    assert_eq!(
+        s.get_contact_meta("a@x").unwrap().unwrap().notes.len(),
+        15_000
+    );
+
+    // Too many tags together.
+    let mut c = meta("c@x");
+    c.tags = (0..10).map(|i| format!("c{i:02}")).collect();
+    s.put_contact_meta(&c).unwrap();
+    assert!(matches!(
+        s.merge_contacts("a@x", "c@x"),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(s.get_contact_meta("c@x").unwrap().unwrap().tags.len(), 10);
+
+    // Shared tags count once: this one fits.
+    let mut d = meta("d@x");
+    d.tags = vec!["a01".into(), "A02".into(), "new".into()];
+    s.put_contact_meta(&d).unwrap();
+    s.merge_contacts("a@x", "d@x").unwrap();
+    assert_eq!(s.get_contact_meta("a@x").unwrap().unwrap().tags.len(), 26);
 }
 
 /// A conversation with Ada: three exchanges with known reply times, plus a
@@ -739,6 +865,91 @@ fn contact_stats_attachments_exclude_inline() {
         (stats.attachments_sent, stats.attachments_sent_bytes),
         (2, 30)
     );
+}
+
+#[test]
+fn contact_stats_count_a_message_stored_in_two_accounts_once() {
+    let s = store();
+    let work = account(&s, ME);
+    let home = account(&s, "me@home.example");
+    let copy = |account: AccountId, id: &str| {
+        let mut m = with_files(
+            received(account, id, &format!("t-{id}"), "Ada <ada@x.example>", T0),
+            vec![attachment("2", "deck.pdf", 5_000)],
+        );
+        // The same message, delivered to both accounts.
+        m.message.rfc822_message_id = Some("<one@ada.example>".into());
+        m.message.to = vec![Address::bare(ME), Address::bare("me@home.example")];
+        m
+    };
+    apply(&s, work, vec![copy(work, "w1")]);
+    apply(&s, home, vec![copy(home, "h1")]);
+    let stats = s.contact_stats(AccountScope::All, "ada@x.example").unwrap();
+    assert_eq!(stats.received_messages, 1);
+    assert_eq!(stats.threads, 1);
+    assert_eq!(
+        (stats.attachments_received, stats.attachments_received_bytes),
+        (1, 5_000)
+    );
+    assert_eq!(
+        s.contact_attachments(AccountScope::All, "ada@x.example", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    // Each account on its own still sees its copy.
+    let one = s
+        .contact_stats(AccountScope::One(home), "ada@x.example")
+        .unwrap();
+    assert_eq!(one.received_messages, 1);
+}
+
+#[test]
+fn upgrading_a_v8_database_keeps_contacts_and_vips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("romail.db");
+    let a = {
+        let s = SqliteStore::open(&path).unwrap();
+        let a = account(&s, ME);
+        apply(
+            &s,
+            a,
+            vec![received(a, "r1", "t1", "Ada <ada@x.example>", T0)],
+        );
+        s.set_vip("ada@x.example", true).unwrap();
+        a
+    };
+    {
+        // Back to v8: without the CRM tables.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE contact_meta; DROP TABLE contact_tags; DROP TABLE contact_aliases;
+             DROP TABLE contact_hidden; PRAGMA user_version = 8;",
+        )
+        .unwrap();
+    }
+    let s = SqliteStore::open(&path).unwrap();
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+    // What was there survives.
+    assert_eq!(s.list_vips().unwrap(), ["ada@x.example"]);
+    let ada = s
+        .get_contact(AccountScope::All, "ada@x.example")
+        .unwrap()
+        .unwrap();
+    assert_eq!(ada.received_count, 1);
+    assert_eq!(ada.accounts, [a]);
+    assert_eq!(contact_threads(&s, "ada@x.example"), ["t1"]);
+    // And the CRM works.
+    let mut m = meta("ada@x.example");
+    m.company = Some("Engines".into());
+    s.put_contact_meta(&m).unwrap();
+    s.merge_contacts("ada@x.example", "ada@work.example")
+        .unwrap();
+    assert!(s.set_suggestions_hidden("ada@work.example", true).unwrap());
+    let entry = &s.list_crm(&all_people()).unwrap()[0];
+    assert_eq!(entry.company.as_deref(), Some("Engines"));
+    assert_eq!(entry.aliases, ["ada@work.example"]);
+    assert!(entry.contact.vip);
 }
 
 #[test]

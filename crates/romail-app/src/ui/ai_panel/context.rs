@@ -81,7 +81,36 @@ pub fn ai_thread(
     }
     let mut thread = AiThread::from_detail(detail, |index| std::mem::take(&mut texts[index]));
     thread.subject = subject;
+    thread.people = people_context(service, &thread);
     thread
+}
+
+/// What the user wrote about the people in the thread (CRM notes, company,
+/// tags), within `PERSON_CONTEXT_MAX_TOTAL`. Nothing when the store has no
+/// CRM or cannot answer: the AI simply works without it.
+fn people_context(
+    service: &dyn MailService,
+    thread: &AiThread,
+) -> Vec<romail_core::contacts::PersonContext> {
+    let mut emails: Vec<String> = Vec::new();
+    for message in &thread.messages {
+        for address in std::iter::once(&message.from)
+            .chain(&message.to)
+            .chain(&message.cc)
+        {
+            let email = romail_core::contacts::normalize_email(&address.email);
+            if !email.is_empty() && !emails.contains(&email) {
+                emails.push(email);
+            }
+        }
+    }
+    if emails.is_empty() {
+        return Vec::new();
+    }
+    service
+        .store()
+        .people_context(&emails, romail_core::contacts::PERSON_CONTEXT_MAX_TOTAL)
+        .unwrap_or_default()
 }
 
 /// The address the user writes from in this account.
@@ -132,6 +161,23 @@ mod tests {
             .service()
             .load_thread(&page.threads[0].key)
             .unwrap()
+    }
+
+    #[test]
+    fn the_users_notes_on_participants_go_with_the_thread() {
+        let provider = DemoProvider::with_size(10);
+        let detail = first_thread(&provider);
+        let service = provider.service();
+        assert!(ai_thread(service.as_ref(), &detail, None).people.is_empty());
+        let sender = detail.messages[0].message.from.email.clone();
+        service.add_contact_note(&sender, "Prefers calls").unwrap();
+        let thread = ai_thread(service.as_ref(), &detail, None);
+        assert_eq!(thread.people.len(), 1);
+        assert_eq!(
+            thread.people[0].email,
+            romail_core::contacts::normalize_email(&sender)
+        );
+        assert!(thread.people[0].notes.contains("Prefers calls"));
     }
 
     #[test]
