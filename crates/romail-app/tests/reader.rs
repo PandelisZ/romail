@@ -4138,6 +4138,13 @@ fn the_toolbar_switch_flips_the_conversation_between_designed_and_readable(
         assert_eq!(reader.conversation_designed(), Some(true));
         assert!(reader.shows_designed(last));
     });
+    // Remembered: every conversation opens designed from now on.
+    assert!(cx.read(|cx| {
+        romail_app::state::AppState::get(cx)
+            .config
+            .reading
+            .full_html
+    }));
     // The highlight slides across rather than jumping.
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(32));
@@ -4163,6 +4170,12 @@ fn the_toolbar_switch_flips_the_conversation_between_designed_and_readable(
         assert_eq!(reader.conversation_designed(), Some(false));
         assert!(!reader.shows_designed(last));
     });
+    assert!(!cx.read(|cx| {
+        romail_app::state::AppState::get(cx)
+            .config
+            .reading
+            .full_html
+    }));
 }
 
 #[gpui::test]

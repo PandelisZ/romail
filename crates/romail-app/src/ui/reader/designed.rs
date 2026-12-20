@@ -336,14 +336,20 @@ impl Reader {
             return;
         };
         for (display, entry) in thread.messages.iter().zip(&thread.detail.messages) {
-            if display.html.is_none() {
-                continue;
+            if display.html.is_some() {
+                // Asking again after a failure tries again.
+                self.designed.failed.remove(&entry.message.id);
             }
-            let id = entry.message.id.clone();
-            // Asking again after a failure tries again.
-            self.designed.failed.remove(&id);
-            self.designed.choice.insert(id, designed);
         }
+        // The switch is the user's preference, not a one-off: every
+        // conversation opens this way from now on (the same setting as
+        // Settings > Reading > "Show emails as designed"), and earlier
+        // per-message choices give way to it.
+        self.designed.choice.clear();
+        self.designed.by_default = designed;
+        crate::ui::settings::prefs::update_config(cx, |config| {
+            config.reading.full_html = designed;
+        });
         cx.notify();
     }
 
