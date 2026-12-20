@@ -190,8 +190,34 @@ pub(super) fn collapse_labelled_links(spans: Vec<TextSpan>) -> Vec<TextSpan> {
             }),
         };
         let head = &before[..before.len() - opener_len];
-        let Some((label_start, label)) = closer_ok.then(|| label_before(head)).flatten() else {
-            out.push(span);
+        // "In angle brackets: <URL>": text that ends in a colon introduces
+        // the URL, it does not name it.
+        let introduces = closer.is_some() && head.trim_end().ends_with(':');
+        let label = (closer_ok && !introduces)
+            .then(|| label_before(head))
+            .flatten();
+        let Some((label_start, label)) = label else {
+            if closer == Some('>') && closer_ok {
+                // `<URL>` delimits a URL (RFC 3986, appendix C): the
+                // brackets are not part of what is shown.
+                let keep = prev.text.trim_end_matches([' ', '\t']).len() - opener_len;
+                let spacing = prev.text[keep + opener_len..].to_owned();
+                prev.text.truncate(keep);
+                prev.text.push_str(&spacing);
+                if prev.text.is_empty() {
+                    out.pop();
+                }
+                out.push(span);
+                if let Some(next) = iter.peek_mut() {
+                    let at = next.text.len() - next.text.trim_start_matches([' ', '\t']).len();
+                    next.text.remove(at);
+                    if next.text.is_empty() {
+                        iter.next();
+                    }
+                }
+            } else {
+                out.push(span);
+            }
             continue;
         };
         prev.text.truncate(label_start);
@@ -320,6 +346,29 @@ mod tests {
         let spans = collapse_labelled_links(linkify("See: https://ex.example/x for more"));
         assert_eq!(spans.len(), 3);
         assert_eq!(spans[1].text, "https://ex.example/x");
+        // (R3) Text that introduces a bracketed URL is not its label; the
+        // angle brackets are only delimiters.
+        let spans = collapse_labelled_links(linkify(
+            "6. In angle brackets: <https://ex.example/incidents/1>\nNext",
+        ));
+        assert_eq!(
+            spans,
+            vec![
+                TextSpan::plain("6. In angle brackets: "),
+                link(
+                    "https://ex.example/incidents/1",
+                    "https://ex.example/incidents/1"
+                ),
+                TextSpan::plain("\nNext"),
+            ]
+        );
+        let spans = collapse_labelled_links(linkify("See also: (https://ex.example/x)"));
+        assert_eq!(spans[1].text, "https://ex.example/x");
+        let spans = collapse_labelled_links(linkify("<https://ex.example/only>"));
+        assert_eq!(
+            spans,
+            vec![link("https://ex.example/only", "https://ex.example/only")]
+        );
         // Without a closing bracket nothing collapses.
         let spans = collapse_labelled_links(linkify("Like ( https://ex.example/l"));
         assert_eq!(spans[1].text, "https://ex.example/l");

@@ -17,11 +17,16 @@
 //! [`is_safe_link`] accepts its scheme. Remote images are never loaded:
 //! they are placeholders (decision D2 is open). Inline `cid:` images are
 //! drawn once [`super::inline_images`] has decoded the message's own part
-//! (R7); until then, or if that fails, they are placeholders too. The
-//! hover text of a link always shows where it really goes (through known
-//! tracking redirects, decoded locally), and a link whose text names
-//! another site carries a warning badge with the real host
-//! ([`romail_core::links::link_mismatch`]).
+//! (R7); until then, or if that fails, they are placeholders too.
+//!
+//! **Links (R3, R15).** A raw URL reads as host and trimmed path of where
+//! it really goes (tracking redirects are decoded locally), kept on one
+//! line. A click opens the link as written; the `w` picker also offers the
+//! decoded destination. The hover text names the real host and holds the
+//! full link. A redirector that is not a well-known one is named next to
+//! a label that shows the destination, and a link whose text names another
+//! site than the real destination carries a warning badge with the real
+//! host ([`romail_core::links::link_mismatch`]).
 
 use super::inline_images::{InlinePicture, InlinePictures, InlineState};
 use crate::theme::{Theme, radius, space, text};
@@ -57,8 +62,51 @@ pub const CODE_LINE: Pixels = px(20.);
 pub const SMALL_SIZE: Pixels = px(13.);
 pub const SMALL_LINE: Pixels = px(20.);
 
-/// The longest a shortened link label gets, in characters.
-const LINK_LABEL_CHARS: usize = 48;
+/// The longest a shortened link label gets, in characters (and about
+/// 0.6 em per character of width): well inside one line of the reading
+/// measure, so a label never wraps (R3).
+pub const LINK_LABEL_CHARS: usize = 46;
+
+/// Word joiner: glues the characters around it so a line never breaks
+/// there. Invisible, zero width.
+const WORD_JOINER: char = '\u{2060}';
+
+/// A shortened link label that the line breaker cannot split: spaces become
+/// no-break spaces, hyphens no-break hyphens, and a word joiner follows
+/// every other character after which a line may break (`/`, `?`, `=`,
+/// ideographs …). (R3) A label is at most [`LINK_LABEL_CHARS`] long, so it
+/// always fits on one line; this keeps it from starting at the end of one
+/// line and finishing on the next.
+pub fn unbreakable(label: &str) -> String {
+    let mut out = String::with_capacity(label.len() + 16);
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => out.push('\u{00A0}'),
+            '-' => out.push('\u{2011}'),
+            _ => out.push(c),
+        }
+        let glue =
+            (!c.is_alphanumeric() && !matches!(c, '.' | ' ' | '-' | '…')) || (c as u32) >= 0x2E80;
+        if glue && chars.peek().is_some() {
+            out.push(WORD_JOINER);
+        }
+    }
+    out
+}
+
+/// The text of a label made [`unbreakable`], as written: for copying,
+/// reading aloud and lists.
+pub fn plain_label(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c != WORD_JOINER)
+        .map(|c| match c {
+            '\u{2011}' => '-',
+            '\u{00A0}' => ' ',
+            other => other,
+        })
+        .collect()
+}
 
 /// Link targets the reader is willing to hand to the system.
 pub fn is_safe_link(url: &str) -> bool {
@@ -100,22 +148,11 @@ pub fn link_mismatch(visible: &str, url: &str) -> bool {
     links::link_mismatch(visible, url)
 }
 
-/// Where a link really goes: the destination of a well-known redirector
-/// (Google, SafeLinks, URL Defense), decoded locally, or the link itself.
-/// Any other host that merely names a destination in its query is not
-/// trusted to go there, so it stays what the link is.
-fn destination(url: &str) -> String {
-    if links::is_trusted_redirect(url) {
-        links::unwrap_redirect(url).unwrap_or_else(|| url.to_owned())
-    } else {
-        url.to_owned()
-    }
-}
-
-/// What hovering a link shows: the real destination, flagged when the text
-/// suggests another one, and named when a tracker sits in between.
+/// What hovering a link shows: where it really goes (through tracking
+/// redirects, decoded locally), flagged when the text suggests another
+/// site, and the full link that a click opens.
 pub fn link_tooltip(visible: &str, url: &str) -> String {
-    const MAX: usize = 160;
+    const MAX: usize = 600;
     let shorten = |text: &str| {
         let mut shown: String = text.chars().take(MAX).collect();
         if text.chars().count() > MAX {
@@ -123,28 +160,39 @@ pub fn link_tooltip(visible: &str, url: &str) -> String {
         }
         shown
     };
-    let host = link_host(url).unwrap_or_default();
+    let redirect = links::resolve_redirect(url);
+    let real_host = redirect
+        .as_ref()
+        .and_then(|r| link_host(&r.destination))
+        .or_else(|| link_host(url))
+        .unwrap_or_default();
+    let mut out = String::new();
     if link_mismatch(visible, url) {
-        return format!(
-            "Careful: this link goes to {host}, not where its text says. {}",
-            shorten(url)
-        );
-    }
-    match links::unwrap_redirect(url) {
-        Some(real) if links::is_trusted_redirect(url) => {
-            let real_host = link_host(&real).unwrap_or_default();
-            format!("Goes to {real_host} (through {host}). {}", shorten(&real))
+        out.push_str(&format!(
+            "Careful: this link goes to {real_host}, not where its text says."
+        ));
+        if let Some(redirect) = &redirect {
+            out.push_str(&format!(" It opens {} first.", redirect.via));
         }
-        // A tracker that names a destination: both, and which one opens.
-        Some(real) => {
-            let real_host = link_host(&real).unwrap_or_default();
-            format!(
-                "Opens {host}, which says it leads to {real_host}. {}",
-                shorten(url)
-            )
+        out.push('\n');
+    } else if let Some(redirect) = &redirect {
+        if redirect.trusted {
+            out.push_str(&format!(
+                "Goes to {real_host} (through {}).\n",
+                redirect.via
+            ));
+        } else {
+            out.push_str(&format!(
+                "Goes to {real_host} through {}, which could send you elsewhere.\n",
+                redirect.via
+            ));
         }
-        None => shorten(url),
     }
+    if let Some(redirect) = &redirect {
+        out.push_str(&format!("{}\nLink: ", shorten(&redirect.destination)));
+    }
+    out.push_str(&shorten(url));
+    out
 }
 
 /// Style of a run of text; colours are resolved from the theme when drawn.
@@ -158,6 +206,8 @@ pub struct RunStyle {
     pub link: bool,
     /// The warning badge after a deceptive link (R15).
     pub warning: bool,
+    /// The redirector named after a link (R3).
+    pub note: bool,
 }
 
 impl RunStyle {
@@ -169,23 +219,40 @@ impl RunStyle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedLink {
     pub range: Range<usize>,
+    /// What a click opens: the link as written.
     pub url: SharedString,
     pub tooltip: SharedString,
     pub mismatch: bool,
     /// The host the link really leads to (through tracking redirects).
     pub host: SharedString,
+    /// Where a tracking redirect leads, decoded locally (`http(s)` only):
+    /// the `w` picker offers to open it directly.
+    pub destination: Option<SharedString>,
+    /// The redirector a click goes through first, when it is not a
+    /// well-known one that surely forwards: named next to a label that
+    /// shows the destination.
+    pub via: Option<SharedString>,
 }
 
 impl PreparedLink {
     fn new(range: Range<usize>, visible: &str, url: &str) -> Self {
-        let real = destination(url);
+        let redirect = links::resolve_redirect(url);
+        let real = redirect
+            .as_ref()
+            .map_or(url, |redirect| redirect.destination.as_str());
         Self {
             tooltip: link_tooltip(visible, url).into(),
             mismatch: link_mismatch(visible, url),
-            host: link_host(&real)
+            host: link_host(real)
                 .or_else(|| real.strip_prefix("mailto:").map(str::to_owned))
-                .unwrap_or_else(|| real.clone())
+                .unwrap_or_else(|| real.to_owned())
                 .into(),
+            destination: redirect
+                .as_ref()
+                .map(|redirect| redirect.destination.clone().into()),
+            via: redirect
+                .filter(|redirect| !redirect.trusted)
+                .map(|redirect| redirect.via.into()),
             url: url.to_owned().into(),
             range,
         }
@@ -207,7 +274,33 @@ fn clean(text: &str) -> String {
 }
 
 impl PreparedText {
+    /// Text that runs across the reading measure (paragraphs, quotes, list
+    /// items): a link label that fits on a line is kept on one (R3).
     pub fn new(spans: &[TextSpan]) -> Self {
+        Self::prepare(spans, true)
+    }
+
+    /// Text in large type or in a narrow column (headings, table cells),
+    /// where a label must be free to wrap.
+    pub fn loose(spans: &[TextSpan]) -> Self {
+        Self::prepare(spans, false)
+    }
+
+    /// The text with every link label as written, without the glue that
+    /// keeps it on one line: for copying.
+    pub fn plain(&self) -> String {
+        let mut out = String::with_capacity(self.text.len());
+        let mut at = 0;
+        for link in self.links.iter() {
+            out.push_str(&self.text[at..link.range.start]);
+            out.push_str(&plain_label(&self.text[link.range.clone()]));
+            at = link.range.end;
+        }
+        out.push_str(&self.text[at..]);
+        out
+    }
+
+    fn prepare(spans: &[TextSpan], glue: bool) -> Self {
         let mut out = String::new();
         let mut runs: Vec<(Range<usize>, RunStyle)> = Vec::new();
         let mut links: Vec<PreparedLink> = Vec::new();
@@ -227,6 +320,7 @@ impl PreparedText {
                 code: span.code,
                 link: false,
                 warning: false,
+                note: false,
             };
             let Some(url) = link else {
                 let start = out.len();
@@ -249,15 +343,22 @@ impl PreparedText {
                 out.push_str(trail);
                 continue;
             }
-            // (R3) A raw URL as the text reads as host and trimmed path;
-            // the full destination is in the tooltip.
-            let shown = if links::label_is_url(core, url) {
-                let target = if core == url.trim() {
-                    destination(url)
-                } else {
-                    core.to_owned()
-                };
-                clean(&links::display_label(&target, LINK_LABEL_CHARS))
+            // (R3) A raw URL as the text reads as host and trimmed path of
+            // where it really goes (through tracking redirects, decoded
+            // locally), on one line; the full link is in the tooltip.
+            let raw = links::label_is_url(core, url);
+            let shown = if raw {
+                let written = if core == url.trim() { url } else { core };
+                let target = links::unwrap_redirect(written).unwrap_or_else(|| written.to_owned());
+                let label = clean(&links::display_label(&target, LINK_LABEL_CHARS));
+                if glue { unbreakable(&label) } else { label }
+            } else if glue
+                && links::label_fits(core, LINK_LABEL_CHARS)
+                // Right-to-left text flows word by word (`rtl_chunks`).
+                && !core.chars().any(|c| strong(c) == Strong::Rtl)
+            {
+                // A short label is one thing to read and to click.
+                unbreakable(core)
             } else {
                 core.to_owned()
             };
@@ -278,6 +379,23 @@ impl PreparedText {
                         ..RunStyle::default()
                     },
                 ));
+            } else if let Some(via) = &prepared.via {
+                // The text shows (or names) where a redirect says it
+                // leads; a click opens a redirector that is not known to
+                // forward there, so it is named next to the link.
+                let names_destination =
+                    raw || links::domain_in_label(core).as_deref() == Some(prepared.host.as_ref());
+                if names_destination {
+                    let start = out.len();
+                    out.push_str(&format!(" via\u{00A0}{via}"));
+                    runs.push((
+                        start..out.len(),
+                        RunStyle {
+                            note: true,
+                            ..RunStyle::default()
+                        },
+                    ));
+                }
             }
             links.push(prepared);
             out.push_str(trail);
@@ -350,7 +468,10 @@ impl Eq for PreparedTable {}
 impl PreparedTable {
     fn new(table: &TableBlock) -> Self {
         let prepare = |cells: &[romail_core::TableCell]| -> Vec<PreparedText> {
-            cells.iter().map(|c| PreparedText::new(&c.spans)).collect()
+            cells
+                .iter()
+                .map(|c| PreparedText::loose(&c.spans))
+                .collect()
         };
         let header = prepare(&table.header);
         let rows: Vec<Vec<PreparedText>> = table.rows.iter().map(|r| prepare(r)).collect();
@@ -806,7 +927,7 @@ impl PreparedBody {
                 }
                 BodyBlock::Heading { level, spans } => PreparedBlock::Heading {
                     level: (*level).clamp(1, 6),
-                    text: PreparedText::new(spans),
+                    text: PreparedText::loose(spans),
                 },
                 BodyBlock::Quote { depth, spans } => PreparedBlock::Quote {
                     depth: (*depth).max(1),
@@ -925,7 +1046,7 @@ impl PreparedBody {
                     for text in other.texts() {
                         for link in text.links.iter() {
                             let visible: SharedString =
-                                text.text[link.range.clone()].to_owned().into();
+                                plain_label(&text.text[link.range.clone()]).into();
                             links.push((visible, link.clone()));
                         }
                     }
@@ -993,10 +1114,10 @@ impl PreparedBody {
         for block in &self.blocks {
             match block {
                 PreparedBlock::Paragraph(text) | PreparedBlock::Heading { text, .. } => {
-                    out.push_str(&text.text);
+                    out.push_str(&text.plain());
                 }
                 PreparedBlock::Quote { depth, text } => {
-                    for line in text.text.lines() {
+                    for line in text.plain().lines() {
                         out.push_str(&">".repeat(usize::from(*depth)));
                         out.push(' ');
                         out.push_str(line);
@@ -1011,7 +1132,7 @@ impl PreparedBody {
                         out.push_str(marker);
                         out.push(' ');
                     }
-                    out.push_str(&text.text);
+                    out.push_str(&text.plain());
                 }
                 PreparedBlock::Preformatted(text) => out.push_str(text),
                 PreparedBlock::Rule => out.push_str("---"),
@@ -1024,7 +1145,7 @@ impl PreparedBody {
                     let line = |cells: &[PreparedText]| {
                         cells
                             .iter()
-                            .map(|c| c.text.as_ref())
+                            .map(|c| c.plain())
                             .collect::<Vec<_>>()
                             .join("\t")
                     };
@@ -1060,6 +1181,12 @@ fn highlight(style: RunStyle, theme: &Theme) -> HighlightStyle {
             color: Some(theme.danger),
             font_weight: Some(FontWeight::SEMIBOLD),
             background_color: Some(theme.danger.opacity(0.12)),
+            ..Default::default()
+        };
+    }
+    if style.note {
+        return HighlightStyle {
+            color: Some(theme.text_muted),
             ..Default::default()
         };
     }
@@ -1154,13 +1281,13 @@ fn render_text(prepared: &PreparedText, id: usize, cx: &App) -> AnyElement {
     // mouse input. Activating one is the same explicit, user-made click as
     // above, with the same safety check.
     let links = prepared.links.iter().enumerate().map(|(n, link)| {
-        let visible = prepared.text.get(link.range.clone()).unwrap_or_default();
+        let visible = plain_label(prepared.text.get(link.range.clone()).unwrap_or_default());
         let url = link.url.clone();
         div()
             .a11y(
                 ("body-link", id * MAX_SPOKEN_LINKS + n),
                 Role::Link,
-                visible.to_owned(),
+                visible,
             )
             .aria_description(link.tooltip.clone())
             .absolute()
@@ -1952,16 +2079,26 @@ mod tests {
             },
         ];
         let prepared = PreparedText::new(&spans);
-        assert_eq!(prepared.text.as_ref(), "See the doc or this and `code`");
+        // (R3) The short label is kept on one line by a no-break space;
+        // copying gives it back as written.
+        assert_eq!(
+            prepared.text.as_ref(),
+            "See the\u{a0}doc or this and `code`"
+        );
+        assert_eq!(prepared.plain(), "See the doc or this and `code`");
+        assert_eq!(
+            PreparedText::loose(&spans).text.as_ref(),
+            "See the doc or this and `code`"
+        );
         assert_eq!(prepared.links.len(), 1);
-        assert_eq!(prepared.links[0].range, 4..11);
+        assert_eq!(prepared.links[0].range, 4..12);
         assert_eq!(prepared.links[0].url.as_ref(), "https://example.com");
         // The unsafe link is plain text: no style, no click target. The code
         // run is clipped to the trimmed text.
         assert_eq!(prepared.runs.len(), 2);
-        assert_eq!(prepared.runs[0].0, 4..11);
+        assert_eq!(prepared.runs[0].0, 4..12);
         assert!(prepared.runs[0].1.bold && prepared.runs[0].1.link);
-        assert_eq!(prepared.runs[1].0, 19..30);
+        assert_eq!(prepared.runs[1].0, 20..31);
         assert!(prepared.runs[1].1.code && !prepared.runs[1].1.link);
     }
 
@@ -2034,7 +2171,33 @@ mod tests {
             "https://example.com/d"
         );
         assert!(
-            link_tooltip("x", &format!("https://example.com/{}", "a".repeat(400))).ends_with('…')
+            link_tooltip("x", &format!("https://example.com/{}", "a".repeat(800))).ends_with('…')
+        );
+        // (R3) A redirect: where it goes, through what, and the full link.
+        let google = "https://www.google.com/url?q=https://docs.example.org/guide&sa=D";
+        assert_eq!(
+            link_tooltip("the guide", google),
+            format!(
+                "Goes to docs.example.org (through google.com).\nhttps://docs.example.org/guide\nLink: {google}"
+            )
+        );
+        let tracker = "https://click.mailer.example/t?u=https%3A%2F%2Fshop.example%2Fsale";
+        let tip = link_tooltip("Shop the sale", tracker);
+        assert!(
+            tip.starts_with(
+                "Goes to shop.example through click.mailer.example, which could send you elsewhere."
+            ),
+            "{tip}"
+        );
+        assert!(tip.ends_with(tracker), "{tip}");
+        // A deceptive label through a redirect names the real destination.
+        let tip = link_tooltip(
+            "paypal.com",
+            "https://www.google.com/url?q=https://evil.example/login",
+        );
+        assert!(
+            tip.starts_with("Careful: this link goes to evil.example, not where its text says. It opens google.com first."),
+            "{tip}"
         );
     }
 
@@ -2287,12 +2450,19 @@ mod tests {
     fn raw_urls_get_short_labels_and_redirects_show_their_destination() {
         let url = "https://paperline.letters.example/p/the-quiet-economics-of-small-things?utm_source=x&token=eyJ1c2VyIjoxfQ";
         let prepared = PreparedText::new(&[span("Read: "), link_span(url, url)]);
-        let label = &prepared.text[prepared.links[0].range.clone()];
+        let shown = &prepared.text[prepared.links[0].range.clone()];
+        let label = plain_label(shown);
         assert!(
             label.starts_with("paperline.letters.example/p/the-quiet-econ"),
             "{label}"
         );
         assert!(label.chars().count() <= LINK_LABEL_CHARS);
+        // One line: nothing in the label lets the line breaker split it.
+        assert!(!shown.contains([' ', '-']), "{shown:?}");
+        assert!(
+            shown.contains("/\u{2060}p/\u{2060}the\u{2011}quiet"),
+            "{shown:?}"
+        );
         assert_eq!(prepared.links[0].url.as_ref(), url);
         assert!(
             prepared.links[0].tooltip.contains("utm_source"),
@@ -2303,7 +2473,7 @@ mod tests {
             "https://www.google.com/url?q=https://northwind.example/handbook/onboarding&sa=D&usg=x";
         let prepared = PreparedText::new(&[link_span(google, google)]);
         assert_eq!(
-            prepared.text.as_ref(),
+            plain_label(&prepared.text),
             "northwind.example/handbook/onboarding"
         );
         assert_eq!(prepared.links[0].host.as_ref(), "northwind.example");
@@ -2312,16 +2482,56 @@ mod tests {
             google,
             "the original is opened"
         );
+        assert_eq!(
+            prepared.links[0].destination.as_deref(),
+            Some("https://northwind.example/handbook/onboarding")
+        );
+        assert_eq!(prepared.links[0].via, None, "Google surely forwards");
         assert!(
             prepared.links[0]
                 .tooltip
                 .starts_with("Goes to northwind.example (through google.com)")
         );
+        assert!(prepared.links[0].tooltip.ends_with(google));
         assert!(!prepared.links[0].mismatch);
+
+        // A redirector that is not a well-known one: the label shows the
+        // destination and the redirector is named next to it, outside the
+        // link.
+        let tracker = "https://click.mailer.example/t?u=https%3A%2F%2Fshop.example%2Fsale&id=9";
+        let prepared = PreparedText::new(&[link_span(tracker, tracker)]);
+        let link = &prepared.links[0];
+        assert_eq!(
+            plain_label(&prepared.text[link.range.clone()]),
+            "shop.example/sale"
+        );
+        assert_eq!(link.host.as_ref(), "shop.example");
+        assert_eq!(link.via.as_deref(), Some("click.mailer.example"));
+        assert_eq!(link.url.as_ref(), tracker);
+        let note = prepared.runs.iter().find(|(_, s)| s.note).unwrap();
+        assert_eq!(
+            &prepared.text[note.0.clone()],
+            " via\u{a0}click.mailer.example"
+        );
+        assert!(note.0.start >= link.range.end);
+        // A sender's label that names the destination gets the note too; a
+        // label that names nothing does not.
+        let prepared = PreparedText::new(&[link_span("shop.example", tracker)]);
+        assert!(prepared.text.ends_with("via\u{a0}click.mailer.example"));
+        let prepared = PreparedText::new(&[link_span("Shop the sale", tracker)]);
+        assert_eq!(plain_label(&prepared.text), "Shop the sale");
+        assert_eq!(prepared.links[0].host.as_ref(), "shop.example");
+
+        // Labels made unbreakable read back as written.
+        assert_eq!(
+            plain_label(&unbreakable("a.example/x-y?z=1 2")),
+            "a.example/x-y?z=1 2"
+        );
+        assert!(!unbreakable("a.example/x-y?z=1 2").contains([' ', '-']));
 
         // Labelled links keep their label.
         let prepared = PreparedText::new(&[link_span("the docs", url)]);
-        assert_eq!(prepared.text.as_ref(), "the docs");
+        assert_eq!(prepared.plain(), "the docs");
     }
 
     /// (R15) A deceptive link gets a badge with the real host, outside the

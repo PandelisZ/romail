@@ -9,10 +9,12 @@
 //!
 //! **Security.** These helpers only *describe* links. They never decide
 //! that a link is safe to open (the reader's `is_safe_link` does, on the
-//! sanitised target), and the phishing check ([`link_mismatch`]) errs on the
-//! side of warning: a label that names a domain other than the one the link
-//! goes to is flagged even when the real destination is reached through a
-//! tracking redirect.
+//! sanitised target). Unwrapping never yields anything but an `http(s)` URL.
+//! The phishing check ([`link_mismatch`]) compares what a label names with
+//! the real destination behind any redirect; [`resolve_redirect`] says
+//! whether the redirector is a well-known service that surely forwards
+//! there (`trusted`), so the reader can name any other redirector next to a
+//! label that shows the destination.
 
 /// Longest URL any helper looks at; longer input is treated as opaque.
 pub const MAX_URL_BYTES: usize = 8 * 1024;
@@ -262,21 +264,107 @@ fn is_real_google_host(host: &str) -> bool {
             .is_some_and(country)
 }
 
-/// Whether `url` is a redirect run by a well-known service that really
-/// forwards to the destination it carries (Google `/url`, Outlook
-/// SafeLinks, Proofpoint URL Defense). Only for these may the reader show
-/// the destination in place of the redirector; any other "redirect" is
-/// just a host that names a destination and may go elsewhere.
-pub fn is_trusted_redirect(url: &str) -> bool {
-    let Some(web) = parse_web(url) else {
-        return false;
-    };
-    let host = web.host.as_str();
-    let known = (is_real_google_host(host) && web.rest.starts_with("/url"))
+/// Whether one layer, `web`, is a redirect run by a well-known service
+/// that really forwards to the destination it carries: Google `/url`,
+/// Outlook SafeLinks, Proofpoint URL Defense, LinkedIn's and Facebook's
+/// outbound-link pages and Slack's redirect. Any other "redirect" is just a
+/// host that names a destination and may go elsewhere.
+fn is_trusted_layer(web: &WebUrl<'_>) -> bool {
+    let host = strip_www(&web.host);
+    let path = web.rest;
+    (is_real_google_host(host) && path.starts_with("/url"))
         || host.ends_with(".safelinks.protection.outlook.com")
         || host == "urldefense.com"
-        || host == "urldefense.proofpoint.com";
-    known && unwrap_redirect(url).is_some()
+        || host == "urldefense.proofpoint.com"
+        || (host == "linkedin.com"
+            && (path.starts_with("/redir/") || path.starts_with("/safety/go")))
+        || (matches!(
+            host,
+            "l.facebook.com" | "lm.facebook.com" | "l.messenger.com" | "l.instagram.com"
+        ) && path.starts_with("/l.php"))
+        || (host == "slack-redir.net" && path.starts_with("/link"))
+}
+
+/// Whether `url` is a redirect run by a well-known service, every layer of
+/// it ([`is_trusted_layer`]). Only for these may the reader show the
+/// destination as if it were the link; any other redirect is shown with
+/// the host that opens first.
+pub fn is_trusted_redirect(url: &str) -> bool {
+    resolve_redirect(url).is_some_and(|redirect| redirect.trusted)
+}
+
+/// Query parameters that hold the destination of a generic redirect.
+const REDIRECT_PARAMS: &[&str] = &[
+    "url",
+    "u",
+    "redirect",
+    "redirect_url",
+    "redirectUrl",
+    "redir",
+    "target",
+    "dest",
+    "destination",
+    "goto",
+    "link",
+    "to",
+    "r",
+];
+
+/// Paths whose `url=`-style parameter names something other than where
+/// the link goes: share buttons ("share this page") and sign-in pages
+/// ("come back here afterwards").
+fn is_share_or_sign_in(path: &str) -> bool {
+    let path = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    [
+        "share",
+        "intent",
+        "login",
+        "signin",
+        "sign-in",
+        "sign_in",
+        "logout",
+        "oauth",
+        "authorize",
+        "search",
+    ]
+    .iter()
+    .any(|word| path.contains(word))
+}
+
+/// The value of a redirect parameter when it holds an `http(s)` URL,
+/// decoding a second time when the tracker double-encoded it.
+fn http_value(value: String) -> Option<String> {
+    let lower = value.trim_start().to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(value)
+    } else if lower.starts_with("http%3a") || lower.starts_with("https%3a") {
+        let decoded = percent_decode(&value);
+        let lower = decoded.trim_start().to_ascii_lowercase();
+        (lower.starts_with("http://") || lower.starts_with("https://")).then_some(decoded)
+    } else {
+        None
+    }
+}
+
+/// A click tracker that carries its destination base64-encoded as a path
+/// segment (`/c/aHR0cHM6Ly9zaG9wLmV4YW1wbGUvc2FsZQ==`). Only a segment
+/// that decodes, as a whole, to text starting with `http(s)://` counts:
+/// opaque ids decode to noise and are left alone.
+fn unwrap_base64_path(rest: &str) -> Option<String> {
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    path.split('/')
+        .flat_map(|segment| segment.split('.'))
+        .filter(|piece| piece.len() >= 16)
+        .find_map(|piece| {
+            let bytes = base64url_decode(piece)?;
+            let text = String::from_utf8(bytes).ok()?;
+            let lower = text.get(..8)?.to_ascii_lowercase();
+            (lower.starts_with("http://") || lower.starts_with("https://")).then_some(text)
+        })
 }
 
 /// One layer of unwrapping.
@@ -292,66 +380,123 @@ fn unwrap_once(url: &str) -> Option<String> {
         || host.split('.').next() == Some("urldefense")
     {
         unwrap_urldefense_v3(web.rest).or_else(|| unwrap_urldefense_v2(web.rest))
+    } else if is_share_or_sign_in(web.rest) {
+        None
     } else {
-        // Generic redirectors: a parameter that holds a whole http(s) URL.
-        query_param(
-            web.rest,
-            &[
-                "url",
-                "u",
-                "redirect",
-                "redirect_url",
-                "redirect_uri",
-                "redirectUrl",
-                "target",
-                "dest",
-                "destination",
-                "goto",
-                "link",
-                "to",
-                "r",
-            ],
-        )
-        .filter(|value| {
-            let lower = value.trim_start().to_ascii_lowercase();
-            lower.starts_with("http://") || lower.starts_with("https://")
-        })
+        // Generic redirectors: a parameter that holds a whole http(s) URL,
+        // or a path segment that is one, base64-encoded.
+        query_param(web.rest, REDIRECT_PARAMS)
+            .and_then(http_value)
+            .or_else(|| unwrap_base64_path(web.rest))
     };
     candidate.and_then(|c| plausible_destination(&c))
 }
 
-/// The real destination of a known tracking redirect (Google `/url?q=`,
-/// Outlook SafeLinks `?url=`, urldefense v2/v3, generic
-/// `url=`/`u=`/`redirect=` parameters holding an http(s) URL), decoded
-/// locally. `None` when `url` is not a redirect we understand. The result
-/// has passed the same scheme check as any link (http, https).
-pub fn unwrap_redirect(url: &str) -> Option<String> {
+/// Where a redirect leads, decoded locally (see [`resolve_redirect`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redirect {
+    /// The innermost destination: an absolute `http(s)` URL.
+    pub destination: String,
+    /// The host the original link opens first (lower case, `www.`
+    /// removed): the redirector.
+    pub via: String,
+    /// Every layer is a well-known service that really forwards
+    /// ([`is_trusted_layer`]).
+    pub trusted: bool,
+}
+
+/// The real destination of a tracking redirect, decoded locally with no
+/// network: Google `/url?q=`, Outlook SafeLinks `?url=`, urldefense v2 and
+/// v3, LinkedIn and Facebook `l.php?u=` outbound pages, Slack's redirect,
+/// generic `url=` / `u=` / `redirect=` / `target=` / `dest=` parameters
+/// holding an http(s) URL and base64 path segments that decode to one.
+/// Nested redirects are peeled up to [`MAX_UNWRAP_DEPTH`] layers. `None`
+/// when `url` is not a redirect we understand; the destination is never
+/// anything but `http(s)`.
+pub fn resolve_redirect(url: &str) -> Option<Redirect> {
     if url.len() > MAX_URL_BYTES {
         return None;
     }
+    let first = parse_web(url)?;
+    let via = strip_www(&first.host).to_owned();
+    let mut trusted = is_trusted_layer(&first);
     let mut current = unwrap_once(url)?;
     for _ in 1..MAX_UNWRAP_DEPTH {
-        match unwrap_once(&current) {
-            Some(next) => current = next,
-            None => break,
-        }
+        let Some(next) = unwrap_once(&current) else {
+            break;
+        };
+        trusted &= parse_web(&current).is_some_and(|web| is_trusted_layer(&web));
+        current = next;
     }
-    Some(current)
+    Some(Redirect {
+        destination: current,
+        via,
+        trusted,
+    })
+}
+
+/// The destination of [`resolve_redirect`] alone.
+pub fn unwrap_redirect(url: &str) -> Option<String> {
+    resolve_redirect(url).map(|redirect| redirect.destination)
+}
+
+/// The host a link really leads to: through any redirect we can decode
+/// ([`resolve_redirect`]), else the link's own ([`target_host`]).
+pub fn destination_host(url: &str) -> Option<String> {
+    unwrap_redirect(url)
+        .and_then(|real| target_host(&real))
+        .or_else(|| target_host(url))
 }
 
 // ---------------------------------------------------------------------------
 // Labels
 // ---------------------------------------------------------------------------
 
-/// Cut `text` to at most `max` characters, ending in `…` when cut.
+/// Rough advance of `c` in ems of a proportional UI font: enough to keep
+/// a label of wide letters ("WWW", CJK) as short on screen as one of
+/// average letters.
+fn char_em(c: char) -> f32 {
+    match c {
+        'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '/' | 'f' | 't'
+        | 'r' | '1' | '(' | ')' | '[' | ']' => 0.32,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '&' | '…' => 0.9,
+        'A'..='Z' => 0.7,
+        c if c.is_ascii() => 0.56,
+        // CJK, emoji and other wide scripts.
+        c if (c as u32) >= 0x1100 => 1.0,
+        _ => 0.6,
+    }
+}
+
+/// Whether `text` is at most `max` characters and about `0.6 * max` ems
+/// wide: the size of a [`display_label`] of `max` characters.
+pub fn label_fits(text: &str, max: usize) -> bool {
+    text.chars().count() <= max && text.chars().map(char_em).sum::<f32>() <= max as f32 * 0.6
+}
+
+/// Cut `text` to at most `max` characters and about `0.6 * max` ems of
+/// width ([`label_fits`]), ending in `…` when cut.
 fn ellipsize(text: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    if text.chars().count() <= max {
+    if label_fits(text, max) {
         return text.to_owned();
     }
-    let mut out: String = text.chars().take(max - 1).collect();
+    let budget = max as f32 * 0.6;
+    let room = budget - char_em('…');
+    let mut out = String::new();
+    let mut width = 0.;
+    for (count, c) in text.chars().enumerate() {
+        width += char_em(c);
+        if count + 1 >= max || width > room {
+            break;
+        }
+        out.push(c);
+    }
+    // A cut right after a separator reads better without it.
+    let trimmed = out.trim_end_matches(['/', '-', '_', '.', ' ']).len();
+    out.truncate(trimmed);
     out.push('…');
     out
 }
@@ -734,11 +879,18 @@ fn token_domain(token: &str, allow_email: bool) -> Option<String> {
     Some(host.to_owned())
 }
 
-/// Every domain the visible text of a link names, in order.
+/// Every domain the visible text of a link names, in order. A URL in the
+/// text that is itself a redirect names where it leads.
 fn domains_in_label(label: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for token in label.split_whitespace().take(64) {
-        if let Some(domain) = token_domain(token, true)
+        let core = trim_token(token);
+        let lower = core.get(..8).unwrap_or(core).to_ascii_lowercase();
+        let redirected = (lower.starts_with("http://") || lower.starts_with("https://"))
+            .then(|| unwrap_redirect(core))
+            .flatten()
+            .and_then(|real| target_host(&real));
+        if let Some(domain) = redirected.or_else(|| token_domain(token, true))
             && !out.contains(&domain)
         {
             out.push(domain);
@@ -758,21 +910,35 @@ pub fn domain_in_label(label: &str) -> Option<String> {
     domains_in_label(label).into_iter().next()
 }
 
-/// Whether the visible `label` names a different site than `target`
-/// (phishing check, R15). At least as strict as the round-3 heuristic for
-/// URL-looking labels: any domain the label names must be exactly the
-/// target's host (ignoring `www.`); a redirect through another host is
-/// flagged even when it ends up at the named site.
+/// Whether the visible `label` names a different site than the link goes
+/// to (phishing check, R15). The site a link goes to is its real
+/// destination, through any redirect we can decode ([`resolve_redirect`]):
+/// "docs.example.org" on a Google redirect to docs.example.org is fine,
+/// "paypal.com" on a Google redirect to evil.example is not. Through a
+/// redirector that is not a well-known one, the redirector's own host is
+/// accepted too (the click opens it first; the reader names it next to the
+/// link). Any other domain the label names is a mismatch, even inside a
+/// sentence ("Visit paypal.com today"); file names are not domains.
 pub fn link_mismatch(label: &str, target: &str) -> bool {
     if label.len() > MAX_URL_BYTES {
         return false;
     }
-    let Some(actual) = target_host(target) else {
+    if label.trim() == target.trim() {
+        // The text is the link itself.
+        return false;
+    }
+    let Some(opens) = target_host(target) else {
         return false;
     };
-    domains_in_label(label)
-        .iter()
-        .any(|shown| shown != strip_www(&actual))
+    let redirect = resolve_redirect(target);
+    let real = redirect
+        .as_ref()
+        .and_then(|redirect| target_host(&redirect.destination));
+    let accepted = |shown: &str| match (&redirect, &real) {
+        (Some(redirect), Some(real)) => shown == real || (!redirect.trusted && shown == opens),
+        _ => shown == opens,
+    };
+    domains_in_label(label).iter().any(|shown| !accepted(shown))
 }
 
 /// Whether a bare token in plain text should be linkified as a domain
@@ -797,6 +963,18 @@ pub fn bare_domain_link(token: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn percent_encode_all(text: &str) -> String {
+        text.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b == b'.' || b == b'-' {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    }
 
     #[test]
     fn invariants_that_hold_for_stub_and_implementation() {
@@ -831,6 +1009,19 @@ mod tests {
         assert!(is_trusted_redirect(
             "https://urldefense.com/v3/__https://portal.example.com/login__;!!ABC!x$"
         ));
+        assert!(is_trusted_redirect(
+            "https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fblog.example%2Fpost&urlhash=x"
+        ));
+        assert!(is_trusted_redirect(
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fshop.example%2F&h=AT0x"
+        ));
+        assert!(is_trusted_redirect(
+            "https://slack-redir.net/link?url=https%3A%2F%2Fstatus.example%2Fincident"
+        ));
+        // Trust needs every layer: Google around an unknown tracker is not.
+        assert!(!is_trusted_redirect(
+            "https://www.google.com/url?q=https%3A%2F%2Fclick.mailer.example%2Ft%3Fu%3Dhttps%253A%252F%252Fshop.example%252F"
+        ));
         // Look-alikes and generic parameters name a destination but are
         // not trusted to go there.
         for url in [
@@ -840,9 +1031,17 @@ mod tests {
             "https://safelinks.protection.outlook.com.evil.example/?url=https://bank.example/",
             "https://urldefense.evil.example/v3/__https://bank.example/__;!!x$",
             "https://www.google.com/search?q=https://bank.example/",
+            "https://l.facebook.com.evil.example/l.php?u=https://bank.example/",
+            "https://evil.example/linkedin.com/redir/redirect?url=https://bank.example/",
         ] {
             assert!(!is_trusted_redirect(url), "{url}");
         }
+        let redirect =
+            resolve_redirect("https://www.google.example/url?q=https://docs.example.org/d")
+                .unwrap();
+        assert_eq!(redirect.destination, "https://docs.example.org/d");
+        assert_eq!(redirect.via, "google.example");
+        assert!(!redirect.trusted);
         // A urldefense-style wrapper under another name still unwraps (for
         // the tooltip), it is just not trusted.
         assert_eq!(
@@ -927,6 +1126,119 @@ mod tests {
             unwrap_redirect(&format!("https://www.google.com/url?q={inner}")).as_deref(),
             Some("https://northwind.example/x")
         );
+        // Nested three deep: SafeLinks around urldefense v2 around a tracker.
+        let tracker = "https%3A%2F%2Fclick.mailer.example%2Ft%3Fu%3Dhttps%253A%252F%252Fshop.example%252Fsale";
+        let defended = format!("https://urldefense.proofpoint.com/v2/url?u={}&d=x", {
+            // urldefense v2 spells `%` as `-25` and `/` as `_`.
+            "https-3A__click.mailer.example_t-3Fu-3Dhttps-253A-252F-252Fshop.example-252Fsale"
+        });
+        let safelinks = format!(
+            "https://eur01.safelinks.protection.outlook.com/?url={}&data=1",
+            defended
+                .replace('%', "%25")
+                .replace(':', "%3A")
+                .replace('/', "%2F")
+                .replace('?', "%3F")
+                .replace('&', "%26")
+                .replace('=', "%3D")
+        );
+        assert_eq!(
+            unwrap_redirect(&safelinks).as_deref(),
+            Some("https://shop.example/sale")
+        );
+        assert_eq!(
+            unwrap_redirect(&format!("https://t.example/c?u={tracker}")).as_deref(),
+            Some("https://shop.example/sale")
+        );
+        // LinkedIn, Facebook, Slack.
+        assert_eq!(
+            unwrap_redirect(
+                "https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fblog.example%2Fpost%3Fid%3D7&urlhash=Ab"
+            )
+            .as_deref(),
+            Some("https://blog.example/post?id=7")
+        );
+        assert_eq!(
+            unwrap_redirect(
+                "https://l.facebook.com/l.php?u=https%3A%2F%2Fshop.example%2Fsale&h=AT0x"
+            )
+            .as_deref(),
+            Some("https://shop.example/sale")
+        );
+        assert_eq!(
+            unwrap_redirect(
+                "https://slack-redir.net/link?url=https%3A%2F%2Fstatus.example%2Fi%2F42"
+            )
+            .as_deref(),
+            Some("https://status.example/i/42")
+        );
+        // Generic parameters: redirect=, target=, dest=, and a value the
+        // tracker encoded twice.
+        for (url, expected) in [
+            (
+                "https://go.example/out?redirect=https%3A%2F%2Fa.example%2F1",
+                "https://a.example/1",
+            ),
+            (
+                "https://go.example/out?id=4&target=https%3A%2F%2Fb.example%2F2",
+                "https://b.example/2",
+            ),
+            (
+                "https://go.example/out?dest=https://c.example/3",
+                "https://c.example/3",
+            ),
+            (
+                "https://go.example/out?url=https%253A%252F%252Fd.example%252F4",
+                "https://d.example/4",
+            ),
+        ] {
+            assert_eq!(unwrap_redirect(url).as_deref(), Some(expected), "{url}");
+        }
+        // A base64 path segment that decodes to a URL; an opaque one that
+        // does not (corpus 15's marketing tracker) stays a tracker.
+        assert_eq!(
+            unwrap_redirect("https://click.example/c/aHR0cHM6Ly9zaG9wLmV4YW1wbGUvc2FsZT9pZD0x/x")
+                .as_deref(),
+            Some("https://shop.example/sale?id=1")
+        );
+        assert_eq!(
+            unwrap_redirect(
+                "https://click.mlsend.example/link/c/YT0yMjc0MDM5MzkzMzI3MTk2NTI4JmM9ejJ4OSZlPTE3MDUmYj0xNDQ4NjQ3NjQ0JmQ9cDZ3OGM2bg==.WbTzLcSw0oVtRVo_3uvSA5Z0AEHkpvX9BfVf3KZr9-4"
+            ),
+            None
+        );
+        // Share buttons and sign-in pages name a page, they do not go there.
+        for url in [
+            "https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fblog.example%2Fp",
+            "https://twitter.example/intent/tweet?url=https%3A%2F%2Fblog.example%2Fp",
+            "https://accounts.example/login?redirect=https%3A%2F%2Fapp.example%2F",
+        ] {
+            assert_eq!(unwrap_redirect(url), None, "{url}");
+        }
+        // Never to another scheme, at any depth.
+        for url in [
+            "https://www.google.com/url?q=data:text/html,hi",
+            "https://l.facebook.com/l.php?u=javascript%3Aalert(1)",
+            "https://slack-redir.net/link?url=mailto%3Aa%40b.example",
+            "https://www.google.com/url?q=https%3A%2F%2Fgo.example%2F%3Furl%3Djavascript%253Aalert(1)",
+            "https://click.example/c/amF2YXNjcmlwdDphbGVydCgxKS8vLy8v",
+        ] {
+            let real = unwrap_redirect(url);
+            assert!(
+                real.as_deref().is_none_or(|r| r.starts_with("https://")),
+                "{url} -> {real:?}"
+            );
+        }
+        // Bounded: a chain deeper than MAX_UNWRAP_DEPTH stops there.
+        let mut chain = "https://end.example/".to_owned();
+        for n in 0..10 {
+            chain = format!(
+                "https://hop{n}.example/r?url={}",
+                percent_encode_all(&chain)
+            );
+        }
+        let real = unwrap_redirect(&chain).unwrap();
+        assert!(real.starts_with("https://hop"), "{real}");
         // Opaque click trackers and non-http destinations are left alone.
         assert_eq!(
             unwrap_redirect("https://click.parcel.example/ls/click?upn=u001.Qx8Vx2m"),
@@ -1016,10 +1328,43 @@ mod tests {
             "support@paypal.com",
             "mailto:support@evil.example"
         ));
-        // Even a tracker that ends up at the named site is "somewhere else".
-        assert!(link_mismatch(
+        // The check is against the real destination: a redirect to the
+        // named site is fine, one to another site is not, whatever the
+        // redirector.
+        assert!(!link_mismatch(
             "shop.example",
             "https://click.mailer.example/t?u=https%3A%2F%2Fshop.example%2F"
+        ));
+        assert!(!link_mismatch(
+            "docs.example.org/guide",
+            "https://www.google.com/url?q=https://docs.example.org/guide&sa=D"
+        ));
+        assert!(link_mismatch(
+            "paypal.com",
+            "https://www.google.com/url?q=https://evil.example/&sa=D"
+        ));
+        assert!(link_mismatch(
+            "paypal.com",
+            "https://click.mailer.example/t?u=https%3A%2F%2Fevil.example%2F"
+        ));
+        // A well-known redirector's own name is not where it goes...
+        assert!(link_mismatch(
+            "google.com",
+            "https://www.google.com/url?q=https://evil.example/"
+        ));
+        // ...an unknown one opens first, so naming it is not a lie.
+        assert!(!link_mismatch(
+            "click.mailer.example",
+            "https://click.mailer.example/t?u=https%3A%2F%2Fshop.example%2F"
+        ));
+        // A raw redirect URL as the text names where it leads.
+        assert!(!link_mismatch(
+            "https://www.google.com/url?q=https://docs.example.org/guide",
+            "https://www.google.com/url?q=https://docs.example.org/guide&sa=D&usg=x"
+        ));
+        assert!(link_mismatch(
+            "https://www.google.com/url?q=https://paypal.com/",
+            "https://www.google.com/url?q=https://evil.example/"
         ));
         assert!(!link_mismatch(
             "northwind.example/help",

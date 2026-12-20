@@ -61,8 +61,29 @@ for the shared scrollbar).
 the window closes (the Dock icon brings it back), A3 `mailto:` in-app and
 "Make Romail the default mail app", A4 menu bar, A9 status area, A11
 snooze resolution, A12 reserved labels, A14 action toasts, A17, A19, A20,
-A23, A25, and the reader items R1, R2, R4 to R18 and R20 (golden corpus
+A23, A25, and the reader items R1 to R18 and R20 (golden corpus
 of 30 messages in `crates/romail-app/tests/reader.rs`).
+
+**R3 link labels, finished on `feat/link-labels`:** redirects are
+unwrapped locally (Google `/url?q=`, SafeLinks `?url=`, urldefense v2 and
+v3, LinkedIn, Facebook `l.php?u=`, Slack, generic `url=` / `u=` /
+`redirect=` / `target=` / `dest=` parameters, base64 path segments that
+decode to a URL; nested up to 4 layers, `http(s)` only; share and sign-in
+pages are left alone). A bare URL shows host and trimmed path of the real
+destination, at most 46 characters and about 0.6 em each, glued so it
+never wraps (word joiners, no-break hyphen); short sender labels in
+running text are kept on one line too. A redirector that is not a
+well-known service is named after the label ("… via google.example"). The
+tooltip names the real host and keeps the full link; the `w` picker shows
+the real host and offers "(real destination)" as a separate choice; a
+click still opens the link as written. The phishing check compares the
+label with the unwrapped destination. "In angle brackets: <URL>" no longer
+labels the URL with its intro, and the brackets are dropped. Tests:
+`links.rs` unit tests per redirector, `corpus_links_buttons_and_phishing`,
+`corpus_link_labels_stay_on_one_line` (every link of corpus 01, 15 and 16
+shaped at the reading measure, no break inside a label) and
+`the_link_picker_shows_and_offers_the_real_destination`; checked in the
+render harness (real CoreText, 654 pt pane of a 1320 pt window).
 
 **Done at the final check:** A13. The title-bar Assistant button is a pure
 show / hide wherever focus is, and the panel header has a close button
@@ -86,9 +107,6 @@ Assistant in the menu bar still follows `cmd-j`'s behaviour.
   "Blocked" and offers Unblock. The reader's "Block this sender…" (palette,
   thread-row menu, `b` card) still confirms and does not move existing
   mail.
-- R3 link labels: redirector and tracker hosts are still shown instead of
-  the real destination in some corpus-15 links, long labels wrap at 1320 pt,
-  and one bracketed URL gets the label "In angle brackets:".
 - R19: build and CI statuses in corpus 04 are bold text, not coloured
   badges.
 - Avatars (scope item 5): pictures show in the reader header, Canvas cards,
