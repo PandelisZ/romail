@@ -1,20 +1,27 @@
 # Romail brand brief
 
-Short on purpose. It exists so that every picture in the app looks like it
-came from the same hand, and so the next person adding one knows what to ask
-for.
+## Orange paper
 
-## Concept: the fold and the seal
+The app icon is a closed envelope made from vivid orange paper. The tile
+itself is the envelope. A broad V with a softly rounded tip ends about
+70% down the tile. Keep the pocket uninterrupted, with no seal, clasp,
+letter, lower seams or inset glyph. Fine grain, a bright cut edge and a
+tight shadow give the fold depth.
 
-Romail is a calm, fast mail client. Its identity is one idea drawn two ways:
+Use `app-icon/Romail.icon/Assets/paper.png` as the full-bleed master.
+The system supplies its corner mask. For small sizes use the simplified
+orange SVG mark, or the one-colour outline for tinted controls. The
+wordmark pairs it with Romail in system semibold. Keep keyboard focus
+visible and use the system accent for native controls.
 
-* **The fold**: an envelope reduced to a rounded sheet with a single wide V
-  crease. Two layers of frosted glass, one resting on the other.
-* **The seal**: one small amber bead where the fold closes. It is the wax
-  seal on a letter and, in the app, the dot that says "one thing wants your
-  attention". There is never more than one in a picture.
+The website uses warm paper (#FFFAF2), ink (#211910) and orange (#DF4700).
+The homepage opens the fold to reveal the inbox. The static brand stays
+closed.
 
-Everything else is neutral glass.
+## Supporting illustrations
+
+Existing in-app illustrations use the original glass and amber palette.
+These rules apply only to those illustrations.
 
 ## Shapes
 
@@ -23,8 +30,7 @@ Everything else is neutral glass.
 * Thick, softly frosted glass with a bright hairline rim, a faint inner
   highlight and a soft contact shadow. Matte, never mirror-like.
 * Few objects (one to four), a lot of air, front-on or slightly from above.
-* The mark is the fold and the seal alone: a rounded sheet, one V, one dot.
-  It must survive 16 px, so nothing in it is thinner than 1/12 of its width.
+* Keep shapes simple at small sizes.
 
 ## Palette (tied to the theme tokens, ARCHITECTURE.md section 19)
 
@@ -32,9 +38,7 @@ Everything else is neutral glass.
 |------|-------|----------------------------|
 | Glass, light | `#FFFFFF` to `#E9EAEC` | sits on `surface_content` (light) |
 | Glass, dark | `#5A5C61` to `#2A2B2E`, rim `#FFFFFF` at 35 % | sits on `surface_content` (dark) |
-| Tile, light icon | `#D9DADD` top to `#6E7076` bottom | icon only |
-| Tile, dark icon | `#4A4B4F` top to `#1B1B1D` bottom | icon only |
-| Ink (flat mark) | `#1D1D1F` on light, `#F5F5F7` on dark | in the UI use `theme.text` via `brand::mark_svg()` |
+| Ink (flat mark) | `#1D1D1F` on light, `#F5F5F7` on dark | in the UI use `theme.text` via `brand::mark_mono()` |
 | **Seal amber** | `#F59E0B` (highlight `#FFC65C`, shade `#C96A00`) | artwork only |
 
 Rules that follow from the theme:
@@ -42,20 +46,11 @@ Rules that follow from the theme:
 * Surfaces are **neutral grey**, no blue tint anywhere.
 * **Seal amber is not a UI colour.** Selection, focus and primary actions use
   the system accent (`theme.accent`). Amber appears only inside brand artwork
-  (icon, mark, illustrations) and always small: under 3 % of the picture.
+  (supporting illustrations) and always small: under 3 % of the picture.
 * Illustrations are transparent and come in a light and a dark variant; pick
   with `theme.dark`. Never put a light variant on a dark surface.
 * With Reduce Transparency or Increase Contrast nothing changes in the art:
   the files are opaque-enough objects on a transparent ground, not overlays.
-
-## Do
-
-* Use the flat mark (`brand::mark_svg`) at 14 to 32 px, the glass mark above
-  that, the app icon only where the OS shows app icons (Dock, About, notch,
-  notifications, widget header).
-* Set the name "Romail" in the system font next to the mark (semibold,
-  tracking -1 %), or use the prepared wordmark image.
-* Keep clear space of half the mark's height around it.
 
 ## Don't
 

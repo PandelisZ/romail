@@ -258,7 +258,7 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
     (path == MARK_ASSET_PATH).then_some(MARK_MONO_SVG.as_bytes())
 }
 
-/// The colour mark (the fold and the seal), vector, for 14 pt and up.
+/// The colour mark (the closed orange envelope), vector, for 14 pt and up.
 pub fn mark(dark: bool) -> Arc<Image> {
     let bytes = if dark {
         asset!("brand/logo-mark-dark.svg")
@@ -534,21 +534,21 @@ mod tests {
                 "{name}: {clear} transparent pixels"
             );
         }
-        // The seal is the only saturated colour in the colour mark, and small.
+        // Orange paper fills most of the mark, including the flap.
         let rendered = mark(false).to_image_data(renderer).unwrap();
         let side = rendered.size(0).width.0;
-        let amber = rendered
+        let orange = rendered
             .as_bytes(0)
             .unwrap()
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|px| px[3] > 200 && px[2] > 200 && px[0] < 120)
+            .filter(|px| px[3] > 200 && px[2] > 200 && px[1] > 50 && px[1] < 180 && px[0] < 90)
             .count();
-        let amber = per_unit(amber, side);
+        let orange = per_unit(orange, side);
         assert!(
-            (20..400).contains(&amber),
-            "{amber} amber pixels per unit square"
+            (2200..3000).contains(&orange),
+            "{orange} orange pixels per unit square"
         );
     }
 

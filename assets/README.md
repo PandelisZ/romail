@@ -1,8 +1,7 @@
 # Romail assets
 
 Brand and imagery for the app (ARCHITECTURE.md section 19, item B1). The
-brief is in [`BRAND.md`](BRAND.md): one idea, "the fold and the seal", drawn
-as neutral frosted glass with a single amber bead.
+brief is in [`BRAND.md`](BRAND.md): a closed orange paper envelope with a single rounded fold.
 
 ![contact sheet](contact-sheet.jpg)
 
@@ -67,7 +66,7 @@ brand::wordmark_element(theme.dark, window)           // mark + "Romail", 108 x 
 | `app-icon/AppIcon.icns` | The bundle icon (`CFBundleIconFile`) | 16 to 1024 px | none (bundle script) |
 | `app-icon/AppIcon-dark.icns` | Optional alternate / docs | 16 to 1024 px | none |
 | `app-icon/AppIcon-1024.png`, `-dark-`, `-tinted-` | Masters of the three variants (asset catalog, docs, notifications) | 1024 px | none |
-| `app-icon/Romail.icon` | Layered Icon Composer source (system-rendered glass, dark and tinted) | vector | none (see "To wire") |
+| `app-icon/Romail.icon` | Icon Composer source (system-rendered appearances) | 1024 px | bundle script |
 
 Every illustration exists in four exports: `<stem>.webp`, `<stem>@2x.webp`,
 `<stem>-dark.webp`, `<stem>-dark@2x.webp`. All are transparent.
@@ -85,12 +84,12 @@ assets/
     compile-icon.sh        Romail.icon -> Assets.car (Xcode's actool)
     wordmark.swift         sets "Romail" in the system font (used by build.sh)
   app-icon/
-    source/                generated masters (lossless WebP) + candidates.jpg
+    source/                original glass studies + candidates.jpg (archive)
     prompts/               the prompts of the two kept masters; rejected/ for the rest
     AppIcon-1024.png  AppIcon-dark-1024.png  AppIcon-tinted-1024.png
     AppIcon.icns  AppIcon-dark.icns           16, 32, 128, 256, 512 px and @2x
     app-icon-128.webp  app-icon-256.webp  (+ -dark)      in-app copies
-    Romail.icon/           icon.json + Assets/{sheet,flap,seal}.svg
+    Romail.icon/           icon.json + Assets/paper.png (current master)
   brand/
     logo-mark.svg  logo-mark-dark.svg  logo-mark-mono.svg   hand-built vector
     logo-mark.webp  wordmark.webp  (+ @2x, -dark)           built from the SVGs
@@ -154,7 +153,7 @@ project's files.
    bead, distinctive but reads as "download". d: stacked cards, muddy when
    small. e: clear liquid-glass envelope, too busy at the rim, double tile
    border. f and g (a refined prompt: matte glass, one bold crease, a larger
-   bead, single rim) were kept as the light and dark icon.
+   bead, single rim) were the original light and dark icons, since replaced by orange paper.
 3. Illustrations: 13 light pictures, each with the light icon attached as the
    style reference. Three were rejected and redone with a new prompt
    (`empty-no-results`: the generator had put the lens on an app-icon tile;
@@ -173,10 +172,8 @@ set in the system font by `wordmark.swift`, never generated), and the layered
 **Post-processing** (`scripts/build.sh`, local tools only: ImageMagick,
 librsvg, iconutil, Swift):
 
-* Icon: the generated tile is cropped to its solid extent, scaled to overfill
-  the macOS icon grid's 824 px tile by 8 %, and cut with our own
-  continuous-corner mask (superellipse, n = 5) on a 1024 px canvas; a
-  hairline rim and the template's drop shadow (10 px blur, 10 px down, 30 %)
+* Icon: the full-bleed orange paper master in `Romail.icon/Assets/paper.png`
+  is masked to the 824 px macOS grid. A rim and a soft shadow
   are added. The tinted variant is the dark one in greyscale. `iconutil`
   builds the `.icns` from Lanczos downscales (lightly sharpened at 1x).
 * Illustrations: transparent margin trimmed (alpha under 4 % ignored), fitted

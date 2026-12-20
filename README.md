@@ -1,4 +1,6 @@
-# Romail
+# <img src="assets/app-icon/AppIcon-1024.png" width="44" align="center" alt=""> Romail
+
+[Website](https://pandelisz.github.io/romail/) · [Download for Mac](https://github.com/PandelisZ/romail/releases/latest) · [Website development](website/README.md)
 
 A fast, keyboard-first mail client for Gmail on macOS and Windows, written in
 Rust with [GPUI](https://github.com/zed-industries/gpui). Mail is cached in a local

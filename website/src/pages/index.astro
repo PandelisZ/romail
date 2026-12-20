@@ -1,0 +1,318 @@
+---
+import Speed from "../Speed.astro";
+import { Image, getImage } from "astro:assets";
+import feed from "../../../appcast.xml?raw";
+import icon from "../../../assets/app-icon/app-icon-256.webp";
+import paper from "../../../assets/app-icon/Romail.icon/Assets/paper.png";
+import inbox from "../../../docs/screenshots/inbox-light.png";
+import palette from "../../../docs/screenshots/palette.png";
+import compose from "../../../docs/screenshots/compose-rich-send-later.png";
+import canvas from "../../../docs/screenshots/canvas-light.png";
+import search from "../../../docs/screenshots/search.png";
+import "../style.css";
+
+const texture = await getImage({ src: paper, format: "webp", quality: 85 });
+const repo = "https://github.com/PandelisZ/romail";
+const version = feed.match(/<sparkle:shortVersionString>([\d.]+)</)?.[1];
+if (!version) throw new Error("Missing release version in appcast.xml");
+const download =
+  repo + "/releases/download/v" + version + "/Romail-" + version + ".dmg";
+const tour = [
+  [
+    "Jump to an action",
+    "Jump between accounts, snooze a thread or open a draft from the command palette. Change the shortcuts to match your habits.",
+    palette,
+    "Command palette over the unified inbox",
+  ],
+  [
+    "Find the thread",
+    "Search cached messages on your computer, even offline. Switch to Gmail search when you need to look further back.",
+    search,
+    "Search results across conversations",
+  ],
+  [
+    "Reply on your time",
+    "Format a reply, pick a delivery time and get back to work. The Outbox keeps track of messages that need another try.",
+    compose,
+    "Rich text composer with send later options",
+  ],
+  [
+    "Get the briefing",
+    "Start with a daily briefing. Ask the optional Roder assistant to organise a thread or draft a reply, then review its actions and undo changes.",
+    canvas,
+    "Canvas showing a daily email briefing",
+  ],
+] as const;
+const features = [
+  [
+    "One inbox",
+    "Read all your Gmail accounts together. Colour tags tell you which address each message reached.",
+  ],
+  [
+    "Shared labels",
+    "Keep a single Follow up list across work and personal accounts, or nest labels by project.",
+  ],
+  [
+    "Snooze and mute",
+    "Bring a conversation back when you have time for it. Quiet a busy thread when you’re done.",
+  ],
+  [
+    "Sign-in codes",
+    "On Mac, get a one-time code under the notch and on your clipboard without leaving the login screen.",
+  ],
+  [
+    "Inbox rules",
+    "Set up Gmail filters, block senders and turn on your vacation reply from the same app.",
+  ],
+  [
+    "Agent access",
+    "Connect an MCP client to your inbox. Romail asks for approval before an agent sends or deletes mail.",
+  ],
+];
+const title = "Romail — A keyboard-first Gmail client for Mac";
+const description =
+  "Bring your Gmail accounts together in a fast, open-source desktop app with local search, keyboard shortcuts and scheduled sending.";
+---
+
+<!doctype html>
+<html lang="en" data-type="landing">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <link rel="preload" as="image" href={texture.src} />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={new URL(paper.src, Astro.site)} />
+    <link rel="canonical" href={Astro.url} />
+    <link rel="icon" href={icon.src} />
+  </head>
+  <body id="top" style={`--texture:url(${texture.src})`}>
+    <a class="skip" href="#main">
+      Skip to content
+    </a>
+    <header class="wrap">
+      <a class="brand" href="#top">
+        <img src={icon.src} width="52" height="52" alt="" />
+        Romail
+      </a>
+      <nav aria-label="Main">
+        <a href="#tour">Tour</a>
+        <a href="#features">Features</a>
+        <a href="#mission">Mission</a>
+      </nav>
+      <a class="github" href={repo}>
+        GitHub ↗
+      </a>
+    </header>
+    <main id="main">
+      <section class="hero">
+        <h1>
+          Fast mail. <em>Full focus.</em>
+        </h1>
+        <p>
+          Romail brings every Gmail account to your Mac. <br />
+          Find the thread that matters. Clear the rest in keystrokes.
+        </p>
+        <div class="actions">
+          <a class="button" href={download}>
+            <svg
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+            </svg>
+            Download for Mac
+          </a>
+          <a href="#shortcuts">Try the shortcuts ↓</a>
+        </div>
+        <small>
+          macOS 14+ · <a href="#preview">Preview {version}</a>
+        </small>
+        <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+          <defs>
+            <clipPath id="crease" clipPathUnits="objectBoundingBox">
+              <path d="M0 0 L.47 .56 Q.5 .60 .53 .56 L1 0 V1 H0Z" />
+            </clipPath>
+            <clipPath id="lid" clipPathUnits="objectBoundingBox">
+              <path d="M0 0 H1 V.08 L.53 .82 Q.5 .87 .47 .82 L0 .08Z" />
+            </clipPath>
+          </defs>
+        </svg>
+        <div class="scene opening">
+          <div class="back" aria-hidden="true"></div>
+          <div class="flap" aria-hidden="true"></div>
+          <Image
+            class="letter"
+            src={inbox}
+            width={1920}
+            loading="eager"
+            fetchpriority="high"
+            alt="Romail’s unified inbox with three accounts and a conversation open"
+          />
+          <div class="pocket" aria-hidden="true"></div>
+          <button id="replay" aria-label="Replay envelope opening">
+            ↻ Replay
+          </button>
+        </div>
+      </section>
+      <Speed />
+      <section class="wrap tour" id="tour">
+        <h2>
+          What needs <em>your attention?</em>
+        </h2>
+        <div class="split">
+          <div class="options">
+            {tour.map(([name, text], i) => (
+              <div>
+                <h3>
+                  <button
+                    aria-expanded={i === 0 ? "true" : "false"}
+                    aria-controls={"shot-" + i}
+                  >
+                    {name}
+                  </button>
+                </h3>
+                <p hidden={i !== 0}>{text}</p>
+              </div>
+            ))}
+          </div>
+          <div class="shots">
+            {tour.map(([name, , src, alt], i) => (
+              <a
+                id={"shot-" + i}
+                hidden={i !== 0}
+                href={src.src}
+                aria-label={"Enlarge " + name}
+              >
+                <Image loading="eager" src={src} alt={alt} width={1680} />
+              </a>
+            ))}
+          </div>
+        </div>
+        <dialog aria-label="Screenshot viewer">
+          <button autofocus>Close ×</button>
+          <img alt="" />
+        </dialog>
+      </section>
+      <section id="features">
+        <div class="wrap">
+          <h2>
+            Make room for <em>real work.</em>
+          </h2>
+          <div class="list">
+            {features.map(([name, text], i) => (
+              <article>
+                <span>0{i + 1}</span>
+                <h3>{name}</h3>
+                <p>{text}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section class="wrap mission" id="mission">
+        <h2>
+          Your attention is <em>yours.</em>
+        </h2>
+        <p>
+          We built Romail because a receipt, a reply from a friend and a hundred
+          updates from a busy team shouldn’t all get the same claim on your day.
+        </p>
+        <p>
+          <strong>Speed</strong> keeps a quick reply quick.{" "}
+          <strong>Relevance</strong> means you can pull up the one thread you
+          need across all your accounts. <strong>Attention</strong> means you
+          can quiet the others until you’re ready.
+        </p>
+        <p>
+          That’s our mission. We’re building in Rust,{" "}
+          <a href={repo}>in the open</a>, under the MIT licence.
+        </p>
+      </section>
+      <section id="preview">
+        <div class="wrap">
+          <h2>Try Romail.</h2>
+          <p>
+            Preview {version} for macOS 14 or later. Tested with simulated Gmail
+            accounts. To explore with sample mail, install Romail in
+            Applications and run this command in Terminal.
+          </p>
+          <code>open /Applications/Romail.app --args --demo</code>
+          <div class="actions">
+            <a class="button" href={download}>
+              Download for Mac
+            </a>
+            <a href={repo + "#limitations"}>Known limitations ↗</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#top">
+        <img src={icon.src} width="44" height="44" alt="" />
+        Romail
+      </a>
+      <a href={repo + "#windows-x64-preview"}>Windows preview</a>
+      <a href={repo + "/releases"}>Releases</a>
+      <a href={repo + "/issues"}>Issues</a>
+    </footer>
+    <script>
+      const scene = document.querySelector(".scene")!;
+      document.querySelector("#replay")!.addEventListener("click", () => {
+        scene.classList.remove("opening");
+        scene.getBoundingClientRect();
+        scene.classList.add("opening");
+      });
+      const options =
+        document.querySelectorAll<HTMLButtonElement>(".options button");
+      const shots = document.querySelectorAll<HTMLAnchorElement>(".shots a");
+      options.forEach(
+        (item, index) =>
+          (item.onclick = () => {
+            options.forEach((button, i) => {
+              button.setAttribute("aria-expanded", String(index === i));
+              button.parentElement!.nextElementSibling!.toggleAttribute(
+                "hidden",
+                index !== i,
+              );
+              shots[i].hidden = index !== i;
+            });
+          }),
+      );
+      const dialog = document.querySelector("dialog")!;
+      const zoom = dialog.querySelector("img")!;
+      shots.forEach(
+        (shot) =>
+          (shot.onclick = (event) => {
+            event.preventDefault();
+            zoom.src = shot.href;
+            zoom.alt = shot.querySelector("img")!.alt;
+            dialog.showModal();
+          }),
+      );
+      dialog.onclick = () => dialog.close();
+      const links = document.querySelectorAll<HTMLAnchorElement>("nav a");
+      const updateSection = () => {
+        links.forEach((link) => {
+          const rect = document
+            .querySelector(link.hash)!
+            .getBoundingClientRect();
+          if (rect.top <= 120 && rect.bottom > 120)
+            link.setAttribute("aria-current", "location");
+          else link.removeAttribute("aria-current");
+        });
+      };
+      updateSection();
+      addEventListener("scroll", updateSection, { passive: true });
+    </script>
+  </body>
+</html>

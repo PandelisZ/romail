@@ -50,18 +50,10 @@ open(out, "w").write(
 PY
 }
 
-build_icon_variant() { # <master.webp> <out-1024.png> <rim-opacity %>
-    local src="$1" out="$2" rim="$3" geom over
-    # The generated tile: its solid extent, scaled to overfill our tile by 8 %
-    # so the generator's own (inexact) corners fall outside the mask.
-    geom="$(magick "$src" -alpha extract -threshold 50% -format '%@' info:)"
-    over=$(( ICON_TILE * 108 / 100 ))
-    magick "$src" -crop "$geom" +repage -resize "${over}x${over}!" "$WORK/tile.png"
-    # Underlay for any sliver the overfill leaves in the corners: the tile's
-    # own edge gradient (a strip left of the glyph, clear of the corners).
-    magick "$WORK/tile.png" -crop "8x76%+50+$(( over * 12 / 100 ))" +repage \
-        -alpha off -resize "${ICON_CANVAS}x${ICON_CANVAS}!" -blur 0x12 "$WORK/under.png"
-    magick "$WORK/under.png" "$WORK/tile.png" -gravity center -composite \
+build_icon_variant() { # <master.png> <out-1024.png> <rim-opacity %>
+    local src="$1" out="$2" rim="$3"
+    magick "$src" -resize "${ICON_TILE}x${ICON_TILE}" -gravity center \
+        -background none -extent "${ICON_CANVAS}x${ICON_CANVAS}" \
         "$WORK/mask.png" -alpha off -compose CopyOpacity -composite "$WORK/shaped.png"
     # Hairline rim, brighter at the top: the stroke, kept inside the tile.
     magick "$WORK/rim.png" "$WORK/mask.png" -compose Multiply -composite \
@@ -96,8 +88,10 @@ build_icon() {
     magick "$WORK/mask-a.png" -alpha extract "$WORK/mask.png"
     magick "$WORK/rim-a.png" -alpha extract "$WORK/rim.png"
 
-    build_icon_variant "$A/app-icon/source/AppIcon-light-generated.webp" "$A/app-icon/AppIcon-1024.png" 60
-    build_icon_variant "$A/app-icon/source/AppIcon-dark-generated.webp" "$A/app-icon/AppIcon-dark-1024.png" 32
+    local paper="$A/app-icon/Romail.icon/Assets/paper.png"
+    magick "$paper" -modulate 84,100 "$WORK/dark.png"
+    build_icon_variant "$paper" "$A/app-icon/AppIcon-1024.png" 60
+    build_icon_variant "$WORK/dark.png" "$A/app-icon/AppIcon-dark-1024.png" 32
     # Tinted mode wants a greyscale picture the system colours itself.
     magick "$A/app-icon/AppIcon-dark-1024.png" -colorspace Gray -level 4%,82% -colorspace sRGB \
         -define png:compression-level=9 -strip "$A/app-icon/AppIcon-tinted-1024.png"
