@@ -41,7 +41,10 @@ fn bind_keys(cx: &mut App) {
         return;
     }
     cx.set_global(PickerKeysBound);
-    cx.bind_keys([KeyBinding::new("cmd-enter", ChooseAndStay, Some(CONTEXT))]);
+    crate::keymap::bind_local_keys(
+        cx,
+        [KeyBinding::new("cmd-enter", ChooseAndStay, Some(CONTEXT))],
+    );
 }
 
 /// Whether the things being edited already carry a row's label.

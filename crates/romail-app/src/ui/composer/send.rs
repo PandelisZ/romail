@@ -79,17 +79,20 @@ pub fn init(cx: &mut App) {
     }
     cx.set_global(ComposerGlobal::default());
     let composer = Some(context::COMPOSER);
-    cx.bind_keys([
-        KeyBinding::new(keys::NEXT_FROM, NextFromAccount, composer),
-        KeyBinding::new(keys::POP_OUT, PopOut, composer),
-        KeyBinding::new(keys::EDIT_QUOTE, EditQuotedText, composer),
-        KeyBinding::new(keys::REMOVE_ATTACHMENT, RemoveLastAttachment, composer),
-        KeyBinding::new(keys::SEND_LATER, SendLater, composer),
-        KeyBinding::new(keys::EDIT_LINK, EditLink, composer),
-        KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, composer),
-        // Inside a text field `cmd-shift-z` stays "redo" (deeper context).
-        KeyBinding::new(keys::UNDO_SEND, UndoSend, Some(context::ROOT)),
-    ]);
+    crate::keymap::bind_local_keys(
+        cx,
+        [
+            KeyBinding::new(keys::NEXT_FROM, NextFromAccount, composer),
+            KeyBinding::new(keys::POP_OUT, PopOut, composer),
+            KeyBinding::new(keys::EDIT_QUOTE, EditQuotedText, composer),
+            KeyBinding::new(keys::REMOVE_ATTACHMENT, RemoveLastAttachment, composer),
+            KeyBinding::new(keys::SEND_LATER, SendLater, composer),
+            KeyBinding::new(keys::EDIT_LINK, EditLink, composer),
+            KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, composer),
+            // Inside a text field `cmd-shift-z` stays "redo" (deeper context).
+            KeyBinding::new(keys::UNDO_SEND, UndoSend, Some(context::ROOT)),
+        ],
+    );
     cx.on_action(|_: &UndoSend, cx: &mut App| undo_last_send(cx));
 }
 

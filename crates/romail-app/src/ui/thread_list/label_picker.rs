@@ -408,8 +408,13 @@ impl LabelPicker {
             count,
         );
         let picker = cx.new(|cx| {
-            let mut picker = Picker::new(placeholder, items, window, cx)
-                .empty_text("No labels match. Create one with ⌘⇧N.");
+            let shortcut = crate::keymap::hint::<crate::keymap::NewLabel>();
+            let empty_text = if shortcut.is_empty() {
+                "No labels match.".to_owned()
+            } else {
+                format!("No labels match. Create one with {shortcut}.")
+            };
+            let mut picker = Picker::new(placeholder, items, window, cx).empty_text(empty_text);
             if let Some(chip) = chip {
                 picker = picker.context(chip);
             }

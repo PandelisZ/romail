@@ -52,6 +52,7 @@ pub struct PlatformDeps {
     /// SIGTERM / SIGINT / SIGHUP handling (C1): the code on the clipboard is
     /// registered here so it is cleared when the process is told to end.
     /// `None` in tests (signal handlers are per process).
+    #[cfg(unix)]
     pub termination: Option<romail_platform::signals::Termination>,
 }
 
@@ -208,6 +209,7 @@ impl Pipeline {
             // the watchdog helper.
             let _ = self.deps.clipboard.clear_on_exit(token);
         }
+        #[cfg(unix)]
         if let Some(termination) = &self.deps.termination {
             termination.release_clipboard();
         }
@@ -476,12 +478,14 @@ impl Pipeline {
                 {
                     tracing::warn!(%error, "the clipboard watchdog could not be started");
                 }
+                #[cfg(unix)]
                 if let Some(termination) = &self.deps.termination {
                     termination.guard_clipboard(self.deps.clipboard.clone(), token);
                 }
             }
             None => {
                 self.deps.clipboard.disarm_watchdog();
+                #[cfg(unix)]
                 if let Some(termination) = &self.deps.termination {
                     termination.release_clipboard();
                 }
@@ -634,6 +638,7 @@ impl Pipeline {
             // left to guard.
             PlatformEvent::ClipboardAutoClear { .. } => {
                 self.state.lock().auto_clear = None;
+                #[cfg(unix)]
                 if let Some(termination) = &self.deps.termination {
                     termination.release_clipboard();
                 }

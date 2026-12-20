@@ -132,7 +132,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 fn bind_keys(cx: &mut App) {
     if !cx.has_global::<ReaderKeysBound>() {
         cx.set_global(ReaderKeysBound);
-        cx.bind_keys(key_bindings());
+        crate::keymap::bind_local_keys(cx, key_bindings());
     }
 }
 

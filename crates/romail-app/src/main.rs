@@ -1,8 +1,18 @@
 //! Romail entry point. Everything interesting lives in the library crate so
 //! it can be exercised by `#[gpui::test]`s.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 fn main() {
     romail_app::startup::begin();
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+        // SAFETY: This only attaches to an existing console. Explorer launches
+        // have no parent console, and an unsuccessful attachment is harmless.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     // The clipboard watchdog's fallback: outside a bundle the app binary is
     // its own helper. Must come before anything else is set up.
     if romail_platform::watchdog::run_if_requested() {

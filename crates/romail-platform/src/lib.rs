@@ -65,6 +65,8 @@ pub mod activity;
 pub mod appearance;
 pub mod clipboard;
 pub mod effects;
+#[cfg(windows)]
+pub mod credentials;
 pub mod fake;
 pub mod keychain;
 pub mod login_item;

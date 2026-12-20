@@ -319,6 +319,7 @@ impl IconName {
             IconName::Sparkles => {
                 r#"<path d="M10 3l1.9 5.1L17 10l-5.1 1.9L10 17l-1.9-5.1L3 10l5.1-1.9z"/><path d="M19 3v4"/><path d="M21 5h-4"/><path d="M19 17v4"/><path d="M21 19h-4"/>"#
             }
+            IconName::Command if cfg!(windows) => IconName::Keyboard.body(),
             IconName::Command => {
                 r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>"#
             }

@@ -492,7 +492,10 @@ mod tests {
         assert_eq!(row(&sections, "Next").keys, vec!["j", "↓"]);
         assert_eq!(row(&sections, "Open").keys, vec!["↵", "o"]);
         // `cmd-2`…`cmd-9` do not get rows of their own.
-        assert_eq!(row(&sections, "Switch to account 1–9").keys, vec!["⌘1"]);
+        assert_eq!(
+            row(&sections, "Switch to account 1–9").keys,
+            vec![if cfg!(windows) { "Ctrl+1" } else { "⌘1" }]
+        );
         let titles: Vec<&str> = sections
             .iter()
             .flat_map(|section| &section.rows)
@@ -518,7 +521,10 @@ mod tests {
             assert!(titles.contains(expected), "missing section {expected}");
         }
         for command in keymap::palette_commands() {
-            assert!(row(&sections, command.title).keys[0].starts_with('⌘'));
+            assert_eq!(
+                row(&sections, command.title).keys[0],
+                format!("{} …", display_keys("cmd-k"))
+            );
         }
         for shortcut in local::local_shortcuts() {
             assert!(
@@ -530,7 +536,7 @@ mod tests {
         }
         // Text-editing rows are named after their actions, keys merged.
         let word_left = row(&sections, "Select word left");
-        assert_eq!(word_left.keys, vec!["⌥⇧←"]);
+        assert_eq!(word_left.keys, vec![display_keys("alt-shift-left")]);
         assert!(row(&sections, "Backspace").keys.contains(&"⌫".to_owned()));
         // Every editing binding is represented.
         let editing = sections.iter().find(|s| s.title == "Text editing").unwrap();
@@ -557,7 +563,7 @@ mod tests {
         // By section name.
         assert!(titles("compose send").contains(&"Send".to_owned()));
         // By key.
-        assert!(titles("⌘k").contains(&"Command palette".to_owned()));
+        assert!(titles(&display_keys("cmd-k")).contains(&"Command palette".to_owned()));
         assert!(titles("zzzz-nothing").is_empty());
         // Sections without matches disappear.
         let filtered = filter_sections(&sections, "summarize");

@@ -125,7 +125,7 @@ pub fn ensure_bound(cx: &mut App) {
         return;
     }
     cx.set_global(Bound);
-    cx.bind_keys(key_bindings());
+    crate::keymap::bind_local_keys(cx, key_bindings());
 }
 
 /// Run `f` on the window's [`Shell`] after the current dispatch has finished

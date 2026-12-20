@@ -1,7 +1,7 @@
 # Romail
 
-A fast, keyboard-first mail client for Gmail on macOS, written in Rust with
-[GPUI](https://github.com/zed-industries/gpui). Mail is cached in a local
+A fast, keyboard-first mail client for Gmail on macOS and Windows, written in
+Rust with [GPUI](https://github.com/zed-industries/gpui). Mail is cached in a local
 SQLite database, so the inbox is on screen before any network work starts
 and every action applies instantly and syncs in the background.
 
@@ -37,6 +37,8 @@ API and a mock IMAP/SMTP server). See
 
 ## Build
 
+### macOS
+
 Requirements: macOS 14 or later, the Rust toolchain named in
 `rust-toolchain.toml` (installed by `rustup` on first build), Xcode command
 line tools (`xcode-select --install`) for the widget and for signing.
@@ -57,6 +59,20 @@ binary and signs everything ad-hoc. `scripts/bundle.sh --help` lists the options
 Notifications, the widget and the `romail://` link scheme need the bundled
 app: macOS ties all three to a bundle identifier. The bare binary from
 `cargo run` works for everything else and says so in the log.
+
+### Windows x64 preview
+
+Build from the Visual Studio Developer PowerShell with the C++ Build Tools,
+a Windows SDK that includes `fxc.exe`, CMake, NASM, and `rustup` available.
+
+```powershell
+cargo build --locked --release --workspace --target x86_64-pc-windows-msvc
+.\target\x86_64-pc-windows-msvc\release\romail.exe --demo
+```
+
+The release executable opens as a Windows desktop app. Windows uses Ctrl for
+the Command shortcuts shown below and stores account secrets in Windows
+Credential Manager.
 
 ## Try it without a Google account: demo mode
 
@@ -602,9 +618,7 @@ the widget, `apple/` holds the Swift sources of the widget.
   checking the message's DMARC result (the message model does not keep
   `Authentication-Results` yet), so a spoofed message from a BIMI domain
   can carry that brand's logo.
-- Thread-list rows show no pictures yet (the reader header, Canvas cards,
-  "Who wrote" and the contact card do). The contact card has no VIP or
-  Block actions yet. The Waiting entry has no count.
+- The Waiting entry has no count.
 - With hundreds of labels the sidebar stays within the frame budget at
   p99 in the measurements above, but a sidebar rebuild during sync still
   costs a few milliseconds.
@@ -612,4 +626,6 @@ the widget, `apple/` holds the Swift sources of the widget.
   model does not keep raw headers, so pictures come from Contacts and the
   remote sources; the header path is tested in the resolver only. The
   Google profile photo is not used.
-- macOS only (14+), tested on Apple silicon.
+- The macOS build requires macOS 14 or later and was tested on Apple silicon.
+  The Windows x64 preview was tested in demo mode. Notifications, the Dock
+  badge, the widget, and the notch popup are macOS integrations.

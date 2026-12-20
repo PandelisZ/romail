@@ -23,6 +23,51 @@ mod center;
 #[cfg(target_os = "macos")]
 pub use center::UserNotifier;
 
+#[cfg(not(target_os = "macos"))]
+pub use unavailable::UserNotifier;
+
+#[cfg(not(target_os = "macos"))]
+mod unavailable {
+    use super::{CodeNotification, MailNotification, ThreadKey};
+    use romail_core::event::EventBus;
+    use romail_core::notify::NotificationAuthorization;
+    use romail_core::platform::{Notifier, PlatformEvent};
+    use romail_core::{Error, Result};
+    use std::sync::Arc;
+
+    pub struct UserNotifier;
+
+    impl UserNotifier {
+        pub fn new(_: Arc<EventBus<PlatformEvent>>) -> Self {
+            Self
+        }
+    }
+
+    impl Notifier for UserNotifier {
+        fn authorization(&self) -> NotificationAuthorization {
+            NotificationAuthorization::Unavailable
+        }
+
+        fn request_authorization(&self) {}
+
+        fn post_mail(&self, _: &MailNotification) -> Result<()> {
+            Err(Error::Io(
+                "notifications are only available on macOS".into(),
+            ))
+        }
+
+        fn post_code(&self, _: &CodeNotification) -> Result<()> {
+            Err(Error::Io(
+                "notifications are only available on macOS".into(),
+            ))
+        }
+
+        fn withdraw_thread(&self, _: &ThreadKey) {}
+
+        fn set_badge(&self, _: u32) {}
+    }
+}
+
 use romail_core::ids::{AccountId, MessageId, ThreadKey};
 use romail_core::notify::{
     CATEGORY_NEW_MAIL, CATEGORY_ONE_TIME_CODE, CodeNotification, MailNotification,

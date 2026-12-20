@@ -988,22 +988,21 @@ impl AddAccountFlow {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+        let primary = crate::keymap::primary_modifier(modifiers);
         let on_root = self.focus_handle.is_focused(window);
         match (&self.state, key) {
-            (FlowState::Form, "a") if modifiers.platform && modifiers.shift => {
+            (FlowState::Form, "a") if primary && modifiers.shift => {
                 self.set_advanced(!self.advanced, cx);
             }
-            (FlowState::Form, "g")
-                if modifiers.platform && matches!(self.purpose, Purpose::Add) =>
-            {
+            (FlowState::Form, "g") if primary && matches!(self.purpose, Purpose::Add) => {
                 self.begin_oauth(window, cx);
             }
-            (FlowState::Form, "o") if modifiers.platform && modifiers.shift => {
+            (FlowState::Form, "o") if primary && modifiers.shift => {
                 if self.provider == MailProvider::Gmail {
                     cx.open_url(GOOGLE_TWO_STEP_URL);
                 }
             }
-            (FlowState::Form, "o") if modifiers.platform => {
+            (FlowState::Form, "o") if primary => {
                 if let Some(url) = self.help_url() {
                     cx.open_url(url);
                 }
@@ -1018,7 +1017,7 @@ impl AddAccountFlow {
                 window.focus(&self.alias.focus_handle(cx), cx)
             }
             (FlowState::Waiting(_), "c") if on_root && !modifiers.modified() => self.copy_link(cx),
-            (FlowState::NeedsCredentials, "o") if modifiers.platform => cx.open_url(CONSOLE_URL),
+            (FlowState::NeedsCredentials, "o") if primary => cx.open_url(CONSOLE_URL),
             _ => return,
         }
         cx.stop_propagation();
