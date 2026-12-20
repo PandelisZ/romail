@@ -540,6 +540,17 @@ pub trait MailStore: Send + Sync + 'static {
     /// order. Used to refresh visible rows after a `ThreadsChanged` event.
     fn get_thread_summaries(&self, keys: &[ThreadKey]) -> Result<Vec<ThreadSummary>>;
 
+    /// Who the newest message of each thread went to: its first `To` (else
+    /// `Cc`) address that is not its sender, for the threads that have one
+    /// (missing ones are skipped). The thread list shows this person's
+    /// picture on rows where the user is the only sender (Sent). One small
+    /// indexed read per thread; call it off the UI thread. The default
+    /// knows nobody (the rows fall back to the user's own picture).
+    fn thread_recipients(&self, keys: &[ThreadKey]) -> Result<Vec<(ThreadKey, Address)>> {
+        let _ = keys;
+        Ok(Vec::new())
+    }
+
     /// A thread with all its messages (oldest first) and whichever bodies are
     /// cached. `None` if the thread is not in the cache.
     fn get_thread(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>>;

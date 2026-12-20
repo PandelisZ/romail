@@ -255,6 +255,13 @@ impl MailStore for SqliteStore {
         self.read(|c| query::get_thread_summaries(c, keys))
     }
 
+    fn thread_recipients(&self, keys: &[ThreadKey]) -> Result<Vec<(ThreadKey, Address)>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(|c| mail::thread_recipients(c, keys))
+    }
+
     fn get_thread(&self, key: &ThreadKey) -> Result<Option<ThreadDetail>> {
         self.read(|c| mail::get_thread(c, key))
     }

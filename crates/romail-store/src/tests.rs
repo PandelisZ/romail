@@ -867,6 +867,32 @@ fn thread_summary_is_aggregated_from_its_messages() {
 }
 
 #[test]
+fn thread_recipients_are_whom_the_newest_message_went_to() {
+    let s = store();
+    let a = account(&s, "ada@x.org");
+    let mut first = message(a, "m1", "t1", "ada@x.org", "Plan", T0, &["SENT"]);
+    first.message.to = vec![Address::new("Bob", "bob@x.org")];
+    let mut newest = message(a, "m2", "t1", "ada@x.org", "Plan", T0 + 1000, &["SENT"]);
+    // The sender copied on its own mail is skipped; Cc counts after To.
+    newest.message.to = vec![Address::bare("ADA@x.org")];
+    newest.message.cc = vec![Address::new("Cleo", "cleo@x.org")];
+    let mut to_self = message(a, "m3", "t2", "ada@x.org", "Note", T0, &["SENT"]);
+    to_self.message.to = vec![Address::bare("ada@x.org")];
+    apply(&s, a, vec![first, newest, to_self]);
+    let keys = [
+        ThreadKey::new(a, "t1"),
+        ThreadKey::new(a, "t2"),
+        ThreadKey::new(a, "missing"),
+    ];
+    let found = s.thread_recipients(&keys).unwrap();
+    assert_eq!(
+        found,
+        vec![(ThreadKey::new(a, "t1"), Address::new("Cleo", "cleo@x.org"))]
+    );
+    assert!(s.thread_recipients(&[]).unwrap().is_empty());
+}
+
+#[test]
 fn trash_and_spam_follow_the_membership_rule() {
     let s = store();
     let a = account(&s, "me@example.com");

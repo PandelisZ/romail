@@ -1,7 +1,9 @@
 //! Thread and message reads, plus whole-mailbox maintenance.
 
 use romail_core::ids::{AccountId, MessageId, ThreadKey};
-use romail_core::model::{Message, MessageBody, MessageWithBody, ThreadDetail, system_labels};
+use romail_core::model::{
+    Address, Message, MessageBody, MessageWithBody, ThreadDetail, system_labels,
+};
 use romail_core::mutation::Mutation;
 use romail_core::store::{ChangeSet, StoreStats};
 use romail_core::syncpolicy::BackfillPolicy;
@@ -9,8 +11,8 @@ use romail_core::time::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::codec::{
-    MESSAGE_COL_COUNT, MESSAGE_COLS, get_summary, label_needle, load_attachments, row_to_message,
-    to_json,
+    MESSAGE_COL_COUNT, MESSAGE_COLS, from_json, get_summary, label_needle, load_attachments,
+    row_to_message, to_json,
 };
 use crate::db::R;
 use crate::write::Tracker;
@@ -48,6 +50,43 @@ pub(crate) fn get_thread(conn: &Connection, key: &ThreadKey) -> R<Option<ThreadD
         summary,
         messages: rows.into_iter().map(|(_, m)| m).collect(),
     }))
+}
+
+/// The first `To` (else `Cc`) address of each thread's newest message that
+/// is not its sender: one `messages_thread` index probe per thread.
+pub(crate) fn thread_recipients(
+    conn: &Connection,
+    keys: &[ThreadKey],
+) -> R<Vec<(ThreadKey, Address)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT from_email, to_json, cc_json FROM messages
+         WHERE account_id = ?1 AND thread_id = ?2 ORDER BY date DESC, rowid DESC LIMIT 1",
+    )?;
+    let mut out = Vec::new();
+    for key in keys {
+        let newest = stmt
+            .query_row(params![key.account_id.0, key.thread_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .optional()?;
+        let Some((from, to, cc)) = newest else {
+            continue;
+        };
+        let to: Vec<Address> = from_json(&to);
+        let cc: Vec<Address> = from_json(&cc);
+        if let Some(first) = to
+            .into_iter()
+            .chain(cc)
+            .find(|a| !a.email.trim().is_empty() && !a.same_mailbox(&from))
+        {
+            out.push((key.clone(), first));
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn get_message(
