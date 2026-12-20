@@ -820,3 +820,197 @@ pub fn ensure_themes_folder(themes_dir: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Format an `Hsla` as opaque `#rrggbb`.
+pub fn hsla_to_hex(color: Hsla) -> String {
+    let rgb = Rgba::from(color);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(rgb.r),
+        byte(rgb.g),
+        byte(rgb.b)
+    )
+}
+
+/// Curated accent colour swatches offered in the in-app Theme Builder.
+pub const ACCENT_SWATCHES: [&str; 10] = [
+    "#0a84ff", // Ocean Blue
+    "#e07c54", // Terracotta
+    "#5ec796", // Emerald Jade
+    "#88c0d0", // Nordic Frost
+    "#eb9a9e", // Rosé
+    "#a87ffb", // Iris Violet
+    "#e5a84c", // Warm Amber
+    "#ef6f65", // Coral Red
+    "#4db6ac", // Teal
+    "#8c95a6", // Graphite Slate
+];
+
+/// Curated dark background swatches offered in the in-app Theme Builder.
+pub const DARK_BG_SWATCHES: [&str; 8] = [
+    "#18181b", // Charcoal
+    "#1c1916", // Smoked Walnut
+    "#1f242e", // Polar Night
+    "#151c18", // Deep Pine
+    "#191724", // Midnight Indigo
+    "#111318", // Obsidian Blue
+    "#1d1619", // Espresso Plum
+    "#0f0f10", // Pure Ink
+];
+
+/// Curated light background swatches offered in the in-app Theme Builder.
+pub const LIGHT_BG_SWATCHES: [&str; 8] = [
+    "#ffffff", // Crisp White
+    "#fbf8f3", // Warm Paper
+    "#f8fafc", // Snow Storm
+    "#f7faf6", // Morning Moss
+    "#faf4ed", // Dawn Silk
+    "#f5f3ef", // Stone Linen
+    "#f4f7fb", // Ice Mist
+    "#fcf7f8", // Soft Rose
+];
+
+/// Recommended UI font families shown at the top of the Font Picker (filtered
+/// to those installed on the host macOS machine).
+pub const RECOMMENDED_UI_FONTS: [&str; 9] = [
+    "SF Pro Text",
+    "New York",
+    "Inter",
+    "Helvetica Neue",
+    "Avenir Next",
+    "Georgia",
+    "Charter",
+    "Iowan Old Style",
+    "Palatino",
+];
+
+/// Recommended monospace font families shown at the top of the Font Picker.
+pub const RECOMMENDED_MONO_FONTS: [&str; 8] = [
+    "Menlo",
+    "SF Mono",
+    "JetBrains Mono",
+    "Fira Code",
+    "IBM Plex Mono",
+    "Berkeley Mono",
+    "Monaco",
+    "Courier New",
+];
+
+fn write_toml_string(out: &mut String, key: &str, value: &str) {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    out.push_str(&format!("{key} = \"{escaped}\"\n"));
+}
+
+fn write_palette_toml(out: &mut String, pal: &PaletteColors) {
+    let mut color = |key: &str, value: Option<Hsla>| {
+        if let Some(c) = value {
+            out.push_str(&format!("{key} = \"{}\"\n", hsla_to_hex(c)));
+        }
+    };
+    color("background", pal.background);
+    color("surface", pal.surface);
+    color("surface_raised", pal.surface_raised);
+    color("sidebar", pal.sidebar);
+    color("chrome", pal.chrome);
+    color("panel", pal.panel);
+    color("text", pal.text);
+    color("text_muted", pal.text_muted);
+    color("text_faint", pal.text_faint);
+    color("accent", pal.accent);
+    color("selection", pal.selection);
+    color("danger", pal.danger);
+    color("warning", pal.warning);
+    color("success", pal.success);
+    color("star", pal.star);
+    if let Some(ref font) = pal.font_ui {
+        write_toml_string(out, "font_ui", font);
+    }
+    if let Some(ref font) = pal.font_mono {
+        write_toml_string(out, "font_mono", font);
+    }
+    if let Some(ref list) = pal.account_colors
+        && !list.is_empty()
+    {
+        let items: Vec<String> = list
+            .iter()
+            .map(|c| format!("\"{}\"", hsla_to_hex(*c)))
+            .collect();
+        out.push_str(&format!("account_colors = [{}]\n", items.join(", ")));
+    }
+}
+
+impl ThemeSpec {
+    /// Serialise this theme to the `.toml` format stored in `<data_dir>/themes/`.
+    pub fn to_toml(&self) -> String {
+        let mut out = String::new();
+        write_toml_string(&mut out, "name", &self.name);
+        if !self.description.trim().is_empty() {
+            write_toml_string(&mut out, "description", &self.description);
+        }
+        if let Some(ref author) = self.author
+            && !author.trim().is_empty()
+        {
+            write_toml_string(&mut out, "author", author);
+        }
+        let appearance = match self.forced_dark {
+            Some(true) => "dark",
+            Some(false) => "light",
+            None => "adaptive",
+        };
+        write_toml_string(&mut out, "appearance", appearance);
+        out.push('\n');
+        match self.forced_dark {
+            Some(true) => write_palette_toml(&mut out, &self.dark),
+            Some(false) => write_palette_toml(&mut out, &self.light),
+            None => {
+                out.push_str("[light]\n");
+                write_palette_toml(&mut out, &self.light);
+                out.push_str("\n[dark]\n");
+                write_palette_toml(&mut out, &self.dark);
+            }
+        }
+        out
+    }
+}
+
+/// Save a custom theme atomically as `<themes_dir>/<slug>.toml`. Refuses to
+/// overwrite built-in theme ids.
+pub fn save_custom_theme(
+    themes_dir: &Path,
+    spec: &ThemeSpec,
+) -> Result<std::path::PathBuf, String> {
+    let slug = normalize_slug(&spec.id);
+    if slug.is_empty() {
+        return Err("Theme name must include at least one letter or number.".into());
+    }
+    if find_builtin(&slug).is_some() {
+        return Err(format!(
+            "\"{}\" is a built-in theme name. Pick another name for your custom theme.",
+            spec.name
+        ));
+    }
+    std::fs::create_dir_all(themes_dir)
+        .map_err(|e| format!("could not create themes folder: {e}"))?;
+    let path = themes_dir.join(format!("{slug}.toml"));
+    let temp = themes_dir.join(format!("{slug}.toml.tmp"));
+    let toml_text = spec.to_toml();
+    std::fs::write(&temp, toml_text).map_err(|e| format!("could not write theme file: {e}"))?;
+    std::fs::rename(&temp, &path).map_err(|e| format!("could not save theme file: {e}"))?;
+    Ok(path)
+}
+
+/// Delete a custom theme file `<themes_dir>/<slug>.toml`. Built-in themes
+/// cannot be deleted.
+pub fn delete_custom_theme(themes_dir: &Path, id: &str) -> Result<(), String> {
+    let slug = normalize_slug(id);
+    if slug.is_empty() || find_builtin(&slug).is_some() {
+        return Err("Built-in themes cannot be deleted.".into());
+    }
+    let path = themes_dir.join(format!("{slug}.toml"));
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("could not delete theme file: {e}")),
+    }
+}

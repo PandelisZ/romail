@@ -63,8 +63,10 @@
 pub mod catalog;
 
 pub use catalog::{
-    DEFAULT_THEME_ID, PaletteColors, ThemePreview, ThemeSpec, builtin_themes, default_theme,
-    discover_themes, ensure_themes_folder, find_builtin, load_theme_by_id, parse_theme_toml,
+    ACCENT_SWATCHES, DARK_BG_SWATCHES, DEFAULT_THEME_ID, LIGHT_BG_SWATCHES, PaletteColors,
+    RECOMMENDED_MONO_FONTS, RECOMMENDED_UI_FONTS, ThemePreview, ThemeSpec, builtin_themes,
+    default_theme, delete_custom_theme, discover_themes, ensure_themes_folder, find_builtin,
+    hsla_to_hex, load_theme_by_id, normalize_slug, parse_hex, parse_theme_toml, save_custom_theme,
 };
 
 use gpui::{
@@ -243,6 +245,38 @@ impl ThemeEnv {
     }
 }
 
+/// User-configured font overrides from `[ui]` in `config.toml`. Kept
+/// orthogonal to [`ThemeEnv`] so [`ThemeEnv`] stays `Copy` and font choices
+/// survive switching colour themes or light/dark modes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontOverrides {
+    /// UI font family override (`None` = theme's font or `.SystemUIFont`).
+    pub ui: Option<SharedString>,
+    /// Monospace font family override (`None` = theme's font or `Menlo`).
+    pub mono: Option<SharedString>,
+    /// Reading body font size in pixels (`None` = default 15 px).
+    pub body_size: Option<u32>,
+}
+
+impl FontOverrides {
+    pub fn from_ui_config(ui: &romail_core::config::UiConfig) -> Self {
+        let clean = |s: &Option<String>| -> Option<SharedString> {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| SharedString::from(v.to_owned()))
+        };
+        Self {
+            ui: clean(&ui.font_ui),
+            mono: clean(&ui.font_mono),
+            // `UiConfig::default().font_size` is 14; treat 12..=20 as explicit
+            // reading scale (default 14 maps to 15 px reading body for parity
+            // with existing layout, or any custom size maps cleanly).
+            body_size: (ui.font_size != 14).then_some(ui.font_size.clamp(12, 20)),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     /// Stable theme identifier (`"default"`, `"paper"`, `"nord"`, ...).
@@ -252,6 +286,8 @@ pub struct Theme {
     /// Full specification of the active colour theme (kept so mode changes
     /// and system appearance flips rebuild the same theme cleanly).
     pub spec: Arc<ThemeSpec>,
+    /// Active user font overrides (preserved across theme & mode switches).
+    pub fonts: FontOverrides,
     pub dark: bool,
     /// The mode that produced this palette.
     pub mode: ThemeMode,
@@ -377,6 +413,9 @@ pub struct Theme {
     // ---- typography ----
     pub font_ui: SharedString,
     pub font_mono: SharedString,
+    /// Reading body text size in pixels (default 15 px, configurable via
+    /// Settings → General → Appearance → Reading text size).
+    pub body_font_size: Pixels,
 
     // ---- metrics ----
     /// Height of one thread-list row. The list is a `uniform_list`, so every
@@ -501,6 +540,17 @@ impl Theme {
         mode: ThemeMode,
         requested_dark: bool,
         env: ThemeEnv,
+    ) -> Self {
+        Self::build_with_fonts(spec, mode, requested_dark, env, FontOverrides::default())
+    }
+
+    /// [`Self::build_from_spec`] with user-configured [`FontOverrides`].
+    pub fn build_with_fonts(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        requested_dark: bool,
+        env: ThemeEnv,
+        fonts: FontOverrides,
     ) -> Self {
         let dark = spec.resolve_dark(requested_dark);
         let glass = env.translucent;
@@ -754,16 +804,23 @@ impl Theme {
             .clone()
             .filter(|list| !list.is_empty())
             .unwrap_or_else(|| account_palette(dark));
-        let font_ui = pal
-            .font_ui
+        let font_ui = fonts
+            .ui
             .clone()
+            .or_else(|| pal.font_ui.clone())
             .unwrap_or_else(|| ".SystemUIFont".into());
-        let font_mono = pal.font_mono.clone().unwrap_or_else(|| "Menlo".into());
+        let font_mono = fonts
+            .mono
+            .clone()
+            .or_else(|| pal.font_mono.clone())
+            .unwrap_or_else(|| "Menlo".into());
+        let body_font_size = px(fonts.body_size.map_or(15., |s| s.clamp(12, 20) as f32));
 
         Self {
             id: SharedString::from(spec.id.clone()),
             name: SharedString::from(spec.name.clone()),
             spec,
+            fonts,
             dark,
             mode,
             env,
@@ -827,6 +884,7 @@ impl Theme {
             account_colors,
             font_ui,
             font_mono,
+            body_font_size,
             row_height: px(54.),
             compact_row_height: px(28.),
             sidebar_width: px(224.),
@@ -843,13 +901,29 @@ impl Theme {
         Self::build(mode, mode.is_dark(appearance), ThemeEnv::default())
     }
 
+    /// The solid palette for a specific [`ThemeSpec`], `mode`, and font overrides.
+    pub fn resolve_with_fonts(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        appearance: WindowAppearance,
+        fonts: FontOverrides,
+    ) -> Self {
+        Self::build_with_fonts(
+            spec,
+            mode,
+            mode.is_dark(appearance),
+            ThemeEnv::default(),
+            fonts,
+        )
+    }
+
     /// The solid palette for a specific [`ThemeSpec`] and `mode`.
     pub fn resolve_with_spec(
         spec: Arc<ThemeSpec>,
         mode: ThemeMode,
         appearance: WindowAppearance,
     ) -> Self {
-        Self::build_from_spec(spec, mode, mode.is_dark(appearance), ThemeEnv::default())
+        Self::resolve_with_fonts(spec, mode, appearance, FontOverrides::default())
     }
 
     /// The palette for `mode` under the system's settings and the user's
@@ -869,6 +943,29 @@ impl Theme {
         )
     }
 
+    /// [`Self::from_system`] for an explicit [`ThemeSpec`] and font overrides.
+    pub fn from_system_with_fonts(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        system: &SystemAppearance,
+        translucency: Option<bool>,
+        high_contrast: Option<bool>,
+        fonts: FontOverrides,
+    ) -> Self {
+        let dark = match mode {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => system.dark,
+        };
+        Self::build_with_fonts(
+            spec,
+            mode,
+            dark,
+            ThemeEnv::from_system(system, translucency, high_contrast),
+            fonts,
+        )
+    }
+
     /// [`Self::from_system`] for an explicit [`ThemeSpec`].
     pub fn from_system_with_spec(
         spec: Arc<ThemeSpec>,
@@ -877,22 +974,25 @@ impl Theme {
         translucency: Option<bool>,
         high_contrast: Option<bool>,
     ) -> Self {
-        let dark = match mode {
-            ThemeMode::Dark => true,
-            ThemeMode::Light => false,
-            ThemeMode::System => system.dark,
-        };
-        Self::build_from_spec(
+        Self::from_system_with_fonts(
             spec,
             mode,
-            dark,
-            ThemeEnv::from_system(system, translucency, high_contrast),
+            system,
+            translucency,
+            high_contrast,
+            FontOverrides::default(),
         )
     }
 
     /// The same palette with other system inputs.
     pub fn with_env(&self, env: ThemeEnv) -> Self {
-        Self::build_from_spec(self.spec.clone(), self.mode, self.dark, env)
+        Self::build_with_fonts(
+            self.spec.clone(),
+            self.mode,
+            self.dark,
+            env,
+            self.fonts.clone(),
+        )
     }
 
     /// The active theme. Panics if [`Theme::install`] has not run, which is a
@@ -906,31 +1006,54 @@ impl Theme {
     }
 
     /// Switch mode at runtime (settings, `ToggleTheme`). Keeps the active
-    /// colour theme and system inputs (accent, glass, contrast).
+    /// colour theme, font overrides, and system inputs (accent, glass, contrast).
     pub fn set_mode(mode: ThemeMode, cx: &mut App) {
-        let (spec, env) = cx
+        let (spec, env, fonts) = cx
             .try_global::<Theme>()
-            .map(|t| (t.spec.clone(), t.env))
-            .unwrap_or_else(|| (Arc::new(default_theme()), ThemeEnv::default()));
+            .map(|t| (t.spec.clone(), t.env, t.fonts.clone()))
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(default_theme()),
+                    ThemeEnv::default(),
+                    FontOverrides::default(),
+                )
+            });
         let dark = match (mode, cx.try_global::<SystemFollower>()) {
             (ThemeMode::System, Some(follower)) => follower.last.dark,
             _ => mode.is_dark(cx.window_appearance()),
         };
-        Self::apply(Self::build_from_spec(spec, mode, dark, env), cx);
+        Self::apply(Self::build_with_fonts(spec, mode, dark, env, fonts), cx);
     }
 
     /// Switch the active colour theme at runtime. Keeps the current mode
-    /// (System / Light / Dark) and system inputs (glass, contrast, motion).
+    /// (System / Light / Dark), font overrides, and system inputs.
     pub fn set_spec(spec: Arc<ThemeSpec>, cx: &mut App) {
-        let (mode, env) = cx
+        let (mode, env, fonts) = cx
             .try_global::<Theme>()
-            .map(|t| (t.mode, t.env))
+            .map(|t| (t.mode, t.env, t.fonts.clone()))
             .unwrap_or_default();
         let dark = match (mode, cx.try_global::<SystemFollower>()) {
             (ThemeMode::System, Some(follower)) => follower.last.dark,
             _ => mode.is_dark(cx.window_appearance()),
         };
-        Self::apply(Self::build_from_spec(spec, mode, dark, env), cx);
+        Self::apply(Self::build_with_fonts(spec, mode, dark, env, fonts), cx);
+    }
+
+    /// Update the user's font overrides at runtime, keeping the active colour
+    /// theme, mode, and system inputs.
+    pub fn set_fonts(fonts: FontOverrides, cx: &mut App) {
+        let (spec, mode, env, dark) = cx
+            .try_global::<Theme>()
+            .map(|t| (t.spec.clone(), t.mode, t.env, t.dark))
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(default_theme()),
+                    ThemeMode::default(),
+                    ThemeEnv::default(),
+                    false,
+                )
+            });
+        Self::apply(Self::build_with_fonts(spec, mode, dark, env, fonts), cx);
     }
 
     /// Switch to the theme named `id` (built-in or custom in `themes_dir`).
@@ -968,18 +1091,19 @@ impl Theme {
         let requested_dark = ThemeMode::System.is_dark(window.appearance());
         let dark = current.spec.resolve_dark(requested_dark);
         if dark != current.dark {
-            let theme = Self::build_from_spec(
+            let theme = Self::build_with_fonts(
                 current.spec.clone(),
                 ThemeMode::System,
                 requested_dark,
                 current.env,
+                current.fonts.clone(),
             );
             Self::apply(theme, cx);
         }
     }
 
     /// The system's settings changed (`PlatformEvent::AppearanceChanged`):
-    /// rebuild with the current theme, mode and stored overrides.
+    /// rebuild with the current theme, mode, fonts and stored overrides.
     pub fn apply_system(system: &SystemAppearance, cx: &mut App) {
         let (translucency, high_contrast) = cx
             .try_global::<SystemFollower>()
@@ -988,12 +1112,18 @@ impl Theme {
         if cx.has_global::<SystemFollower>() {
             cx.global_mut::<SystemFollower>().last = system.clone();
         }
-        let (spec, mode) = cx
+        let (spec, mode, fonts) = cx
             .try_global::<Theme>()
-            .map(|t| (t.spec.clone(), t.mode))
-            .unwrap_or_else(|| (Arc::new(default_theme()), ThemeMode::default()));
+            .map(|t| (t.spec.clone(), t.mode, t.fonts.clone()))
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(default_theme()),
+                    ThemeMode::default(),
+                    FontOverrides::default(),
+                )
+            });
         Self::apply(
-            Self::from_system_with_spec(spec, mode, system, translucency, high_contrast),
+            Self::from_system_with_fonts(spec, mode, system, translucency, high_contrast, fonts),
             cx,
         );
     }
@@ -1882,5 +2012,50 @@ accent = "#48cae4"
             assert_eq!(Theme::get(cx).id.as_ref(), "forest");
             assert!(!Theme::get(cx).dark);
         });
+    }
+
+    #[test]
+    fn custom_theme_toml_round_trips_and_saves_and_deletes_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = ThemeSpec {
+            id: "studio-warm".into(),
+            name: "Studio Warm".into(),
+            description: "Hand-built theme".into(),
+            author: Some("Alex".into()),
+            builtin: false,
+            uses_system_accent: false,
+            forced_dark: Some(true),
+            light: PaletteColors::default(),
+            dark: PaletteColors {
+                background: parse_hex("#181614"),
+                surface: parse_hex("#201d1a"),
+                sidebar: parse_hex("#1c1917"),
+                text: parse_hex("#f2ece2"),
+                accent: parse_hex("#e07c54"),
+                font_ui: Some("Georgia".into()),
+                font_mono: Some("JetBrains Mono".into()),
+                ..PaletteColors::default()
+            },
+        };
+        let path = save_custom_theme(dir.path(), &spec).unwrap();
+        assert!(path.is_file());
+        let loaded = load_theme_by_id("studio-warm", Some(dir.path())).unwrap();
+        assert_eq!(loaded.name, "Studio Warm");
+        assert_eq!(loaded.forced_dark, Some(true));
+        assert_eq!(loaded.dark.font_ui.as_deref(), Some("Georgia"));
+        assert_eq!(loaded.dark.font_mono.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(
+            hsla_to_hex(loaded.dark.accent.unwrap()),
+            "#e07c54"
+        );
+
+        // Built-in names cannot be overwritten or deleted.
+        let mut bad = spec.clone();
+        bad.id = "nord".into();
+        assert!(save_custom_theme(dir.path(), &bad).is_err());
+        assert!(delete_custom_theme(dir.path(), "nord").is_err());
+
+        delete_custom_theme(dir.path(), "studio-warm").unwrap();
+        assert!(!path.exists());
     }
 }

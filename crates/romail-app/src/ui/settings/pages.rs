@@ -20,6 +20,7 @@ use romail_core::otp::OtpPostAction;
 use romail_core::{Account, Label, SyncPhase, SyncStatus, Timestamp};
 
 pub const UNDO_WINDOWS: [u64; 5] = [0, 5, 10, 20, 30];
+pub const FONT_SIZES: [u32; 7] = [12, 13, 14, 15, 16, 17, 18];
 pub const CLEAR_DELAYS: [u64; 5] = [0, 30, 60, 120, 300];
 pub const NOTCH_DURATIONS_MS: [u64; 5] = [3000, 4000, 6000, 8000, 10_000];
 pub const POLICIES: [ActionPolicy; 3] =
@@ -186,6 +187,8 @@ impl Settings {
             .get(active_theme_idx)
             .map(|spec| spec.description.clone())
             .unwrap_or_default();
+        let active_is_custom = !current_theme.spec.builtin;
+        let active_theme_name = current_theme.name.to_string();
         let mut rows = vec![
             Row::header("Appearance"),
             Row::choice(
@@ -208,9 +211,216 @@ impl Settings {
                 active_theme_idx,
             )
             .help(active_theme_desc),
-            Row::button(RowId::OpenThemesFolder, "Open themes folder…").help(
-                "Add custom .toml themes in this folder; an example template is created for you.",
-            ),
+        ];
+        if let Some(draft) = &self.theme_draft {
+            let dark = draft.editing_dark(current_theme.dark);
+            let colors = draft.colors(current_theme.dark);
+            let accent_swatches: Vec<Option<String>> = crate::theme::ACCENT_SWATCHES
+                .iter()
+                .map(|c| Some((*c).to_owned()))
+                .collect();
+            let accent_selected = crate::theme::ACCENT_SWATCHES
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(&colors.accent));
+            let bg_palette = if dark {
+                &crate::theme::DARK_BG_SWATCHES
+            } else {
+                &crate::theme::LIGHT_BG_SWATCHES
+            };
+            let bg_swatches: Vec<Option<String>> =
+                bg_palette.iter().map(|c| Some((*c).to_owned())).collect();
+            let bg_selected = bg_palette
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(&colors.background));
+            let polarity_idx = super::theme_builder::ThemePolarity::ALL
+                .iter()
+                .position(|p| *p == draft.polarity)
+                .unwrap_or(0);
+            let heading = if draft.editing_id.is_some() {
+                "Editing custom theme"
+            } else {
+                "New custom theme"
+            };
+            rows.push(Row::note(format!(
+                "{heading} — changes preview live across the window."
+            )));
+            rows.extend(
+                [
+                    Row::text(
+                        RowId::DraftThemeName,
+                        "Name",
+                        draft.name.clone(),
+                        "My Theme",
+                        TextKind::Plain,
+                    ),
+                    Row::text(
+                        RowId::DraftThemeDescription,
+                        "Description",
+                        draft.description.clone(),
+                        "Short description",
+                        TextKind::Plain,
+                    ),
+                    Row::choice(
+                        RowId::DraftThemeAppearance,
+                        "Appearance",
+                        super::theme_builder::ThemePolarity::ALL
+                            .iter()
+                            .map(|p| p.label()),
+                        polarity_idx,
+                    )
+                    .help(match draft.polarity {
+                        super::theme_builder::ThemePolarity::Adaptive => {
+                            "Editing the currently active light/dark variant; flip Theme above to edit the other."
+                        }
+                        _ => "Dark-only, Light-only, or Adaptive (separate light & dark palettes).",
+                    }),
+                    Row::swatches(
+                        RowId::DraftThemeAccentSwatch,
+                        "Accent palette",
+                        accent_swatches,
+                        accent_selected,
+                    ),
+                    Row::text(
+                        RowId::DraftThemeAccentHex,
+                        "Accent hex",
+                        colors.accent.clone(),
+                        "#0a84ff",
+                        TextKind::Plain,
+                    ),
+                    Row::swatches(
+                        RowId::DraftThemeBgSwatch,
+                        "Background palette",
+                        bg_swatches,
+                        bg_selected,
+                    )
+                    .help("Sets background and automatically steps list and sidebar surfaces."),
+                    Row::text(
+                        RowId::DraftThemeBgHex,
+                        "Background hex",
+                        colors.background.clone(),
+                        "#1c1916",
+                        TextKind::Plain,
+                    ),
+                    Row::text(
+                        RowId::DraftThemeSurfaceHex,
+                        "List surface hex",
+                        colors.surface.clone(),
+                        "Auto from background",
+                        TextKind::Plain,
+                    ),
+                    Row::text(
+                        RowId::DraftThemeSidebarHex,
+                        "Sidebar hex",
+                        colors.sidebar.clone(),
+                        "Auto from background",
+                        TextKind::Plain,
+                    ),
+                    Row::text(
+                        RowId::DraftThemeTextHex,
+                        "Text hex",
+                        colors.text.clone(),
+                        "Auto (WCAG AA)",
+                        TextKind::Plain,
+                    ),
+                    Row::menu(
+                        RowId::DraftThemeFontUi,
+                        "Theme UI font",
+                        colors
+                            .font_ui
+                            .clone()
+                            .unwrap_or_else(|| "System default".to_owned()),
+                        "",
+                    ),
+                    Row::menu(
+                        RowId::DraftThemeFontMono,
+                        "Theme monospace font",
+                        colors
+                            .font_mono
+                            .clone()
+                            .unwrap_or_else(|| "Menlo (default)".to_owned()),
+                        "",
+                    ),
+                    Row::button(RowId::DraftThemeSave, "Save theme"),
+                    Row::button(RowId::DraftThemeCancel, "Cancel"),
+                ]
+                .map(|r| r.indent(1)),
+            );
+        } else {
+            rows.push(
+                Row::button(RowId::CreateCustomTheme, "Create custom theme…").help(
+                    "Start from the current theme, pick colours and fonts with live preview, and save it.",
+                ),
+            );
+            if active_is_custom {
+                rows.push(Row::button(
+                    RowId::EditCustomTheme,
+                    format!("Edit \"{active_theme_name}\"…"),
+                ));
+                rows.push(Row::danger(
+                    RowId::DeleteCustomTheme,
+                    if self.confirm == Some(RowId::DeleteCustomTheme) {
+                        format!("Press again to delete \"{active_theme_name}\"")
+                    } else {
+                        format!("Delete \"{active_theme_name}\"…")
+                    },
+                ));
+            }
+            rows.push(
+                Row::button(RowId::OpenThemesFolder, "Open themes folder…").help(
+                    "Custom themes are saved as .toml files here; you can also edit or share them directly.",
+                ),
+            );
+        }
+        let ui_font_value = config
+            .ui
+            .font_ui
+            .clone()
+            .unwrap_or_else(|| "System / theme default".to_owned());
+        let mono_font_value = config
+            .ui
+            .font_mono
+            .clone()
+            .unwrap_or_else(|| "Menlo / theme default".to_owned());
+        let current_font_size = if config.ui.font_size == 14 {
+            15
+        } else {
+            config.ui.font_size.clamp(12, 18)
+        };
+        let font_size_idx = FONT_SIZES
+            .iter()
+            .position(|&s| s == current_font_size)
+            .unwrap_or(3);
+        rows.extend([
+            Row::header("Fonts"),
+            Row::menu(
+                RowId::FontUi,
+                "Interface font",
+                ui_font_value,
+                if config.ui.font_ui.is_some() {
+                    "Override"
+                } else {
+                    ""
+                },
+            )
+            .help("Choose any font installed on this Mac for lists, sidebar, and reading."),
+            Row::menu(
+                RowId::FontMono,
+                "Monospace font",
+                mono_font_value,
+                if config.ui.font_mono.is_some() {
+                    "Override"
+                } else {
+                    ""
+                },
+            )
+            .help("Used for code blocks, preformatted mail, and technical details."),
+            Row::choice(
+                RowId::FontSize,
+                "Reading text size",
+                FONT_SIZES.iter().map(|s| format!("{s} px")),
+                font_size_idx,
+            )
+            .help("Base font size for readable email bodies."),
             Row::toggle(
                 RowId::DayHeaders,
                 "Group conversations by day",
@@ -229,7 +439,7 @@ impl Settings {
                 "How long a sent message waits before it leaves. {} takes it back.",
                 display_keys(composer_keys::UNDO_SEND)
             )),
-        ];
+        ]);
         rows.extend(self.mail_rows(cx));
         rows.push(Row::header("Signatures"));
         let accounts = self.mailbox.read(cx).accounts();

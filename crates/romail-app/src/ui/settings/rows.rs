@@ -19,8 +19,35 @@ pub enum RowId {
     Density,
     /// Colour theme preset (Default, Paper, Nord, Forest, Rosé Pine, or custom).
     ColorTheme,
+    /// Start creating a new custom theme cloned from the active theme.
+    CreateCustomTheme,
+    /// Edit the currently active custom theme.
+    EditCustomTheme,
+    /// Delete the currently active custom theme (two-press confirm).
+    DeleteCustomTheme,
+    /// In-app custom theme builder fields (shown while a draft is open).
+    DraftThemeName,
+    DraftThemeDescription,
+    DraftThemeAppearance,
+    DraftThemeAccentSwatch,
+    DraftThemeAccentHex,
+    DraftThemeBgSwatch,
+    DraftThemeBgHex,
+    DraftThemeSurfaceHex,
+    DraftThemeSidebarHex,
+    DraftThemeTextHex,
+    DraftThemeFontUi,
+    DraftThemeFontMono,
+    DraftThemeSave,
+    DraftThemeCancel,
     /// Open `<data_dir>/themes/` in Finder and ensure the sample template exists.
     OpenThemesFolder,
+    /// Global UI font override (opens the searchable FontPicker).
+    FontUi,
+    /// Global monospace font override (opens the searchable FontPicker).
+    FontMono,
+    /// Reading body font size in pixels (12..=20).
+    FontSize,
     /// `[list] day_headers`: day sections in the conversation list.
     DayHeaders,
     UndoSend,

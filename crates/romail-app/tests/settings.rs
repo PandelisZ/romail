@@ -1905,3 +1905,94 @@ accent = "#f2845c"
     keys(cx, "enter");
     assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "default");
 }
+
+#[gpui::test]
+fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = DemoProvider::with_size(20);
+    let data_dir = dir.path().to_path_buf();
+    install(&provider, cx, move |config| {
+        config.paths = romail_core::config::Paths::at(data_dir);
+    });
+    let slot: Rc<RefCell<Option<Entity<Settings>>>> = Rc::default();
+    hang_guard::arm();
+    let (_host, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let settings = cx.new(|cx| Settings::on_page(Page::General, window, cx));
+            *slot.borrow_mut() = Some(settings.clone());
+            Host(settings.into())
+        }
+    });
+    let settings = slot.borrow_mut().take().unwrap();
+    cx.update(|window, cx| window.focus(&settings.focus_handle(cx), cx));
+    cx.run_until_parked();
+
+    // 1. Create a custom theme in-app with live preview and save it to disk.
+    select(&settings, RowId::CreateCustomTheme, cx);
+    keys(cx, "enter");
+    assert_eq!(current(&settings, cx).id, RowId::DraftThemeName);
+
+    // Rename it to "Espresso".
+    keys(cx, "enter cmd-a");
+    type_text(cx, "Espresso");
+    keys(cx, "enter");
+
+    // Pick a terracotta accent swatch & warm dark background swatch (live preview).
+    select(&settings, RowId::DraftThemeAccentSwatch, cx);
+    keys(cx, "right");
+    select(&settings, RowId::DraftThemeBgSwatch, cx);
+    keys(cx, "right");
+
+    // Save the theme: creates `<data_dir>/themes/espresso.toml` and activates it.
+    select(&settings, RowId::DraftThemeSave, cx);
+    keys(cx, "enter");
+    assert!(dir.path().join("themes/espresso.toml").is_file());
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "espresso");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).name.to_string()), "Espresso");
+    assert_eq!(config(cx).ui.theme_name.as_deref(), Some("espresso"));
+
+    // 2. Change global UI font, monospace font, and reading text size.
+    select(&settings, RowId::FontUi, cx);
+    keys(cx, "enter"); // opens FontPicker
+    type_text(cx, "Georgia");
+    keys(cx, "enter");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).font_ui.as_ref().to_owned()), "Georgia");
+    assert_eq!(config(cx).ui.font_ui.as_deref(), Some("Georgia"));
+
+    select(&settings, RowId::FontMono, cx);
+    keys(cx, "enter");
+    type_text(cx, "JetBrains Mono");
+    keys(cx, "enter");
+    assert_eq!(
+        cx.update(|_, cx| Theme::get(cx).font_mono.as_ref().to_owned()),
+        "JetBrains Mono"
+    );
+    assert_eq!(config(cx).ui.font_mono.as_deref(), Some("JetBrains Mono"));
+
+    select(&settings, RowId::FontSize, cx);
+    keys(cx, "right");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).body_font_size), px(16.));
+    assert_eq!(config(cx).ui.font_size, 16);
+
+    // Font overrides survive switching colour themes and modes.
+    select(&settings, RowId::ColorTheme, cx);
+    keys(cx, "left");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).font_ui.as_ref().to_owned()), "Georgia");
+    assert_eq!(
+        cx.update(|_, cx| Theme::get(cx).font_mono.as_ref().to_owned()),
+        "JetBrains Mono"
+    );
+
+    // 3. Switch back to the custom theme and delete it (two-press confirm).
+    keys(cx, "right");
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "espresso");
+    select(&settings, RowId::DeleteCustomTheme, cx);
+    keys(cx, "enter"); // first press asks confirmation
+    assert!(dir.path().join("themes/espresso.toml").is_file());
+    keys(cx, "enter"); // second press deletes it and returns to Default
+    assert!(!dir.path().join("themes/espresso.toml").exists());
+    assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "default");
+}

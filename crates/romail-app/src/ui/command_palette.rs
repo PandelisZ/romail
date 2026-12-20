@@ -88,6 +88,9 @@ pub enum PaletteTarget {
     Thread(ThreadKey),
     /// Switch to a colour theme by id.
     Theme(String),
+    /// Jump into Settings > General on a specific appearance row (e.g. create
+    /// a custom theme or pick a font) and activate it immediately.
+    SettingsStart(crate::ui::settings::rows::RowId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,6 +498,39 @@ impl CommandPalette {
                 thread_scoped: false,
             });
         }
+        items.push(PaletteItem {
+            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::CreateCustomTheme),
+            title: "Theme: Create custom theme…".to_owned(),
+            detail: "Appearance · build your own theme with live preview".to_owned(),
+            keys: String::new(),
+            kind: Kind::Command,
+            icon: IconName::Plus,
+            color: None,
+            recent: false,
+            thread_scoped: false,
+        });
+        items.push(PaletteItem {
+            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::FontUi),
+            title: "Font: Change interface font…".to_owned(),
+            detail: "Appearance · pick any font installed on this Mac".to_owned(),
+            keys: String::new(),
+            kind: Kind::Command,
+            icon: IconName::Text,
+            color: None,
+            recent: false,
+            thread_scoped: false,
+        });
+        items.push(PaletteItem {
+            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::FontMono),
+            title: "Font: Change monospace font…".to_owned(),
+            detail: "Appearance · code blocks and preformatted mail".to_owned(),
+            keys: String::new(),
+            kind: Kind::Command,
+            icon: IconName::Code,
+            color: None,
+            recent: false,
+            thread_scoped: false,
+        });
 
         // Shared labels, then labels per account.
         for shared in mailbox.shared_labels() {
@@ -835,6 +871,19 @@ impl CommandPalette {
                     )),
                     cx,
                 );
+            }
+            PaletteTarget::SettingsStart(row) => {
+                cx.emit(DismissEvent);
+                let start = crate::ui::settings::StartAt {
+                    page: crate::ui::settings::Page::General,
+                    expand: None,
+                    row,
+                    activate: true,
+                };
+                crate::ui::settings::request_start(start, cx);
+                window.defer(cx, |window, cx| {
+                    window.dispatch_action(Box::new(keymap::OpenSettings), cx);
+                });
             }
         }
     }

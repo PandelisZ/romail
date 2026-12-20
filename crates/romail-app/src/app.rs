@@ -461,12 +461,16 @@ pub fn init(options: &LaunchOptions, cx: &mut App) {
         .unwrap_or((None, None));
     let mode = options.theme_mode(&saved, ui_cfg.as_ref());
     let theme_id = options.theme_name(&saved, ui_cfg.as_ref());
+    let fonts = ui_cfg
+        .as_ref()
+        .map(crate::theme::FontOverrides::from_ui_config)
+        .unwrap_or_default();
     let spec = Arc::new(
         crate::theme::load_theme_by_id(theme_id, themes_dir.as_deref())
             .unwrap_or_else(crate::theme::default_theme),
     );
     Theme::install(
-        Theme::resolve_with_spec(spec, mode, cx.window_appearance()),
+        Theme::resolve_with_fonts(spec, mode, cx.window_appearance(), fonts),
         cx,
     );
     crate::startup::mark("theme_installed");
