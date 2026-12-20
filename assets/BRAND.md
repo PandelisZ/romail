@@ -1,4 +1,6 @@
-# Romail brand brief
+# Romail Express B
+
+Use the [Express handbook and production files](express/README.md) for marketing. The approved B wordmark has ten short lines aligned to the R. Use Archivo 900 Italic for campaign headlines and upright DM Sans for reading. Reserve the speed lines for the supplied wordmark. Keep the native app icon as the closed orange envelope.
 
 ## Orange paper
 
@@ -14,7 +16,7 @@ orange SVG mark, or the one-colour outline for tinted controls. The
 wordmark pairs it with Romail in system semibold. Keep keyboard focus
 visible and use the system accent for native controls.
 
-The website uses warm paper (#FFFAF2), ink (#211910) and orange (#DF4700).
+The website uses warm paper (#FFFAF2), ink (#100F0D) and orange (#FF530D).
 The homepage opens the fold to reveal the inbox. The static brand stays
 closed.
 

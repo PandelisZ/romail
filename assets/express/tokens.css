@@ -1,0 +1,4 @@
+@font-face{font-family:Archivo;src:url(fonts/archivo.woff2);font-style:italic;font-weight:100 900}
+@font-face{font-family:DM;src:url(fonts/dm.woff2);font-weight:100 1000}
+:root{--signal:#ff530d;--ink:#100f0d;--paper:#fffaf2;--buff:#f3dfc3;--rust:#af3100;--display:italic 900 1em/.94 Archivo,Arial,sans-serif;--body:DM,system-ui,sans-serif}
+.express{font:var(--display);font-variation-settings:"wdth" 90;letter-spacing:-.025em;word-spacing:.035em}

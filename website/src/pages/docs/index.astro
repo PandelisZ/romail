@@ -3,9 +3,7 @@ import { Image } from "astro:assets";
 import Header from "../../Header.astro";
 import Metadata from "../../Metadata.astro";
 import { library, groups } from "../../guides";
-import inbox from "../../../../docs/screenshots/theme/dark-on-dark-inbox.png";
-import reader from "../../../../docs/screenshots/theme/light-on-bright-reader.png";
-import icon from "../../../../assets/app-icon/app-icon-256.webp";
+import manuals from "../../../../assets/express/images/manuals.png";
 import "../../style.css";
 const home = import.meta.env.BASE_URL;
 const id = (group: string) => group.toLowerCase().replaceAll(" ", "-");
@@ -51,23 +49,13 @@ const topics = [
             <a href={home + "docs/shortcuts/"}>Shortcuts</a>
             <a href={home + "docs/send-later/"}>Send later</a>
           </div>
-          <div class="art" aria-hidden="true">
-            <Image
-              class="back"
-              src={reader}
-              width={870}
-              loading="eager"
-              alt=""
-            />
-            <Image
-              class="front"
-              src={inbox}
-              width={1000}
-              loading="eager"
-              alt=""
-            />
-            <img class="icon" src={icon.src} width="128" height="128" alt="" />
-          </div>
+          <Image
+            class="manuals"
+            src={manuals}
+            alt=""
+            loading="eager"
+            width={1250}
+          />
         </div>
       </div>
       <div class="wrap catalog">
@@ -214,10 +202,11 @@ const topics = [
 </html>
 <style>
   .intro {
-    background: #ff791f;
+    background: #fae6ca;
     overflow: hidden;
   }
   .banner {
+    isolation: isolate;
     position: relative;
     padding: clamp(36px, 4vw, 62px) 0;
   }
@@ -227,35 +216,16 @@ const topics = [
   h1 em {
     animation: none;
   }
-  .art {
+  .manuals {
     position: absolute;
-    inset: 0 0 0 58%;
-    pointer-events: none;
-  }
-  .art img {
-    position: absolute;
-    width: 96%;
-    height: auto;
-    border-radius: 3%;
-    box-shadow: 0 16px 40px #61240040;
-  }
-  .art .back {
-    transform: rotate(-9deg);
-    top: 17%;
-    left: 2%;
-  }
-  .art .front {
-    transform: rotate(7deg);
-    top: 32%;
-    left: 14%;
-  }
-  .art .icon {
-    width: 29%;
-    box-shadow: none;
-    top: 52%;
-    left: -6%;
-    transform: rotate(-11deg);
-    filter: drop-shadow(0 13px 12px #54200040);
+    left: 34%;
+    top: 0;
+    width: 83%;
+    height: 100%;
+    object-fit: cover;
+    object-position: left center;
+    z-index: -1;
+    mask-image: linear-gradient(to right, transparent, #000 38%);
   }
   #finder {
     position: relative;
@@ -268,7 +238,7 @@ const topics = [
     font: 500 18px DM;
     color: var(--ink);
     background: var(--paper);
-    border-radius: 16px;
+    border-radius: 6px;
     border: 0;
     padding: 19px 58px;
     box-shadow: 0 5px 14px #9f3e001f;
@@ -319,7 +289,7 @@ const topics = [
     text-underline-offset: 4px;
   }
   .quick a:hover {
-    color: white;
+    color: var(--orange);
   }
   .catalog {
     display: grid;
@@ -371,7 +341,7 @@ const topics = [
     position: relative;
     padding: 22px 48px 22px 22px;
     border: 1px solid #e6dacb;
-    border-radius: 16px;
+    border-radius: 6px;
     background: #fffefa;
   }
   .links a:hover {
@@ -423,12 +393,6 @@ const topics = [
     p {
       font-size: 15px;
     }
-    .art .back {
-      top: 30%;
-    }
-    .art .front {
-      top: 44%;
-    }
   }
   @media (max-width: 820px) {
     .catalog {
@@ -472,8 +436,15 @@ const topics = [
     }
   }
   @media (max-width: 650px) {
-    .art {
-      display: none;
+    .manuals {
+      width: 79%;
+      height: 61%;
+      left: 42%;
+      object-position: left center;
+      mask-image:
+        linear-gradient(to bottom, black 62%, transparent),
+        linear-gradient(to right, transparent, black 50%);
+      mask-composite: intersect;
     }
     #finder {
       width: 100%;
@@ -481,8 +452,10 @@ const topics = [
     }
     h1 {
       font-size: 12vw;
+      max-width: 58%;
     }
     .banner {
+      isolation: isolate;
       padding: 24px 0 28px;
     }
     .links {

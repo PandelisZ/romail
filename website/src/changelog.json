@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.2.2",
+    "date": "2026-12-20",
+    "title": "Keep notes with your contacts",
+    "intro": "Remember what you agreed on before you reply. Right-click a person in a conversation and choose Add Note… to save a detail you’ll need next time.",
+    "image": "contacts.png",
+    "alt": "A contact and their recent conversations in Romail’s Contacts view",
+    "changes": [
+      "Open Contact Details… to review the information you’ve saved about someone.",
+      "Find your place in a long inbox with day headings that stay visible as you scroll.",
+      "See today’s overview in the reading pane when no conversation is open."
+    ]
+  },
+  {
     "version": "0.2.1",
     "date": "2026-12-20",
     "title": "Find your favourite AI model",

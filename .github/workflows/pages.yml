@@ -5,6 +5,7 @@ on:
     paths:
       - 'website/**'
       - 'assets/app-icon/**'
+      - 'assets/express/**'
       - 'docs/screenshots/**'
       - 'appcast.xml'
       - '.github/workflows/pages.yml'

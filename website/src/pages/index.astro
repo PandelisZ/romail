@@ -5,7 +5,12 @@ import { Image, getImage } from "astro:assets";
 import { repo, version, minimum, release, download } from "../release";
 import Header from "../Header.astro";
 import Metadata from "../Metadata.astro";
-import icon from "../../../assets/app-icon/app-icon-256.webp";
+import logo from "../../../assets/express/marks/express-black.svg";
+import darkInbox from "../../../docs/screenshots/theme/dark-on-dark-inbox.png";
+import key from "../../../assets/express/images/key.png";
+import releases from "../../../assets/express/images/paper.png";
+import manuals from "../../../assets/express/images/manuals.png";
+
 import paper from "../../../assets/app-icon/Romail.icon/Assets/paper.png";
 import inbox from "../../../docs/screenshots/theme/light-on-bright-inbox.png";
 import palette from "../../../docs/screenshots/theme/dark-on-dark-palette.png";
@@ -14,6 +19,7 @@ import snooze from "../../../docs/screenshots/snooze.png";
 import search from "../../../docs/screenshots/search.png";
 import "../style.css";
 
+const home = import.meta.env.BASE_URL;
 const texture = await getImage({ src: paper, format: "webp", quality: 85 });
 const tour = [
   [
@@ -87,67 +93,90 @@ const features = [
     <Header />
     <main id="main">
       <section class="hero">
-        <h1>
-          Fast mail. <em>Full focus.</em>
-        </h1>
-        <p>
-          Romail is a free, open-source Gmail app for Mac. <br />
-          Search across accounts and clear your inbox from the keyboard.
-        </p>
-        <div class="actions">
-          <a class="button" href={download}>
-            <svg
-              width="19"
-              height="19"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
-            </svg>
-            Download for Mac
-          </a>
-          <a href="#shortcuts">Try the shortcuts ↓</a>
-        </div>
-        <small>
-          Free · Apple silicon · macOS {minimum}+ · <a href="#faq">Setup</a>
-        </small>
-        <svg width="0" height="0" aria-hidden="true" style="position:absolute">
-          <defs>
-            <clipPath id="crease" clipPathUnits="objectBoundingBox">
-              <path d="M0 0 L.47 .56 Q.5 .60 .53 .56 L1 0 V1 H0Z" />
-            </clipPath>
-            <clipPath id="lid" clipPathUnits="objectBoundingBox">
-              <path d="M0 0 H1 V.08 L.53 .82 Q.5 .87 .47 .82 L0 .08Z" />
-            </clipPath>
-          </defs>
-        </svg>
-        <div class="scene waiting">
-          <div class="back" aria-hidden="true"></div>
-          <Image
-            class="letter"
-            src={inbox}
-            width={inbox.width}
-            loading="eager"
-            fetchpriority="high"
-            alt="Romail’s unified inbox with three accounts and a conversation open"
-          />
-          <div class="pocket" aria-hidden="true"></div>
-          <div class="flap" aria-hidden="true"></div>
-          <button hidden id="replay" aria-label="Replay envelope opening">
-            ↻ Replay
-          </button>
+        <div class="wrap hero-layout">
+          <div class="pitch">
+            <h1>
+              Fast mail. <em>Full focus.</em>
+            </h1>
+            <p>
+              A free, open-source Gmail app for Mac. Search across accounts and
+              clear your inbox from the keyboard.
+            </p>
+            <div class="actions">
+              <a class="button" href={download}>
+                <svg
+                  width="19"
+                  height="19"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+                </svg>
+                Download for Mac
+              </a>
+              <a href="#shortcuts">Try the shortcuts ↓</a>
+            </div>
+            <small>
+              Apple silicon · macOS {minimum}+ ·{" "}
+              <a href={home + "changelog/"}>What’s new in {version}</a>
+            </small>
+          </div>
+          <svg
+            width="0"
+            height="0"
+            aria-hidden="true"
+            style="position:absolute"
+          >
+            <defs>
+              <clipPath id="crease" clipPathUnits="objectBoundingBox">
+                <path d="M0 0 L.47 .56 Q.5 .60 .53 .56 L1 0 V1 H0Z" />
+              </clipPath>
+              <clipPath id="lid" clipPathUnits="objectBoundingBox">
+                <path d="M0 0 H1 V.08 L.53 .82 Q.5 .87 .47 .82 L0 .08Z" />
+              </clipPath>
+            </defs>
+          </svg>
+          <div class="scene waiting">
+            <div class="back" aria-hidden="true"></div>
+            <Image
+              class="letter"
+              src={darkInbox}
+              width={darkInbox.width}
+              loading="eager"
+              fetchpriority="high"
+              alt="Romail’s unified inbox with three accounts and a conversation open"
+            />
+            <div class="pocket" aria-hidden="true"></div>
+            <div class="flap" aria-hidden="true"></div>
+            <button hidden id="replay" aria-label="Replay envelope opening">
+              ↻ Replay
+            </button>
+          </div>
         </div>
       </section>
-      <Speed />
+      <section class="find">
+        <Image src={key} widths={[800, 1300, 1672]} sizes="100vw" alt="" />
+        <div class="wrap">
+          <h2>
+            Find that
+            <br />
+            message.
+          </h2>
+          <p>
+            Press <kbd>/</kbd> to search. Try{" "}
+            <code>from:sam has:attachment</code> to find a file across your
+            accounts. Synced mail stays searchable offline.
+          </p>
+          <a href={home + "docs/search/"}>See more search examples →</a>
+        </div>
+      </section>
       <section class="wrap tour" id="tour">
-        <h2>
-          A closer look at <em>Romail.</em>
-        </h2>
+        <h2>Inside Romail.</h2>
         <div class="split">
           <div class="options">
             {tour.map(([name, text], i) => (
@@ -185,15 +214,15 @@ const features = [
         </div>
         <ScreenshotViewer />
       </section>
+      <Speed />
       <section id="features">
         <div class="wrap">
           <h2>
-            Small ways to <em>save time.</em>
+            Keep your <em>focus.</em>
           </h2>
           <div class="list">
-            {features.map(([name, text], i) => (
+            {features.map(([name, text]) => (
               <article>
-                <span>0{i + 1}</span>
                 <h3>{name}</h3>
                 <p>{text}</p>
               </article>
@@ -202,9 +231,7 @@ const features = [
         </div>
       </section>
       <section class="wrap mission" id="mission">
-        <h2>
-          Your attention is <em>yours.</em>
-        </h2>
+        <h2>Your time is yours.</h2>
         <p>
           A reply from a friend can land between a receipt and fifty updates
           from a busy team. We built Romail so you can get to that reply before
@@ -215,10 +242,28 @@ const features = [
           came for, give it your full attention and get back to your day?
         </p>
       </section>
+      <section class="discover" aria-label="Guides and release notes">
+        <a href={home + "docs/"}>
+          <Image src={manuals} width={1080} alt="" />
+          <span>
+            Romail
+            <br />
+            guides.
+          </span>
+          <strong>Explore the guides →</strong>
+        </a>
+        <a href={home + "changelog/"}>
+          <Image src={releases} width={1080} alt="" />
+          <span>
+            What’s
+            <br />
+            new.
+          </span>
+          <strong>Read the release notes →</strong>
+        </a>
+      </section>
       <section class="wrap faq" id="faq">
-        <h2>
-          Before you <em>download.</em>
-        </h2>
+        <h2>Mac setup.</h2>
         <div>
           <details id="compatibility" open>
             <summary>Will it work with my Mac and Gmail account?</summary>
@@ -324,15 +369,13 @@ const features = [
           </div>
           <small>
             <a href={release}>Version {version} release notes ↗</a>
-            {version === "0.2.1" && " · Signed and notarized"}
           </small>
         </div>
       </section>
     </main>
     <footer class="wrap">
       <a class="brand" href="#top">
-        <img src={icon.src} width="44" height="44" alt="" />
-        Romail
+        <img src={logo.src} width="150" height="28" alt="Romail" />
       </a>
       <a href={repo}>GitHub</a>
       <a href={import.meta.env.BASE_URL + "gmail-setup/"}>Gmail setup</a>

@@ -148,7 +148,7 @@ const next = library.find(
   }
   h1 {
     font-size: clamp(40px, 4.7vw, 68px);
-    letter-spacing: -0.06em;
+    letter-spacing: -0.035em;
     text-wrap: balance;
   }
   .guide :global(.lead) {
@@ -157,6 +157,10 @@ const next = library.find(
     letter-spacing: -0.022em;
   }
   .guide :global(h2) {
+    font-family: DM, sans-serif;
+    font-weight: 740;
+    font-style: normal;
+    line-height: 1.12;
     font-size: clamp(25px, 2.55vw, 34px);
     margin: 38px 0 16px;
     letter-spacing: -0.042em;
@@ -180,7 +184,7 @@ const next = library.find(
     position: absolute;
     top: 1px;
     left: 0;
-    background: #ff791f;
+    background: var(--signal);
     border-radius: 50%;
     font-size: 14px;
     font-weight: 750;

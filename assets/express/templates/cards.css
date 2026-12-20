@@ -1,0 +1,48 @@
+@import "../tokens.css";
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--paper);font:600 32px var(--body);letter-spacing:-.04em}
+main{width:1200px;height:630px;position:relative;isolation:isolate;overflow:hidden;padding:58px 62px}
+.art{position:absolute;z-index:-1;inset:0;width:100%;height:100%;object-fit:cover}
+.logo{display:block;width:242px}
+h1.express{margin:0;font-size:118px;letter-spacing:-.032em;line-height:.94;position:absolute;top:203px;left:58px}
+p{position:absolute;bottom:52px;left:62px;margin:0}
+.light{background:var(--paper);color:var(--ink)}
+.orange{background:var(--signal);color:var(--ink)}
+.guides .art{left:105px}
+.guides{background:#f9e6cd}
+.guides .blend{position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#f9e6cd 0%,transparent 35%)}
+.guides h1.express{font-size:110px}
+.release h1.express{top:198px;font-size:126px}
+.release .art{left:72px}
+.release{background:black}
+.release p{bottom:76px}
+.inbox .screen{width:870px;position:absolute;left:616px;top:102px;box-shadow:0 18px 60px #5a190052;border-radius:16px}
+.inbox h1.express{font-size:110px}
+.setup .icon{width:612px;position:absolute;right:4px;top:9px}
+.setup h1.express{font-size:120px}
+.inbox .screen{left:660px}
+@media (max-aspect-ratio: 1/1){
+ main{width:1080px;height:100vh;padding:64px}
+ .logo{width:269px}
+ .art{width:100%;height:auto;top:auto;bottom:0}
+ h1.express,.release h1.express,.guides h1.express,.setup h1.express,.inbox h1.express{font-size:140px;line-height:.94;top:180px;left:58px}
+ p,.release p{top:74px;bottom:auto;right:64px;left:auto;font-size:34px}
+ .guides{background:#f9e6cd}
+ .guides .art,.release .art{left:0}
+ .guides .blend{background:linear-gradient(to bottom,#f9e6cd calc(100% - 610px),transparent calc(100% - 440px))}
+ .inbox .screen{width:993px;left:64px;top:528px}
+ .setup .icon{width:700px;right:18px;top:auto;bottom:-25px}
+ .search,.release{background:#000}
+}
+@media (max-aspect-ratio:4/5){
+ .art{width:136%;max-width:none;left:-36%}
+ .guides .art,.release .art{left:-36%}
+ .guides .blend{background:linear-gradient(to bottom,#f9e6cd 38%,transparent 53%)}
+ h1.express,.release h1.express,.guides h1.express,.setup h1.express,.inbox h1.express{font-size:162px;top:208px}
+ .inbox .screen{width:1280px;top:602px}
+ .setup .icon{width:890px;bottom:-52px}
+}
+@media(max-aspect-ratio:1/1){
+ .search .art,.release .art{mask-image:linear-gradient(transparent,black 16%)}
+ .guides .art{mask-image:linear-gradient(transparent,black 24%)}
+}

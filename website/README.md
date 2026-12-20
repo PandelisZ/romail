@@ -8,7 +8,7 @@ imports the app artwork, demo screenshots and release version directly.
 The Website workflow publishes to https://pandelisz.github.io/romail/
 on changes to the site or its inputs on main. GitHub Pages must use
 GitHub Actions as its source. The download uses the release convention
-`vX.Y.Z/Romail-X.Y.Z.dmg` for the first version in appcast.xml.
+`vX.Y.Z/Romail-X.Y.Z.dmg` for the first version in appcast.xml. The refreshed 0.2.1 installer adds the suffix `-orange`.
 
 ## Updating What’s new
 
@@ -38,7 +38,7 @@ the visible copy. The release feed supplies the version, download URL and
 macOS minimum for the site and the plain-text guide at `/romail/llms.txt`.
 The generated sitemap is at `/romail/sitemap-index.xml`.
 
-Run `npm run cards` with Google Chrome installed to regenerate the
+Run `npm run cards` with Google Chrome installed to regenerate the six Express
 1200 × 630 JPEGs from local artwork, screenshots and fonts. Review and
 commit the files in `src/cards/`. Astro fingerprints the URLs, so changing
 the artwork also changes the image URL. The Pages build uses those files

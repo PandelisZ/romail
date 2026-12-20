@@ -1,4 +1,6 @@
 ---
+import searchCard from "./cards/search.jpg";
+import inboxCard from "./cards/inbox.jpg";
 import docsCard from "./cards/docs.jpg";
 import { library, type Guide } from "./guides";
 import homeCard from "./cards/home.jpg";
@@ -15,21 +17,21 @@ const pages = {
     description:
       "Manage multiple Gmail accounts in one Mac inbox. Search offline, snooze threads and schedule replies with keyboard shortcuts. Free for Apple silicon Macs.",
     card: homeCard,
-    alt: "Romail for Mac. A dark inbox opens from an orange paper envelope. Fast mail. Full focus.",
+    alt: "Romail in black racing lettering on orange. Fast mail. Full focus.",
   },
   log: {
     title: "Romail changelog — New features and Mac release notes",
     description:
       "Explore Romail for Mac release notes with screenshots, shortcuts and download links. See what’s changed in your Gmail inbox, from Send Later to Canvas.",
     card: logCard,
-    alt: "What’s new in Romail. Three overlapping orange envelopes on a dark background.",
+    alt: "What’s new in Romail. Orange paper fans out across a black background.",
   },
   docs: {
     title: "Romail guides — Help with Gmail on Mac",
     description:
       "Learn to set up Romail, search Gmail offline, manage notifications, schedule messages and use Canvas with illustrated guides for Mac.",
     card: docsCard,
-    alt: "Romail guides for Gmail on Mac beside a dark inbox on orange paper.",
+    alt: "Romail guides beside a stack of orange field manuals.",
   },
   setup: {
     title: "How to connect Gmail to Romail on Mac",
@@ -44,7 +46,18 @@ interface Props {
   guide?: Guide;
 }
 const { page, guide } = Astro.props;
-const { card, alt } = pages[page];
+const { card, alt } =
+  guide?.slug === "search"
+    ? {
+        card: searchCard,
+        alt: "An orange slash key. Press / to search Romail.",
+      }
+    : guide?.slug === "accounts"
+      ? {
+          card: inboxCard,
+          alt: "Romail’s combined inbox in dark mode. All mail. One view.",
+        }
+      : pages[page];
 const title = guide ? guide.title + " — Romail for Mac" : pages[page].title;
 const description = guide?.summary ?? pages[page].description;
 const absolute = (path: string) => new URL(path, Astro.site).href;
@@ -164,7 +177,7 @@ const schema = {
 <title>{title}</title>
 <meta name="description" content={description} />
 <meta name="robots" content="index,follow,max-image-preview:large" />
-<meta name="theme-color" content="#ff791f" />
+<meta name="theme-color" content="#ff530d" />
 <link rel="canonical" href={url} />
 <link rel="icon" href={icon.src} />
 <link rel="sitemap" type="application/xml" href={home + "sitemap-index.xml"} />
