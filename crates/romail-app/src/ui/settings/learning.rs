@@ -106,10 +106,10 @@ fn activity_line(r: &ActivityRecord) -> (String, String) {
     );
     if let Some(ms) = r.dwell_ms() {
         label.push_str(&format!(" · {:.1} s", ms as f64 / 1000.0));
-    } else if let Some(value) = r.value.as_deref().filter(|v| !v.is_empty()) {
-        if r.kind != ActivityKind::Snoozed {
-            label.push_str(&format!(" · {value}"));
-        }
+    } else if let Some(value) = r.value.as_deref().filter(|v| !v.is_empty())
+        && r.kind != ActivityKind::Snoozed
+    {
+        label.push_str(&format!(" · {value}"));
     }
     let who = r.sender.clone().unwrap_or_default();
     let detail = match (who.is_empty(), r.subject.is_empty()) {
