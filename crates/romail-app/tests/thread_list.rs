@@ -1785,7 +1785,9 @@ fn all_accounts_groups_labels_under_their_account_with_unique_names(cx: &mut Tes
 }
 
 #[gpui::test]
-fn a_right_click_on_a_label_offers_rename_colour_mark_read_and_delete(cx: &mut TestAppContext) {
+fn a_right_click_on_a_label_offers_rename_colour_mark_read_hide_and_delete(
+    cx: &mut TestAppContext,
+) {
     let (shell, _provider, cx) = open_shell(cx);
     let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
     let label = sidebar
@@ -1811,9 +1813,19 @@ fn a_right_click_on_a_label_offers_rename_colour_mark_read_and_delete(cx: &mut T
     let labels: Vec<String> = menu.read_with(cx, |menu, _| {
         menu.labels().iter().map(ToString::to_string).collect()
     });
+    let SidebarRow::Label { title, .. } = &label else {
+        unreachable!()
+    };
     assert_eq!(
         labels,
-        ["Rename…", "Colour…", "Mark All as Read", "Delete Label…"]
+        [
+            "Rename…".to_owned(),
+            "Colour…".to_owned(),
+            "Mark All as Read".to_owned(),
+            format!("Hide \"{title}\""),
+            "Customise Sidebar…".to_owned(),
+            "Delete Label…".to_owned(),
+        ]
     );
     keys(cx, "escape");
     assert!(sidebar.read_with(cx, |sidebar, _| sidebar.label_menu().is_none()));

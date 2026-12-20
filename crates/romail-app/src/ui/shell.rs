@@ -436,6 +436,12 @@ impl Shell {
     pub fn overlay(&self) -> Option<OverlayKind> {
         self.overlay.as_ref().map(|overlay| overlay.kind)
     }
+    /// The open overlay's view, if it is a `V` (tests: the Settings view).
+    pub fn overlay_as<V: 'static>(&self) -> Option<Entity<V>> {
+        self.overlay
+            .as_ref()
+            .and_then(|overlay| overlay.view.clone().downcast::<V>().ok())
+    }
     /// Keys of an unfinished sequence, as shown in the status bar.
     pub fn pending_keys(&self) -> &str {
         &self.pending_keys

@@ -162,6 +162,8 @@ pub enum Page {
     #[default]
     General,
     Accounts,
+    /// The order of the sidebar's entries and which are hidden.
+    Sidebar,
     Labels,
     /// Gmail filters, vacation responder, blocked senders.
     Rules,
@@ -173,9 +175,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::General,
         Page::Accounts,
+        Page::Sidebar,
         Page::Labels,
         Page::Rules,
         Page::Notifications,
@@ -189,6 +192,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Accounts => "Accounts",
+            Page::Sidebar => "Sidebar",
             Page::Labels => "Labels",
             Page::Rules => "Rules",
             Page::Notifications => "Notifications",
@@ -203,6 +207,7 @@ impl Page {
         match self {
             Page::General => IconName::Settings,
             Page::Accounts => IconName::User,
+            Page::Sidebar => IconName::Sidebar,
             Page::Labels => IconName::Tag,
             Page::Rules => IconName::Layers,
             Page::Notifications => IconName::Mail,
@@ -1261,6 +1266,20 @@ impl Settings {
             }
             (R::McpRefreshAudit, V::Press) => self.load_agents(cx),
 
+            // ---- sidebar ----
+            (R::SidebarItem(key), V::Bool(show)) => {
+                crate::ui::sidebar::customize::set_hidden(&key, !show, cx);
+                cx.notify();
+            }
+            (R::SidebarItem(key), V::Step(delta)) => {
+                crate::ui::sidebar::customize::move_entry(&key, delta, cx);
+                cx.notify();
+            }
+            (R::SidebarReset, V::Press) => {
+                crate::ui::sidebar::customize::reset(cx);
+                cx.notify();
+            }
+
             // ---- data ----
             (R::RefreshStats, V::Press) => self.load_stats(cx),
             (R::ClearCache, V::Press) if self.confirmed(&R::ClearCache, cx) => {
@@ -1506,6 +1525,21 @@ impl Settings {
                 self.commit_edit(window, cx);
                 cx.stop_propagation();
             }
+            return;
+        }
+        // Settings › Sidebar: `alt-up` / `alt-down` move the entry.
+        if modifiers.alt
+            && !modifiers.platform
+            && !modifiers.control
+            && matches!(key, "up" | "down")
+            && let Some(row) = self.current_row(cx)
+            && let Control::Order { up, down, .. } = row.control
+        {
+            let delta = if key == "up" { -1 } else { 1 };
+            if (delta < 0 && up) || (delta > 0 && down) {
+                self.apply(row.id, Value::Step(delta), window, cx);
+            }
+            cx.stop_propagation();
             return;
         }
         if modifiers.platform || modifiers.control || modifiers.alt {
@@ -1827,6 +1861,55 @@ impl Settings {
                         .into_any_element()
                 })
                 .into_any_element(),
+            Control::Order { up, down, .. } => {
+                let arrow = |glyph: &'static str,
+                             label: &'static str,
+                             enabled: bool,
+                             delta: isize,
+                             slot: usize| {
+                    let id = id.clone();
+                    div()
+                        .a11y(("settings-order", index * 2 + slot), Role::Button, label)
+                        .aria_disabled(!enabled)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.))
+                        .rounded(radius::MD)
+                        .text_size(text::SM)
+                        .text_color(if enabled {
+                            theme.text_muted
+                        } else {
+                            theme.text_faint
+                        })
+                        .when(!enabled, |el| el.opacity(0.45))
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|style| style.bg(theme.surface_active))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.cursor = Some(id.clone());
+                                    this.apply(id.clone(), Value::Step(delta), window, cx);
+                                }))
+                        })
+                        .child(glyph)
+                };
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .when(*up || *down, |el| {
+                        el.child(arrow("↑", "Move up", *up, -1, 0)).child(arrow(
+                            "↓",
+                            "Move down",
+                            *down,
+                            1,
+                            1,
+                        ))
+                    })
+                    .into_any_element()
+            }
             Control::Disclosure { detail, .. } => div()
                 .min_w_0()
                 .max_w(px(400.))
@@ -1932,6 +2015,29 @@ impl Settings {
                         el.child(div().size(px(10.)).rounded(radius::FULL).bg(color))
                     }),
             ),
+            // A sidebar entry: its check box (the row toggles it).
+            Control::Order { visible, .. } => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(14.))
+                    .rounded(radius::SM)
+                    .border_1()
+                    .border_color(if *visible {
+                        theme.accent
+                    } else {
+                        theme.border_strong
+                    })
+                    .when(*visible, |el| {
+                        el.bg(theme.accent).child(
+                            Icon::new(IconName::Check)
+                                .size(px(10.))
+                                .color(theme.text_on_accent),
+                        )
+                    }),
+            ),
             _ => None,
         };
         let control = self.render_control(index, row, selected, theme, cx);
@@ -1939,6 +2045,7 @@ impl Settings {
         // the settings list has the keyboard.
         let role = match row.control {
             Control::Toggle(_) => Role::Switch,
+            Control::Order { .. } => Role::CheckBox,
             Control::Button { .. } => Role::Button,
             _ => Role::ListBoxOption,
         };
@@ -1950,8 +2057,12 @@ impl Settings {
             .when(disabled, |el| el.opacity(0.45))
             .when(selected, |el| el.aria_active_descendant())
             .map(|el| match row.control {
-                Control::Toggle(true) => el.aria_toggled(Toggled::True),
-                Control::Toggle(false) => el.aria_toggled(Toggled::False),
+                Control::Toggle(true) | Control::Order { visible: true, .. } => {
+                    el.aria_toggled(Toggled::True)
+                }
+                Control::Toggle(false) | Control::Order { visible: false, .. } => {
+                    el.aria_toggled(Toggled::False)
+                }
                 _ => el,
             })
             .flex()
@@ -2175,6 +2286,9 @@ impl Render for Settings {
                             .text_color(theme.text_faint)
                             .child(hint("↑↓", "move"))
                             .child(hint("←→", "change"))
+                            .when(page == Page::Sidebar, |el| {
+                                el.child(hint(&display_keys("alt-up alt-down"), "reorder"))
+                            })
                             .child(hint(&display_keys("enter"), "edit"))
                             .child(hint(&display_keys("tab"), "next page"))
                             .child(div().flex_1())

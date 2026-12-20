@@ -15,14 +15,23 @@
 //! accounts" the labels are grouped under collapsible account sub-headers
 //! (A19). `cmd-ctrl-s` hides the sidebar ([`toggle_sidebar`], A8).
 //!
+//! Customising ([`customize`], [`layout`]): every row of the top part and
+//! of the Mailboxes section has a right-click menu (also `shift-f10`);
+//! mailboxes and accounts can be reordered (Move Up / Down, `alt-up` /
+//! `alt-down`, or by dragging) and any entry hidden (`[sidebar]` in
+//! `config.toml`; "Show hidden (n)" ends the Mailboxes section while
+//! something is). Settings › Sidebar lists them all.
+//!
 //! Entry points: [`Sidebar::new`] (mounted by the shell), [`Sidebar::rows`]
 //! (the model the view renders, also what the tests assert on).
 
+pub mod customize;
+pub mod layout;
 pub mod status;
 
 use crate::keymap::{
-    CollapseItem, ExpandItem, OpenSelected, SelectFirst, SelectLast, SelectNext, SelectPrev,
-    context,
+    CollapseItem, ExpandItem, MoveItemDown, MoveItemUp, OpenSelected, SelectFirst, SelectLast,
+    SelectNext, SelectPrev, ShowContextMenu, context,
 };
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
@@ -152,6 +161,10 @@ pub enum SidebarRow {
         /// Like [`SidebarRow::Label::account_name`].
         account_name: SharedString,
     },
+    /// At the end of the Mailboxes section while entries are hidden:
+    /// "Show hidden (n)" brings them back into the list (dimmed), "Show
+    /// fewer" leaves them out again.
+    ShowHidden { count: usize, expanded: bool },
 }
 
 impl SidebarRow {
@@ -257,6 +270,11 @@ impl SidebarRow {
                 });
                 counted(text, *unread, "unread")
             }
+            SidebarRow::ShowHidden { count, expanded } => format!(
+                "{count} hidden {}, {}",
+                if *count == 1 { "item" } else { "items" },
+                if *expanded { "shown" } else { "not shown" }
+            ),
         };
         if current {
             format!("{text}, current view").into()
@@ -438,6 +456,7 @@ impl SidebarRow {
             SidebarRow::Folder { account, path, .. } => {
                 RowId::Folder(*account, path.to_lowercase())
             }
+            SidebarRow::ShowHidden { .. } => RowId::ShowHidden,
         })
     }
 }
@@ -454,6 +473,7 @@ enum RowId {
     Group(AccountId),
     Label(AccountId, romail_core::LabelId),
     Folder(AccountId, String),
+    ShowHidden,
 }
 
 pub use crate::theme::hex_color as parse_hex_color;
@@ -491,8 +511,17 @@ pub struct Sidebar {
     last_synced: HashMap<AccountId, Timestamp>,
     /// The per-account status popover is open (A9).
     status_open: bool,
-    /// A label's right-click menu, while it is open (A6).
-    label_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// A row's right-click menu, while it is open (A6).
+    menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// Hidden entries are listed (dimmed) at their places ("Show hidden").
+    show_hidden: bool,
+    /// While a row is dragged: its key, and where it would land (the key
+    /// of the row under the pointer, after it or before it).
+    drag: Option<customize::DragState>,
+    /// Rows settling into their new places after a move: their offset
+    /// from where they now are, springing to zero. Empty when nothing
+    /// moves (no frame is asked for then).
+    settle: Vec<(String, crate::ui::components::motion::Animated)>,
     /// How many times [`Render::render`] ran: the shell embeds the sidebar
     /// as a cached view, and the tests check that frames drawn for other
     /// panes do not rebuild it.
@@ -520,6 +549,9 @@ impl Sidebar {
             this.mailbox_changed(cx);
             cx.notify();
         });
+        // `[sidebar]` changed (here, in Settings or another window): rows
+        // came, went or moved.
+        let config_subscription = cx.observe_global::<AppState>(|this, cx| this.layout_changed(cx));
         Self {
             focus_handle: cx.focus_handle(),
             mailbox,
@@ -537,10 +569,13 @@ impl Sidebar {
             collapsed_groups: HashSet::new(),
             last_synced: HashMap::new(),
             status_open: false,
-            label_menu: None,
+            menu: None,
+            show_hidden: false,
+            drag: None,
+            settle: Vec::new(),
             renders: 0,
             items_built: 0,
-            _subscriptions: vec![subscription, views_subscription],
+            _subscriptions: vec![subscription, views_subscription, config_subscription],
         }
     }
 
@@ -548,15 +583,29 @@ impl Sidebar {
     pub fn rows(&self, cx: &App) -> Vec<SidebarRow> {
         let mailbox = self.mailbox.read(cx);
         let accounts = mailbox.accounts();
+        let config = &AppState::get(cx).config.sidebar;
         let mut rows = Vec::new();
-        if let Some(entry) = crate::ui::canvas::sidebar_entry(cx) {
+        // Hidden entries are counted for "Show hidden" and listed only
+        // while it is open.
+        let mut hidden = 0usize;
+        let mut shown = |key: &str| {
+            if layout::is_hidden(config, key) {
+                hidden += 1;
+                self.show_hidden
+            } else {
+                true
+            }
+        };
+        if let Some(entry) = crate::ui::canvas::sidebar_entry(cx)
+            && shown(layout::CANVAS)
+        {
             rows.push(SidebarRow::Canvas {
                 title: entry.title,
                 badge: entry.badge,
                 running: entry.running,
             });
         }
-        if accounts.len() > 1 {
+        if accounts.len() > 1 && shown(layout::ALL_ACCOUNTS) {
             rows.push(SidebarRow::Scope {
                 scope: AccountScope::All,
                 title: "All accounts".into(),
@@ -566,6 +615,9 @@ impl Sidebar {
             });
         }
         for account in accounts {
+            if !shown(&layout::account_key(&account.email)) {
+                continue;
+            }
             rows.push(SidebarRow::Scope {
                 scope: AccountScope::One(account.id),
                 // The alias when the user set one, else the address.
@@ -576,47 +628,55 @@ impl Sidebar {
             });
         }
         rows.push(SidebarRow::Header("Mailboxes".into()));
-        for (id, icon) in MAILBOXES {
-            let (total, unread) = mailbox.label_counts(id);
-            let count = match id {
-                system_labels::INBOX => unread,
-                system_labels::DRAFT => total,
-                _ => 0,
-            };
-            rows.push(SidebarRow::Mailbox {
-                id,
-                icon,
-                title: system_label_display_name(id).unwrap_or(id).into(),
-                count,
+        // The system mailboxes and the views that are not labels (hidden
+        // until later, waiting, held for later, not saved yet, who you
+        // write to), in the user's order.
+        let views = self.views.read(cx);
+        for key in layout::arranged_mailboxes(config) {
+            if !shown(&key) {
+                continue;
+            }
+            rows.push(match layout::entry(&key) {
+                Some(layout::Entry::Mailbox(id)) => {
+                    let (total, unread) = mailbox.label_counts(id);
+                    let count = match id {
+                        system_labels::INBOX => unread,
+                        system_labels::DRAFT => total,
+                        _ => 0,
+                    };
+                    let icon = MAILBOXES
+                        .iter()
+                        .find(|(m, _)| *m == id)
+                        .map_or(IconName::Inbox, |(_, icon)| *icon);
+                    SidebarRow::Mailbox {
+                        id,
+                        icon,
+                        title: system_label_display_name(id).unwrap_or(id).into(),
+                        count,
+                    }
+                }
+                Some(layout::Entry::View(view)) => {
+                    let (title, icon) = layout::view_title(view);
+                    let (count, alert) = match view {
+                        SideView::Scheduled => (views.scheduled().len() as u32, false),
+                        SideView::Outbox => (views.outbox().len() as u32, views.failed_count() > 0),
+                        SideView::Snoozed | SideView::Waiting | SideView::Contacts => (0, false),
+                    };
+                    SidebarRow::View {
+                        view,
+                        icon,
+                        title: title.into(),
+                        count,
+                        alert,
+                    }
+                }
+                None => continue,
             });
         }
-        // Not labels: hidden until later, held for later, not saved yet,
-        // and who you write to.
-        let views = self.views.read(cx);
-        for view in SideView::ALL {
-            let (icon, title, count, alert) = match view {
-                SideView::Snoozed => (IconName::Clock, "Snoozed", 0, false),
-                SideView::Waiting => (IconName::Hourglass, "Waiting", 0, false),
-                SideView::Scheduled => (
-                    IconName::Send,
-                    "Scheduled",
-                    views.scheduled().len() as u32,
-                    false,
-                ),
-                SideView::Outbox => (
-                    IconName::Refresh,
-                    "Outbox",
-                    views.outbox().len() as u32,
-                    views.failed_count() > 0,
-                ),
-                SideView::Contacts => (IconName::User, "Contacts", 0, false),
-            };
-            rows.push(SidebarRow::View {
-                view,
-                icon,
-                title: title.into(),
-                count,
-                alert,
+        if hidden > 0 {
+            rows.push(SidebarRow::ShowHidden {
+                count: hidden,
+                expanded: self.show_hidden,
             });
         }
         let unified = mailbox.scope() == AccountScope::All;
@@ -804,7 +864,7 @@ impl Sidebar {
         let aux = self.views.read(cx).kind();
         let canvas = canvas_shown(cx);
         match row {
-            SidebarRow::Header(_) => false,
+            SidebarRow::Header(_) | SidebarRow::ShowHidden { .. } => false,
             SidebarRow::Canvas { .. } => canvas,
             // While the canvas is open, no mailbox or account is "where you
             // are".
@@ -981,6 +1041,10 @@ impl Sidebar {
                 cx.emit(SidebarEvent::OpenCanvas);
                 return;
             }
+            SidebarRow::ShowHidden { .. } => {
+                self.set_show_hidden(!self.show_hidden, cx);
+                return;
+            }
             SidebarRow::Folder { .. } | SidebarRow::AccountGroup { .. } => {}
             _ => cx.emit(SidebarEvent::ShowMail),
         }
@@ -1012,6 +1076,7 @@ impl Sidebar {
         self.mailbox.update(cx, |mailbox, cx| match row {
             SidebarRow::Header(_)
             | SidebarRow::Canvas { .. }
+            | SidebarRow::ShowHidden { .. }
             | SidebarRow::Folder { .. }
             | SidebarRow::AccountGroup { .. }
             | SidebarRow::View { .. } => {}
@@ -1133,6 +1198,40 @@ impl Sidebar {
     fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
         self.move_cursor(usize::MAX, cx);
     }
+    /// `alt-up` / `alt-down`: move the entry under the cursor (it stays
+    /// under the cursor).
+    fn move_item(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(row) = self.selected_row(cx)
+            && let Some(key) = self.row_key(&row, cx)
+            && self.move_by(&key, delta, cx)
+        {
+            self.reveal_cursor(cx);
+        }
+    }
+    fn move_item_up(&mut self, _: &MoveItemUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_item(-1, cx);
+    }
+    fn move_item_down(&mut self, _: &MoveItemDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_item(1, cx);
+    }
+    /// `shift-f10`: the cursor row's menu, under the row.
+    fn show_context_menu(
+        &mut self,
+        _: &ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.selected_row(cx) else {
+            return;
+        };
+        let id = row.identity();
+        let item = self.shown.iter().position(|r| r.identity() == id);
+        let position = item
+            .and_then(|item| self.list.bounds_for_item(item))
+            .map(|bounds| gpui::point(bounds.left() + px(24.), bounds.bottom()))
+            .unwrap_or_else(|| self.list.viewport_bounds().origin);
+        self.open_row_menu(&row, position, window, cx);
+    }
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.selected_row(cx) {
             self.activate(&row, cx);
@@ -1160,9 +1259,10 @@ impl Sidebar {
         }
         let selectable_ix = self.shown_selectable.get(ix).copied().unwrap_or(0);
         let focused = self.focused;
+        let element = self.render_row(row.clone(), selectable_ix, focused, cx);
         div()
             .px(space::S2)
-            .child(self.render_row(row, selectable_ix, focused, cx))
+            .child(self.decorate(&row, element, selectable_ix, cx))
             .into_any_element()
     }
 
@@ -1414,20 +1514,9 @@ impl Sidebar {
                     })
                     .when(unread > 0, |row| row.trailing(Badge::count(unread)))
                     .into_any_element();
-                // A6: a right click opens the label's menu.
-                let menu_row = row_for_toggle.clone();
-                div()
-                    .id(("sidebar-label-menu", selectable_ix))
-                    .debug_selector(move || format!("sidebar-label-{selectable_ix}"))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.open_label_menu(&menu_row, event.position, window, cx);
-                        }),
-                    )
-                    .child(row)
-                    .into_any_element()
+                // A6: a right click opens the label's menu (see
+                // `customize::decorate`).
+                row
             }
             SidebarRow::Folder {
                 title,
@@ -1462,6 +1551,36 @@ impl Sidebar {
                     )
                 })
                 .when(unread > 0, |row| row.trailing(Badge::count(unread)))
+                .into_any_element(),
+            SidebarRow::ShowHidden { count, expanded } => base
+                .leading(
+                    div()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(11.))
+                            .color(theme.text_faint),
+                        ),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::SM)
+                        .text_color(theme.text_faint)
+                        .child(if expanded {
+                            "Show fewer".to_owned()
+                        } else {
+                            format!("Show hidden ({count})")
+                        }),
+                )
                 .into_any_element(),
         }
     }
@@ -1514,6 +1633,7 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        self.advance_motion(window, cx);
         let theme = Theme::get(cx).clone();
         self.focused = self.focus_handle.contains_focused(window, cx);
         self.sync_list(self.rows(cx));
@@ -1531,6 +1651,9 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::expand_item))
             .on_action(cx.listener(Self::collapse_item))
+            .on_action(cx.listener(Self::move_item_up))
+            .on_action(cx.listener(Self::move_item_down))
+            .on_action(cx.listener(Self::show_context_menu))
             .size_full()
             .flex()
             .flex_col()
@@ -1591,7 +1714,7 @@ impl Render for Sidebar {
                     }),
             )
             .child(self.render_status(&theme, cx))
-            .children(self.label_menu.as_ref().map(|(menu, _)| menu.clone()))
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }
 
@@ -1603,15 +1726,23 @@ pub fn mark_label_read(
     label: romail_core::LabelId,
     cx: &mut App,
 ) {
+    mark_read_in(mailbox, AccountScope::One(account), label, cx);
+}
+
+/// Mark every unread conversation under a label read in `scope` (a
+/// mailbox's menu marks the Inbox of every account in view).
+pub fn mark_read_in(
+    mailbox: &Entity<Mailbox>,
+    scope: AccountScope,
+    label: romail_core::LabelId,
+    cx: &mut App,
+) {
     let store = AppState::store(cx);
     let mailbox = mailbox.downgrade();
     cx.spawn(async move |cx| {
         let threads = cx
             .background_spawn(async move {
-                let query = romail_core::query::ThreadQuery::new(
-                    AccountScope::One(account),
-                    MailboxView::Label(label),
-                );
+                let query = romail_core::query::ThreadQuery::new(scope, MailboxView::Label(label));
                 store
                     .list_threads(&query, &romail_core::query::PageRequest::top(5_000))
                     .map(|page| {
@@ -1676,6 +1807,11 @@ impl Sidebar {
         };
         let mailbox = self.mailbox.clone();
         let read_id = id.clone();
+        let hide_id = id.clone();
+        let title = match row {
+            SidebarRow::Label { title, .. } => title.clone(),
+            _ => SharedString::default(),
+        };
         let menu = ContextMenu::build(position, window, cx, move |menu| {
             menu.item(
                 MenuItem::new("Rename…")
@@ -1701,6 +1837,16 @@ impl Sidebar {
             )
             .separator()
             .item(
+                MenuItem::new(format!("Hide \"{title}\""))
+                    .on_select(move |_, cx| customize::hide_label(account, hide_id.clone(), cx)),
+            )
+            .item(
+                MenuItem::new(customize::CUSTOMISE)
+                    .icon(IconName::Sidebar)
+                    .action(Box::new(crate::keymap::CustomizeSidebar)),
+            )
+            .separator()
+            .item(
                 MenuItem::new("Delete Label…")
                     .icon(IconName::Trash)
                     .danger()
@@ -1710,17 +1856,27 @@ impl Sidebar {
                     )),
             )
         });
+        self.set_menu(menu, cx);
+    }
+
+    /// Keep `menu` while it is open.
+    fn set_menu(&mut self, menu: Entity<ContextMenu>, cx: &mut Context<Self>) {
         let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.label_menu = None;
+            this.menu = None;
             cx.notify();
         });
-        self.label_menu = Some((menu, subscription));
+        self.menu = Some((menu, subscription));
         cx.notify();
     }
 
-    /// The open label menu (tests).
+    /// The open right-click menu, whichever row it was opened on (tests).
     pub fn label_menu(&self) -> Option<&Entity<ContextMenu>> {
-        self.label_menu.as_ref().map(|(menu, _)| menu)
+        self.menu.as_ref().map(|(menu, _)| menu)
+    }
+
+    /// The open right-click menu (tests).
+    pub fn context_menu(&self) -> Option<&Entity<ContextMenu>> {
+        self.label_menu()
     }
 
     /// A9: the one status line and, when it is open, the per-account

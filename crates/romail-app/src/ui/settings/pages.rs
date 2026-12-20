@@ -148,6 +148,7 @@ impl Settings {
         match self.page {
             Page::General => self.general_rows(cx),
             Page::Accounts => self.account_rows(cx),
+            Page::Sidebar => self.sidebar_rows(cx),
             Page::Labels => self.label_rows(cx),
             Page::Rules => self.rules_rows(cx),
             Page::Notifications => self.notification_rows(cx),
@@ -523,6 +524,62 @@ impl Settings {
         if config.demo {
             rows.push(Row::info("Mode", "Demo data (nothing is sent)"));
         }
+        rows
+    }
+
+    /// Settings › Sidebar: every entry of the sidebar's top part and of
+    /// its Mailboxes section, each with a check box and up / down buttons.
+    fn sidebar_rows(&self, cx: &App) -> Vec<Row> {
+        use crate::ui::sidebar::{customize, layout};
+        let config = &AppState::get(cx).config.sidebar;
+        let label = |key: &str| {
+            customize::entry_label(key, cx)
+                .map(|(title, _)| title)
+                .unwrap_or_else(|| key.to_owned())
+        };
+        let shown = |key: &str| !layout::is_hidden(config, key);
+        let mut rows = vec![
+            Row::note(
+                "Choose what the sidebar shows and in what order. A hidden entry keeps its \
+                 shortcut, and \"Show hidden\" at the end of the Mailboxes section lists it \
+                 again. You can also right-click or drag an entry in the sidebar.",
+            ),
+            Row::header("Top"),
+        ];
+        let present = customize::present_keys(cx);
+        let accounts: Vec<&String> = present
+            .iter()
+            .filter(|k| k.starts_with("account:"))
+            .collect();
+        for key in present.iter().filter(|k| !layout::is_mailbox_key(k)) {
+            let (up, down) = match accounts.iter().position(|k| *k == key) {
+                Some(at) => (at > 0, at + 1 < accounts.len()),
+                None => (false, false),
+            };
+            rows.push(Row::order(
+                RowId::SidebarItem(key.clone()),
+                label(key),
+                shown(key),
+                up,
+                down,
+            ));
+        }
+        rows.push(Row::header("Mailboxes"));
+        let mailboxes = layout::arranged_mailboxes(config);
+        let last = mailboxes.len().saturating_sub(1);
+        for (at, key) in mailboxes.iter().enumerate() {
+            rows.push(Row::order(
+                RowId::SidebarItem(key.clone()),
+                label(key),
+                shown(key),
+                at > 0,
+                at < last,
+            ));
+        }
+        rows.push(
+            Row::button(RowId::SidebarReset, "Reset to default")
+                .help("The default order, with nothing hidden. Accounts keep their order."),
+        );
         rows
     }
 

@@ -117,6 +117,12 @@ actions!(
         /// (on a leaf, `left` jumps to the parent).
         ExpandItem,
         CollapseItem,
+        /// `alt-up` / `alt-down` in the sidebar: move the entry under the
+        /// cursor (mailboxes and accounts).
+        MoveItemUp,
+        MoveItemDown,
+        /// `shift-f10` in the sidebar: the cursor row's right-click menu.
+        ShowContextMenu,
         // ---- labels, accounts ----
         ManageLabels,
         NewLabel,
@@ -217,6 +223,8 @@ actions!(
         ManageBlockedSenders,
         /// Settings > Shortcuts: rebind keys.
         CustomizeShortcuts,
+        /// Settings > Sidebar: order and hide the sidebar's entries.
+        CustomizeSidebar,
         /// Settings > Accounts: how much mail to keep on this Mac.
         MailToKeep,
         /// Pause or resume downloading older mail (all accounts).
@@ -627,6 +635,27 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             "Collapse label",
             Navigation
         ),
+        shortcut!(
+            "alt-up",
+            Some(context::SIDEBAR),
+            MoveItemUp,
+            "Move up in the sidebar",
+            Navigation
+        ),
+        shortcut!(
+            "alt-down",
+            Some(context::SIDEBAR),
+            MoveItemDown,
+            "Move down in the sidebar",
+            Navigation
+        ),
+        shortcut!(
+            "shift-f10",
+            Some(context::SIDEBAR),
+            ShowContextMenu,
+            "Show the sidebar entry's menu",
+            Navigation
+        ),
         shortcut!("/", NAV, Search, "Search", Navigation),
         // ---- thread actions ----
         shortcut!("e", LIST_OR_READER, Archive, "Archive", Actions),
@@ -845,6 +874,13 @@ pub fn palette_commands() -> Vec<Shortcut> {
             None,
             CustomizeShortcuts,
             "Customise keyboard shortcuts…",
+            Application
+        ),
+        shortcut!(
+            "",
+            None,
+            CustomizeSidebar,
+            "Customise sidebar…",
             Application
         ),
         shortcut!("", None, MailToKeep, "How much mail to keep…", Application),
@@ -1496,6 +1532,7 @@ mod tests {
             VacationResponder.name(),
             ManageBlockedSenders.name(),
             CustomizeShortcuts.name(),
+            CustomizeSidebar.name(),
             MailToKeep.name(),
             ToggleBackfillPaused.name(),
             EditConnection.name(),
