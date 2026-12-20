@@ -4110,6 +4110,42 @@ fn designed_point(
 }
 
 #[gpui::test]
+fn the_toolbar_switch_flips_the_conversation_between_designed_and_readable(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _remote, _key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+    // The fixture starts readable; the switch is there for its HTML mail.
+    assert_eq!(
+        reader.read_with(cx, |reader, _| reader.conversation_designed()),
+        Some(false)
+    );
+    assert!(cx.debug_bounds("reader-view-designed-label").is_some());
+
+    let at = cx
+        .debug_bounds("reader-view-designed-label")
+        .unwrap()
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| {
+        assert_eq!(reader.conversation_designed(), Some(true));
+        assert!(reader.shows_designed(last));
+    });
+
+    let at = cx
+        .debug_bounds("reader-view-readable-label")
+        .unwrap()
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    reader.read_with(cx, |reader, _| {
+        assert_eq!(reader.conversation_designed(), Some(false));
+        assert!(!reader.shows_designed(last));
+    });
+}
+
+#[gpui::test]
 fn full_html_is_laid_out_and_drawn_natively_and_each_message_can_switch(cx: &mut TestAppContext) {
     let (fixture, remote, _key, last, cx) = open_designed(cx);
     let reader = fixture.reader.clone();

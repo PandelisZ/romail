@@ -2,8 +2,8 @@
 //!
 //! An HTML message can be shown as its sender designed it instead of in the
 //! readable renderer. On by default; the readable view is one click away
-//! per message ("Readable view" / "Show as designed"); a message that
-//! cannot be laid out falls back to readable.
+//! on the toolbar's Designed / Readable switch (for the whole
+//! conversation); a message that cannot be laid out falls back to readable.
 //!
 //! * **Opening** never flashes: a message of normal size (an HTML part of
 //!   up to [`PRELAY_MAX_BYTES`]) is laid out with its thread, on the
@@ -75,8 +75,8 @@ pub(super) struct DesignedState {
     pub(super) by_default: bool,
     /// Settings > Reading "Load remote images".
     pub(super) remote: bool,
-    /// "Show as designed" / "Readable view" on one message, over the
-    /// setting (this visit of the conversation).
+    /// The toolbar's Designed / Readable switch (or a per-message choice),
+    /// over the setting (this visit of the conversation).
     pub(super) choice: HashMap<MessageId, bool>,
     /// Messages that could not be laid out: readable.
     pub(super) failed: HashSet<MessageId>,
@@ -306,6 +306,42 @@ impl Reader {
         if let Some(doc) = self.designed_doc(index) {
             doc.view.borrow_mut().selection = Some((start, end));
         }
+    }
+
+    /// What the toolbar's Designed / Readable switch shows: `None` when no
+    /// message of the conversation has HTML; else whether it reads as
+    /// designed (the message at the cursor when it has HTML, else the
+    /// first one that does).
+    pub fn conversation_designed(&self) -> Option<bool> {
+        let thread = self.thread.as_deref()?;
+        let html = |index: &usize| {
+            thread
+                .messages
+                .get(*index)
+                .is_some_and(|display| display.html.is_some())
+        };
+        let index = Some(self.message_cursor)
+            .filter(html)
+            .or_else(|| (0..thread.messages.len()).find(html))?;
+        Some(self.shows_designed_in(thread, index))
+    }
+
+    /// The toolbar switch: every HTML message of the conversation as
+    /// designed (`true`) or in the readable view.
+    pub fn set_conversation_designed(&mut self, designed: bool, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        for (display, entry) in thread.messages.iter().zip(&thread.detail.messages) {
+            if display.html.is_none() {
+                continue;
+            }
+            let id = entry.message.id.clone();
+            // Asking again after a failure tries again.
+            self.designed.failed.remove(&id);
+            self.designed.choice.insert(id, designed);
+        }
+        cx.notify();
     }
 
     /// "Show as designed" / "Readable view" on message `index`.

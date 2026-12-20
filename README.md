@@ -544,7 +544,7 @@ the widget, `apple/` holds the Swift sources of the widget.
   from the message. "Load remote images" (on by default) lets that view
   fetch the sender's images over HTTPS without cookies, which tells the
   sender when and where the mail was opened; turn it off to block them.
-  Turning full HTML off, or "Readable view" on one message, shows the
+  Turning full HTML off, or the toolbar's Designed / Readable switch, shows the
   readable view instead: the HTML converted to styled text, which never
   loads remote content (inline images are listed as attachments).
 - Gmail API accounts have no push: new mail is found by polling Gmail's

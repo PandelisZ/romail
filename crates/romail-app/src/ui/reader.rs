@@ -29,7 +29,7 @@
 //! **Security:** the readable view never renders HTML or fetches anything.
 //! It draws the sanitised block model that `MailService::render_body`
 //! returns. The one exception, on by default: with Settings > Reading
-//! "Show emails as designed" (or "Show as designed" on one message), an
+//! "Show emails as designed" (or "Designed" on the toolbar's switch), an
 //! HTML message is laid out by litehtml and drawn by the app instead
 //! ([`designed`]: sanitised, nothing runs, no style sheet or font is
 //! fetched; remote images unless "Load remote images" is off). Links open
@@ -2322,8 +2322,14 @@ impl Reader {
             return px(10_000.);
         }
         let back = if self.list_hidden { 140. } else { 0. };
+        // The Designed / Readable switch, when the conversation has HTML.
+        let switch = if self.conversation_designed().is_some() {
+            172.
+        } else {
+            0.
+        };
         // Padding (2 × 12), the status text (~90) and two dividers.
-        px((self.pane_width - 24. - 90. - 18. - back).max(0.))
+        px((self.pane_width - 24. - 90. - 18. - back - switch).max(0.))
     }
 
     /// Labels of the actions behind the "…" button (tests).
@@ -2437,6 +2443,49 @@ impl Reader {
             );
         }
         bar.children(more).children(self.toolbar_menu.clone())
+    }
+
+    /// The toolbar's Designed / Readable switch: how the conversation's
+    /// HTML mail is shown. Absent when none of it is HTML.
+    fn render_view_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let designed = self.conversation_designed()?;
+        let theme = Theme::get(cx);
+        let segment = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
+            Button::new(id, label)
+                .small()
+                .ghost()
+                .selected(designed == on)
+                .tooltip(tip, None)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.set_conversation_designed(on, cx);
+                }))
+        };
+        Some(
+            div()
+                .a11y("reader-view-switch", Role::Group, "Message view")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(theme.border)
+                .child(segment(
+                    "reader-view-designed",
+                    "Designed",
+                    true,
+                    "Show HTML mail as its sender designed it",
+                ))
+                .child(segment(
+                    "reader-view-readable",
+                    "Readable",
+                    false,
+                    "Romail's readable view: the text restyled, nothing remote loaded",
+                ))
+                .into_any_element(),
+        )
     }
 
     fn render_header(&self, thread: &LoadedThread, cx: &mut Context<Self>) -> AnyElement {
@@ -3292,10 +3341,9 @@ impl Reader {
             }
             (panel, _) => panel.map(IntoElement::into_any_element),
         };
-        // Remote images the readable view left out, and the switch between
-        // it and the message as designed.
+        // Remote images left out (the Designed / Readable switch is on the
+        // toolbar).
         let designed = self.shows_designed_in(thread, index);
-        let can_design = display.html.is_some();
         let blocked_count = display.body.blocked_remote_images;
         let notice_text = if designed {
             let blocked_count = self
@@ -3315,61 +3363,25 @@ impl Reader {
                 )
             })
         };
-        let has_notice = notice_text.is_some();
-        let blocked =
-            (has_notice || can_design).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .text_size(text::XS)
-                    .text_color(theme.text_faint)
-                    .children(notice_text.map(|notice| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .child(
-                                Icon::new(IconName::Info)
-                                    .size(px(12.))
-                                    .color(theme.text_faint),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(a11y::text(("message-blocked", index), notice)),
-                            )
-                    }))
-                    .when(can_design, |row| {
-                        row.when(!has_notice, |row| row.child(div().flex_1())).child(
-                        Button::new(
-                            ("message-designed-toggle", index),
-                            if designed {
-                                "Readable view"
-                            } else {
-                                "Show as designed"
-                            },
-                        )
-                        .small()
-                        .ghost()
-                        .tooltip(
-                            if designed {
-                                "Show this message in Romail's readable view, which loads nothing remote"
-                            } else {
-                                "Show this message as its sender designed it (full HTML)"
-                            },
-                            None,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.focus_handle, cx);
-                            this.toggle_designed(index, cx);
-                        })),
-                    )
-                    })
-            });
+        let blocked = notice_text.map(|notice| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_size(text::XS)
+                .text_color(theme.text_faint)
+                .child(
+                    Icon::new(IconName::Info)
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(a11y::text(("message-blocked", index), notice)),
+                )
+        });
         // (R6) A body that is mostly images (never loaded) says so and
         // offers its first link, so it is not a dead end.
         let mostly_images = (!designed)
@@ -3931,7 +3943,11 @@ impl Render for Reader {
                             .child(
                                 div()
                                     .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S2)
                                     .text_size(text::XS)
+                                    .children(self.render_view_switch(cx))
                                     .text_color(if self.error.is_some() {
                                         theme.danger
                                     } else {
