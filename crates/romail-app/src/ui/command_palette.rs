@@ -42,6 +42,7 @@ use crate::ui::search::SearchBar;
 use crate::ui::search::highlight::{MatchStyle, styled};
 use crate::ui::shell::{OverlayKind, Pane, Shell};
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
+use crate::ui::thread_list::reveal::RevealIn;
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
@@ -840,19 +841,43 @@ fn focus_list(window: &mut Window, cx: &mut App) {
 }
 
 /// Show a thread in the reader, mark it read (quietly, as opening from the
-/// list does) and move focus there.
+/// list does) and move focus there. The list selects it and scrolls to it,
+/// switching to a view that holds it if need be
+/// ([`Shell::reveal_conversation`]).
 pub fn open_thread(mailbox: &Entity<Mailbox>, key: ThreadKey, window: &mut Window, cx: &mut App) {
+    open_thread_in(mailbox, key, RevealIn::AnyView, window, cx);
+}
+
+/// [`open_thread`] for a search result: the list shows the results, so it
+/// is not switched to another view.
+pub fn open_search_result(
+    mailbox: &Entity<Mailbox>,
+    key: ThreadKey,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_thread_in(mailbox, key, RevealIn::CurrentView, window, cx);
+}
+
+fn open_thread_in(
+    mailbox: &Entity<Mailbox>,
+    key: ThreadKey,
+    within: RevealIn,
+    window: &mut Window,
+    cx: &mut App,
+) {
     mailbox.update(cx, |mailbox, cx| {
         mailbox.set_open_thread(Some(key.clone()), cx);
         mailbox.dispatch_quiet(
             MailAction::SetRead {
-                threads: vec![key],
+                threads: vec![key.clone()],
                 read: true,
             },
             cx,
         );
     });
-    with_shell(window, cx, |shell, window, cx| {
+    with_shell(window, cx, move |shell, window, cx| {
+        shell.reveal_conversation(key, within, cx);
         shell.focus_pane(Pane::Reader, window, cx);
     });
 }

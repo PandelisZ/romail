@@ -573,6 +573,22 @@ impl Mailbox {
         cx.notify();
     }
 
+    /// Show a different query around the open conversation: like
+    /// [`Self::set_query`], but the reader keeps showing what it shows (no
+    /// `OpenThreadChanged`, so it is not reloaded). The list moves its
+    /// cursor onto that conversation ([`crate::ui::thread_list::ThreadList::reveal_conversation`]).
+    pub fn set_query_keeping_open(&mut self, query: ThreadQuery, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.cursor = None;
+        self.selection.clear();
+        cx.emit(MailboxEvent::QueryChanged);
+        cx.emit(MailboxEvent::SelectionChanged);
+        cx.notify();
+    }
+
     /// Show a label in the current scope (`g i`, sidebar clicks).
     pub fn go_to_label(&mut self, id: &str, cx: &mut Context<Self>) {
         self.set_query(

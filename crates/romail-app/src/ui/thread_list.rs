@@ -90,6 +90,7 @@ pub mod day_actions;
 pub mod days;
 pub mod label_picker;
 pub mod picker;
+pub mod reveal;
 pub mod row;
 pub mod snooze;
 pub mod views;
@@ -222,6 +223,14 @@ pub trait ThreadSource: Send + Sync + 'static {
         let _ = keys;
         Ok(Vec::new())
     }
+    /// One conversation's row as the store has it, wherever it is filed
+    /// ([`MailStore::get_thread_summaries`]); used to find it in a view
+    /// ([`reveal`]). Default: unknown, so it is only found among the rows
+    /// already loaded.
+    fn summary(&self, key: &ThreadKey) -> romail_core::Result<Option<ThreadSummary>> {
+        let _ = key;
+        Ok(None)
+    }
 }
 
 struct StoreSource(Arc<dyn MailStore>);
@@ -238,6 +247,13 @@ impl ThreadSource for StoreSource {
         keys: &[ThreadKey],
     ) -> romail_core::Result<Vec<(ThreadKey, romail_core::Address)>> {
         self.0.thread_recipients(keys)
+    }
+    fn summary(&self, key: &ThreadKey) -> romail_core::Result<Option<ThreadSummary>> {
+        Ok(self
+            .0
+            .get_thread_summaries(std::slice::from_ref(key))?
+            .into_iter()
+            .next())
     }
 }
 
@@ -307,6 +323,18 @@ pub struct ThreadList {
     /// The row to bring into view at the next frame, once the list knows the
     /// current row count.
     reveal: Option<usize>,
+    /// Bring `reveal` toward the middle of the list when it is far off
+    /// screen (a conversation opened from elsewhere; [`reveal`]).
+    reveal_centered: bool,
+    /// The conversation being brought into the list ([`reveal`]): the
+    /// cursor sits on its row while that row's page loads.
+    revealing: Option<ThreadKey>,
+    /// The conversation being looked up in the store, while it is.
+    locating: Option<ThreadKey>,
+    /// A view switched to for a conversation, with its row there.
+    pending_reveal: Option<reveal::PendingReveal>,
+    /// Finding where a conversation is filed (store reads).
+    reveal_task: Task<()>,
     /// Another view: the list starts over (top, unmeasured) at the next frame.
     list_reset: bool,
     /// What the last frame laid out with: day headers drawn, row height. A
@@ -418,6 +446,11 @@ impl ThreadList {
             focus_handle: cx.focus_handle(),
             list_state: gpui::ListState::new(0, ListAlignment::Top, px(0.)),
             reveal: None,
+            reveal_centered: false,
+            revealing: None,
+            locating: None,
+            pending_reveal: None,
+            reveal_task: Task::ready(()),
             list_reset: true,
             laid_out: None,
             day_labels: HashMap::new(),
@@ -667,6 +700,11 @@ impl ThreadList {
                 },
             );
             self.stale.insert(0);
+        }
+        // Switched to for a conversation opened elsewhere: start on its row.
+        let pending = self.pending_reveal.take();
+        if let Some(pending) = pending.filter(|pending| pending.query == self.query) {
+            self.start_at(pending.index, pending.key);
         }
         self.list_reset = true;
         self.reveal = Some(self.selected);
@@ -1194,7 +1232,7 @@ impl ThreadList {
     /// Bring the list element in line with the model before a frame lays it
     /// out: its item count, a reset for another view, row heights to measure
     /// again, and the row to scroll into view.
-    fn prepare_list(&mut self, headers: bool, cx: &App) {
+    fn prepare_list(&mut self, headers: bool, fallback_height: Pixels, cx: &App) {
         let row_height = Theme::get(cx).row_height;
         let count = self.list_state.item_count();
         if std::mem::take(&mut self.list_reset)
@@ -1221,10 +1259,21 @@ impl ThreadList {
             self.list_state.remeasure();
         }
         self.laid_out = Some((headers, row_height));
+        let centered = std::mem::take(&mut self.reveal_centered);
         if let Some(ix) = self.reveal.take()
             && ix < self.total
         {
-            self.reveal_row(ix, headers, row_height);
+            if centered {
+                let height = self.list_state.viewport_bounds().size.height;
+                let height = if height > px(0.) {
+                    height
+                } else {
+                    fallback_height
+                };
+                self.reveal_row_centered(ix, headers, row_height, height);
+            } else {
+                self.reveal_row(ix, headers, row_height);
+            }
         }
     }
 
@@ -1313,6 +1362,7 @@ impl ThreadList {
             // under the cursor, and thread keys must not find one.
             return;
         }
+        self.settle_reveal();
         let key = self.selected_thread().map(|thread| thread.key.clone());
         if key.is_none() && (self.total > 0 || self.loading) {
             // The page is still loading; keep what is shown until it arrives.
@@ -1332,6 +1382,10 @@ impl ThreadList {
     /// the cursor on that conversation when it is in the list.
     fn on_open_thread_changed(&mut self, cx: &mut Context<Self>) {
         let open = self.mailbox.read(cx).open_thread().cloned();
+        if open.is_some() && (open == self.revealing || open == self.locating) {
+            // Being brought into the list already.
+            return;
+        }
         if open == self.cursor_key {
             self.detached = false;
             return;
@@ -1342,16 +1396,12 @@ impl ThreadList {
             self.sync_cursor(cx);
             return;
         };
-        let found = self.pages.iter().find_map(|(page, loaded)| {
-            loaded
-                .rows
-                .iter()
-                .position(|row| row.key == open)
-                .map(|offset| page * PAGE_SIZE + offset)
-        });
-        match found {
+        match self.loaded_index(&open) {
             Some(index) => {
                 self.detached = false;
+                self.revealing = None;
+                self.locating = None;
+                self.reveal_task = Task::ready(());
                 self.range = None;
                 self.selected = index;
                 self.cursor_key = Some(open.clone());
@@ -1360,7 +1410,12 @@ impl ThreadList {
                 self.reveal = Some(index);
                 cx.emit(ThreadListEvent::CursorMoved(index));
             }
-            None => self.detached = true,
+            None => {
+                // Somewhere in the view beyond the loaded rows, perhaps:
+                // look it up (without leaving the view).
+                self.detached = true;
+                self.locate(open, reveal::RevealIn::CurrentView, cx);
+            }
         }
         cx.notify();
     }
@@ -3322,7 +3377,10 @@ impl Render for ThreadList {
             RowAvatar::Hidden
         };
         let headers = self.day_headers_shown(cx);
-        self.prepare_list(headers, cx);
+        // Before the list was ever laid out (the app opened on the Canvas):
+        // about the height it will have.
+        let fallback_height = window.viewport_size().height - px(120.);
+        self.prepare_list(headers, fallback_height, cx);
         let sticky = if headers && self.aux.is_none() && state == ListState::Rows {
             self.sticky_header(theme.row_height)
         } else {
