@@ -2907,3 +2907,410 @@ fn the_section_header_sticks_and_never_covers_the_cursor(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_headers_match_rows(&list, cx);
 }
+
+// ---------------------------------------------------------------------------
+// Bulk actions on a day section (its header's buttons and menu)
+// ---------------------------------------------------------------------------
+
+use romail_app::ui::thread_list::day_actions::{self, DayAction, DaySection, HeaderSpot};
+
+/// Every conversation of the list's view filed under `group`, read straight
+/// from the store, newest first.
+fn section_keys(
+    shell: &Entity<Shell>,
+    provider: &DemoProvider,
+    group: DayGroup,
+    cx: &mut VisualTestContext,
+) -> Vec<ThreadKey> {
+    let query = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).query().clone());
+    let now = Timestamp::now();
+    let mut keys = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let page = provider
+            .list_threads(&query, &PageRequest::offset(offset, 500))
+            .unwrap();
+        if page.threads.is_empty() {
+            break;
+        }
+        offset += page.threads.len() as u64;
+        keys.extend(
+            page.threads
+                .into_iter()
+                .filter(|t| DayGroup::of(t.sort_date(), now) == Some(group))
+                .map(|t| t.key),
+        );
+    }
+    keys
+}
+
+fn in_inbox(provider: &DemoProvider, key: &ThreadKey) -> bool {
+    summary(provider, key)
+        .label_ids
+        .iter()
+        .any(|l| l.as_str() == system_labels::INBOX)
+}
+
+/// Move the pointer over the header above row `ix`.
+fn hover_header(cx: &mut VisualTestContext, ix: usize) {
+    if bounds(cx, format!("day-header-{ix}")).is_none() {
+        let shell = cx
+            .update(|window, _| window.root::<Shell>().flatten())
+            .unwrap();
+        let list = list(&shell, cx);
+        list.update(cx, |list, cx| list.select(ix, cx));
+        cx.run_until_parked();
+    }
+    let at = bounds(cx, format!("day-header-{ix}"))
+        .expect("the header is drawn")
+        .center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, selector: String) {
+    let at = bounds(cx, selector.clone())
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn hovering_a_day_header_shows_its_buttons_in_its_own_height(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let (yesterday, _) = day_headers(&list, cx)[1].clone();
+    list.update(cx, |list, cx| list.select(yesterday, cx));
+    cx.run_until_parked();
+    // Calm until hovered.
+    for name in ["select", "read", "archive", "more"] {
+        assert!(bounds(cx, format!("day-{name}-0")).is_none());
+        assert!(bounds(cx, format!("day-{name}-{yesterday}")).is_none());
+    }
+    let header_before = bounds(cx, format!("day-header-{yesterday}")).unwrap();
+    hover_header(cx, yesterday);
+    assert_eq!(
+        list.read_with(cx, |list, _| list.hovered_header()),
+        Some(HeaderSpot::Row(yesterday))
+    );
+    let header = bounds(cx, format!("day-header-{yesterday}")).unwrap();
+    assert_eq!(header, header_before, "the header keeps its size and place");
+    assert_eq!(
+        header.size.height,
+        romail_app::ui::thread_list::DAY_HEADER_HEIGHT
+    );
+    let mut centres = Vec::new();
+    for name in ["select", "read", "archive", "more"] {
+        let button = bounds(cx, format!("day-{name}-{yesterday}"))
+            .unwrap_or_else(|| panic!("{name} is shown on hover"));
+        assert!(button.top() >= header.top() && button.bottom() <= header.bottom());
+        assert!(button.left() > header.center().x, "on the right");
+        centres.push(button.center().y);
+    }
+    assert!(
+        centres
+            .windows(2)
+            .all(|w| (w[0] - w[1]).abs() < gpui::px(0.5))
+    );
+    // Only the hovered header has them.
+    assert!(bounds(cx, "day-archive-0".into()).is_none());
+    // Over a row instead: gone.
+    let at = bounds(cx, format!("thread-row-{yesterday}"))
+        .unwrap()
+        .center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |list, _| list.hovered_header()), None);
+    assert!(bounds(cx, format!("day-archive-{yesterday}")).is_none());
+}
+
+#[gpui::test]
+fn archive_all_archives_exactly_that_day_and_undo_brings_it_back(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let headers = day_headers(&list, cx);
+    let at = headers
+        .iter()
+        .position(|(_, label)| label == "Yesterday")
+        .expect("demo mail from yesterday");
+    let (start, _) = headers[at];
+    let end = headers[at + 1].0;
+    let day: Vec<ThreadKey> = (start..end).map(|ix| row(&shell, cx, ix).key).collect();
+    assert_eq!(
+        day,
+        section_keys(&shell, &provider, DayGroup::Yesterday, cx)
+    );
+    let above = row(&shell, cx, start - 1).key;
+    let below = row(&shell, cx, end).key;
+    let before = inbox_count(&provider);
+
+    hover_header(cx, start);
+    click(cx, format!("day-archive-{start}"));
+    assert_eq!(inbox_count(&provider), before - day.len());
+    assert!(day.iter().all(|key| !in_inbox(&provider, key)));
+    assert!(in_inbox(&provider, &above) && in_inbox(&provider, &below));
+    assert!(selection(&shell, cx).is_empty(), "nothing is left checked");
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|t| t.contains(&format!("{} conversations", day.len()))),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+    assert!(!day_headers(&list, cx).iter().any(|(_, l)| l == "Yesterday"));
+    // One undo for the whole day.
+    keys(cx, "z");
+    assert_eq!(inbox_count(&provider), before);
+    assert!(day.iter().all(|key| in_inbox(&provider, key)));
+    assert_headers_match_rows(&list, cx);
+}
+
+#[gpui::test]
+fn mark_all_read_reads_the_day_and_then_offers_unread(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let end = day_headers(&list, cx)[1].0;
+    let today: Vec<ThreadKey> = (0..end).map(|ix| row(&shell, cx, ix).key).collect();
+    assert!(
+        today.iter().any(|key| summary(&provider, key).unread),
+        "demo mail has unread conversations today"
+    );
+    let next_day = row(&shell, cx, end).key;
+    let next_unread = summary(&provider, &next_day).unread;
+    hover_header(cx, 0);
+    click(cx, "day-read-0".into());
+    assert!(today.iter().all(|key| !summary(&provider, key).unread));
+    assert_eq!(summary(&provider, &next_day).unread, next_unread);
+    // All read now: the same button marks them unread.
+    hover_header(cx, 0);
+    click(cx, "day-read-0".into());
+    assert!(today.iter().all(|key| summary(&provider, key).unread));
+}
+
+#[gpui::test]
+fn a_right_click_on_a_day_header_opens_its_menu(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let (start, _) = day_headers(&list, cx)[1].clone();
+    list.update(cx, |list, cx| list.select(start, cx));
+    cx.run_until_parked();
+    let at = bounds(cx, format!("day-header-{start}")).unwrap().center();
+    let cursor = selected(&shell, cx);
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let menu = list
+        .read_with(cx, |list, _| list.row_menu().cloned())
+        .expect("a right click opens the header's menu");
+    let labels: Vec<String> = menu.read_with(cx, |menu, _| {
+        menu.labels().iter().map(ToString::to_string).collect()
+    });
+    for wanted in [
+        "Select Conversations",
+        "Archive",
+        "Move to Trash",
+        "Snooze…",
+        "Label…",
+        "Move to…",
+        "Mark as Read",
+        "Mark as Unread",
+    ] {
+        assert!(labels.iter().any(|l| l == wanted), "{wanted} in {labels:?}");
+    }
+    assert!(labels.iter().any(|l| l == "Star" || l == "Unstar"));
+    // The cursor did not move; the header keeps its buttons while its menu
+    // is open.
+    assert_eq!(selected(&shell, cx), cursor);
+    assert!(bounds(cx, format!("day-more-{start}")).is_some());
+    // The first item checks the section's conversations.
+    keys(cx, "down");
+    assert_eq!(
+        menu.read_with(cx, |menu, _| menu.selected_label().map(|l| l.to_string())),
+        Some("Select Conversations".to_owned())
+    );
+    keys(cx, "enter");
+    assert!(list.read_with(cx, |list, _| list.row_menu().is_none()));
+    assert_eq!(
+        selection(&shell, cx),
+        section_keys(&shell, &provider, DayGroup::Yesterday, cx)
+    );
+    // Its header now shows the check as on; pressed again it unchecks.
+    let check = bounds(cx, format!("day-select-{start}")).expect("still shown while checked");
+    cx.simulate_click(check.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(selection(&shell, cx).is_empty());
+
+    // "More" opens the same menu; Snooze… opens the picker for the day.
+    hover_header(cx, start);
+    click(cx, format!("day-more-{start}"));
+    let menu = list
+        .read_with(cx, |list, _| list.row_menu().cloned())
+        .expect("the more button opens the menu");
+    let snooze = menu.read_with(cx, |menu, _| {
+        menu.labels().iter().position(|l| l == "Snooze…").unwrap()
+    });
+    for _ in 0..=snooze {
+        keys(cx, "down");
+    }
+    keys(cx, "enter");
+    assert!(list.read_with(cx, |list, _| list.snooze_picker().is_some()));
+    assert_eq!(
+        selection(&shell, cx),
+        section_keys(&shell, &provider, DayGroup::Yesterday, cx)
+    );
+    keys(cx, "escape");
+}
+
+#[gpui::test]
+fn the_sticky_header_acts_on_the_day_it_shows(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_with(DemoProvider::with_size(200), cx);
+    let list = list(&shell, cx);
+    list.update(cx, |list, cx| list.select(60, cx));
+    cx.run_until_parked();
+    let sticky = bounds(cx, "day-header-sticky".into()).expect("a sticky header");
+    cx.simulate_mouse_move(sticky.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        list.read_with(cx, |list, _| list.hovered_header()),
+        Some(HeaderSpot::Sticky)
+    );
+    let section = list
+        .update(cx, |list, cx| list.header_section(HeaderSpot::Sticky, cx))
+        .expect("the sticky header stands for a section");
+    let shown = list.read_with(cx, |list, _| {
+        list.row_display(section.anchor).and_then(|row| row.day)
+    });
+    assert_eq!(shown, Some(section.group), "the top row's section");
+    click(cx, "day-select-sticky".into());
+    let expected = section_keys(&shell, &provider, section.group, cx);
+    assert!(!expected.is_empty());
+    assert_eq!(selection(&shell, cx), expected);
+}
+
+#[gpui::test]
+fn a_day_reaching_past_the_loaded_pages_is_acted_on_whole(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_with(DemoProvider::with_size(600), cx);
+    let list = list(&shell, cx);
+    // A section that starts in the first page and goes on past it.
+    let now = Timestamp::now();
+    let query = shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).query().clone());
+    let rows = provider
+        .list_threads(&query, &PageRequest::offset(0, 500))
+        .unwrap()
+        .threads;
+    let groups: Vec<DayGroup> = rows
+        .iter()
+        .map(|t| DayGroup::of(t.sort_date(), now).unwrap())
+        .collect();
+    let (start, group) = days::section_starts(&groups)
+        .into_iter()
+        .rev()
+        .find(|(ix, group)| *ix < PAGE_SIZE && groups[PAGE_SIZE] == *group)
+        .expect("a section crosses the first page's end");
+    let expected = section_keys(&shell, &provider, group, cx);
+    assert!(start + expected.len() > PAGE_SIZE);
+    // Only the first page is in memory.
+    list.update(cx, |list, cx| {
+        for page in 1..MAX_PAGES {
+            list.forget_page(page, cx);
+        }
+    });
+    let list2 = list.clone();
+    cx.update(|window, cx| {
+        list2.update(cx, |list, cx| {
+            list.act_on_section(
+                DaySection {
+                    anchor: start,
+                    group,
+                },
+                DayAction::Select,
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(selection(&shell, cx), expected);
+
+    // The store read on its own, from a row in the middle of the section.
+    struct Store(DemoProvider);
+    impl ThreadSource for Store {
+        fn count(&self, query: &ThreadQuery) -> romail_core::Result<u64> {
+            self.0.count_threads(query)
+        }
+        fn page(
+            &self,
+            query: &ThreadQuery,
+            request: &PageRequest,
+        ) -> romail_core::Result<ThreadPage> {
+            self.0.list_threads(query, request)
+        }
+    }
+    let source = Store(provider.clone());
+    let middle = DaySection {
+        anchor: start + expected.len() / 2,
+        group,
+    };
+    let (read, truncated) = day_actions::read_section(&source, &query, middle, now, 5_000).unwrap();
+    assert!(!truncated);
+    assert_eq!(
+        read.into_iter().map(|t| t.key).collect::<Vec<_>>(),
+        expected
+    );
+    let (few, truncated) = day_actions::read_section(&source, &query, middle, now, 3).unwrap();
+    assert!(truncated);
+    assert_eq!(
+        few.into_iter().map(|t| t.key).collect::<Vec<_>>(),
+        expected[..3]
+    );
+}
+
+#[gpui::test]
+fn the_palette_selects_the_cursors_day(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    let (start, _) = day_headers(&list, cx)[1].clone();
+    list.update(cx, |list, cx| list.select(start + 1, cx));
+    cx.run_until_parked();
+    keys(cx, "cmd-k");
+    type_text(cx, "select day");
+    keys(cx, "enter");
+    assert_eq!(
+        selection(&shell, cx),
+        section_keys(&shell, &provider, DayGroup::Yesterday, cx)
+    );
+    // The checked day's header shows its buttons without the pointer.
+    assert!(bounds(cx, format!("day-select-{start}")).is_some());
+    keys(cx, "escape");
+    assert!(bounds(cx, format!("day-select-{start}")).is_none());
+}
+
+#[gpui::test]
+fn with_day_headers_off_there_are_no_day_actions(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let list = list(&shell, cx);
+    cx.update(|_, cx| {
+        romail_app::ui::settings::prefs::update_config(cx, |config| {
+            config.list.day_headers = false;
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        list.update(cx, |list, cx| list.header_section(HeaderSpot::Row(0), cx))
+            .is_none()
+    );
+    // The top of the list is a row now: hovering it shows the row's own
+    // buttons, never a day's.
+    let at = bounds(cx, "thread-row-0".into()).unwrap().center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |list, _| list.hovered_header()), None);
+    for name in ["select", "read", "archive", "more"] {
+        assert!(bounds(cx, format!("day-{name}-0")).is_none());
+    }
+    cx.update(|_, cx| {
+        romail_app::ui::settings::prefs::update_config(cx, |config| {
+            config.list.day_headers = true;
+        });
+    });
+}

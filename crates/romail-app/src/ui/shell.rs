@@ -2098,6 +2098,17 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &km::MoveTo, window, cx| {
                 this.redirect_to_list(Box::new(km::MoveTo), window, cx);
             }))
+            // "Select day" acts on the list's cursor row, whichever pane
+            // had focus (the reader, after the palette).
+            .on_action(cx.listener(|this, _: &km::SelectDay, window, cx| {
+                if this.focused_pane(window, cx) != Some(Pane::ThreadList)
+                    && this.has_accounts(cx)
+                    && this.overlay.is_none()
+                {
+                    this.focus_pane(Pane::ThreadList, window, cx);
+                    window.dispatch_action(Box::new(km::SelectDay), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &km::AiSearch, window, cx| {
                 crate::ui::search::open_ai_search(this, window, cx);
             }))

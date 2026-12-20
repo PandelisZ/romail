@@ -76,10 +76,17 @@
 //! section is computed with its page. A timer re-files the rows when the
 //! local date changes.
 //!
+//! A header shows its section's buttons (check all, read / unread, archive,
+//! more) while the pointer is over it, and a right click opens the
+//! section's menu; they act on every conversation of the section, loaded
+//! or not ([`day_actions`]). The palette's "Select day" checks the cursor's
+//! section.
+//!
 //! Entry points: [`ThreadList::new`], [`ThreadList::select`],
 //! [`ThreadListEvent`]. Submodules: [`row`] (display data), [`picker`] and
 //! [`label_picker`] (the `l` / `v` pickers, also used by the reader).
 
+pub mod day_actions;
 pub mod days;
 pub mod label_picker;
 pub mod picker;
@@ -101,6 +108,7 @@ use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{
     Avatar, Button, ContextMenu, Icon, IconButton, IconName, MenuItem, scroll, tooltip,
 };
+use day_actions::{DaySection, HeaderSpot};
 use days::DayGroup;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -348,6 +356,18 @@ pub struct ThreadList {
     /// The row under the pointer: its time gives way to archive, snooze
     /// and star buttons (A6).
     hovered_row: Option<usize>,
+    /// The day header under the pointer: it shows its section's buttons
+    /// ([`day_actions`]).
+    hovered_header: Option<HeaderSpot>,
+    /// The header whose menu is open (it keeps its buttons meanwhile).
+    header_menu: Option<HeaderSpot>,
+    /// The section the sticky header showed at the last frame.
+    sticky_section: Option<DaySection>,
+    /// What a day action last checked, for which section: that header keeps
+    /// its buttons while the checked conversations are still exactly these.
+    day_selection: Option<(DayGroup, Vec<ThreadKey>)>,
+    /// Reading a day section that is not all loaded, to act on it.
+    day_task: Task<()>,
     /// Who the newest message went to, for loaded rows on which the user is
     /// the only sender: their picture stands for the row (Sent).
     recipients: HashMap<ThreadKey, romail_core::Address>,
@@ -434,6 +454,11 @@ impl ThreadList {
             _date_watch: Self::watch_the_date(cx),
             row_menu: None,
             hovered_row: None,
+            hovered_header: None,
+            header_menu: None,
+            sticky_section: None,
+            day_selection: None,
+            day_task: Task::ready(()),
             recipients: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -1248,12 +1273,17 @@ impl ThreadList {
     /// once that section's own header has scrolled away. The next section's
     /// header pushes it up as it arrives. `None` at the very top and while
     /// the top row is not loaded.
-    fn sticky_header(&mut self, row_height: Pixels) -> Option<(SharedString, Pixels)> {
+    fn sticky_header(&mut self, row_height: Pixels) -> Option<(DayGroup, Pixels)> {
+        self.sticky_section = None;
         let top = self.list_state.logical_scroll_top();
         if top.item_ix == 0 && top.offset_in_item <= px(0.) {
             return None;
         }
         let group = self.row_display(top.item_ix)?.day?;
+        self.sticky_section = Some(DaySection {
+            anchor: top.item_ix,
+            group,
+        });
         // At most two rows can start within one header height of the top.
         let mut offset = px(0.);
         for next in top.item_ix + 1..(top.item_ix + 3).min(self.total) {
@@ -1266,7 +1296,7 @@ impl ThreadList {
                 break;
             }
         }
-        Some((self.day_label(group), offset))
+        Some((group, offset))
     }
 
     // ---- cursor ----
@@ -2119,12 +2149,12 @@ impl ThreadList {
         match header {
             None => row,
             Some(group) => {
-                let label = self.day_label(group);
+                let header = self.render_day_header(HeaderSpot::Row(ix), group, cx);
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(day_header(ix, label, false, cx))
+                    .child(header)
                     .child(row)
                     .into_any_element()
             }
@@ -3296,8 +3326,18 @@ impl Render for ThreadList {
         let sticky = if headers && self.aux.is_none() && state == ListState::Rows {
             self.sticky_header(theme.row_height)
         } else {
+            self.sticky_section = None;
             None
         };
+        if sticky.is_none() && self.hovered_header == Some(HeaderSpot::Sticky) {
+            self.hovered_header = None;
+        }
+        let sticky = sticky.map(|(group, offset)| {
+            (
+                self.render_day_header(HeaderSpot::Sticky, group, cx),
+                offset,
+            )
+        });
         let body = if let Some(kind) = self.aux {
             self.render_aux(kind, focused, window, cx)
         } else if state == ListState::Rows {
@@ -3317,13 +3357,13 @@ impl Render for ThreadList {
                     )
                     .size_full(),
                 )
-                .children(sticky.map(|(label, offset)| {
+                .children(sticky.map(|(header, offset)| {
                     div()
                         .absolute()
                         .top(offset)
                         .left_0()
                         .right_0()
-                        .child(day_header(0, label, true, cx))
+                        .child(header)
                 }))
                 .child(scroll::list_scrollbar(&self.list_state, cx))
                 .into_any_element()
@@ -3387,6 +3427,7 @@ impl Render for ThreadList {
                     .on_action(cx.listener(Self::open_selected))
                     .on_action(cx.listener(Self::toggle_select))
                     .on_action(cx.listener(Self::select_all))
+                    .on_action(cx.listener(Self::select_day))
                     .on_action(cx.listener(Self::extend_down))
                     .on_action(cx.listener(Self::extend_up))
                     .on_action(cx.listener(|this, _: &ApplyLabel, window, cx| {
@@ -3465,44 +3506,6 @@ impl IntoElement for HoverButton {
             .debug_selector(move || id.to_owned())
             .child(self.button)
     }
-}
-
-/// The header of a day section, drawn above the section's first row
-/// (row `ix`). Quiet: small semibold muted text sitting on the row below,
-/// in line with the rows' pictures and unread dots. The `sticky` copy at the
-/// top of the list is opaque, takes the clicks it covers, and is not a
-/// second heading for assistive technology.
-fn day_header(ix: usize, label: SharedString, sticky: bool, cx: &App) -> AnyElement {
-    let theme = Theme::get(cx);
-    let header = if sticky {
-        div()
-            .id("day-header-sticky")
-            .debug_selector(|| "day-header-sticky".to_owned())
-            .occlude()
-            .bg(theme.surface)
-    } else {
-        div()
-            .a11y_heading(("day-header", ix), 2, label.clone())
-            .debug_selector(move || format!("day-header-{ix}"))
-    };
-    header
-        .h(DAY_HEADER_HEIGHT)
-        .w_full()
-        .flex_none()
-        .flex()
-        .items_end()
-        .pb(space::S1_5)
-        // The marker and the unread gutter: where pictures start.
-        .pl(px(25.))
-        .pr(space::S4)
-        .border_b_1()
-        .border_color(theme.border)
-        .text_size(text::SM)
-        .line_height(px(16.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text_muted)
-        .child(div().min_w_0().truncate().child(label))
-        .into_any_element()
 }
 
 /// Whether day sections are turned on (`[list] day_headers`, default on).

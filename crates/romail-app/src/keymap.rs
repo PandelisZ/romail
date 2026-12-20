@@ -162,6 +162,9 @@ actions!(
         ToggleSelect,
         SelectAll,
         ClearSelection,
+        /// Check every conversation of the cursor's day section ("Today",
+        /// "Yesterday", …) in the conversation list (palette).
+        SelectDay,
         // ---- composing ----
         Compose,
         Reply,
@@ -946,6 +949,13 @@ pub fn palette_commands() -> Vec<Shortcut> {
         shortcut!("", None, ShowAll, "Show all", Application),
         shortcut!("", None, Zoom, "Zoom window", Application),
         shortcut!("", None, BringAllToFront, "Bring all to front", Application),
+        shortcut!(
+            "",
+            None,
+            SelectDay,
+            "Select day (the cursor's section)",
+            Actions
+        ),
         shortcut!(
             "",
             None,
