@@ -424,6 +424,9 @@ pub struct TextInput {
     scroll_x: Pixels,
     /// Vertical scroll of a multi-line input with `max_height`.
     scroll_handle: ScrollHandle,
+    /// The scrolling container the input grows inside (it has no scroll
+    /// of its own then): the caret is kept in view by scrolling it.
+    scroll_parent: Option<ScrollHandle>,
     /// Remembered column for consecutive up/down moves.
     goal_x: Option<Pixels>,
     reveal_cursor: bool,
@@ -494,6 +497,7 @@ impl TextInput {
             layout: None,
             scroll_x: px(0.),
             scroll_handle: ScrollHandle::new(),
+            scroll_parent: None,
             goal_x: None,
             reveal_cursor: false,
             is_selecting: false,
@@ -527,9 +531,30 @@ impl TextInput {
         self.min_rows = rows.max(1);
         self
     }
+    /// Change [`Self::min_rows`] after construction.
+    pub fn set_min_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
+        let rows = rows.max(1);
+        if self.min_rows != rows {
+            self.min_rows = rows;
+            cx.notify();
+        }
+    }
+    /// Minimum height of a multi-line input, in lines.
+    pub fn min_rows_value(&self) -> usize {
+        self.min_rows
+    }
     /// A multi-line input taller than this scrolls instead of growing.
     pub fn max_height(mut self, height: Pixels) -> Self {
         self.max_height = Some(height);
+        self
+    }
+    /// A multi-line input that grows inside a scrolling container (tracked
+    /// by `handle`) together with other content, such as the composer's
+    /// body above the quoted original. Typing and caret motion scroll the
+    /// container so the caret stays in view. Use instead of
+    /// [`Self::max_height`].
+    pub fn scroll_within(mut self, handle: &ScrollHandle) -> Self {
+        self.scroll_parent = Some(handle.clone());
         self
     }
 
@@ -2546,6 +2571,7 @@ impl Element for TextElement {
         let mut scroll_x = input.scroll_x;
         let scroll_handle = input.scroll_handle.clone();
         let has_internal_scroll = multiline && input.max_height.is_some();
+        let scroll_parent = input.scroll_parent.clone().filter(|_| multiline);
 
         // Keep the caret in view.
         if !multiline {
@@ -2571,6 +2597,27 @@ impl Element for TextElement {
             }
             if offset != scroll_handle.offset() {
                 scroll_handle.set_offset(offset);
+                window.request_animation_frame();
+            }
+        } else if let Some(parent) = scroll_parent.filter(|_| reveal) {
+            // The input grows inside `parent`: scroll that so the caret's
+            // line is inside its viewport. `bounds` already include the
+            // parent's current offset.
+            let viewport = parent.bounds();
+            let top = bounds.origin.y + cursor_position.y;
+            let bottom = top + line_height;
+            let mut offset = parent.offset();
+            if viewport.size.height > px(0.) {
+                if top < viewport.top() {
+                    offset.y += viewport.top() - top;
+                } else if bottom > viewport.bottom() {
+                    offset.y -= bottom - viewport.bottom();
+                }
+            }
+            let max = parent.max_offset().y.max(px(0.));
+            offset.y = offset.y.clamp(-max, px(0.));
+            if offset != parent.offset() {
+                parent.set_offset(offset);
                 window.request_animation_frame();
             }
         }

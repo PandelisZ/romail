@@ -16,7 +16,9 @@ pub use build::{
 pub use parse::{
     ParsedRaw, RawAttachment, decode_entities, parse_gmail_message, parse_rfc822, part_data,
 };
-pub use render::{html_to_blocks, plain_to_blocks, render_body, render_body_with, sanitize_url};
+pub use render::{
+    html_to_blocks, plain_to_blocks, quotable_text, render_body, render_body_with, sanitize_url,
+};
 
 /// Make an attachment file name safe to use inside the attachments
 /// directory: no path separators, no leading dots, no control characters,

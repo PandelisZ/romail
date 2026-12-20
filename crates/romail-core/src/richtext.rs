@@ -445,15 +445,18 @@ fn push_spans(out: &mut String, spans: &[TextSpan]) {
 
 /// The HTML alternative of a draft, or `None` when the draft is plain text
 /// (no document, or a document without formatting) and must be sent as
-/// `text/plain` only. The quoted original (plain text) follows the user's
-/// text inside a `<blockquote>`, escaped.
+/// `text/plain` only. The quoted original follows the user's text: a
+/// reply's attribution, then the original in `<blockquote type="cite">`
+/// with its paragraphs and line breaks and without the `>` markers of the
+/// text part (see [`crate::quote::quote_html`]), escaped.
 pub fn draft_html(draft: &Draft) -> Option<String> {
     let rich = draft.rich.as_ref().filter(|r| !r.is_plain())?;
     let mut html = rich.to_html();
     if let Some(quoted) = draft.quoted.as_deref().filter(|q| !q.is_empty()) {
-        html.push_str("<blockquote><pre>");
-        html.push_str(&escape(quoted));
-        html.push_str("</pre></blockquote>");
+        html.push_str(&crate::quote::quote_html(
+            quoted,
+            draft.mode == crate::model::ComposeMode::Forward,
+        ));
     }
     Some(html)
 }
@@ -715,7 +718,9 @@ mod tests {
         draft.quoted = Some("> <b>old</b>".into());
         assert_eq!(
             draft_html(&draft).as_deref(),
-            Some("<p><b>hi</b></p><blockquote><pre>&gt; &lt;b&gt;old&lt;/b&gt;</pre></blockquote>")
+            Some(
+                "<p><b>hi</b></p><blockquote type=\"cite\"><p>&lt;b&gt;old&lt;/b&gt;</p></blockquote>"
+            )
         );
         // The document round-trips through the draft's JSON.
         let json = serde_json::to_string(&draft).unwrap();
