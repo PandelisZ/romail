@@ -865,6 +865,24 @@ impl Composer {
         self.autosave = Task::ready(());
         cx.notify();
         let service = self.service.clone();
+        // A reply or forward goes into the activity log once it is queued.
+        let answered = draft.thread_id.clone().map(|thread| {
+            let subject = draft.subject.trim_start().to_ascii_lowercase();
+            let kind = if subject.starts_with("fwd:") || subject.starts_with("fw:") {
+                romail_core::learn::ActivityKind::Forwarded
+            } else {
+                romail_core::learn::ActivityKind::Replied
+            };
+            let mut note = romail_core::learn::ActivityNote::new(
+                kind,
+                crate::ui::learn::source(cx),
+                vec![romail_core::ThreadKey::new(draft.account_id, thread)],
+            );
+            if let Some(message) = draft.in_reply_to_message.clone() {
+                note = note.message(message);
+            }
+            note
+        });
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -874,6 +892,11 @@ impl Composer {
                     }
                 })
                 .await;
+            if result.is_ok()
+                && let Some(note) = answered
+            {
+                cx.update(|cx| crate::ui::learn::note(note, cx));
+            }
             this.update(cx, |this, cx| {
                 this.sending = false;
                 match (result, at) {

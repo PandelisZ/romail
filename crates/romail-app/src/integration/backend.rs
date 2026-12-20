@@ -805,7 +805,12 @@ impl Backend {
                 Some(self.scanner.clone()),
                 self.mcp.local_url(),
             ) {
-                Ok(engine) => CanvasHandle::Engine(engine),
+                Ok(engine) => {
+                    // Briefings and asks know what Romail learned.
+                    let learning = self.learning.clone();
+                    engine.set_personal_context(Arc::new(move || learning.profile()));
+                    CanvasHandle::Engine(engine)
+                }
                 Err(error) => {
                     tracing::error!(%error, "canvas: the engine could not open");
                     return;

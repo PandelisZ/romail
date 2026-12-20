@@ -68,6 +68,9 @@ pub struct LearningStack {
     rules: RwLock<Vec<LearnedRule>>,
     /// One beat at a time.
     beating: Mutex<()>,
+    /// Signalled after a beat changed what is shown (the UI listens; at
+    /// most one signal waits).
+    changed: (async_channel::Sender<()>, async_channel::Receiver<()>),
 }
 
 impl LearningStack {
@@ -105,7 +108,13 @@ impl LearningStack {
             busy,
             rules: RwLock::new(rules),
             beating: Mutex::new(()),
+            changed: async_channel::bounded(1),
         }
+    }
+
+    /// Fires after a heartbeat ran (whoever started it).
+    pub fn changes(&self) -> async_channel::Receiver<()> {
+        self.changed.1.clone()
     }
 
     pub fn sink(&self) -> Arc<dyn ActivitySink> {
@@ -166,6 +175,7 @@ impl LearningStack {
             ai,
         })?;
         self.reload_rules();
+        let _ = self.changed.0.try_send(());
         Ok(outcome)
     }
 
@@ -521,8 +531,20 @@ fn demo_activity(mail: &dyn MailStore, now: Timestamp) -> Vec<ActivityRecord> {
             rows.push(archive);
         }
     }
-    // Ordinary reading.
-    for (i, t) in threads.iter().skip(20).take(25).enumerate() {
+    // Ordinary reading (not of the newsletters the user ignores: one open
+    // would rightly keep them from being suggested).
+    let ignored: Vec<&str> = newsletters
+        .iter()
+        .take(2)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    for (i, t) in threads
+        .iter()
+        .filter(|t| !ignored.contains(&t.sender.as_str()))
+        .skip(20)
+        .take(25)
+        .enumerate()
+    {
         let dwell = (2_000 + (i as u64 * 3_700) % 60_000).to_string();
         let source = if i % 3 == 0 { S::Mouse } else { S::Keyboard };
         rows.push(make(

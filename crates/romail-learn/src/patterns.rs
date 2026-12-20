@@ -50,6 +50,46 @@ pub const HABIT_MIN: usize = 3;
 pub const HABIT_SHARE: f64 = 0.6;
 
 /// Domains shared by unrelated people: never a domain-wide rule.
+/// Local parts of machine senders: never suggested as VIP, however
+/// closely the user reads them (receipts, alerts, tracking).
+const MACHINE_LOCAL_PARTS: &[&str] = &[
+    "no-reply",
+    "noreply",
+    "do-not-reply",
+    "donotreply",
+    "notifications",
+    "notification",
+    "notify",
+    "alerts",
+    "alert",
+    "receipts",
+    "receipt",
+    "billing",
+    "invoices",
+    "orders",
+    "tracking",
+    "updates",
+    "news",
+    "newsletter",
+    "digest",
+    "mailer-daemon",
+    "postmaster",
+    "bounce",
+    "automated",
+    "system",
+];
+
+/// Whether an address looks like a machine rather than a person.
+pub fn is_machine_sender(address: &str) -> bool {
+    let local = address.split('@').next().unwrap_or("").to_ascii_lowercase();
+    MACHINE_LOCAL_PARTS.iter().any(|m| {
+        local == *m
+            || local.starts_with(&format!("{m}+"))
+            || local.starts_with(&format!("{m}-"))
+            || local.starts_with(&format!("{m}."))
+    })
+}
+
 const SHARED_DOMAINS: &[&str] = &[
     "gmail.com",
     "googlemail.com",
@@ -353,6 +393,7 @@ pub fn detect(rows: &[ActivityRecord], ctx: &Context) -> (Vec<Candidate>, Vec<Ha
             && (replies >= 1 || long_reads >= VIP_MIN)
             && !dismissed
             && !s.newsletter
+            && !is_machine_sender(sender)
             && !ctx.vips.contains(sender)
         {
             let reason = if replies >= long_reads {
@@ -821,6 +862,35 @@ mod tests {
         assert!(detect(&trashed, &ctx()).0.is_empty());
         // Two replies are not enough.
         assert!(detect(&rows[..2], &ctx()).0.is_empty());
+    }
+
+    #[test]
+    fn machine_senders_are_never_vip_however_closely_read() {
+        let mut rows = Vec::new();
+        for i in 0..4 {
+            let mut read = row(
+                i + 1,
+                &format!("r{i}"),
+                "receipts@shop.example",
+                ActivityKind::Seen,
+                ActivitySource::Keyboard,
+            );
+            read.value = Some((LONG_READ_MS * 2).to_string());
+            rows.push(read);
+        }
+        assert!(detect(&rows, &ctx()).0.is_empty());
+        assert!(is_machine_sender("no-reply@x.example"));
+        assert!(is_machine_sender("Notifications+abc@x.example"));
+        assert!(!is_machine_sender("sam@client.com"));
+        assert!(!is_machine_sender("newsom@client.com"));
+        // A person read that closely is suggested.
+        for r in &mut rows {
+            r.sender = Some("sam@client.com".into());
+        }
+        assert_eq!(
+            kinds(&detect(&rows, &ctx()).0),
+            vec![(SuggestionKind::Vip, "sam@client.com".into())]
+        );
     }
 
     #[test]

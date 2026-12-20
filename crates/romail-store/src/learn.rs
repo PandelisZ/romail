@@ -85,7 +85,13 @@ fn record_from_row(r: &Row<'_>) -> rusqlite::Result<Option<ActivityRecord>> {
 }
 
 fn list(conn: &Connection, f: &ActivityFilter) -> R<Vec<ActivityRecord>> {
-    let order = if f.after_id.is_some() { "ASC" } else { "DESC" };
+    // The heartbeat reads forward from its checkpoint (by id); everyone
+    // else wants the newest moments first.
+    let order = if f.after_id.is_some() {
+        "id ASC"
+    } else {
+        "ts DESC, id DESC"
+    };
     let sql = format!(
         "SELECT id, ts, account_id, thread_id, message_id, sender, domain, list, newsletter,
                 subject, labels, kind, value, source, msg_date
@@ -96,8 +102,7 @@ fn list(conn: &Connection, f: &ActivityFilter) -> R<Vec<ActivityRecord>> {
                            OR instr(lower(coalesce(domain, '')), ?3) > 0)
            AND (?4 IS NULL OR ts >= ?4)
            AND (?5 IS NULL OR id > ?5)
-           AND (?6 IS NULL OR id < ?6)
-         ORDER BY id {order} LIMIT ?7"
+         ORDER BY {order} LIMIT ?6"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let sender = f
@@ -112,7 +117,6 @@ fn list(conn: &Connection, f: &ActivityFilter) -> R<Vec<ActivityRecord>> {
             sender,
             f.since.map(|t| t.0),
             f.after_id,
-            f.before_id,
             i64::from(f.limit.clamp(1, 50_000)),
         ],
         record_from_row,
@@ -429,6 +433,38 @@ mod tests {
         r.subject = "Hello".into();
         r.labels = vec![LabelId::new("INBOX"), LabelId::new("UNREAD")];
         r
+    }
+
+    #[test]
+    fn the_viewer_sees_newest_moments_first_and_the_heartbeat_reads_forward() {
+        let (s, a) = store_with_account();
+        s.append_activity(&[record(a, 5_000, ActivityKind::Seen, "a@x.io")])
+            .unwrap();
+        // Derived later, describing an earlier moment.
+        let mut ignored = record(a, 1_000, ActivityKind::Ignored, "b@x.io");
+        ignored.source = ActivitySource::Derived;
+        s.append_activity(&[ignored]).unwrap();
+        let newest = s
+            .list_activity(&ActivityFilter {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            newest.iter().map(|r| r.ts.0).collect::<Vec<_>>(),
+            vec![5_000, 1_000]
+        );
+        let forward = s
+            .list_activity(&ActivityFilter {
+                after_id: Some(0),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            forward.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            vec![ActivityKind::Seen, ActivityKind::Ignored]
+        );
     }
 
     #[test]

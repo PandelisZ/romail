@@ -46,7 +46,6 @@ fn matches(r: &ActivityRecord, f: &ActivityFilter) -> bool {
         })
         && f.since.is_none_or(|t| r.ts >= t)
         && f.after_id.is_none_or(|id| r.id > id)
-        && f.before_id.is_none_or(|id| r.id < id)
 }
 
 impl LearningStore for MemoryLearningStore {
@@ -69,7 +68,7 @@ impl LearningStore for MemoryLearningStore {
             hits.take(limit).collect()
         } else {
             let mut all: Vec<_> = hits.collect();
-            all.reverse();
+            all.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.id.cmp(&a.id)));
             all.truncate(limit);
             all
         })

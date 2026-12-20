@@ -33,6 +33,7 @@
 
 pub mod assistant;
 pub mod chrome;
+pub mod learning;
 pub mod mcp_confirm;
 pub mod model_picker;
 pub mod more;
@@ -167,19 +168,22 @@ pub enum Page {
     Rules,
     Notifications,
     Assistant,
+    /// What Romail learns from what the user does, and the heartbeat.
+    Learning,
     Agents,
     Shortcuts,
     Data,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::General,
         Page::Accounts,
         Page::Labels,
         Page::Rules,
         Page::Notifications,
         Page::Assistant,
+        Page::Learning,
         Page::Agents,
         Page::Shortcuts,
         Page::Data,
@@ -193,6 +197,7 @@ impl Page {
             Page::Rules => "Rules",
             Page::Notifications => "Notifications",
             Page::Assistant => "Assistant",
+            Page::Learning => "Learning",
             Page::Agents => "Agents (MCP)",
             Page::Shortcuts => "Shortcuts",
             Page::Data => "Data",
@@ -207,6 +212,7 @@ impl Page {
             Page::Rules => IconName::Layers,
             Page::Notifications => IconName::Mail,
             Page::Assistant => IconName::Sparkles,
+            Page::Learning => IconName::Clock,
             Page::Agents => IconName::Command,
             Page::Shortcuts => IconName::Keyboard,
             Page::Data => IconName::File,
@@ -301,6 +307,8 @@ pub struct Settings {
     mcp_status: Option<McpServerStatus>,
     /// Capabilities, retention, rules and the shortcut recorder (`more.rs`).
     extra: more::Extra,
+    /// Settings › Learning (`learning.rs`).
+    learning: learning::PageState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -425,6 +433,7 @@ impl Settings {
             mcp_snippets: Vec::new(),
             mcp_status: None,
             extra: more::Extra::default(),
+            learning: learning::PageState::default(),
             _subscriptions: subscriptions,
         };
         this.load_extra(cx);
@@ -493,6 +502,7 @@ impl Settings {
             Page::Agents => self.load_agents(cx),
             Page::Data => self.load_stats(cx),
             Page::Assistant => self.load_roder_info(false, cx),
+            Page::Learning => self.load_learning(cx),
             Page::General => {
                 refresh_default_mail_app(cx);
                 refresh_login_item(cx);
@@ -855,6 +865,10 @@ impl Settings {
             self.confirm = None;
         }
         let (id, value) = match self.apply_more(id, value, window, cx) {
+            Ok(()) => return,
+            Err(other) => other,
+        };
+        let (id, value) = match self.apply_learning(id, value, cx) {
             Ok(()) => return,
             Err(other) => other,
         };

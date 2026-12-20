@@ -128,6 +128,7 @@ impl Summaries {
         let mailbox = self.mailbox.read(cx);
         let (service, ai) = (mailbox.service(), mailbox.ai());
         let guard = context::code_guard(cx);
+        let profile = crate::ui::learn::profile(cx);
         let prepare_key = key.clone();
         let event_key = key.clone();
         let handle = run::start(
@@ -136,7 +137,7 @@ impl Summaries {
             move || {
                 let detail = service.load_thread(&prepare_key)?;
                 let thread = ai_thread(service.as_ref(), &detail, guard.as_ref());
-                Ok(AiRequest::new(AiTask::Summarize { thread }))
+                Ok(AiRequest::new(AiTask::Summarize { thread }).with_profile(profile))
             },
             move |this: &mut Self, event, cx| this.on_event(&event_key, event, cx),
         );

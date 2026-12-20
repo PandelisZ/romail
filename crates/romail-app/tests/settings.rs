@@ -1798,3 +1798,58 @@ fn full_html_and_remote_images_are_on_by_default(cx: &mut TestAppContext) {
     keys(cx, "enter");
     assert!(!config(cx).reading.load_remote_images);
 }
+
+#[gpui::test]
+fn the_learning_page_sets_recording_automation_and_the_heartbeat(cx: &mut TestAppContext) {
+    let (settings, _provider, cx) = open_settings(Page::Learning, cx);
+    let defaults = config(cx);
+    assert!(defaults.learning.record && defaults.learning.automate && defaults.learning.ai_pass);
+    assert!(defaults.heartbeat.enabled);
+    assert_eq!(current(&settings, cx).id, RowId::LearnRecord);
+
+    keys(cx, "enter");
+    assert!(!config(cx).learning.record, "recording can be turned off");
+    select(&settings, RowId::LearnAutomate, cx);
+    keys(cx, "enter");
+    assert!(!config(cx).learning.automate);
+    select(&settings, RowId::LearnAiPass, cx);
+    keys(cx, "enter");
+    assert!(!config(cx).learning.ai_pass);
+
+    select(&settings, RowId::HeartbeatEvery, cx);
+    keys(cx, "right");
+    assert_eq!(config(cx).heartbeat.every, "1h");
+
+    // Active hours must parse; nonsense is refused and the old value kept.
+    select(&settings, RowId::HeartbeatHours, cx);
+    keys(cx, "enter cmd-a");
+    type_text(cx, "after lunch");
+    keys(cx, "enter");
+    assert_eq!(config(cx).heartbeat.active_hours, "07:00-23:00");
+    keys(cx, "enter cmd-a");
+    type_text(cx, "08:30-22:00");
+    keys(cx, "enter");
+    assert_eq!(config(cx).heartbeat.active_hours, "08:30-22:00");
+
+    select(&settings, RowId::HeartbeatEnabled, cx);
+    keys(cx, "enter");
+    assert!(!config(cx).heartbeat.enabled);
+
+    // The log, the files and the clear button are all on the page.
+    for id in [
+        RowId::LearnUserMd,
+        RowId::LearnMemoryMd,
+        RowId::HeartbeatChecklist,
+        RowId::LearnFilterKind,
+        RowId::LearnFilterSource,
+        RowId::LearnClear,
+    ] {
+        assert!(row(&settings, &id, cx).is_some(), "{id:?}");
+    }
+    let off = settings.read_with(cx, |s, cx| {
+        s.rows(cx)
+            .into_iter()
+            .any(|row| row.label == "Recording is off.")
+    });
+    assert!(off, "says why the log is empty");
+}

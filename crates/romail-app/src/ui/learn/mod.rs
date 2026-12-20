@@ -210,6 +210,9 @@ pub struct LearnHub {
     /// The band is folded away (this session).
     pub collapsed: bool,
     _driver: Task<()>,
+    /// Refreshes after any heartbeat (the demo's first one runs before
+    /// the timer's).
+    _watch: Task<()>,
 }
 
 impl LearnHub {
@@ -217,6 +220,14 @@ impl LearnHub {
         let driver = cx.spawn({
             let deps = deps.clone();
             async move |this, cx| drive(this, deps, cx).await
+        });
+        let changes = deps.stack.changes();
+        let watch = cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            }
         });
         let mut hub = Self {
             deps,
@@ -226,6 +237,7 @@ impl LearnHub {
             beats: 0,
             collapsed: false,
             _driver: driver,
+            _watch: watch,
         };
         hub.refresh(cx);
         hub

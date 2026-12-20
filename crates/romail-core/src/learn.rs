@@ -501,11 +501,10 @@ pub struct ActivityFilter {
     /// Sender address or domain contains this (case-insensitive).
     pub sender: Option<String>,
     pub since: Option<Timestamp>,
-    /// Only rows with a larger id (oldest first when set: the heartbeat's
-    /// "since the checkpoint" read).
+    /// Only rows with a larger id, oldest (by id) first: the heartbeat's
+    /// "since the checkpoint" read. Without it, rows come newest (by the
+    /// time they describe) first.
     pub after_id: Option<i64>,
-    /// Only rows with a smaller id (paging the viewer).
-    pub before_id: Option<i64>,
     /// 1..=50_000.
     pub limit: u32,
 }
@@ -881,7 +880,8 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
     (number.is_empty() && total > 0).then(|| Duration::from_secs(total))
 }
 
-fn parse_window(text: &str) -> Option<(u16, u16)> {
+/// `07:00-23:00` as minutes of the day (start, end); `None` if malformed.
+pub fn parse_window(text: &str) -> Option<(u16, u16)> {
     let (a, b) = text.split_once('-')?;
     let minute = |s: &str| -> Option<u16> {
         let (h, m) = s.trim().split_once(':')?;

@@ -413,10 +413,16 @@ struct Inner {
     schedule_wake: (Mutex<u64>, Condvar),
     options: EngineOptions,
     trash: Mutex<Option<TrashFn>>,
+    /// What Romail learned about how the user handles mail (USER.md and
+    /// MEMORY.md within a budget), read at each turn; fenced as data.
+    personal: Mutex<Option<PersonalFn>>,
     /// The concrete Roder runtime when the engine made it (reconfigured on
     /// `set_config` / `set_mcp_endpoint`).
     roder: Option<Arc<RoderAppServer>>,
 }
+
+/// Supplies the learned profile for prompts (`CanvasEngine::set_personal_context`).
+pub type PersonalFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// The real engine.
 pub struct CanvasEngine {
@@ -492,6 +498,7 @@ impl CanvasEngine {
             schedule_wake: (Mutex::new(0), Condvar::new()),
             options,
             trash: Mutex::new(None),
+            personal: Mutex::new(None),
             roder,
         });
         inner.recover_crashed_runs();
@@ -526,6 +533,12 @@ impl CanvasEngine {
         if let Some(roder) = &self.inner.roder {
             roder.reconfigure(|l| l.mcp = endpoint);
         }
+    }
+
+    /// Where the learned profile comes from (called at each turn, on the
+    /// worker thread). Without one, prompts carry no profile.
+    pub fn set_personal_context(&self, source: PersonalFn) {
+        *self.inner.personal.lock() = Some(source);
     }
 
     /// How a deleted document's workspace reaches the Trash. Without one,
@@ -1255,6 +1268,13 @@ impl Inner {
                     &threads,
                 )
             }
+        };
+        // What Romail learned from the user's own actions: data, fenced,
+        // before the turn's own text.
+        let personal = self.personal.lock().clone();
+        let turn_prompt = match personal.and_then(|source| source()) {
+            Some(profile) => prompt::with_profile(&nonce, &profile, turn_prompt),
+            None => turn_prompt,
         };
         let mail_tools = self.runtime.mail_tools();
         let (read_only, token) = {

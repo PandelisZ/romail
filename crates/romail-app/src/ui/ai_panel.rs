@@ -510,6 +510,7 @@ impl AiPanel {
             (mailbox.service(), mailbox.ai())
         };
         let guard = context::code_guard(cx);
+        let profile = crate::ui::learn::profile(cx);
         self.ask = Some(run::start(
             cx,
             ai,
@@ -520,7 +521,8 @@ impl AiPanel {
                     thread,
                     question,
                     history,
-                }))
+                })
+                .with_profile(profile))
             },
             Self::on_ask_event,
         ));
@@ -635,6 +637,7 @@ impl AiPanel {
             (mailbox.store(), mailbox.service(), mailbox.ai(), labels)
         };
         let guard = context::code_guard(cx);
+        let profile = crate::ui::learn::profile(cx);
         self.triage_run = Some(run::start(
             cx,
             ai,
@@ -644,7 +647,7 @@ impl AiPanel {
                     .get_thread(&key)?
                     .ok_or_else(|| romail_core::Error::not_found("the thread is not cached"))?;
                 let thread = ai_thread(service.as_ref(), &detail, guard.as_ref());
-                Ok(AiRequest::new(AiTask::Triage { thread, labels }))
+                Ok(AiRequest::new(AiTask::Triage { thread, labels }).with_profile(profile))
             },
             move |this: &mut Self, event, cx| this.on_triage_event(index, event, cx),
         ));

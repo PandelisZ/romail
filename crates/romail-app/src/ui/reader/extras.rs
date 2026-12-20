@@ -483,12 +483,24 @@ impl Reader {
         let service = self.service.clone();
         let cancel = self.cancel.clone();
         let id = message.clone();
+        let key_for_log = key.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { service.unsubscribe(&key, &id, &cancel) })
                 .await;
             this.update(cx, |this, cx| {
                 this.extras.unsubscribing = false;
+                if result.is_ok() {
+                    crate::ui::learn::note(
+                        romail_core::learn::ActivityNote::new(
+                            romail_core::learn::ActivityKind::Unsubscribed,
+                            crate::ui::learn::source(cx),
+                            vec![key_for_log.clone()],
+                        )
+                        .message(message.clone()),
+                        cx,
+                    );
+                }
                 let toast = match result {
                     Ok(UnsubscribeOutcome::Requested) => {
                         this.extras.unsubscribed.insert(message);

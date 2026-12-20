@@ -99,6 +99,13 @@ fn rig(cx: &mut TestAppContext, start: Timestamp, deep_done: bool) -> Rig {
     }
 }
 
+fn all() -> romail_core::learn::ActivityFilter {
+    romail_core::learn::ActivityFilter {
+        limit: 1_000,
+        ..Default::default()
+    }
+}
+
 fn beats(cx: &mut TestAppContext, rig: &Rig) -> usize {
     cx.run_until_parked();
     rig.hub.read_with(cx, |hub, _| hub.beats)
@@ -208,7 +215,7 @@ fn dwell_time_is_recorded_when_the_reader_moves_on(cx: &mut TestAppContext) {
     advance(cx, Duration::from_millis(100));
     cx.update(|cx| viewing(None, cx));
     rig.stack.recorder.flush();
-    let rows = rig.stack.learn.list_activity(&Default::default()).unwrap();
+    let rows = rig.stack.learn.list_activity(&all()).unwrap();
     // The store has no such conversation, so the row is unenriched but
     // kept with its thread and dwell.
     let seen: Vec<_> = rows
@@ -218,4 +225,54 @@ fn dwell_time_is_recorded_when_the_reader_moves_on(cx: &mut TestAppContext) {
     assert_eq!(seen.len(), 1, "{rows:?}");
     assert_eq!(seen[0].dwell_ms(), Some(45_000));
     assert_eq!(seen[0].thread.as_ref().map(|t| t.as_str()), Some("a"));
+}
+
+#[gpui::test]
+fn mailbox_actions_are_recorded_with_their_source(cx: &mut TestAppContext) {
+    use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
+    let rig = rig(cx, local(10, 0), true);
+    let services = crate::state::Services::demo();
+    let first = services
+        .store
+        .list_threads(
+            &ThreadQuery::inbox(AccountScope::One(romail_core::AccountId(1))),
+            &PageRequest::top(2),
+        )
+        .unwrap()
+        .threads;
+    assert_eq!(first.len(), 2, "the demo has Inbox mail in account 1");
+    let mailbox = cx.update(|cx| crate::state::AppState::install(services, cx));
+    // A click.
+    let (a, b) = (first[0].key.clone(), first[1].key.clone());
+    mailbox.update(cx, |m, cx| {
+        m.dispatch(MailAction::Archive { threads: vec![a] }, cx)
+    });
+    cx.run_until_parked();
+    // A key press just before.
+    cx.update(|cx| {
+        let now = cx.background_executor().now();
+        cx.global_mut::<Learning>().last_key = Some(now);
+    });
+    mailbox.update(cx, |m, cx| {
+        m.dispatch(
+            MailAction::SetStarred {
+                threads: vec![b],
+                starred: true,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    rig.stack.recorder.flush();
+    let rows = rig.stack.learn.list_activity(&all()).unwrap();
+    let archived = rows
+        .iter()
+        .find(|r| r.kind == ActivityKind::Archived)
+        .unwrap();
+    assert_eq!(archived.source, ActivitySource::Mouse);
+    let starred = rows
+        .iter()
+        .find(|r| r.kind == ActivityKind::Starred)
+        .unwrap();
+    assert_eq!(starred.source, ActivitySource::Keyboard);
 }
