@@ -130,6 +130,13 @@ pub fn eml_body(path: &str, options: &romail_core::RenderOptions) -> RenderedBod
     }
 }
 
+/// The body of the `.eml` at `path` as stored (its HTML part shown as
+/// designed in screenshots of corpus mail).
+pub fn eml_message_body(path: &str) -> Option<romail_core::MessageBody> {
+    let raw = std::fs::read(path).ok()?;
+    Some(romail_gmail::mime::parse_rfc822(&raw).ok()?.body)
+}
+
 /// (R7) The `cid:` parts of the `.eml` at `path` that `body` shows, with
 /// their bytes, so a screenshot of corpus mail draws its inline images the
 /// way the reader does for downloaded ones.

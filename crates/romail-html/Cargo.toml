@@ -1,0 +1,16 @@
+[package]
+name = "romail-html"
+description = "Romail full-HTML mail: litehtml layout into a display list the app paints (no GPUI here)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# litehtml (C++17, vendored and built by litehtml-sys's build script) with
+# its email preprocessing: charset decoding, sanitising, legacy attributes.
+litehtml.workspace = true
+tracing.workspace = true

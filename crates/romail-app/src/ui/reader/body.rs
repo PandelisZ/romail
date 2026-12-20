@@ -108,10 +108,15 @@ pub fn plain_label(text: &str) -> String {
         .collect()
 }
 
-/// Link targets the reader is willing to hand to the system.
+/// Link targets the reader is willing to hand to the system (`tel:` only
+/// comes from mail shown as designed, whose link policy checked the
+/// number: `romail_html::link_target`).
 pub fn is_safe_link(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
 }
 
 /// The host a web address points at (`www.` dropped, lower-cased). Works on
@@ -1330,7 +1335,7 @@ fn highlight(style: RunStyle, theme: &Theme) -> HighlightStyle {
 /// Open `link` if it is still safe: the only way a body opens anything.
 /// A3: `mailto:` opens Romail's own composer (from the account in view);
 /// web links go to the system browser.
-fn open_link(url: &str, window: &mut gpui::Window, cx: &mut App) {
+pub(crate) fn open_link(url: &str, window: &mut gpui::Window, cx: &mut App) {
     if !is_safe_link(url) {
         return;
     }
@@ -1660,12 +1665,12 @@ fn render_images(
             }
             (_, _, Some(_)) => "Image from the message, loading…".into(),
             (Some(link), _, None) => format!(
-                "{} Not loaded: Romail never loads remote content.",
+                "{} Not loaded: the readable view never loads remote content.",
                 link.tooltip
             )
             .into(),
             (None, true, None) => {
-                "Remote image, not loaded: Romail never loads remote content.".into()
+                "Remote image, not loaded: the readable view never loads remote content.".into()
             }
             (None, false, None) => "Image from the message, not shown.".into(),
         };
@@ -2149,10 +2154,11 @@ mod tests {
     }
 
     #[test]
-    fn only_web_and_mail_links_are_safe() {
+    fn only_web_mail_and_phone_links_are_safe() {
         assert!(is_safe_link("https://example.com/a?b=c"));
         assert!(is_safe_link("HTTP://example.com"));
         assert!(is_safe_link("mailto:someone@example.com"));
+        assert!(is_safe_link("tel:+14155550142"));
         for bad in [
             "javascript:alert(1)",
             "file:///etc/passwd",

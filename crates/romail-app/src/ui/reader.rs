@@ -26,10 +26,15 @@
 //! A thread is marked read when it is opened from the list (the shell does
 //! that) and when the reader takes focus while showing an unread thread.
 //!
-//! **Security:** this view never renders HTML or fetches anything. It draws
-//! the sanitised block model that `MailService::render_body` returns; links
-//! open only on a click or through the `w` picker and only for `http`,
-//! `https` and `mailto`; attachments are fetched, previewed, opened or saved
+//! **Security:** the readable view never renders HTML or fetches anything.
+//! It draws the sanitised block model that `MailService::render_body`
+//! returns. The one exception, on by default: with Settings > Reading
+//! "Show emails as designed" (or "Show as designed" on one message), an
+//! HTML message is laid out by litehtml and drawn by the app instead
+//! ([`designed`]: sanitised, nothing runs, no style sheet or font is
+//! fetched; remote images unless "Load remote images" is off). Links open
+//! only on a click or through the `w` picker and only for `http`, `https`,
+//! `mailto` (and `tel` from a message shown as designed); attachments are fetched, previewed, opened or saved
 //! only when asked, and files that would run code are never opened
 //! (`ARCHITECTURE.md` §6, [`attachments`]).
 //!
@@ -37,6 +42,7 @@
 
 pub mod attachments;
 pub mod body;
+pub mod designed;
 pub mod extras;
 pub mod inline_images;
 pub mod nested;
@@ -151,6 +157,10 @@ pub struct MessageDisplay {
     pub details: Vec<(SharedString, SharedString)>,
     pub body: PreparedBody,
     pub attachments: Vec<AttachmentDisplay>,
+    /// The HTML part to show as designed (full HTML), when there is one
+    /// and "Prefer plain text" does not pick the plain part instead. Kept
+    /// raw (untrusted); only [`designed`] reads it.
+    pub html: Option<Arc<str>>,
     /// The body is not in the cache (offline, not downloaded yet).
     pub body_missing: bool,
     pub unread: bool,
@@ -168,6 +178,9 @@ pub struct LoadedThread {
     /// (R7) The `cid:` images the bodies show, to fetch after the thread is
     /// on screen.
     pub inline_requests: Vec<inline_images::InlineRequest>,
+    /// Messages shown as designed, laid out with the thread (empty until
+    /// [`designed::prelay`] ran; `None` for the others).
+    pub prelaid: Vec<Option<Arc<designed::Prelaid>>>,
 }
 
 /// One item of the reader's virtualised list. A conversation is flattened
@@ -185,6 +198,9 @@ pub enum ReaderRow {
         message: usize,
         row: BodyRow,
     },
+    /// The body of a message shown as designed (full HTML): one row, the
+    /// laid-out page as tall as its content.
+    Designed(usize),
     MessageBottom(usize),
     Footer,
 }
@@ -192,20 +208,23 @@ pub enum ReaderRow {
 impl ReaderRow {
     fn message(&self) -> Option<usize> {
         match self {
-            ReaderRow::Collapsed(m) | ReaderRow::MessageTop(m) | ReaderRow::MessageBottom(m) => {
-                Some(*m)
-            }
+            ReaderRow::Collapsed(m)
+            | ReaderRow::MessageTop(m)
+            | ReaderRow::Designed(m)
+            | ReaderRow::MessageBottom(m) => Some(*m),
             ReaderRow::Body { message, .. } => Some(*message),
             _ => None,
         }
     }
 }
 
-/// Flatten a conversation into list rows.
+/// Flatten a conversation into list rows. `designed` marks the messages
+/// shown as designed (full HTML); missing entries are readable.
 pub fn build_rows(
     messages: &[MessageDisplay],
     expanded: &[bool],
     quotes_shown: &HashSet<usize>,
+    designed: &[bool],
 ) -> Vec<ReaderRow> {
     let mut rows = vec![ReaderRow::Header, ReaderRow::Summary];
     for (index, display) in messages.iter().enumerate() {
@@ -214,6 +233,11 @@ pub fn build_rows(
             continue;
         }
         rows.push(ReaderRow::MessageTop(index));
+        if designed.get(index).copied().unwrap_or(false) {
+            rows.push(ReaderRow::Designed(index));
+            rows.push(ReaderRow::MessageBottom(index));
+            continue;
+        }
         rows.extend(
             display
                 .body
@@ -238,6 +262,7 @@ struct RowsKey {
     expanded: Vec<bool>,
     quotes: Vec<usize>,
     details: Vec<usize>,
+    designed: Vec<bool>,
 }
 
 /// Height assumed for rows that have not been drawn yet (scrollbar extent
@@ -354,6 +379,7 @@ impl MessageDisplay {
             details,
             body,
             attachments: AttachmentDisplay::for_message(&message.attachments),
+            html: None,
             body_missing: entry.body.is_none(),
             unread: message.is_unread(),
             draft: message.is_draft(),
@@ -403,6 +429,26 @@ fn load_cached_thread(
     incomplete.then(|| prepare_thread(service, detail, me, options))
 }
 
+/// The HTML a message would show as designed: its HTML part, unless
+/// "Prefer plain text" picks a plain part it has, or it is too large.
+pub fn designed_source(
+    body: &romail_core::MessageBody,
+    options: &RenderOptions,
+) -> Option<Arc<str>> {
+    let html = body
+        .html
+        .as_deref()
+        .filter(|html| !html.trim().is_empty())?;
+    let has_plain = body
+        .plain
+        .as_deref()
+        .is_some_and(|plain| !plain.trim().is_empty());
+    if (options.prefer_plain && has_plain) || html.len() > designed::MAX_DOCUMENT_BYTES {
+        return None;
+    }
+    Some(Arc::from(html))
+}
+
 fn prepare_thread(
     service: &dyn MailService,
     detail: ThreadDetail,
@@ -440,8 +486,26 @@ fn prepare_thread(
         .messages
         .iter()
         .zip(&bodies)
-        .map(|(entry, rendered)| MessageDisplay::build(entry, rendered, me, now))
+        .map(|(entry, rendered)| {
+            let mut display = MessageDisplay::build(entry, rendered, me, now);
+            display.html = entry
+                .body
+                .as_ref()
+                .and_then(|body| designed_source(body, options));
+            display
+        })
         .collect();
+    // A corpus `.eml` sample is shown as designed from its own HTML part.
+    #[cfg(feature = "screenshot")]
+    let mut messages = messages;
+    #[cfg(feature = "screenshot")]
+    if let Ok(path) = std::env::var("ROMAIL_READER_SAMPLE")
+        && path.ends_with(".eml")
+        && let Some(last) = messages.last_mut()
+    {
+        last.html =
+            sample::eml_message_body(&path).and_then(|body| designed_source(&body, options));
+    }
     let prepared: Vec<&PreparedBody> = messages.iter().map(|m| &m.body).collect();
     #[allow(unused_mut)]
     let mut inline_requests = inline_images::requests(&detail, &prepared);
@@ -469,6 +533,7 @@ fn prepare_thread(
         detail,
         messages,
         inline_requests,
+        prelaid: Vec::new(),
     }
 }
 
@@ -564,6 +629,8 @@ pub struct Reader {
     pictures_for: Vec<bool>,
     /// (R11) Attached messages opened in place: `(message, part id)`.
     nested: std::collections::HashMap<(MessageId, String), nested::NestedState>,
+    /// Full HTML ([`designed`]): what the reader knows about it.
+    designed: designed::DesignedState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -628,6 +695,7 @@ impl Reader {
             inline_requests: Vec::new(),
             pictures_for: Vec::new(),
             nested: Default::default(),
+            designed: designed::DesignedState::new(),
             _subscriptions: vec![
                 subscription,
                 extras_subscription,
@@ -729,18 +797,27 @@ impl Reader {
             all.sort_unstable();
             all
         };
+        let designed: Vec<bool> = (0..thread.messages.len())
+            .map(|index| self.shows_designed_in(&thread, index))
+            .collect();
         let key = RowsKey {
             thread: Arc::as_ptr(&thread) as usize,
             expanded: self.expanded.clone(),
             quotes: sorted(&self.quotes_shown),
             details: sorted(&self.details_open),
+            designed,
         };
         if key == self.rows_key {
             return;
         }
         let top = self.list.logical_scroll_top();
         let anchor = self.rows.get(top.item_ix).copied();
-        self.rows = build_rows(&thread.messages, &self.expanded, &self.quotes_shown);
+        self.rows = build_rows(
+            &thread.messages,
+            &self.expanded,
+            &self.quotes_shown,
+            &key.designed,
+        );
         self.rows_key = key;
         self.list
             .reset_with_uniform_height(self.rows.len(), px(ROW_HEIGHT_HINT));
@@ -1126,6 +1203,7 @@ impl Reader {
             self.thread = None;
             self.drop_pictures(cx);
             self.nested.clear();
+            self.designed.reset();
             self.loading = false;
             self.fetching_bodies = false;
             self.error = None;
@@ -1150,6 +1228,10 @@ impl Reader {
         let options = crate::integration::ui::backend(cx)
             .map(|backend| backend.config().reading.render_options())
             .unwrap_or_default();
+        // Normal-size mail shown as designed is laid out with the thread, so
+        // it appears laid out (no placeholder, no swap).
+        let prelay = self.designed_prelay(cx);
+        let early_prelay = prelay.clone();
         cx.spawn(async move |this, cx| {
             // Draw what the cache has at once (headers, snippets, the bodies
             // already downloaded); the rest follows from the network.
@@ -1163,6 +1245,7 @@ impl Reader {
                         early_me.as_deref(),
                         &early_options,
                     )
+                    .map(|thread| designed::prelay(thread, early_prelay.as_ref()))
                 })
                 .await;
             if let Some(thread) = early {
@@ -1184,6 +1267,7 @@ impl Reader {
             let loaded = cx
                 .background_spawn(async move {
                     load_thread(service.as_ref(), &key, me.as_deref(), &options)
+                        .map(|thread| designed::prelay(thread, prelay.as_ref()))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1202,6 +1286,7 @@ impl Reader {
                         });
                         if !same {
                             this.thread = None;
+                            this.designed.reset();
                             this.drop_pictures(cx);
                             this.header_chips.clear();
                         }
@@ -1291,6 +1376,7 @@ impl Reader {
         if !same {
             self.drop_pictures(cx);
             self.nested.clear();
+            self.designed.reset();
         }
         self.inline_requests = thread.inline_requests.clone();
         self.thread = Some(Arc::new(thread));
@@ -1660,6 +1746,16 @@ impl Reader {
     }
 
     fn copy_message(&mut self, _: &CopyMessage, _: &mut Window, cx: &mut Context<Self>) {
+        // Text selected in a message shown as designed is what is copied.
+        let selected = self
+            .thread
+            .as_ref()
+            .map_or(0, |thread| thread.messages.len());
+        if let Some(text) = (0..selected).find_map(|index| self.designed_selection(index)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            toast::show(Toast::copied("Copied the selected text"), cx);
+            return;
+        }
         let Some(message) = self
             .thread
             .as_ref()
@@ -2722,7 +2818,7 @@ impl Reader {
         // the full width of the pane.
         div()
             .w_full()
-            .child(self.render_row_content(row, &thread, focused, cx))
+            .child(self.render_row_content(row, &thread, focused, window, cx))
             .into_any_element()
     }
 
@@ -2731,10 +2827,14 @@ impl Reader {
         row: ReaderRow,
         thread: &Arc<LoadedThread>,
         focused: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match row {
             ReaderRow::Header => self.render_header(thread, cx),
+            ReaderRow::Designed(message) => {
+                self.render_designed(thread, message, focused, window, cx)
+            }
             ReaderRow::Summary => self.summary.clone().into_any_element(),
             ReaderRow::Footer => self.render_footer(cx),
             ReaderRow::Collapsed(index) | ReaderRow::MessageTop(index) => {
@@ -3091,61 +3191,118 @@ impl Reader {
                         }),
                 )
         });
-        let blocked = (display.body.blocked_remote_images > 0).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .text_size(text::XS)
-                .text_color(theme.text_faint)
-                .child(
-                    Icon::new(IconName::Info)
-                        .size(px(12.))
-                        .color(theme.text_faint),
+        // Remote images the readable view left out, and the switch between
+        // it and the message as designed.
+        let designed = self.shows_designed_in(thread, index);
+        let can_design = display.html.is_some();
+        let blocked_count = display.body.blocked_remote_images;
+        let notice_text = if designed {
+            let blocked_count = self
+                .designed_blocked_images(index)
+                .map_or(blocked_count, |count| count.min(u32::MAX as usize) as u32);
+            (!self.designed.remote && blocked_count > 0).then(|| {
+                format!(
+                    "{} not loaded (Settings > Reading).",
+                    format::count_noun(u64::from(blocked_count), "remote image", "remote images")
                 )
-                .child(div().flex_1().min_w_0().child(a11y::text(
-                    ("message-blocked", index),
-                    format!(
-                        "{} not loaded. Romail never loads remote content.",
-                        format::count_noun(
-                            u64::from(display.body.blocked_remote_images),
-                            "remote image",
-                            "remote images"
+            })
+        } else {
+            (blocked_count > 0).then(|| {
+                format!(
+                    "{} not loaded. The readable view never loads remote content.",
+                    format::count_noun(u64::from(blocked_count), "remote image", "remote images")
+                )
+            })
+        };
+        let has_notice = notice_text.is_some();
+        let blocked =
+            (has_notice || can_design).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .text_size(text::XS)
+                    .text_color(theme.text_faint)
+                    .children(notice_text.map(|notice| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .child(
+                                Icon::new(IconName::Info)
+                                    .size(px(12.))
+                                    .color(theme.text_faint),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(a11y::text(("message-blocked", index), notice)),
+                            )
+                    }))
+                    .when(can_design, |row| {
+                        row.when(!has_notice, |row| row.child(div().flex_1())).child(
+                        Button::new(
+                            ("message-designed-toggle", index),
+                            if designed {
+                                "Readable view"
+                            } else {
+                                "Show as designed"
+                            },
                         )
-                    ),
-                )))
-        });
+                        .small()
+                        .ghost()
+                        .tooltip(
+                            if designed {
+                                "Show this message in Romail's readable view, which loads nothing remote"
+                            } else {
+                                "Show this message as its sender designed it (full HTML)"
+                            },
+                            None,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.toggle_designed(index, cx);
+                        })),
+                    )
+                    })
+            });
         // (R6) A body that is mostly images (never loaded) says so and
         // offers its first link, so it is not a dead end.
-        let mostly_images = display.body.mostly_images.clone().map(|link| {
-            let url = link.url.clone();
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::S2)
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::MD)
-                .bg(theme.surface_hover)
-                .text_size(text::SM)
-                .text_color(theme.text_muted)
-                .child(a11y::text(
-                    ("message-mostly-images", index),
-                    "This message is mostly images, which Romail does not load.",
-                ))
-                .child(
-                    Button::new(("message-open-link", index), format!("Open {}", link.host))
-                        .small()
-                        .icon(IconName::Link)
-                        .tooltip(link.tooltip.clone(), None)
-                        .on_click(move |_, _, cx| {
-                            if is_safe_link(&url) {
-                                cx.open_url(&url);
-                            }
-                        }),
-                )
-        });
+        let mostly_images = (!designed)
+            .then_some(())
+            .and(display.body.mostly_images.clone())
+            .map(|link| {
+                let url = link.url.clone();
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::S2)
+                    .px(space::S3)
+                    .py(space::S2)
+                    .rounded(radius::MD)
+                    .bg(theme.surface_hover)
+                    .text_size(text::SM)
+                    .text_color(theme.text_muted)
+                    .child(a11y::text(
+                        ("message-mostly-images", index),
+                        "This message is mostly images, which Romail does not load.",
+                    ))
+                    .child(
+                        Button::new(("message-open-link", index), format!("Open {}", link.host))
+                            .small()
+                            .icon(IconName::Link)
+                            .tooltip(link.tooltip.clone(), None)
+                            .on_click(move |_, _, cx| {
+                                if is_safe_link(&url) {
+                                    cx.open_url(&url);
+                                }
+                            }),
+                    )
+            });
         // The body follows as list rows of its own; only the note that
         // there is none belongs to this segment.
         let no_body = display.body.is_empty().then(|| {
@@ -3587,7 +3744,9 @@ impl Render for Reader {
         }
 
         // A message to bring to the top of the pane.
+        self.sync_designed_settings(cx);
         self.sync_rows();
+        self.release_designed();
         // (R7) A message just expanded fetches its inline images.
         if self.thread.is_some() && self.pictures_for != self.expanded {
             self.load_visible_pictures(cx);

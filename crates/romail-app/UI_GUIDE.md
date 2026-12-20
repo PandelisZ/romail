@@ -188,6 +188,11 @@ entry points (or change them and the shell call site together).
 2. **Mail content is untrusted.** Views draw `RenderedBody` blocks from
    `MailService::render_body`; they never render HTML, fetch remote content
    or follow a link without a click (`reader::is_safe_link` limits schemes).
+   The single exception is the full HTML view (`reader::designed`, on by
+   default; the readable view is the alternative),
+   which lays the sanitised HTML out with litehtml (`romail-html`) and
+   paints the recorded draw calls itself; see ARCHITECTURE.md section 5
+   rule 1.
    Text handed to the AI engine goes in as data (`AiThread`), and nothing the
    model returns is applied without the user asking.
 3. **Single-letter shortcuts live in `MailNav`.** A text field must never be

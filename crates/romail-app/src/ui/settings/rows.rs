@@ -142,6 +142,9 @@ pub enum RowId {
     // ---- general: mail app and reading (A3, R1) ----
     MakeDefaultMailApp,
     PreferPlainText,
+    /// Full HTML ("Show emails as designed") and its remote images.
+    FullHtml,
+    LoadRemoteImages,
     // ---- general: start-up, updates, sender pictures (round 4) ----
     OpenAtLogin,
     UpdatesAutoCheck,

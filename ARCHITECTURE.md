@@ -677,14 +677,31 @@ Client id/secret come only from the user (Settings UI, config file, or env
 
 Mail is hostile input. These rules are not negotiable.
 
-1. **No HTML rendering, no remote content, no scripts.** `MessageBody::html`
-   is stored raw and is only ever fed to `render_body`, which parses it and
-   emits `RenderedBody` (blocks of text spans with a fixed set of style flags).
-   No network request is ever made because of message content: remote images
-   become `ImagePlaceholder`, tracking pixels vanish, CSS is ignored,
+1. **No scripts; remote content only in full HTML, as the user chose.**
+   `MessageBody::html` is stored raw. The readable view feeds it to
+   `render_body`, which parses it and emits `RenderedBody` (blocks of text
+   spans with a fixed set of style flags). That view makes no network request
+   because of message content: remote images become `ImagePlaceholder`,
+   tracking pixels vanish, CSS is ignored,
    `<script>/<style>/<iframe>/<object>/<form>` content is dropped.
+   The one exception is full HTML (`[reading] full_html`, on by default;
+   `crates/romail-html`, `romail-app/src/ui/reader/designed.rs`). The HTML
+   goes through litehtml's email preparation (charset decoding, legacy
+   attributes to CSS, its sanitiser: no `script`, `iframe`, `object`,
+   `embed`, `form` or `on*` attribute, no style sheet `<link>`), is laid out
+   by litehtml (C++, vendored, no script engine) on a background thread and
+   drawn by a GPUI element from the recorded draw calls. `import_css`
+   returns nothing, so no style sheet or font is ever fetched. Images:
+   `cid:` from the message's own parts, `data:`, and `http(s)` only when
+   `[reading] load_remote_images` is on (the default): HTTPS only (`http`
+   upgraded), no cookies, no Referer, public addresses only, capped in
+   size, through one background fetcher with a per-host limit and a disk
+   cache (`mail-images/` in the data directory). A link opens only on a
+   click, through the reader's normal link path (rule 2). TLS validation is
+   never relaxed.
 2. **Links open only on explicit user action** (click/keyboard on a link, with
-   the real target shown). Only `http:`, `https:` and `mailto:` survive
+   the real target shown). Only `http:`, `https:` and `mailto:` (and, in
+   full HTML, `tel:` with a plausible number) survive
    sanitisation; `javascript:`, `data:`, `file:` and friends are dropped. When
    the visible text looks like a URL that differs from the target, show the
    target.

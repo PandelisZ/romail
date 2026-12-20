@@ -187,6 +187,11 @@ impl Paths {
     pub fn avatar_cache_dir(&self) -> PathBuf {
         self.data_dir.join("avatars")
     }
+    /// Remote images of mail shown as designed (full HTML), as fetched:
+    /// one file per URL (named by its SHA-256), trimmed oldest first.
+    pub fn mail_image_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("mail-images")
+    }
 
     /// Create `data_dir` (and parents) if needed.
     pub fn ensure(&self) -> Result<()> {
@@ -464,12 +469,36 @@ impl Default for UiConfig {
 }
 
 /// **(Round 4, R1/R2)** `[reading]`: how message bodies are shown.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReadingConfig {
     /// "Prefer plain text": render the `text/plain` part whenever a message
-    /// has one (default off: the HTML part wins unless degenerate).
+    /// has one (default off: the HTML part wins unless degenerate). Wins
+    /// over [`ReadingConfig::full_html`] when the message has a plain part.
     pub prefer_plain_text: bool,
+    /// "Show emails as designed (full HTML)": HTML mail is laid out by an
+    /// HTML/CSS engine (litehtml, `romail-html`) and drawn by the app, as
+    /// its sender designed it. Nothing in it runs and no link is followed
+    /// without a click. **On by default** (user decision), also for a
+    /// config file written before the key existed; off shows the readable
+    /// renderer (text restyled for reading, no remote images).
+    pub full_html: bool,
+    /// "Load remote images": let a message shown as designed load its
+    /// `http(s)` images (HTTPS only, `http` upgraded; never cookies). **On
+    /// by default** (user decision); off blocks every remote load. The
+    /// readable renderer never loads remote images either way.
+    #[serde(alias = "full_html_remote_images")]
+    pub load_remote_images: bool,
+}
+
+impl Default for ReadingConfig {
+    fn default() -> Self {
+        Self {
+            prefer_plain_text: false,
+            full_html: true,
+            load_remote_images: true,
+        }
+    }
 }
 
 impl ReadingConfig {
@@ -677,6 +706,44 @@ mod tests {
         assert!(!c.demo);
         let err = c.google.require_client_id().unwrap_err();
         assert!(matches!(err, Error::Config(ref m) if m.contains("ROMAIL_GOOGLE_CLIENT_ID")));
+    }
+
+    /// `[reading]`: full HTML and its remote images default on, and a
+    /// config written before the settings existed gets them on too.
+    #[test]
+    fn full_html_is_on_by_default_and_round_trips() {
+        let reading = ReadingConfig::default();
+        assert!(reading.full_html);
+        assert!(reading.load_remote_images);
+        assert!(!reading.prefer_plain_text);
+        assert_eq!(AppConfig::default().reading, reading);
+
+        // Old configs: no new keys, or no `[reading]` at all.
+        let old: AppConfig = toml::from_str("[reading]\nprefer_plain_text = true\n").unwrap();
+        assert!(old.reading.prefer_plain_text);
+        assert!(old.reading.full_html);
+        assert!(old.reading.load_remote_images);
+        // The key this setting had before it was renamed still loads.
+        let renamed: AppConfig =
+            toml::from_str("[reading]\nfull_html_remote_images = false\n").unwrap();
+        assert!(!renamed.reading.load_remote_images);
+        let none: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(none.reading, ReadingConfig::default());
+
+        let chosen = ReadingConfig {
+            prefer_plain_text: false,
+            full_html: false,
+            load_remote_images: false,
+        };
+        let config = AppConfig {
+            reading: chosen.clone(),
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("full_html = false"), "{text}");
+        assert!(text.contains("load_remote_images = false"), "{text}");
+        let back: AppConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.reading, chosen);
     }
 
     /// Only the user's own data directory reaches the existing Keychain

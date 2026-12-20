@@ -42,8 +42,15 @@ romail-platform.workspace = true
 # Round 4: the canvas engine (ui/canvas) and avatars (ui/components/avatar*).
 romail-canvas.workspace = true
 romail-avatars.workspace = true
+# Full-HTML mail layout (litehtml) for "Show emails as designed".
+romail-html.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 anyhow.workspace = true
+# `data:` URIs for the inline images of full-HTML mail (reader/designed.rs).
+base64.workspace = true
+# Names of the remote-image cache files (full HTML).
+sha2.workspace = true
+url.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 futures.workspace = true

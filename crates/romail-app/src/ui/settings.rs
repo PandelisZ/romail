@@ -1185,6 +1185,10 @@ impl Settings {
             (R::PreferPlainText, V::Bool(on)) => {
                 self.config(cx, |c| c.reading.prefer_plain_text = on);
             }
+            (R::FullHtml, V::Bool(on)) => self.config(cx, |c| c.reading.full_html = on),
+            (R::LoadRemoteImages, V::Bool(on)) => {
+                self.config(cx, |c| c.reading.load_remote_images = on);
+            }
             (R::MakeDefaultMailApp, V::Press) => chrome::make_default_mail_app(cx),
             (R::OpenAtLogin, V::Bool(on)) => chrome::set_open_at_login(on, cx),
             (R::UpdatesAutoCheck, V::Bool(on)) => {

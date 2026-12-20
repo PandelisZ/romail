@@ -290,6 +290,18 @@ pub struct Theme {
     pub text_selection: Hsla,
     /// Fully transparent (for "no fill" branches).
     pub clear: Hsla,
+    /// The page a mail shown as designed (full HTML) is drawn on: white in
+    /// both modes, because senders design for white and the HTML is never
+    /// inverted.
+    pub mail_page: Hsla,
+    /// Quiet text on [`Theme::mail_page`] ("Loading…").
+    pub mail_page_text: Hsla,
+    /// Where an image of a page shown as designed is loading, blocked or
+    /// broken.
+    pub mail_page_placeholder: Hsla,
+    /// Selected text on [`Theme::mail_page`] (the page is light in both
+    /// modes).
+    pub mail_page_selection: Hsla,
     /// Fill of a raised control (secondary button, search field, segmented
     /// control) on any surface, glass included.
     pub control_fill: Hsla,
@@ -643,6 +655,10 @@ impl Theme {
             selection_inactive,
             text_selection: tint(if dark { 0.42 } else { 0.28 }),
             clear: ink.alpha(0.),
+            mail_page: gpui::white(),
+            mail_page_text: gpui::hsla(0., 0., 0.42, 1.),
+            mail_page_placeholder: gpui::hsla(0., 0., 0.5, 0.12),
+            mail_page_selection: gpui::hsla(0.58, 0.9, 0.55, 0.3),
             control_fill,
             control_fill_hover,
             border_subtle,

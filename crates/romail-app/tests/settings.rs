@@ -1776,3 +1776,25 @@ fn the_model_picker_works_with_the_mouse(cx: &mut TestAppContext) {
         Some("roder/supergrok/grok-4.7")
     );
 }
+
+#[gpui::test]
+fn full_html_and_remote_images_are_on_by_default(cx: &mut TestAppContext) {
+    // Offered everywhere (litehtml, drawn by the app); both on by default,
+    // the readable view one switch away.
+    let (settings, _provider, cx) = open_settings(Page::General, cx);
+    let full = row(&settings, &RowId::FullHtml, cx).expect("the full HTML row");
+    assert_eq!(full.label, "Show emails as designed (full HTML)");
+    assert!(!full.disabled);
+    let remote = row(&settings, &RowId::LoadRemoteImages, cx).expect("the remote row");
+    assert_eq!(remote.label, "Load remote images");
+    assert!(!remote.disabled);
+    assert!(config(cx).reading.full_html);
+    assert!(config(cx).reading.load_remote_images);
+
+    select(&settings, RowId::FullHtml, cx);
+    keys(cx, "enter");
+    assert!(!config(cx).reading.full_html);
+    select(&settings, RowId::LoadRemoteImages, cx);
+    keys(cx, "enter");
+    assert!(!config(cx).reading.load_remote_images);
+}

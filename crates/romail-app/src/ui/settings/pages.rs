@@ -234,6 +234,32 @@ impl Settings {
             )
             .help("Show the plain-text version of a message when it has one."),
         );
+        // Full HTML ("Show emails as designed") and its remote images.
+        rows.push(
+            Row::toggle(
+                RowId::FullHtml,
+                "Show emails as designed (full HTML)",
+                config.reading.full_html,
+            )
+            .help(
+                "HTML mail is laid out as its sender designed it, on a white page. Nothing \
+                 in it runs and links open in your browser. Turn this off to read mail in \
+                 Romail's readable view instead: the text restyled for reading, without \
+                 remote images. Each message can switch either way.",
+            ),
+        );
+        rows.push(
+            Row::toggle(
+                RowId::LoadRemoteImages,
+                "Load remote images",
+                config.reading.load_remote_images,
+            )
+            .help(
+                "Pictures from the sender's servers in messages shown as designed, over \
+                 HTTPS and without cookies. Loading them can tell the sender when and \
+                 where a message was opened. Off blocks every remote load.",
+            ),
+        );
         // A18 / avatars: where sender pictures come from.
         rows.push(Row::header("Sender pictures"));
         rows.push(
