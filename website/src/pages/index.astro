@@ -2,7 +2,9 @@
 import ScreenshotViewer from "../ScreenshotViewer.astro";
 import Speed from "../Speed.astro";
 import { Image, getImage } from "astro:assets";
-import feed from "../../../appcast.xml?raw";
+import { repo, version, minimum, release, download } from "../release";
+import Header from "../Header.astro";
+import Metadata from "../Metadata.astro";
 import icon from "../../../assets/app-icon/app-icon-256.webp";
 import paper from "../../../assets/app-icon/Romail.icon/Assets/paper.png";
 import inbox from "../../../docs/screenshots/theme/light-on-bright-inbox.png";
@@ -13,16 +15,6 @@ import search from "../../../docs/screenshots/search.png";
 import "../style.css";
 
 const texture = await getImage({ src: paper, format: "webp", quality: 85 });
-const repo = "https://github.com/PandelisZ/romail";
-const latest = feed.split("<item>")[1]?.split("</item>")[0] ?? "";
-const minimum = latest
-  .match(/<sparkle:minimumSystemVersion>([\d.]+)</)?.[1]
-  ?.replace(/\.0$/, "");
-if (!minimum) throw new Error("Missing macOS requirement in appcast.xml");
-const version = latest.match(/<sparkle:shortVersionString>([\d.]+)</)?.[1];
-if (!version) throw new Error("Missing release version in appcast.xml");
-const download =
-  repo + "/releases/download/v" + version + "/Romail-" + version + ".dmg";
 const tour = [
   [
     "One inbox",
@@ -81,10 +73,6 @@ const features = [
     "With the optional Roder assistant, see which messages need a reply and ask for a first draft.",
   ],
 ];
-const release = repo + "/releases/tag/v" + version;
-const title = "Romail — A free Gmail app for Mac";
-const description =
-  "Bring your Gmail accounts together in a fast, open-source desktop app with local search, keyboard shortcuts and scheduled sending.";
 ---
 
 <!doctype html>
@@ -93,41 +81,18 @@ const description =
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width" />
     <link rel="preload" as="image" href={texture.src} />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:image" content={new URL(paper.src, Astro.site)} />
-    <link rel="canonical" href={Astro.url} />
-    <link rel="icon" href={icon.src} />
+    <Metadata page="home" />
   </head>
   <body id="top" style={`--texture:url(${texture.src})`}>
-    <a class="skip" href="#main">
-      Skip to content
-    </a>
-    <header class="wrap">
-      <a class="brand" href="#top">
-        <img src={icon.src} width="52" height="52" alt="" />
-        Romail
-      </a>
-      <nav aria-label="Main">
-        <a href="#tour">Tour</a>
-        <a href="#features">Features</a>
-        <a href={import.meta.env.BASE_URL + "changelog/"}>What’s new</a>
-        <a href="#faq">FAQ</a>
-      </nav>
-      <a class="get-app" href="#download">
-        Get Romail ↓
-      </a>
-    </header>
+    <Header />
     <main id="main">
       <section class="hero">
         <h1>
           Fast mail. <em>Full focus.</em>
         </h1>
         <p>
-          One Mac app for all your Gmail accounts. <br />
-          Search offline and clear your inbox from the keyboard.
+          Romail is a free, open-source Gmail app for Mac. <br />
+          Search across accounts and clear your inbox from the keyboard.
         </p>
         <div class="actions">
           <a class="button" href={download}>
@@ -255,7 +220,7 @@ const description =
           Before you <em>download.</em>
         </h2>
         <div>
-          <details open>
+          <details id="compatibility" open>
             <summary>Will it work with my Mac and Gmail account?</summary>
             <p>
               The current download runs on Macs with Apple silicon and macOS{" "}
@@ -280,7 +245,11 @@ const description =
               </a>{" "}
               for Romail. Choose Add Account in Romail and enter your Gmail
               address and that app password. Keep your usual Google password
-              private.
+              private.{" "}
+              <a href={import.meta.env.BASE_URL + "gmail-setup/"}>
+                See the illustrated Gmail setup guide
+              </a>
+              .
             </p>
             <p>
               If your account doesn’t allow app passwords, you can{" "}
@@ -298,7 +267,7 @@ const description =
               .
             </p>
           </details>
-          <details>
+          <details id="privacy">
             <summary>Where does my mail go?</summary>
             <p>
               Romail connects directly to Gmail and keeps a copy of synced
@@ -311,7 +280,7 @@ const description =
               block them.
             </p>
           </details>
-          <details>
+          <details id="ai">
             <summary>Can I use Romail without AI?</summary>
             <p>
               Yes. Reading, writing, searching and organising mail all work
@@ -321,7 +290,7 @@ const description =
               provider.
             </p>
           </details>
-          <details>
+          <details id="offline">
             <summary>What works offline?</summary>
             <p>
               Read and search messages already on your Mac and archive threads
@@ -330,7 +299,7 @@ const description =
               scheduled messages.
             </p>
           </details>
-          <details>
+          <details id="pricing">
             <summary>What does Romail cost?</summary>
             <p>
               Romail is free and <a href={repo}>open source</a>. There’s no
@@ -366,6 +335,7 @@ const description =
         Romail
       </a>
       <a href={repo}>GitHub</a>
+      <a href={import.meta.env.BASE_URL + "gmail-setup/"}>Gmail setup</a>
       <a href="#mission">Mission</a>
       <a href={import.meta.env.BASE_URL + "changelog/"}>Changelog</a>
       <a href={repo + "/issues"}>Report a problem</a>
@@ -425,15 +395,16 @@ const description =
             });
           }),
       );
-      const openSetup = () => {
-        document.querySelector<HTMLDetailsElement>("#setup")!.open = true;
+      const openAnswer = () => {
+        const section = document.getElementById(location.hash.slice(1));
+        if (section instanceof HTMLDetailsElement) section.open = true;
       };
-      if (location.hash === "#setup") openSetup();
-      addEventListener("hashchange", () => {
-        if (location.hash === "#setup") openSetup();
-      });
+      openAnswer();
+      addEventListener("hashchange", openAnswer);
       document.querySelector<HTMLAnchorElement>('a[href="#setup"]')!.onclick =
-        openSetup;
+        () => {
+          document.querySelector<HTMLDetailsElement>("#setup")!.open = true;
+        };
       const links =
         document.querySelectorAll<HTMLAnchorElement>('nav a[href^="#"]');
       const updateSection = () => {

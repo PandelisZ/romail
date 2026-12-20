@@ -6,6 +6,8 @@ import sendLater from "../../../docs/screenshots/compose-rich-send-later.png";
 import icon from "../../../assets/app-icon/app-icon-256.webp";
 import paper from "../../../assets/app-icon/Romail.icon/Assets/paper.png";
 import ScreenshotViewer from "../ScreenshotViewer.astro";
+import Header from "../Header.astro";
+import Metadata from "../Metadata.astro";
 import entries from "../changelog.json";
 import "../style.css";
 
@@ -25,9 +27,6 @@ const date = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "long",
   timeZone: "UTC",
 });
-const title = "What’s new in Romail — Changelog";
-const description =
-  "See what’s changed in Romail for Mac, with screenshots and shortcuts for each release.";
 ---
 
 <!doctype html>
@@ -35,37 +34,10 @@ const description =
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width" />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta
-      property="og:image"
-      content={new URL(updates[0].shot.src, Astro.site)}
-    />
-    <link rel="canonical" href={Astro.url} />
-    <link rel="icon" href={icon.src} />
+    <Metadata page="log" />
   </head>
   <body id="top" style={`--texture:url(${texture.src})`}>
-    <a class="skip" href="#main">
-      Skip to content
-    </a>
-    <header class="wrap">
-      <a class="brand" href={home}>
-        <img src={icon.src} width="52" height="52" alt="" /> Romail
-      </a>
-      <nav aria-label="Main">
-        <a href={home + "#tour"}>Tour</a>
-        <a href={home + "#features"}>Features</a>
-        <a href={home + "changelog/"} aria-current="page">
-          What’s new
-        </a>
-        <a href={home + "#faq"}>FAQ</a>
-      </nav>
-      <a class="get-app" href={home + "#download"}>
-        Get Romail ↗
-      </a>
-    </header>
+    <Header />
     <main id="main">
       <div class="mast">
         <div class="wrap">
@@ -73,6 +45,7 @@ const description =
             What’s <em>new.</em>
           </h1>
           <p>
+            Romail {updates[0].version} is the latest release in this changelog.
             On your Mac, choose <strong>Romail → Check for Updates…</strong> to
             get the latest version.
           </p>

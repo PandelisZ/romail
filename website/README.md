@@ -29,3 +29,17 @@ Run the check and `npm run build`. In the preview, test
 `/romail/changelog/#vX.Y.Z`, screenshot zoom, and navigation back to
 the homepage at desktop and phone widths. The daily Codex check uses
 the same procedure. If there is no new release, no edits are needed.
+
+## Search and link previews
+
+`src/Metadata.astro` renders each page’s canonical URL, Open Graph and X
+cards, and JSON-LD into the initial HTML. Keep the app facts in sync with
+the visible copy. The release feed supplies the version, download URL and
+macOS minimum for the site and the plain-text guide at `/romail/llms.txt`.
+The generated sitemap is at `/romail/sitemap-index.xml`.
+
+Run `npm run cards` with Google Chrome installed to regenerate the three
+1200 × 630 JPEGs from local artwork, screenshots and fonts. Review and
+commit the files in `src/cards/`. Astro fingerprints the URLs, so changing
+the artwork also changes the image URL. The Pages build uses those files
+and needs no browser.

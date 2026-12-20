@@ -4,7 +4,7 @@
 
 **A free, open-source Gmail app for Mac.** Search across accounts, reply from the keyboard and keep working when the connection drops.
 
-**[Download for Mac](https://github.com/PandelisZ/romail/releases/latest)** · [Take the tour](https://pandelisz.github.io/romail/#tour) · [Try the shortcuts](https://pandelisz.github.io/romail/#shortcuts) · [What’s new](https://pandelisz.github.io/romail/changelog/) · [Setup](#use-it-with-gmail) · [Build from source](#build)
+**[Download for Mac](https://github.com/PandelisZ/romail/releases/latest)** · [Take the tour](https://pandelisz.github.io/romail/#tour) · [Try the shortcuts](https://pandelisz.github.io/romail/#shortcuts) · [What’s new](https://pandelisz.github.io/romail/changelog/) · [Setup](https://pandelisz.github.io/romail/gmail-setup/) · [Build from source](#build)
 
 [Version 0.2.1](https://github.com/PandelisZ/romail/releases/tag/v0.2.1) is signed and notarized for **Apple silicon Macs running macOS 14 or later**.
 
