@@ -40,12 +40,16 @@ use std::time::Duration;
 pub const COLUMN_WIDTH: f32 = 780.;
 /// The left gutter (drag handle, cursor bar) and the right margin.
 pub const GUTTER: f32 = 34.;
-/// Room under the document (the list's bottom padding) so the ask bar
-/// never covers the last block or the one under the cursor.
-const BOTTOM_ROOM: f32 = 96.;
 /// The ask bar: its height and its distance from the pane's bottom.
 const ASK_BAR_HEIGHT: f32 = 42.;
 const ASK_BAR_BOTTOM: f32 = 20.;
+/// Room under the document (the list's bottom padding): the ask bar and a
+/// margin above it, so the last block scrolls fully clear of the bar (and
+/// of the fade behind it), as does the block under the cursor.
+const BOTTOM_ROOM: f32 = ASK_BAR_BOTTOM + ASK_BAR_HEIGHT + 40.;
+/// The fade behind the ask bar: content scrolling under the bar dissolves
+/// into the page instead of colliding with it.
+const ASK_SCRIM_HEIGHT: f32 = ASK_BAR_BOTTOM + ASK_BAR_HEIGHT + 30.;
 /// How far above the pane's bottom something floating (the toasts) must
 /// sit to clear the ask bar, with a 12 px gap.
 pub const ASK_BAR_CLEARANCE: Pixels = px(ASK_BAR_BOTTOM + ASK_BAR_HEIGHT + 12.);
@@ -202,21 +206,161 @@ fn text_scale(block: &Block) -> (Pixels, Pixels, FontWeight) {
     }
 }
 
-/// Space above a block, by what it is and what precedes it.
+/// Blocks drawn as a card (a section of their own).
+fn is_card(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::Timeline { .. }
+            | Block::SenderStack { .. }
+            | Block::Chart { .. }
+            | Block::Stats { .. }
+            | Block::ActionLog { .. }
+            | Block::ThreadEmbed { .. }
+            | Block::Callout { .. }
+            | Block::Code { .. }
+    )
+}
+
+/// Space above a block, by what it is and what precedes it. One rhythm
+/// for the page: sections (a heading, or a card after text) get room
+/// above, what belongs together (a heading and its content, a run of
+/// list items or of conversation cards) sits close.
 fn space_above(block: &Block, previous: Option<&Block>) -> Pixels {
     let list = |b: &Block| model::is_list_block(b);
     match (block, previous) {
-        (_, None) => px(28.),
-        (Block::Heading { level: 1, .. }, _) => px(22.),
-        (Block::Heading { level: 2, .. }, _) => px(26.),
-        (Block::Heading { .. }, _) => px(16.),
+        (_, None) => px(32.),
+        (Block::Heading { level: 1, .. }, _) => px(24.),
+        (Block::Heading { level: 2, .. }, _) => px(32.),
+        (Block::Heading { .. }, _) => px(20.),
         (Block::Ask { .. }, _) => px(20.),
+        // A run of to-dos is one card: its rows touch.
+        (Block::Todo { .. }, Some(Block::Todo { .. })) => px(0.),
         (b, Some(p)) if list(b) && list(p) => px(2.),
-        (_, Some(Block::Heading { .. })) => px(6.),
+        (_, Some(Block::Heading { .. })) => px(10.),
         (Block::Paragraph { .. }, Some(Block::Paragraph { .. })) => px(8.),
         (Block::ThreadEmbed { .. }, Some(Block::ThreadEmbed { .. })) => px(10.),
-        _ => px(12.),
+        (b, Some(p)) if is_card(b) && is_card(p) => px(14.),
+        // A card (or the to-do card) after running text starts a section.
+        (b, Some(_)) if is_card(b) || matches!(b, Block::Todo { .. }) => px(20.),
+        _ => px(14.),
     }
+}
+
+/// A timeline row: the title's line height and the row's vertical padding.
+const TIMELINE_LINE: f32 = 20.;
+const TIMELINE_PAD: f32 = 6.;
+
+/// The title row of a card section (timeline, actions taken): a small
+/// icon tile and the title at the card-title size, padded like the rows
+/// under it. `tint` colours the tile (neutral when `None`).
+fn card_title(icon: IconName, tint: Option<Hsla>, title: &str, theme: &Theme) -> gpui::Div {
+    let (fill, ink) = match tint {
+        Some(color) => (color.opacity(0.15), color),
+        None => (theme.surface_active, theme.text_muted),
+    };
+    div()
+        .px(space::S2)
+        .pb(space::S2)
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .child(
+            div()
+                .flex_none()
+                .size(px(22.))
+                .rounded(radius::SM)
+                .bg(fill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icon).size(px(13.)).color(ink)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(text::BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(title.to_owned()),
+        )
+}
+
+/// A sender stack's discs and how much each overlaps the one before.
+const STACK_DISC: f32 = 32.;
+const STACK_OVERLAP: f32 = 9.;
+
+/// Height of the drag grip in the gutter.
+const GRIP: f32 = 20.;
+/// Vertical padding of a to-do inside its group card: the run's ends, and
+/// between two to-dos (half on each).
+const TODO_CARD_END: f32 = 10.;
+const TODO_CARD_GAP: f32 = 2.;
+
+/// How far down the gutter's grip sits so it centres on the block's first
+/// line of text, or on its card's title row.
+fn handle_offset(block: &Block, first_todo_in_card: bool) -> Pixels {
+    let on_line = |line: Pixels| (line - px(GRIP)) / 2.;
+    match block {
+        Block::Todo { .. } => {
+            let (_, line, _) = text_scale(block);
+            let pad = if first_todo_in_card {
+                TODO_CARD_END
+            } else {
+                TODO_CARD_GAP
+            };
+            on_line(line) + px(pad)
+        }
+        Block::Heading { .. }
+        | Block::Paragraph { .. }
+        | Block::Bullet { .. }
+        | Block::Numbered { .. }
+        | Block::Quote { .. }
+        | Block::Ask { .. } => {
+            let (_, line, _) = text_scale(block);
+            on_line(line).max(px(0.))
+        }
+        // Card padding, then a title row about 22 high.
+        Block::Callout { .. } => px(12.) + on_line(px(24.)),
+        Block::Code { .. } => px(10.),
+        Block::Divider => on_line(px(24.)),
+        _ => px(12.) + on_line(px(22.)),
+    }
+}
+
+/// A to-do inside the card its run forms: the card's fill and edges, the
+/// top corners on the first to-do, the bottom ones on the last, so the
+/// rows (each its own list item) join into one card. The selection is
+/// drawn as the card's fill.
+fn todo_frame(
+    content: AnyElement,
+    first: bool,
+    last: bool,
+    selected: bool,
+    focused: bool,
+    theme: &Theme,
+) -> AnyElement {
+    let fill = if !selected {
+        theme.surface_raised
+    } else if focused {
+        crate::theme::composite(theme.selection, theme.surface_raised)
+    } else {
+        crate::theme::composite(theme.selection_inactive, theme.surface_raised)
+    };
+    div()
+        .w_full()
+        .px(space::S3)
+        .pt(px(if first { TODO_CARD_END } else { TODO_CARD_GAP }))
+        .pb(px(if last { TODO_CARD_END } else { TODO_CARD_GAP }))
+        .bg(fill)
+        .border_color(theme.border_subtle)
+        .border_l_1()
+        .border_r_1()
+        .when(first, |el| el.border_t_1().rounded_t(radius::PANEL))
+        .when(last, |el| el.border_b_1().rounded_b(radius::PANEL))
+        .child(content)
+        .into_any_element()
 }
 
 impl CanvasView {
@@ -245,15 +389,22 @@ impl CanvasView {
 
     pub(super) fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
-        // The week strip gives way in narrow windows (the chevrons and
-        // `[` / `]` stay), so the header never pushes the pane wider.
-        let strip_days = model::strip_days(f32::from(window.viewport_size().width));
+        // The week strip gives way in a narrow pane (the chevrons and
+        // `[` / `]` stay), so the header never pushes the pane wider and
+        // the subtitle keeps its room. The pane, not the window: the
+        // sidebar and the assistant share the window. Before the first
+        // layout, guess the pane from the window.
+        let pane = match self.pane_width.get() {
+            w if w > 0. => w,
+            _ => f32::from(window.viewport_size().width) - 240.,
+        };
+        let strip_days = model::strip_days(pane);
         let running = !self.running_runs().is_empty();
         let (title, subtitle): (String, String) = match &self.target {
             Target::Day(day) => {
                 let title = model::day_title(*day, self.today);
                 let mut subtitle = if *day == self.today || title != model::day_long(*day) {
-                    model::day_long(*day)
+                    model::day_subtitle(*day, self.today)
                 } else {
                     String::new()
                 };
@@ -261,7 +412,7 @@ impl CanvasView {
                     if !subtitle.is_empty() {
                         subtitle.push_str("  ·  ");
                     }
-                    subtitle.push_str(&format!("Briefing written at {}", clock(at)));
+                    subtitle.push_str(&format!("Written at {}", clock(at)));
                 }
                 (title, subtitle)
             }
@@ -302,6 +453,7 @@ impl CanvasView {
                 )
         };
         let actions = div()
+            .flex_none()
             .flex()
             .items_center()
             .gap(space::S1)
@@ -382,17 +534,38 @@ impl CanvasView {
                         }
                     }),
             );
+        // Measures the pane for the next frame; when the strip drawn does
+        // not fit what was measured (a resize, the assistant opening), one
+        // more frame draws the right one.
+        let measure = {
+            let cell = self.pane_width.clone();
+            gpui::canvas(
+                move |bounds, window, _| {
+                    let width = f32::from(bounds.size.width);
+                    cell.set(width);
+                    if model::strip_days(width) != strip_days {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
         div()
+            .relative()
             .flex_none()
             .w_full()
-            .h(px(64.))
+            .min_h(px(64.))
             .px(space::S5)
+            .py(space::S2)
             .flex()
             .items_center()
             .gap(space::S4)
             .bg(theme.glass_chrome)
             .border_b_1()
             .border_color(theme.border_subtle)
+            .child(measure)
             .child(canvas_mark(px(30.), true, cx))
             .child(
                 div()
@@ -409,12 +582,16 @@ impl CanvasView {
                             .text_color(theme.text)
                             .child(title),
                     )
+                    // Wraps to a second line rather than losing its end.
                     .when(!subtitle.is_empty(), |el| {
                         el.child(
                             div()
-                                .truncate()
+                                .mt(px(1.))
                                 .text_size(text::SM)
+                                .line_height(px(16.))
                                 .text_color(theme.text_faint)
+                                .line_clamp(2)
+                                .text_ellipsis()
                                 .child(subtitle),
                         )
                     }),
@@ -559,6 +736,7 @@ impl CanvasView {
                     .pb(px(BOTTOM_ROOM))
                     .size_full(),
                 )
+                .child(self.render_ask_scrim(&theme))
                 .child(crate::ui::components::scroll::list_scrollbar(
                     &self.list, cx,
                 ))
@@ -828,6 +1006,30 @@ impl CanvasView {
             .into_any_element()
     }
 
+    /// The fade behind the ask bar: the page's background, from clear to
+    /// nearly opaque at the bottom edge. It takes no input (scrolling and
+    /// clicks reach the list) and goes with the bar while it is edited.
+    fn render_ask_scrim(&self, theme: &Theme) -> AnyElement {
+        let editing_ask = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.field == editor::FieldKind::Ask);
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(ASK_SCRIM_HEIGHT))
+            .when(!editing_ask, |el| {
+                el.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(theme.background.opacity(0.), 0.),
+                    linear_color_stop(theme.background.opacity(0.94), 0.7),
+                ))
+            })
+            .into_any_element()
+    }
+
     /// The floating "Ask Canvas" pill: glass with its sheen and lit rim;
     /// while the agent writes it glows faintly and a band of light keeps
     /// crossing it (nothing moves under Reduce Motion, no sheen under
@@ -964,6 +1166,15 @@ impl CanvasView {
             .checked_sub(1)
             .and_then(|p| doc.blocks.get(p))
             .map(|n| n.block.clone());
+        // A run of to-dos reads as one card, like the other sections:
+        // (first of the run, last of the run).
+        let is_todo = |i: usize| {
+            doc.blocks
+                .get(i)
+                .is_some_and(|n| matches!(n.block, Block::Todo { .. }))
+        };
+        let todo_group = matches!(node.block, Block::Todo { .. })
+            .then(|| (ix == 0 || !is_todo(ix - 1), !is_todo(ix + 1)));
         let number = if matches!(node.block, Block::Numbered { .. }) {
             model::list_numbers(&doc.blocks[..=ix])[ix]
         } else {
@@ -980,6 +1191,12 @@ impl CanvasView {
             self.render_editing_block(&node.block, number, &theme, cx)
         } else {
             self.render_block(ix, &node, number, &theme, cx)
+        };
+        let content = match todo_group {
+            Some((first, last)) => {
+                todo_frame(content, first, last, in_selection, nav_focused, &theme)
+            }
+            None => content,
         };
         let content = match arrived {
             Some(start) if !motion::prefs(cx).reduce_motion => {
@@ -1021,6 +1238,8 @@ impl CanvasView {
             }
         };
         let accent = theme.accent;
+        // The grip sits on the block's first line (or its card's title).
+        let handle_top = handle_offset(&node.block, todo_group.is_some_and(|(first, _)| first));
         let handle = div()
             .id("handle")
             .flex_none()
@@ -1028,7 +1247,7 @@ impl CanvasView {
             .flex()
             .justify_end()
             .pr(px(8.))
-            .pt(px(2.))
+            .pt(handle_top)
             .child(
                 div()
                     .id("grip")
@@ -1075,7 +1294,8 @@ impl CanvasView {
             .flex_1()
             .min_w_0()
             .rounded(radius::CONTROL)
-            .when(in_selection, |el| {
+            // A grouped to-do draws its selection inside its card.
+            .when(in_selection && todo_group.is_none(), |el| {
                 el.bg(if nav_focused {
                     theme.selection
                 } else {
@@ -1305,80 +1525,56 @@ impl CanvasView {
                             }))
                             .into_any_element(),
                     ))
+                    // The text takes the row; its due date and source
+                    // mail go on a compact line under it.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .when(checked, |el| el.text_color(theme.text_faint).line_through())
-                            .child(text_el),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .when(checked, |el| {
+                                        el.text_color(theme.text_faint).line_through()
+                                    })
+                                    .child(text_el),
+                            )
+                            .when(due.is_some() || thread.is_some(), |el| {
+                                el.child(self.todo_meta(*due, thread.clone(), checked, theme, cx))
+                            }),
                     )
-                    .when_some(*due, |el, due| {
-                        let overdue = due < Timestamp::now() && !checked;
-                        el.child(
-                            div()
-                                .flex_none()
-                                .ml(space::S2)
-                                .mt(px(3.))
-                                .px(space::S1_5)
-                                .h(px(18.))
-                                .rounded(radius::SM)
-                                .flex()
-                                .items_center()
-                                .gap(px(3.))
-                                .text_size(text::XS)
-                                .bg(if overdue {
-                                    theme.danger.opacity(0.12)
-                                } else {
-                                    theme.surface_hover
-                                })
-                                .text_color(if overdue {
-                                    theme.danger
-                                } else {
-                                    theme.text_muted
-                                })
-                                .child(Icon::new(IconName::Clock).size(px(10.)).color(if overdue {
-                                    theme.danger
-                                } else {
-                                    theme.text_faint
-                                }))
-                                .child(crate::format::list_date(due, Timestamp::now())),
-                        )
-                    })
-                    .when_some(thread.clone(), |el, thread| {
-                        el.child(self.thread_chip("todo-thread", thread, theme, cx))
-                    })
                     .into_any_element()
             }
-            Block::Quote { cite, .. } => div()
-                .w_full()
-                .flex()
-                .gap(space::S3)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(3.))
-                        .rounded_full()
-                        .bg(theme.accent.opacity(0.55)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .py(px(2.))
-                        .italic()
-                        .text_color(theme.text_muted)
-                        .child(text_el)
-                        .when_some(cite.clone(), |el, cite| {
-                            el.child(
-                                div()
-                                    .mt(space::S1)
-                                    .not_italic()
-                                    .flex()
-                                    .child(self.thread_chip("quote-cite", cite, theme, cx)),
-                            )
-                        }),
-                )
-                .into_any_element(),
+            Block::Quote { cite, .. } => {
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(space::S3)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(3.))
+                            .rounded_full()
+                            .bg(theme.accent.opacity(0.55)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .py(px(2.))
+                            .italic()
+                            .text_color(theme.text_muted)
+                            .child(text_el)
+                            .when_some(cite.clone(), |el, cite| {
+                                el.child(div().mt(space::S1).not_italic().flex().child(
+                                    self.thread_chip("quote-cite", cite, px(320.), theme, cx),
+                                ))
+                            }),
+                    )
+                    .into_any_element()
+            }
             Block::Callout {
                 tone, icon, title, ..
             } => {
@@ -1429,11 +1625,66 @@ impl CanvasView {
         }
     }
 
-    /// A small link chip to a conversation.
+    /// The line under a to-do: its due date and the mail it came from.
+    fn todo_meta(
+        &self,
+        due: Option<Timestamp>,
+        thread: Option<MailRef>,
+        checked: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .mt(px(1.))
+            .mb(px(2.))
+            .flex()
+            .items_center()
+            .gap(space::S1_5)
+            .min_w_0()
+            .when(checked, |el| el.opacity(0.6))
+            .when_some(due, |el, due| {
+                let overdue = due < Timestamp::now() && !checked;
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(space::S1_5)
+                        .h(px(18.))
+                        .rounded(radius::SM)
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .text_size(text::XS)
+                        .bg(if overdue {
+                            theme.danger.opacity(0.12)
+                        } else {
+                            theme.surface_hover
+                        })
+                        .text_color(if overdue {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(Icon::new(IconName::Clock).size(px(10.)).color(if overdue {
+                            theme.danger
+                        } else {
+                            theme.text_faint
+                        }))
+                        .child(crate::format::list_date(due, Timestamp::now())),
+                )
+            })
+            .when_some(thread, |el, thread| {
+                el.child(self.thread_chip("todo-thread", thread, px(360.), theme, cx))
+            })
+            .into_any_element()
+    }
+
+    /// A small link chip to a conversation: the subject, cut to `max`
+    /// with the whole of it in the tooltip.
     fn thread_chip(
         &self,
         id: &'static str,
         thread: MailRef,
+        max: Pixels,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1445,10 +1696,9 @@ impl CanvasView {
             .unwrap_or_else(|| "Conversation".to_owned());
         div()
             .id(id)
-            .flex_none()
-            .ml(space::S2)
-            .mt(px(3.))
-            .max_w(px(220.))
+            .flex_shrink(1.)
+            .min_w_0()
+            .max_w(max)
             .h(px(18.))
             .px(space::S1_5)
             .rounded(radius::SM)
@@ -1460,12 +1710,13 @@ impl CanvasView {
             .text_color(theme.accent_text)
             .cursor_pointer()
             .hover(|el| el.bg(theme.accent_subtle.opacity(1.)))
+            .tooltip(tooltip::text(subject.clone(), None))
             .child(
                 Icon::new(IconName::Mail)
                     .size(px(10.))
                     .color(theme.accent_text),
             )
-            .child(div().truncate().child(subject))
+            .child(div().min_w_0().truncate().child(subject))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.open_ref(&thread, cx);
@@ -1913,7 +2164,8 @@ impl CanvasView {
                         Avatar::new(lead.clone())
                             .when_some(lead_email, |a, email| a.email(email))
                             .size(px(34.))
-                            .slot(AvatarSlot::ReaderHeader),
+                            .slot(AvatarSlot::ReaderHeader)
+                            .edge(theme.border),
                     )
                     .child(
                         div()
@@ -2043,26 +2295,57 @@ impl CanvasView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Up to four overlapping discs, the last a "+N" for the rest. Each
+        // is round (logos inset on their plate, nothing cut off) and ringed
+        // in the card's own colour, so neighbours stay apart.
+        let (shown, more) = model::avatar_stack(senders.len());
+        let ring = theme.surface_raised;
+        let disc = px(STACK_DISC);
         let stack = div()
+            .flex_none()
             .flex()
             .items_center()
-            .children(senders.iter().take(6).enumerate().map(|(i, s)| {
-                div()
-                    .when(i > 0, |el| el.ml(px(-9.)))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(theme.surface_raised)
-                    .child(
-                        Avatar::new(
-                            s.name
-                                .clone()
-                                .unwrap_or_else(|| model::name_from_email(&s.email)),
-                        )
-                        .email(s.email.clone())
-                        .size(px(28.))
-                        .slot(AvatarSlot::CanvasStack),
+            .children(senders.iter().take(shown).enumerate().map(|(i, s)| {
+                div().when(i > 0, |el| el.ml(px(-STACK_OVERLAP))).child(
+                    Avatar::new(
+                        s.name
+                            .clone()
+                            .unwrap_or_else(|| model::name_from_email(&s.email)),
                     )
-            }));
+                    .email(s.email.clone())
+                    .size(disc)
+                    .slot(AvatarSlot::ReaderHeader)
+                    .outline(ring)
+                    .round()
+                    .edge(theme.border),
+                )
+            }))
+            .when_some(more, |el, more| {
+                let ring_width = crate::ui::components::avatar::outline_width(disc);
+                el.child(
+                    div()
+                        .ml(px(-STACK_OVERLAP))
+                        .size(disc)
+                        .rounded_full()
+                        .bg(ring)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(disc - ring_width * 2.)
+                                .rounded_full()
+                                .bg(crate::theme::composite(theme.surface_active, ring))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(text::XS)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted)
+                                .child(format!("+{more}")),
+                        ),
+                )
+            });
         let total: u32 = senders.iter().map(|s| s.count).sum();
         let rows = senders.iter().enumerate().map(|(i, s)| {
             let name = s
@@ -2085,7 +2368,8 @@ impl CanvasView {
                     Avatar::new(name.clone())
                         .email(email.clone())
                         .size(px(26.))
-                        .slot(AvatarSlot::CanvasStack),
+                        .slot(AvatarSlot::CanvasStack)
+                        .edge(theme.border),
                 )
                 .child(
                     div()
@@ -2131,22 +2415,26 @@ impl CanvasView {
                             )
                         }),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(22.))
-                        .h(px(20.))
-                        .px(space::S1_5)
-                        .rounded_full()
-                        .bg(theme.surface_active)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(text::XS)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(s.count.to_string()),
-                )
+                .when_some(model::count_badge(s.count), |el, count| {
+                    el.child(
+                        div()
+                            .id("count")
+                            .flex_none()
+                            .min_w(px(22.))
+                            .h(px(20.))
+                            .px(space::S1_5)
+                            .rounded_full()
+                            .bg(theme.surface_active)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(text::XS)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .tooltip(tooltip::text(format!("{count} messages"), None))
+                            .child(count),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(thread) = &first {
                         cx.stop_propagation();
@@ -2159,13 +2447,13 @@ impl CanvasView {
             .w_full()
             .px(space::S2)
             .pt(space::S3)
-            .pb(space::S1)
+            .pb(space::S2)
             .flex()
             .flex_col()
             .child(
                 div()
                     .px(space::S2)
-                    .pb(space::S2)
+                    .pb(space::S3)
                     .flex()
                     .items_center()
                     .gap(space::S3)
@@ -2173,6 +2461,7 @@ impl CanvasView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .child(
@@ -2213,143 +2502,146 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = items.len();
-        let rows = items.iter().enumerate().map(|(i, item)| {
-            let color = match item.kind {
-                TimelineKind::Meeting => theme.accent,
-                TimelineKind::Deadline => theme.danger,
-                TimelineKind::Event => theme.success,
-                TimelineKind::Mail => theme.text_muted,
-            };
-            let label = if item.label.is_empty() {
-                item.at.map(clock).unwrap_or_default()
-            } else {
-                item.label.clone()
-            };
-            let thread = item.thread.clone();
-            let has_thread = thread.is_some();
-            div()
-                .id(("timeline", i))
-                .flex()
-                .items_stretch()
-                .gap(space::S3)
-                .rounded(radius::CONTROL)
-                .when(has_thread, |el| {
-                    el.cursor_pointer().hover(|el| el.bg(theme.surface_hover))
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(64.))
-                        .pt(px(4.))
-                        .h(px(24.))
-                        .line_height(px(20.))
-                        .text_right()
-                        .text_size(text::SM)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(14.))
-                        .relative()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .absolute()
-                                .top(if i == 0 { px(14.) } else { px(0.) })
-                                .bottom(px(0.))
-                                .when(i + 1 == count, |el| el.h(px(14.)).bottom_auto())
-                                .w(px(2.))
-                                .bg(theme.border_subtle),
-                        )
-                        .child(
-                            div()
-                                // Centred on the title's first line (4 + 20 / 2).
-                                .mt(px(9.))
-                                .size(px(10.))
-                                .rounded_full()
-                                .bg(color)
-                                .border_2()
-                                .border_color(theme.surface_raised),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .py(px(4.))
-                        .pr(space::S2)
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .child(
-                                    div()
-                                        .text_size(text::BODY)
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(self.spans(("tl-title", i), &item.title, cx)),
-                                )
-                                .when(has_thread, |el| {
-                                    el.child(
-                                        Icon::new(IconName::Mail)
-                                            .size(px(11.))
-                                            .color(theme.text_faint),
-                                    )
-                                }),
-                        )
-                        .when(!item.detail.is_empty(), |el| {
-                            el.child(
+        let labels: Vec<String> = items
+            .iter()
+            .map(|item| match item.label.trim() {
+                "" => item.at.map(clock).unwrap_or_default(),
+                label => label.to_owned(),
+            })
+            .collect();
+        // One column for the whole card, as wide as its labels need (a
+        // clock time, or a phrase in two lines), so the rail lines up.
+        let label_width = px(model::timeline_label_width(
+            labels.iter().map(String::as_str),
+        ));
+        // Every part of a row centres on the title's first line.
+        let line = px(TIMELINE_LINE);
+        let pad = px(TIMELINE_PAD);
+        let middle = pad + line / 2.;
+        let rows = items
+            .iter()
+            .zip(labels)
+            .enumerate()
+            .map(|(i, (item, label))| {
+                let color = match item.kind {
+                    TimelineKind::Meeting => theme.accent,
+                    TimelineKind::Deadline => theme.danger,
+                    TimelineKind::Event => theme.success,
+                    TimelineKind::Mail => theme.text_muted,
+                };
+                let thread = item.thread.clone();
+                let has_thread = thread.is_some();
+                div()
+                    .id(("timeline", i))
+                    .flex()
+                    .gap(space::S3)
+                    .rounded(radius::CONTROL)
+                    .when(has_thread, |el| {
+                        el.cursor_pointer().hover(|el| el.bg(theme.surface_hover))
+                    })
+                    // The label: right-aligned, at most two lines, then cut;
+                    // the row grows with it, so labels never run together.
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(label_width)
+                            .py(pad)
+                            .text_right()
+                            .text_size(text::SM)
+                            .line_height(line)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .line_clamp(model::TIMELINE_LABEL_LINES)
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(14.))
+                            .relative()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                // The rail runs from dot to dot.
                                 div()
-                                    .text_size(text::BASE)
-                                    .line_height(px(19.))
-                                    .text_color(theme.text_muted)
-                                    .child(self.spans(("tl-detail", i), &item.detail, cx)),
+                                    .absolute()
+                                    .top(if i == 0 { middle } else { px(0.) })
+                                    .bottom(px(0.))
+                                    .when(i + 1 == count, |el| el.h(middle).bottom_auto())
+                                    .when(count == 1, |el| el.h(px(0.)))
+                                    .w(px(2.))
+                                    .bg(theme.border_subtle),
                             )
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(thread) = &thread {
-                        cx.stop_propagation();
-                        this.open_ref(thread, cx);
-                    }
-                }))
-        });
+                            .child(
+                                div()
+                                    .mt(middle - px(5.))
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .bg(color)
+                                    .border_2()
+                                    .border_color(theme.surface_raised),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .py(pad)
+                            .pr(space::S2)
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(space::S1_5)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(text::BODY)
+                                            .line_height(line)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(self.spans(("tl-title", i), &item.title, cx)),
+                                    )
+                                    .when(has_thread, |el| {
+                                        el.child(
+                                            div().flex_none().h(line).flex().items_center().child(
+                                                Icon::new(IconName::Mail)
+                                                    .size(px(12.))
+                                                    .color(theme.text_faint),
+                                            ),
+                                        )
+                                    }),
+                            )
+                            .when(!item.detail.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(text::BASE)
+                                        .line_height(px(19.))
+                                        .text_color(theme.text_muted)
+                                        .child(self.spans(("tl-detail", i), &item.detail, cx)),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(thread) = &thread {
+                            cx.stop_propagation();
+                            this.open_ref(thread, cx);
+                        }
+                    }))
+            });
         let rows: Vec<_> = rows.collect();
         glass::card(cx)
             .w_full()
             .px(space::S2)
-            .py(space::S3)
+            .pt(space::S3)
+            .pb(space::S2)
             .flex()
             .flex_col()
             .when_some(title, |el, title| {
-                el.child(
-                    div()
-                        .px(space::S2)
-                        .pb(space::S2)
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .child(
-                            Icon::new(IconName::Clock)
-                                .size(px(14.))
-                                .color(theme.text_muted),
-                        )
-                        .child(
-                            div()
-                                .text_size(text::BODY)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(title.to_owned()),
-                        ),
-                )
+                el.child(card_title(IconName::Clock, None, title, theme))
             })
             .children(rows)
             .into_any_element()
@@ -2638,48 +2930,20 @@ impl CanvasView {
             .gap(px(1.))
             .when(focused, |el| el.border_color(theme.accent.opacity(0.4)))
             .child(
-                div()
-                    .px(space::S2)
-                    .pb(space::S2)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(
-                        div()
-                            .size(px(22.))
-                            .rounded(radius::SM)
-                            .bg(theme.success.opacity(0.15))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                Icon::new(IconName::Check)
-                                    .size(px(13.))
-                                    .color(theme.success),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(text::BODY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child("Actions taken"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1)
-                            .text_size(text::SM)
-                            .text_color(theme.text_faint)
-                            .child(if undoable == 0 {
-                                "Nothing left to undo".to_owned()
-                            } else {
-                                "Undo the selected one".to_owned()
-                            })
-                            .when(undoable > 0, |el| el.child(KeyHint::keys("z"))),
-                    ),
+                card_title(IconName::Check, Some(theme.success), "Actions taken", theme).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S1)
+                        .text_size(text::SM)
+                        .text_color(theme.text_faint)
+                        .child(if undoable == 0 {
+                            "Nothing left to undo".to_owned()
+                        } else {
+                            "Undo the selected one".to_owned()
+                        })
+                        .when(undoable > 0, |el| el.child(KeyHint::keys("z"))),
+                ),
             )
             .children(rows)
             .into_any_element()

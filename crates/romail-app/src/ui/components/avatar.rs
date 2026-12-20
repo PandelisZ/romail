@@ -42,6 +42,9 @@ pub struct Avatar {
     color: Option<Hsla>,
     slot: Option<AvatarSlot>,
     pictures: bool,
+    outline: Option<Hsla>,
+    round: bool,
+    edge: Option<Hsla>,
 }
 
 impl Avatar {
@@ -54,6 +57,9 @@ impl Avatar {
             color: None,
             slot: None,
             pictures: true,
+            outline: None,
+            round: false,
+            edge: None,
         }
     }
     pub fn size(mut self, size: Pixels) -> Self {
@@ -86,6 +92,27 @@ impl Avatar {
     /// colour swatch).
     pub fn initials_only(mut self) -> Self {
         self.pictures = false;
+        self
+    }
+
+    /// A ring of `color` (the surface behind) inside the box, so avatars
+    /// that overlap in a stack stay apart. Unlike [`Avatar::color`] it does
+    /// not change the initials.
+    pub fn outline(mut self, color: Hsla) -> Self {
+        self.outline = Some(color);
+        self
+    }
+    /// Always a circle: a logo is inset on a round plate (scaled so its
+    /// corners stay inside it) instead of drawn as a rounded square, so
+    /// mixed faces and logos line up in a stack.
+    pub fn round(mut self) -> Self {
+        self.round = true;
+        self
+    }
+    /// A hairline of `color` around a logo's plate, so a logo on white
+    /// still has an edge on a light card.
+    pub fn edge(mut self, color: Hsla) -> Self {
+        self.edge = Some(color);
         self
     }
 
@@ -178,27 +205,50 @@ impl RenderOnce for Avatar {
             // An account's avatar is identified by its colour (UI_GUIDE):
             // with a picture, the colour stays visible as a ring.
             let plate = Theme::get(cx).on_tile;
-            return render_picture(self.size, found, self.color, plate).into_any_element();
+            let look = Look {
+                ring: self.color,
+                outline: self.outline,
+                round: self.round,
+                edge: self.edge,
+                plate,
+            };
+            return render_picture(self.size, found, look).into_any_element();
         }
         let theme = Theme::get(cx);
         let color = self.color.unwrap_or_else(|| {
             theme.account_colors[color_slot(&self.name, theme.account_colors.len())]
         });
         let (tint, ink) = initials_colors(color, theme.dark, theme.surface_content);
-        div()
+        let inset = self.outline.map_or(px(0.), |_| outline_width(self.size));
+        let inner = self.size - inset * 2.;
+        let bubble = div()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .size(self.size)
+            .size(inner)
             .rounded(radius::FULL)
             .bg(tint)
             .text_color(ink)
             .font_family(theme.font_ui.clone())
-            .text_size(self.size * 0.4)
+            .text_size(inner * 0.4)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(SharedString::from(initials(&self.name)))
-            .into_any_element()
+            .child(SharedString::from(initials(&self.name)));
+        match self.outline {
+            // The tint is translucent: an opaque disc under it keeps the
+            // avatar behind in a stack from showing through.
+            Some(outline) => div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(self.size)
+                .rounded(radius::FULL)
+                .bg(outline)
+                .child(bubble)
+                .into_any_element(),
+            None => bubble.into_any_element(),
+        }
     }
 }
 
@@ -207,23 +257,58 @@ pub fn ring_width(size: Pixels) -> Pixels {
     (size * 0.08).max(px(1.5))
 }
 
-/// The picture at exactly the bubble's size (same box as the initials, so
-/// swapping one for the other never changes layout). With `ring`, the
-/// picture is inset inside a ring of that colour, still in the same box.
-fn render_picture(
-    size: Pixels,
-    found: Picture,
+/// Width of the separating ring of [`Avatar::outline`].
+pub fn outline_width(size: Pixels) -> Pixels {
+    (size * 0.07).max(px(2.))
+}
+
+/// How much of a round plate a logo takes. A logo is a rounded square
+/// (corner radius 0.24 of its side), whose farthest point from the centre
+/// is about 0.61 of its side, so up to 0.82 of the diameter fits inside
+/// the circle; this leaves a little air.
+pub const ROUND_LOGO_SCALE: f32 = 0.76;
+
+/// How a picture is framed (see the builder methods on [`Avatar`]).
+struct Look {
     ring: Option<Hsla>,
+    outline: Option<Hsla>,
+    round: bool,
+    edge: Option<Hsla>,
     plate: Hsla,
-) -> impl IntoElement {
-    let (radius, tile) = match found.shape {
-        AvatarShape::Circle => (radius::FULL, None),
-        // Logos often have transparent backgrounds: a light tile under
-        // them reads in both themes, like a Dock icon.
-        AvatarShape::RoundedSquare => (logo_radius(size), Some(plate)),
+}
+
+/// The picture at exactly the bubble's size (same box as the initials, so
+/// swapping one for the other never changes layout). With a ring (an
+/// account colour or an outline), the picture is inset inside it, still in
+/// the same box.
+fn render_picture(size: Pixels, found: Picture, look: Look) -> impl IntoElement {
+    let logo = found.shape == AvatarShape::RoundedSquare;
+    let radius = if logo && !look.round {
+        logo_radius(size)
+    } else {
+        radius::FULL
     };
-    let inset = ring.map_or(px(0.), |_| ring_width(size));
+    // Logos often have transparent backgrounds: a light tile under them
+    // reads in both themes, like a Dock icon.
+    let tile = logo.then_some(look.plate);
+    let ring = look.ring.or(look.outline);
+    let inset = match (look.ring, look.outline) {
+        (Some(_), _) => ring_width(size),
+        (None, Some(_)) => outline_width(size),
+        (None, None) => px(0.),
+    };
     let inner = size - inset * 2.;
+    // On a round plate a logo is scaled down so nothing of it is cut off.
+    let picture = if logo && look.round {
+        (inner * ROUND_LOGO_SCALE).round()
+    } else {
+        inner
+    };
+    let picture_radius = if logo {
+        logo_radius(picture)
+    } else {
+        radius::FULL
+    };
     div()
         .flex_none()
         .flex()
@@ -235,15 +320,31 @@ fn render_picture(
         .child(
             div()
                 .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
                 .size(inner)
                 .rounded(radius)
+                .relative()
                 .when_some(tile, |d, tile| d.bg(tile))
                 .child(
                     img(ImageSource::Render(found.image))
-                        .size(inner)
-                        .rounded(radius)
-                        .object_fit(ObjectFit::Cover),
-                ),
+                        .flex_none()
+                        .size(picture)
+                        .rounded(picture_radius)
+                        .object_fit(ObjectFit::Contain),
+                )
+                // Over the picture, so a full-bleed logo cannot hide it.
+                .when_some(look.edge.filter(|_| logo), |d, edge| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(edge),
+                    )
+                }),
         )
 }
 

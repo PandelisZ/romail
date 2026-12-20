@@ -154,10 +154,21 @@ pub fn portrait_svg(email: &str) -> String {
     )
 }
 
-/// A logo-like mark for an organisation.
+/// A logo-like mark for an organisation. About half are a coloured mark on
+/// a full-bleed white square, as many real brand marks are (a white logo
+/// must still read on a light card).
 pub fn logo_svg(domain: &str) -> String {
     let h = hue(domain);
     let h2 = (h + 150) % 360;
+    if h % 2 == 1 {
+        return format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<rect width="100" height="100" fill="white"/>
+<rect x="20" y="32" width="60" height="14" rx="7" fill="hsl({h2},30%,22%)"/>
+<path d="M22 60 Q50 80 78 60" stroke="hsl({h},85%,50%)" stroke-width="8" fill="none" stroke-linecap="round"/>
+</svg>"##
+        );
+    }
     let shape = match h % 3 {
         0 => r#"<circle cx="50" cy="50" r="24" fill="white"/><circle cx="50" cy="50" r="12" fill="url(#g)"/>"#.to_owned(),
         1 => r#"<path d="M50 22 L78 72 L22 72 Z" fill="white"/>"#.to_owned(),
