@@ -35,8 +35,10 @@
 //!
 //! ## How it stays fast
 //!
-//! * `uniform_list` builds only the visible rows; every row is exactly
-//!   `Theme::row_height` tall.
+//! * `gpui::list` builds only the visible rows. Every row is exactly
+//!   `Theme::row_height` tall; the first row of a day section also carries
+//!   that section's header (see "Day sections" below), so the list measures
+//!   the rows it draws and estimates the rest at one row height.
 //! * The item count comes from `count_threads`; rows are fetched in pages of
 //!   [`PAGE_SIZE`] by offset the first time a row of that page is rendered,
 //!   so jumping to the end of a 50,000-thread mailbox loads one page. At
@@ -49,8 +51,7 @@
 //!   to, read in the same background trip as the page). Only rows that are
 //!   drawn ask the avatar store, from memory; a miss queues one coalesced
 //!   lookup and the row keeps its initials until the picture arrives, made
-//!   into a texture once. The row `uniform_list` lays out to measure the
-//!   row height asks for nothing while it is off screen.
+//!   into a texture once.
 //! * After a change, loaded pages stay on screen (marked stale) until their
 //!   replacement arrives: no flicker, no blocking.
 //! * Switching mailbox is instant: the first page, the count and the cursor
@@ -59,10 +60,27 @@
 //! * Results carry a generation number; anything that arrives for an older
 //!   query is dropped.
 //!
+//!
+//! ## Day sections
+//!
+//! With `[list] day_headers` on (the default) and conversations in date
+//! order, the list is split into "Today", "Yesterday", "Friday 18
+//! December", … sections ([`days`]). A header is **not a row**: it is drawn
+//! at the top of the first row of its section, inside that row's list item.
+//! Row indices (the cursor, the checked range, `cmd-a`, the
+//! [`crate::state::Mailbox`] cursor, `thread-row-{ix}`) are therefore the
+//! same with and without headers, `j` / `k` cannot land on one, and nothing
+//! maps "visual rows" to threads. Whether row `ix` starts a section depends
+//! only on rows `ix - 1` and `ix` ([`ThreadList::day_header`], the one
+//! place), so headers need no rows beyond the loaded pages; each row's
+//! section is computed with its page. A timer re-files the rows when the
+//! local date changes.
+//!
 //! Entry points: [`ThreadList::new`], [`ThreadList::select`],
 //! [`ThreadListEvent`]. Submodules: [`row`] (display data), [`picker`] and
 //! [`label_picker`] (the `l` / `v` pickers, also used by the reader).
 
+pub mod days;
 pub mod label_picker;
 pub mod picker;
 pub mod row;
@@ -83,11 +101,12 @@ use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{
     Avatar, Button, ContextMenu, Icon, IconButton, IconName, MenuItem, scroll, tooltip,
 };
+use days::DayGroup;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, actions,
-    div, prelude::*, px, uniform_list,
+    Focusable, FontWeight, Global, KeyBinding, ListAlignment, ListOffset, MouseButton,
+    MouseDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window, actions, div, list, prelude::*, px, uniform_list,
 };
 use label_picker::{LabelPicker, PickerKind};
 use romail_core::labels::ReservedLabel;
@@ -120,15 +139,18 @@ pub const ROW_AVATAR_SIZE: f32 = 28.;
 /// Space between a row's picture and its text.
 const ROW_AVATAR_GAP: Pixels = px(10.);
 
+/// Height of a day section's header, drawn above the first row of the
+/// section.
+pub const DAY_HEADER_HEIGHT: Pixels = px(30.);
+/// How often the list checks whether the local date changed (besides
+/// waking at midnight): a Mac asleep at midnight wakes to a stale timer.
+const DATE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// What a row draws at its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowAvatar {
     /// No picture column (Compact density, or turned off in Settings).
     Hidden,
-    /// The initials bubble only: the row `uniform_list` lays out to measure
-    /// the row height while row 0 is scrolled away. It is never painted, so
-    /// it must not ask for a picture.
-    Initials,
     /// The picture when one is known (memory lookup; never waits).
     Picture,
 }
@@ -271,7 +293,19 @@ struct HostedSnooze {
 
 pub struct ThreadList {
     focus_handle: FocusHandle,
-    scroll_handle: UniformListScrollHandle,
+    /// The conversation rows' list element state (scroll position, measured
+    /// row heights). Its item count follows `total` in [`Self::prepare_list`].
+    list_state: gpui::ListState,
+    /// The row to bring into view at the next frame, once the list knows the
+    /// current row count.
+    reveal: Option<usize>,
+    /// Another view: the list starts over (top, unmeasured) at the next frame.
+    list_reset: bool,
+    /// What the last frame laid out with: day headers drawn, row height. A
+    /// change measures the rows again.
+    laid_out: Option<(bool, Pixels)>,
+    /// Header text per day section, made once.
+    day_labels: HashMap<DayGroup, SharedString>,
     mailbox: Entity<Mailbox>,
     source: Arc<dyn ThreadSource>,
     query: ThreadQuery,
@@ -327,8 +361,10 @@ pub struct ThreadList {
     /// the last thing that legitimately changes what a frame needs.
     idle_loads: HashMap<usize, u8>,
     /// Scroll offset at the last frame (scrolling resets `idle_loads`).
-    last_scroll_top: gpui::Pixels,
+    last_scroll_top: ListOffset,
     select_all: Task<()>,
+    /// Re-files the rows when the local date changes.
+    _date_watch: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -360,7 +396,11 @@ impl ThreadList {
         ];
         let mut this = Self {
             focus_handle: cx.focus_handle(),
-            scroll_handle: UniformListScrollHandle::new(),
+            list_state: gpui::ListState::new(0, ListAlignment::Top, px(0.)),
+            reveal: None,
+            list_reset: true,
+            laid_out: None,
+            day_labels: HashMap::new(),
             source: Arc::new(StoreSource(AppState::store(cx))),
             query: mailbox.read(cx).query().clone(),
             mailbox,
@@ -389,8 +429,9 @@ impl ThreadList {
             aux: None,
             aux_scroll: UniformListScrollHandle::new(),
             idle_loads: HashMap::new(),
-            last_scroll_top: px(0.),
+            last_scroll_top: ListOffset::default(),
             select_all: Task::ready(()),
+            _date_watch: Self::watch_the_date(cx),
             row_menu: None,
             hovered_row: None,
             recipients: HashMap::new(),
@@ -602,8 +643,8 @@ impl ThreadList {
             );
             self.stale.insert(0);
         }
-        self.scroll_handle
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        self.list_reset = true;
+        self.reveal = Some(self.selected);
         self.start_loading(cx);
         self.sync_cursor(cx);
     }
@@ -756,6 +797,7 @@ impl ThreadList {
                                 built_at,
                             },
                         );
+                        this.remeasure_page(page);
                         this.evict_far_pages(page);
                         if was_stale && page == this.selected / PAGE_SIZE {
                             this.follow_cursor();
@@ -867,8 +909,7 @@ impl ThreadList {
             });
         if let Some(index) = found {
             self.selected = index;
-            self.scroll_handle
-                .scroll_to_item(index, ScrollStrategy::Nearest);
+            self.reveal = Some(index);
         }
     }
 
@@ -1022,7 +1063,210 @@ impl ThreadList {
                 loaded.display = display;
             }
         }
+        self.list_state.remeasure();
         cx.notify();
+    }
+
+    // ---- day sections ----
+
+    /// Whether the conversations are split into day sections: the setting
+    /// is on, the pane shows conversations (not the Outbox, Scheduled or
+    /// Contacts) and they are listed in date order.
+    pub fn day_headers_shown(&self, cx: &App) -> bool {
+        day_headers_enabled(cx) && self.aux.is_none() && sorted_by_date(&self.query.view)
+    }
+
+    /// The day section whose header is drawn above row `ix`, if any (see
+    /// "Day sections" in the module docs). This is the one place rows map to
+    /// headers. Undecided, so no header, while the row or the one above it
+    /// is not loaded; the header appears when they are.
+    pub fn day_header(&self, ix: usize, cx: &App) -> Option<DayGroup> {
+        if !self.day_headers_shown(cx) {
+            return None;
+        }
+        self.section_start(ix)
+    }
+
+    /// [`Self::day_header`] without the setting and view checks.
+    fn section_start(&self, ix: usize) -> Option<DayGroup> {
+        let this = self.row_display(ix)?.day;
+        let above = ix
+            .checked_sub(1)
+            .and_then(|above| self.row_display(above))
+            .and_then(|row| row.day);
+        if days::starts_section(above, this, ix == 0) {
+            this
+        } else {
+            None
+        }
+    }
+
+    /// The text of a section's header (made once per section).
+    pub fn day_label(&mut self, group: DayGroup) -> SharedString {
+        self.day_labels
+            .entry(group)
+            .or_insert_with(|| group.label().into())
+            .clone()
+    }
+
+    /// The section the cursor enters moving from row `from` to row `to`,
+    /// when it is another one: said aloud, like the header a sighted user
+    /// sees go by.
+    fn entered_section(&mut self, from: usize, to: usize, cx: &App) -> Option<SharedString> {
+        if !self.day_headers_shown(cx) {
+            return None;
+        }
+        let to = self.row_display(to)?.day?;
+        let from = self.row_display(from).and_then(|row| row.day);
+        (from != Some(to)).then(|| self.day_label(to))
+    }
+
+    /// A page's rows changed: their headers may have too. The list measures
+    /// them again when it next draws them (the row after the page as well:
+    /// whether it starts a section depends on the page's last row).
+    fn remeasure_page(&mut self, page: usize) {
+        let count = self.list_state.item_count();
+        let start = page * PAGE_SIZE;
+        let end = (start + PAGE_SIZE + 1).min(count);
+        if start < end {
+            self.list_state.remeasure_items(start..end);
+        }
+    }
+
+    /// Wake when the local date changes (at midnight, and every
+    /// [`DATE_CHECK_INTERVAL`] in case the Mac slept through it) and file
+    /// the rows under their new sections: Today becomes Yesterday.
+    fn watch_the_date(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut today = days::local_today();
+            loop {
+                let wait = days::until_next_local_day().min(DATE_CHECK_INTERVAL)
+                    + std::time::Duration::from_secs(1);
+                cx.background_executor().timer(wait).await;
+                let now = days::local_today();
+                if now == today {
+                    continue;
+                }
+                today = now;
+                if this
+                    .update(cx, |this, cx| this.on_date_changed(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// A new day: rows say "Yesterday" for what was "Today", and their
+    /// dates are formatted against the new clock.
+    pub fn on_date_changed(&mut self, cx: &mut Context<Self>) {
+        self.now = Timestamp::now();
+        self.day_labels.clear();
+        self.rebuild_displays(cx);
+    }
+
+    /// Bring the list element in line with the model before a frame lays it
+    /// out: its item count, a reset for another view, row heights to measure
+    /// again, and the row to scroll into view.
+    fn prepare_list(&mut self, headers: bool, cx: &App) {
+        let row_height = Theme::get(cx).row_height;
+        let count = self.list_state.item_count();
+        if std::mem::take(&mut self.list_reset)
+            || self
+                .laid_out
+                .is_some_and(|(_, height)| height != row_height)
+        {
+            // Another view, or another density: heights measured so far
+            // are wrong; the cursor row is brought back into view.
+            self.list_state
+                .reset_with_uniform_height(self.total, row_height);
+            self.reveal = self.reveal.or(Some(self.selected));
+        } else if count < self.total {
+            // More rows (new mail at the top shifts the rest down by index;
+            // their heights are measured again as they are drawn).
+            self.list_state.splice(count..count, self.total - count);
+        } else if count > self.total {
+            self.list_state.splice(self.total..count, 0);
+        }
+        if self
+            .laid_out
+            .is_some_and(|(shown, height)| shown != headers && height == row_height)
+        {
+            self.list_state.remeasure();
+        }
+        self.laid_out = Some((headers, row_height));
+        if let Some(ix) = self.reveal.take()
+            && ix < self.total
+        {
+            self.reveal_row(ix, headers, row_height);
+        }
+    }
+
+    /// Scroll row `ix` into view (the least scrolling that shows it). With
+    /// day sections, a row that goes to the top is placed below the sticky
+    /// header rather than under it.
+    fn reveal_row(&mut self, ix: usize, headers: bool, row_height: Pixels) {
+        let top = self.list_state.logical_scroll_top();
+        // A row that starts a section shows its own header at the top.
+        let inset = headers && self.section_start(ix).is_none();
+        let above = ix < top.item_ix || (ix == top.item_ix && top.offset_in_item > px(0.));
+        let under_header =
+            inset && ix >= top.item_ix && self.item_top(top, ix, row_height) < DAY_HEADER_HEIGHT;
+        if above || under_header {
+            self.list_state.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+            if inset {
+                self.list_state.scroll_by(-DAY_HEADER_HEIGHT);
+            }
+        } else {
+            self.list_state.scroll_to_reveal_item(ix);
+        }
+    }
+
+    /// Height of list item `ix`: a row, plus a header when it starts a
+    /// section (only called while headers are shown).
+    fn item_height(&self, ix: usize, row_height: Pixels) -> Pixels {
+        match self.section_start(ix) {
+            Some(_) => row_height + DAY_HEADER_HEIGHT,
+            None => row_height,
+        }
+    }
+
+    /// Where item `ix` (at or below the scroll top) starts, from the top of
+    /// the list's viewport. Exact for the few rows below the top that the
+    /// sticky header needs: their heights follow from the rows.
+    fn item_top(&self, top: ListOffset, ix: usize, row_height: Pixels) -> Pixels {
+        (top.item_ix..ix).fold(-top.offset_in_item, |y, above| {
+            y + self.item_height(above, row_height)
+        })
+    }
+
+    /// The sticky header: the section of the row at the top of the list,
+    /// once that section's own header has scrolled away. The next section's
+    /// header pushes it up as it arrives. `None` at the very top and while
+    /// the top row is not loaded.
+    fn sticky_header(&mut self, row_height: Pixels) -> Option<(SharedString, Pixels)> {
+        let top = self.list_state.logical_scroll_top();
+        if top.item_ix == 0 && top.offset_in_item <= px(0.) {
+            return None;
+        }
+        let group = self.row_display(top.item_ix)?.day?;
+        // At most two rows can start within one header height of the top.
+        let mut offset = px(0.);
+        for next in top.item_ix + 1..(top.item_ix + 3).min(self.total) {
+            let y = self.item_top(top, next, row_height);
+            if y >= DAY_HEADER_HEIGHT {
+                break;
+            }
+            if self.section_start(next).is_some() {
+                offset = y - DAY_HEADER_HEIGHT;
+                break;
+            }
+        }
+        Some((self.day_label(group), offset))
     }
 
     // ---- cursor ----
@@ -1083,8 +1327,7 @@ impl ThreadList {
                 self.cursor_key = Some(open.clone());
                 self.mailbox
                     .update(cx, |mailbox, cx| mailbox.set_cursor(Some(open), cx));
-                self.scroll_handle
-                    .scroll_to_item(index, ScrollStrategy::Nearest);
+                self.reveal = Some(index);
                 cx.emit(ThreadListEvent::CursorMoved(index));
             }
             None => self.detached = true,
@@ -1100,13 +1343,16 @@ impl ThreadList {
         self.detached = false;
         self.idle_loads.clear();
         if index != self.selected {
+            let entered = self.entered_section(self.selected, index, cx);
             self.selected = index;
             cx.emit(ThreadListEvent::CursorMoved(index));
+            if let Some(section) = entered {
+                a11y::announce(section, cx);
+            }
         }
         self.ensure_range(&(index..index + 1), cx);
         self.sync_cursor(cx);
-        self.scroll_handle
-            .scroll_to_item(index, ScrollStrategy::Nearest);
+        self.reveal = Some(index);
         cx.notify();
     }
 
@@ -1135,14 +1381,7 @@ impl ThreadList {
 
     fn rows_per_page(&self, window: &Window, cx: &App) -> usize {
         let row = Theme::get(cx).row_height;
-        let list_height = self
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .bounds()
-            .size
-            .height;
+        let list_height = self.list_state.viewport_bounds().size.height;
         let height = if list_height > px(0.) {
             list_height
         } else {
@@ -1736,9 +1975,40 @@ impl ThreadList {
             .into_any_element()
     }
 
+    /// One item of the list: row `ix`, under its day section's header when
+    /// it is the first row of one.
+    fn render_item(
+        &mut self,
+        ix: usize,
+        focused: bool,
+        avatar: RowAvatar,
+        headers: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = if headers {
+            self.section_start(ix)
+        } else {
+            None
+        };
+        let row = self.render_row(ix, focused, avatar, cx);
+        match header {
+            None => row,
+            Some(group) => {
+                let label = self.day_label(group);
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(day_header(ix, label, false, cx))
+                    .child(row)
+                    .into_any_element()
+            }
+        }
+    }
+
     /// Returns `AnyElement` rather than `impl IntoElement`: in edition 2024 an
     /// `impl Trait` return type captures the `&self`/`cx` lifetimes, which
-    /// makes the rows unusable inside the `uniform_list` closure.
+    /// makes the rows unusable inside the list closure.
     fn render_row(
         &self,
         ix: usize,
@@ -1933,11 +2203,7 @@ impl ThreadList {
                             div()
                                 .flex_none()
                                 .debug_selector(move || format!("thread-row-{ix}-avatar"))
-                                .child(if avatar == RowAvatar::Picture {
-                                    person
-                                } else {
-                                    person.initials_only()
-                                }),
+                                .child(person),
                         ),
                 )
             })
@@ -2754,13 +3020,24 @@ impl Render for ThreadList {
         // pane the user is in".
         self.was_focused = focused || self.label_picker.is_some() || self.snooze_picker.is_some();
         // Scrolling is a reason for frames to need other pages.
-        let scroll_top = self.scroll_handle.0.borrow().base_handle.offset().y;
+        let scroll_top = self.list_state.logical_scroll_top();
         if scroll_top != self.last_scroll_top {
             self.last_scroll_top = scroll_top;
             self.idle_loads.clear();
         }
         let state = self.state();
-        let avatars = show_row_avatars(cx);
+        let avatar = if show_row_avatars(cx) {
+            RowAvatar::Picture
+        } else {
+            RowAvatar::Hidden
+        };
+        let headers = self.day_headers_shown(cx);
+        self.prepare_list(headers, cx);
+        let sticky = if headers && self.aux.is_none() && state == ListState::Rows {
+            self.sticky_header(theme.row_height)
+        } else {
+            None
+        };
         let body = if let Some(kind) = self.aux {
             self.render_aux(kind, focused, window, cx)
         } else if state == ListState::Rows {
@@ -2769,33 +3046,26 @@ impl Render for ThreadList {
                 .flex_1()
                 .min_h_0()
                 .child(
-                    uniform_list(
-                        "thread-rows",
-                        self.total,
-                        cx.processor(move |this, range: Range<usize>, _window, cx| {
-                            this.ensure_range(&range, cx);
-                            // `uniform_list` also lays out row 0 every frame
-                            // to measure it; while row 0 is scrolled away that
-                            // row is not shown and asks for no picture.
-                            let measuring = range == (0..1)
-                                && this.last_scroll_top <= -Theme::get(cx).row_height;
-                            let avatar = match (avatars, measuring) {
-                                (false, _) => RowAvatar::Hidden,
-                                (true, true) => RowAvatar::Initials,
-                                (true, false) => RowAvatar::Picture,
-                            };
-                            range
-                                .map(|ix| this.render_row(ix, focused, avatar, cx))
-                                .collect::<Vec<_>>()
+                    list(
+                        self.list_state.clone(),
+                        cx.processor(move |this, ix: usize, _window, cx| {
+                            // The row above decides whether this one starts
+                            // a day section: its page is needed too.
+                            this.ensure_range(&(ix.saturating_sub(1)..ix + 1), cx);
+                            this.render_item(ix, focused, avatar, headers, cx)
                         }),
                     )
-                    .track_scroll(&self.scroll_handle)
                     .size_full(),
                 )
-                .child(scroll::scrollbar(
-                    &self.scroll_handle.0.borrow().base_handle,
-                    cx,
-                ))
+                .children(sticky.map(|(label, offset)| {
+                    div()
+                        .absolute()
+                        .top(offset)
+                        .left_0()
+                        .right_0()
+                        .child(day_header(0, label, true, cx))
+                }))
+                .child(scroll::list_scrollbar(&self.list_state, cx))
                 .into_any_element()
         } else {
             self.render_placeholder(&state, window, cx)
@@ -2918,6 +3188,66 @@ impl IntoElement for HoverButton {
             .flex_none()
             .debug_selector(move || id.to_owned())
             .child(self.button)
+    }
+}
+
+/// The header of a day section, drawn above the section's first row
+/// (row `ix`). Quiet: small semibold muted text sitting on the row below,
+/// in line with the rows' pictures and unread dots. The `sticky` copy at the
+/// top of the list is opaque, takes the clicks it covers, and is not a
+/// second heading for assistive technology.
+fn day_header(ix: usize, label: SharedString, sticky: bool, cx: &App) -> AnyElement {
+    let theme = Theme::get(cx);
+    let header = if sticky {
+        div()
+            .id("day-header-sticky")
+            .debug_selector(|| "day-header-sticky".to_owned())
+            .occlude()
+            .bg(theme.surface)
+    } else {
+        div()
+            .a11y_heading(("day-header", ix), 2, label.clone())
+            .debug_selector(move || format!("day-header-{ix}"))
+    };
+    header
+        .h(DAY_HEADER_HEIGHT)
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_end()
+        .pb(space::S1_5)
+        // The marker and the unread gutter: where pictures start.
+        .pl(px(25.))
+        .pr(space::S4)
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(text::SM)
+        .line_height(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text_muted)
+        .child(div().min_w_0().truncate().child(label))
+        .into_any_element()
+}
+
+/// Whether day sections are turned on (`[list] day_headers`, default on).
+pub fn day_headers_enabled(cx: &App) -> bool {
+    cx.try_global::<AppState>()
+        .is_none_or(|state| state.config.list.day_headers)
+}
+
+/// Whether a view lists its conversations in date order, the order day
+/// sections follow. Every store query does today (`romail_core::query`:
+/// newest first by sort date), search results included; a view sorted
+/// another way (by relevance, by sender) answers `false` and is drawn
+/// without headers.
+fn sorted_by_date(view: &MailboxView) -> bool {
+    match view {
+        MailboxView::Label(_)
+        | MailboxView::Search(_)
+        | MailboxView::SharedLabel(_)
+        | MailboxView::Reserved(_)
+        | MailboxView::Contact(_)
+        | MailboxView::Waiting { .. } => true,
     }
 }
 

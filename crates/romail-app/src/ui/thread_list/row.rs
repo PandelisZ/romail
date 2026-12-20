@@ -37,6 +37,9 @@ pub struct RowDisplay {
     pub subject: SharedString,
     pub snippet: SharedString,
     pub date: SharedString,
+    /// The day section the row is filed under ([`super::days`]): by its
+    /// sort date, against the same clock as `date`.
+    pub day: Option<super::days::DayGroup>,
     /// Account alias and colour; `None` outside unified and merged views.
     pub account: Option<(SharedString, Hsla)>,
     pub chips: SmallVec<[ChipDisplay; MAX_CHIPS]>,
@@ -341,6 +344,7 @@ impl RowDisplay {
             subject,
             snippet: one_line(without_quote_header(&thread.snippet)),
             date: format::list_date(thread.last_date, cx.now).into(),
+            day: super::days::DayGroup::of(thread.sort_date(), cx.now),
             account: match (cx.show_account, account, account_color) {
                 (true, Some(account), Some(color)) => {
                     Some((account.tag().to_owned().into(), color))

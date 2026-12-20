@@ -179,6 +179,12 @@ impl Settings {
                 Density::ALL.iter().position(|d| *d == density).unwrap_or(0),
             )
             .help("Height of the rows in the conversation list."),
+            Row::toggle(
+                RowId::DayHeaders,
+                "Group conversations by day",
+                config.list.day_headers,
+            )
+            .help("Today, Yesterday, the days of the last week, then months."),
             Row::header("Sending"),
             seconds_choice(
                 RowId::UndoSend,
