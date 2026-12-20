@@ -139,6 +139,12 @@ pub enum RowId {
     CanvasBriefing,
     CanvasUnattended,
     CanvasWebSearch,
+    // ---- Home: the reader with no conversation open ----
+    HomeEnabled,
+    HomeSummary,
+    HomeSuggestions,
+    HomeWaitingOnYou,
+    HomeWaitingOnThem,
     // ---- general: mail app and reading (A3, R1) ----
     MakeDefaultMailApp,
     PreferPlainText,

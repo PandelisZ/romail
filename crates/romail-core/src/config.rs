@@ -489,6 +489,19 @@ pub struct ReadingConfig {
     /// readable renderer never loads remote images either way.
     #[serde(alias = "full_html_remote_images")]
     pub load_remote_images: bool,
+    /// **Home**: with no conversation open, the reader shows a compact
+    /// Canvas for today (greeting, the briefing's summary, Ask, suggested
+    /// actions, who is waiting on you and on whom you are waiting) instead
+    /// of an empty pane. On by default; the keys below hide its sections.
+    pub home: bool,
+    /// Home shows the briefing's summary ("Prepared at 08:02").
+    pub home_summary: bool,
+    /// Home shows the Ask field and the suggested actions.
+    pub home_suggestions: bool,
+    /// Home lists the briefing's "Needs you" conversations.
+    pub home_waiting_on_you: bool,
+    /// Home lists conversations waiting for someone else's reply.
+    pub home_waiting_on_them: bool,
 }
 
 impl Default for ReadingConfig {
@@ -497,6 +510,11 @@ impl Default for ReadingConfig {
             prefer_plain_text: false,
             full_html: true,
             load_remote_images: true,
+            home: true,
+            home_summary: true,
+            home_suggestions: true,
+            home_waiting_on_you: true,
+            home_waiting_on_them: true,
         }
     }
 }
@@ -834,6 +852,10 @@ mod tests {
         assert!(old.reading.prefer_plain_text);
         assert!(old.reading.full_html);
         assert!(old.reading.load_remote_images);
+        // Home and its sections default on for a config written before
+        // they existed.
+        assert!(old.reading.home && old.reading.home_summary && old.reading.home_suggestions);
+        assert!(old.reading.home_waiting_on_you && old.reading.home_waiting_on_them);
         // The key this setting had before it was renamed still loads.
         let renamed: AppConfig =
             toml::from_str("[reading]\nfull_html_remote_images = false\n").unwrap();
@@ -845,6 +867,11 @@ mod tests {
             prefer_plain_text: false,
             full_html: false,
             load_remote_images: false,
+            home: false,
+            home_summary: true,
+            home_suggestions: false,
+            home_waiting_on_you: true,
+            home_waiting_on_them: false,
         };
         let config = AppConfig {
             reading: chosen.clone(),
@@ -853,6 +880,7 @@ mod tests {
         let text = toml::to_string(&config).unwrap();
         assert!(text.contains("full_html = false"), "{text}");
         assert!(text.contains("load_remote_images = false"), "{text}");
+        assert!(text.contains("home = false"), "{text}");
         let back: AppConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.reading, chosen);
     }

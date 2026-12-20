@@ -294,8 +294,10 @@ impl Shell {
         if persist::get(cx).sidebar_hidden {
             crate::ui::sidebar::set_sidebar_hidden(true, cx);
         }
+        let home = reader.read(cx).home().clone();
         let subscriptions = vec![
             cx.subscribe_in(&thread_list, window, Self::on_thread_list_event),
+            cx.subscribe_in(&home, window, Self::on_home_event),
             cx.observe_in(&mailbox, window, Self::on_mailbox_changed),
             // Another mailbox, label, search or account: the canvas gives
             // way to the list.
@@ -615,6 +617,8 @@ impl Shell {
     /// The canvas engine was installed ([`crate::ui::canvas::install`]):
     /// the sidebar follows its badge from now on.
     pub fn canvas_installed(&mut self, cx: &mut Context<Self>) {
+        let home = self.reader.read(cx).home().clone();
+        home.update(cx, |home, cx| home.canvas_installed(cx));
         if let Some(hub) = crate::ui::canvas::hub(cx) {
             let sidebar = self.sidebar.clone();
             self._canvas_subscriptions
@@ -689,6 +693,59 @@ impl Shell {
                 self.close_canvas(cx);
                 self.focus_pane(Pane::ThreadList, window, cx);
             }
+        }
+    }
+
+    /// What Home (the reader with no conversation open) asks for.
+    fn on_home_event(
+        &mut self,
+        _home: &Entity<crate::ui::reader::home::Home>,
+        event: &crate::ui::reader::home::HomeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::reader::home::{self, HomeEvent};
+        match event {
+            HomeEvent::OpenThread(key) => self.open_thread(key.clone(), false, window, cx),
+            HomeEvent::Reply(key) => self.open_composer(
+                ComposeIntent::Respond {
+                    thread: key.clone(),
+                    mode: ComposeMode::Reply,
+                },
+                window,
+                cx,
+            ),
+            HomeEvent::Nudge { thread, name, days } => {
+                home::open_nudge(self, thread.clone(), name, *days, window, cx);
+            }
+            HomeEvent::Ask(prompt) => {
+                self.open_canvas(true, window, cx);
+                if self.canvas_open
+                    && let Some(canvas) = self.canvas.clone()
+                {
+                    canvas.update(cx, |canvas, cx| canvas.ask(prompt.clone(), cx));
+                }
+            }
+            HomeEvent::OpenCanvas => self.open_canvas(true, window, cx),
+            HomeEvent::ShowWaiting | HomeEvent::ShowUnread => {
+                let view = if *event == HomeEvent::ShowWaiting {
+                    MailboxView::waiting()
+                } else {
+                    MailboxView::Search("in:inbox is:unread".into())
+                };
+                let query = romail_core::query::ThreadQuery::new(AccountScope::All, view);
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.set_query(query, cx));
+                self.focus_pane(Pane::ThreadList, window, cx);
+            }
+            HomeEvent::Customise => self.open_settings_at(
+                SettingsPage::Assistant,
+                None,
+                SettingsRow::HomeEnabled,
+                false,
+                window,
+                cx,
+            ),
         }
     }
 

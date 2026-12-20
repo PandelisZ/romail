@@ -72,6 +72,7 @@ mod blocks;
 pub use blocks::ASK_BAR_CLEARANCE;
 mod charts;
 pub mod demo;
+pub mod digest;
 mod editor;
 pub mod inline;
 mod menu;
@@ -482,6 +483,9 @@ pub struct CanvasView {
     /// header sizes its day strip by it, not by the window, which also
     /// holds the sidebar and maybe the assistant.
     pane_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// A block to put the cursor on once the document holds it (a
+    /// question asked from Home, [`CanvasView::ask`]).
+    reveal: Option<BlockId>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
 }
@@ -551,6 +555,7 @@ impl CanvasView {
             expanded_actions: Default::default(),
             pending_edit: None,
             pane_width: Default::default(),
+            reveal: None,
             _subscriptions: subscriptions,
             _load: None,
         };
@@ -686,6 +691,59 @@ impl CanvasView {
         self.list.reset(0);
         self.load(true, cx);
         cx.notify();
+    }
+
+    /// Ask the agent `prompt` at the end of today's briefing, as the ask
+    /// bar does, and bring the question (and the answer that streams in
+    /// under it) into view. Home's Ask field hands its question over here.
+    pub fn ask(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let prompt = prompt.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        let Some(canvas) = self.canvas.clone() else {
+            return self.not_installed(cx);
+        };
+        self.commit_edit(cx);
+        let id = BlockId::mint();
+        self.reveal = Some(id.clone());
+        let day = model::today();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let doc = canvas.briefing_doc(day)?.id;
+                    canvas.apply_user_ops(
+                        &doc,
+                        vec![CanvasOp::Insert {
+                            position: Position::End,
+                            blocks: vec![(
+                                Some(id.clone()),
+                                Block::Ask {
+                                    prompt: prompt.clone(),
+                                    run: None,
+                                },
+                            )],
+                        }],
+                    )?;
+                    canvas.start_run(&doc, RunKind::Ask { prompt, anchor: id })
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(_) => {
+                    this.missing = false;
+                    this.load(false, cx);
+                }
+                Err(error) => {
+                    this.reveal = None;
+                    toast::show(
+                        Toast::error(format!("The canvas agent could not start: {error}")),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Generate (or regenerate) the briefing on screen; on a page, refresh
@@ -862,6 +920,11 @@ impl CanvasView {
             && doc.index_of(&editing.id).is_none()
         {
             self.editing = None;
+        }
+        if let Some(ix) = self.reveal.as_ref().and_then(|id| doc.index_of(id)) {
+            self.reveal = None;
+            self.cursor = ix;
+            self.list.scroll_to_reveal_item(ix);
         }
         let is_today = matches!(self.target, Target::Day(day) if day == self.today);
         self.doc = Some(doc);
