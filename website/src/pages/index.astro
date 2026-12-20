@@ -4,10 +4,10 @@ import { Image, getImage } from "astro:assets";
 import feed from "../../../appcast.xml?raw";
 import icon from "../../../assets/app-icon/app-icon-256.webp";
 import paper from "../../../assets/app-icon/Romail.icon/Assets/paper.png";
-import inbox from "../../../docs/screenshots/inbox-light.png";
-import palette from "../../../docs/screenshots/palette.png";
+import inbox from "../../../docs/screenshots/theme/light-on-bright-inbox.png";
+import palette from "../../../docs/screenshots/theme/dark-on-dark-palette.png";
 import compose from "../../../docs/screenshots/compose-rich-send-later.png";
-import canvas from "../../../docs/screenshots/canvas-light.png";
+import snooze from "../../../docs/screenshots/snooze.png";
 import search from "../../../docs/screenshots/search.png";
 import "../style.css";
 
@@ -24,57 +24,64 @@ const download =
   repo + "/releases/download/v" + version + "/Romail-" + version + ".dmg";
 const tour = [
   [
-    "Jump to an action",
-    "Jump between accounts, snooze a thread or open a draft from the command palette. Change the shortcuts to match your habits.",
-    palette,
-    "Command palette over the unified inbox",
+    "One inbox",
+    "See work and personal mail together. Each thread shows which account it belongs to. Pick an account in the sidebar to focus on just that inbox.",
+    inbox,
+    "Three Gmail accounts in Romail with a hiring conversation open",
   ],
   [
-    "Find the thread",
-    "Search cached messages on your computer, even offline. Switch to Gmail search when you need to look further back.",
+    "Quick search",
+    "Press / and type a name or a few words you remember. Search mail on your Mac offline, or look further back in Gmail when you’re online.",
     search,
     "Search results across conversations",
   ],
   [
-    "Reply on your time",
-    "Format a reply, pick a delivery time and get back to work. The Outbox keeps track of messages that need another try.",
-    compose,
-    "Rich text composer with send later options",
+    "Keyboard shortcuts",
+    "Press ⌘ K and type what you want to do. Romail shows the matching commands and their shortcuts. You can change any shortcut in Settings.",
+    palette,
+    "Command menu with keyboard shortcuts beside each action",
   ],
   [
-    "Get the briefing",
-    "Start with a daily briefing. Ask the optional Roder assistant to organise a thread or draft a reply, then review its actions and undo changes.",
-    canvas,
-    "Canvas showing a daily email briefing",
+    "Snooze",
+    "Need a number from a colleague before you can reply? Press H to put the thread away until this afternoon or tomorrow.",
+    snooze,
+    "Snooze options for later today, tomorrow and next week",
+  ],
+  [
+    "Send later",
+    "Write the reply tonight and schedule it for the morning. Keep Romail open and online to send on time. Otherwise it sends when you reconnect and reopen the app.",
+    compose,
+    "A drafted message with delivery times to choose from",
   ],
 ] as const;
 const features = [
   [
-    "One inbox",
-    "Read all your Gmail accounts together. Colour tags tell you which address each message reached.",
+    "Follow up across accounts",
+    "Give work and personal messages the same label. Open it to see every conversation you owe a reply to.",
   ],
   [
-    "Shared labels",
-    "Keep a single Follow up list across work and personal accounts, or nest labels by project.",
+    "Mute a busy thread",
+    "Press M when you’re done with a conversation. You can still find it in All Mail.",
   ],
   [
-    "Snooze and mute",
-    "Bring a conversation back when you have time for it. Quiet a busy thread when you’re done.",
+    "Catch a mistake",
+    "Press Z to undo an archive, a label change or a trip to the trash. Just hit Send? Press Z before the undo timer runs out.",
   ],
   [
-    "Sign-in codes",
-    "On Mac, get a one-time code under the notch and on your clipboard without leaving the login screen.",
+    "Copy sign-in codes",
+    "Romail can put a code straight on your clipboard so you can paste it without leaving the sign-in screen.",
   ],
   [
-    "Inbox rules",
-    "Set up Gmail filters, block senders and turn on your vacation reply from the same app.",
+    "Read without distractions",
+    "Switch to the readable view for just the text and links, without remote images or a newsletter’s layout.",
   ],
   [
-    "Agent access",
-    "Connect an MCP client to your inbox. Romail asks for approval before an agent sends or deletes mail.",
+    "Get a daily briefing",
+    "With the optional Roder assistant, see which messages need a reply and ask for a first draft.",
   ],
 ];
-const title = "Romail — A keyboard-first Gmail client for Mac";
+const release = repo + "/releases/tag/v" + version;
+const title = "Romail — A free Gmail app for Mac";
 const description =
   "Bring your Gmail accounts together in a fast, open-source desktop app with local search, keyboard shortcuts and scheduled sending.";
 ---
@@ -106,9 +113,10 @@ const description =
         <a href="#tour">Tour</a>
         <a href="#features">Features</a>
         <a href="#mission">Mission</a>
+        <a href="#faq">FAQ</a>
       </nav>
-      <a class="github" href={repo}>
-        GitHub ↗
+      <a class="get-app" href="#download">
+        Get Romail ↓
       </a>
     </header>
     <main id="main">
@@ -117,8 +125,8 @@ const description =
           Fast mail. <em>Full focus.</em>
         </h1>
         <p>
-          Romail brings every Gmail account to your Mac. <br />
-          Find the thread that matters. Clear the rest in keystrokes.
+          One Mac app for all your Gmail accounts. <br />
+          Search offline and clear your inbox from the keyboard.
         </p>
         <div class="actions">
           <a class="button" href={download}>
@@ -140,7 +148,7 @@ const description =
           <a href="#shortcuts">Try the shortcuts ↓</a>
         </div>
         <small>
-          macOS {minimum}+ · <a href="#download">Version {version}</a>
+          Free · Apple silicon · macOS {minimum}+ · <a href="#faq">Setup</a>
         </small>
         <svg width="0" height="0" aria-hidden="true" style="position:absolute">
           <defs>
@@ -157,7 +165,7 @@ const description =
           <Image
             class="letter"
             src={inbox}
-            width={1920}
+            width={inbox.width}
             loading="eager"
             fetchpriority="high"
             alt="Romail’s unified inbox with three accounts and a conversation open"
@@ -172,7 +180,7 @@ const description =
       <Speed />
       <section class="wrap tour" id="tour">
         <h2>
-          What needs <em>your attention?</em>
+          A closer look at <em>Romail.</em>
         </h2>
         <div class="split">
           <div class="options">
@@ -198,20 +206,40 @@ const description =
                 href={src.src}
                 aria-label={"Enlarge " + name}
               >
-                <Image loading="eager" src={src} alt={alt} width={1680} />
+                <span class="expand">Enlarge ↗</span>
+                <Image
+                  loading="eager"
+                  src={src}
+                  alt={alt}
+                  width={Math.min(src.width, 1680)}
+                />
               </a>
             ))}
           </div>
         </div>
         <dialog aria-label="Screenshot viewer">
-          <button autofocus>Close ×</button>
-          <img alt="" />
+          <div class="viewer-tools">
+            <button id="magnify" aria-pressed="false">
+              Zoom in
+            </button>
+            <button autofocus id="close">
+              Close ×
+            </button>
+          </div>
+          <div
+            class="viewport"
+            tabindex="0"
+            role="region"
+            aria-label="Scrollable screenshot"
+          >
+            <img alt="" />
+          </div>
         </dialog>
       </section>
       <section id="features">
         <div class="wrap">
           <h2>
-            Make room for <em>real work.</em>
+            Small ways to <em>save time.</em>
           </h2>
           <div class="list">
             {features.map(([name, text], i) => (
@@ -229,33 +257,122 @@ const description =
           Your attention is <em>yours.</em>
         </h2>
         <p>
-          We built Romail because a receipt, a reply from a friend and a hundred
-          updates from a busy team shouldn’t all get the same claim on your day.
+          A reply from a friend can land between a receipt and fifty updates
+          from a busy team. We built Romail so you can get to that reply before
+          the rest of the inbox pulls you in.
         </p>
         <p>
-          <strong>Speed</strong> keeps a quick reply quick.{" "}
-          <strong>Relevance</strong> means you can pull up the one thread you
-          need across all your accounts. <strong>Attention</strong> means you
-          can quiet the others until you’re ready.
+          Our test for a good mail app is simple. Can you find the message you
+          came for, give it your full attention and get back to your day?
         </p>
-        <p>
-          That’s our mission. We’re building in Rust,{" "}
-          <a href={repo}>in the open</a>, under the MIT licence.
-        </p>
+      </section>
+      <section class="wrap faq" id="faq">
+        <h2>
+          Before you <em>download.</em>
+        </h2>
+        <div>
+          <details open>
+            <summary>Will it work with my Mac and Gmail account?</summary>
+            <p>
+              The current download runs on Macs with Apple silicon and macOS{" "}
+              {minimum} or later. Check the chip and macOS version in Apple menu
+              → About This Mac.
+            </p>
+            <p>
+              Romail is built for Gmail. The simplest setup needs a Google app
+              password. Some work and school accounts restrict these, so{" "}
+              <a href="https://support.google.com/accounts/answer/185833">
+                check your account first
+              </a>
+              .
+            </p>
+          </details>
+          <details id="setup">
+            <summary>How do I connect Gmail?</summary>
+            <p>
+              Turn on 2-Step Verification in your Google Account, then{" "}
+              <a href="https://myaccount.google.com/apppasswords">
+                create an app password
+              </a>{" "}
+              for Romail. Choose Add Account in Romail and enter your Gmail
+              address and that app password. Keep your usual Google password
+              private.
+            </p>
+            <p>
+              If your account doesn’t allow app passwords, you can{" "}
+              <a href={repo + "#with-the-gmail-api-and-your-own-oauth-client"}>
+                set up Google sign-in with your own Google Cloud project
+              </a>
+              .
+            </p>
+            <p>
+              Before switching, send yourself a message and check that it
+              appears in both Romail and Gmail.{" "}
+              <a href={repo + "#limitations"}>
+                Check Gmail compatibility and limitations
+              </a>
+              .
+            </p>
+          </details>
+          <details>
+            <summary>Where does my mail go?</summary>
+            <p>
+              Romail connects directly to Gmail and keeps a copy of synced
+              messages on your Mac for search and offline reading. Your app
+              password is stored in the Mac Keychain.
+            </p>
+            <p>
+              Remote images load by default and can tell a sender you opened a
+              message. Turn off Load remote images in Settings → Reading to
+              block them.
+            </p>
+          </details>
+          <details>
+            <summary>Can I use Romail without AI?</summary>
+            <p>
+              Yes. Reading, writing, searching and organising mail all work
+              without AI. Briefings and AI drafts require a separate{" "}
+              <a href="https://roder.sh">Roder</a> installation. When you use
+              those features, relevant mail content can go to your chosen AI
+              provider.
+            </p>
+          </details>
+          <details>
+            <summary>What works offline?</summary>
+            <p>
+              Read and search messages already on your Mac and archive threads
+              while disconnected. Changes sync when you reconnect. Romail needs
+              to be running to bring back snoozed mail and online to send
+              scheduled messages.
+            </p>
+          </details>
+          <details>
+            <summary>What does Romail cost?</summary>
+            <p>
+              Romail is free and <a href={repo}>open source</a>. There’s no
+              Romail subscription. If you opt into AI features, your model
+              provider may charge separately.
+            </p>
+          </details>
+        </div>
       </section>
       <section id="download">
         <div class="wrap">
           <h2>Get Romail.</h2>
           <p>
-            Version {version} for macOS {minimum} or later. Open the disk image
-            and drag Romail into Applications.
+            Free for Apple silicon Macs running macOS {minimum} or later. <br />
+            Open the download and drag Romail into Applications.
           </p>
           <div class="actions">
             <a class="button" href={download}>
               Download for Mac
             </a>
-            <a href={repo + "#limitations"}>Known limitations ↗</a>
+            <a href="#setup">Gmail setup ↑</a>
           </div>
+          <small>
+            <a href={release}>Version {version} release notes ↗</a>
+            {version === "0.2.1" && " · Signed and notarized"}
+          </small>
         </div>
       </section>
     </main>
@@ -264,9 +381,9 @@ const description =
         <img src={icon.src} width="44" height="44" alt="" />
         Romail
       </a>
-      <a href={repo + "#windows-x64-preview"}>Windows build instructions</a>
-      <a href={repo + "/releases"}>Releases</a>
-      <a href={repo + "/issues"}>Issues</a>
+      <a href={repo}>GitHub</a>
+      <a href={repo + "/releases"}>Release history</a>
+      <a href={repo + "/issues"}>Report a problem</a>
     </footer>
     <script>
       const scene = document.querySelector(".scene")!;
@@ -325,16 +442,41 @@ const description =
       );
       const dialog = document.querySelector("dialog")!;
       const zoom = dialog.querySelector("img")!;
+      const magnify = dialog.querySelector<HTMLButtonElement>("#magnify")!;
+      const viewport = dialog.querySelector<HTMLElement>(".viewport")!;
+      function setZoom(enlarged: boolean) {
+        viewport.classList.toggle("enlarged", enlarged);
+        magnify.setAttribute("aria-pressed", String(enlarged));
+        magnify.textContent = enlarged ? "Fit to screen" : "Zoom in";
+        viewport.scrollTo(0, 0);
+      }
       shots.forEach(
         (shot) =>
           (shot.onclick = (event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey) return;
             event.preventDefault();
             zoom.src = shot.href;
             zoom.alt = shot.querySelector("img")!.alt;
             dialog.showModal();
+            setZoom(window.innerWidth < 700);
           }),
       );
-      dialog.onclick = () => dialog.close();
+      magnify.onclick = zoom.onclick = () =>
+        setZoom(!viewport.classList.contains("enlarged"));
+      dialog.querySelector<HTMLButtonElement>("#close")!.onclick = () =>
+        dialog.close();
+      dialog.onclick = (event) => {
+        if (event.target === dialog) dialog.close();
+      };
+      const openSetup = () => {
+        document.querySelector<HTMLDetailsElement>("#setup")!.open = true;
+      };
+      if (location.hash === "#setup") openSetup();
+      addEventListener("hashchange", () => {
+        if (location.hash === "#setup") openSetup();
+      });
+      document.querySelector<HTMLAnchorElement>('a[href="#setup"]')!.onclick =
+        openSetup;
       const links = document.querySelectorAll<HTMLAnchorElement>("nav a");
       const updateSection = () => {
         links.forEach((link) => {

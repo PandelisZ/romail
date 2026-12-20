@@ -11,19 +11,15 @@ const mail = [
   <div class="wrap split">
     <div>
       <h2>
-        0.17<em>ms</em>
+        One key to <em>archive.</em>
       </h2>
       <p>
-        That’s how long Romail’s local database took to read the first inbox
-        page from a store of 100,000 messages in our{" "}
-        <a href="https://github.com/PandelisZ/romail#what-was-verified-and-what-was-not">
-          store benchmark
-        </a>
-        .
+        Press E and the next message takes its place. Changed your mind? Press Z
+        to bring it back.
       </p>
       <p>
-        Your inbox lives on your computer. Archive a message and it moves
-        immediately, even offline. Gmail catches up in the background.
+        Romail updates your inbox on your Mac first, then syncs with Gmail in
+        the background. Even on a slow connection, you can keep going.
       </p>
     </div>
     <div
@@ -34,7 +30,10 @@ const mail = [
       aria-label="Practice inbox. Press E to archive the top message or Z to undo."
       aria-keyshortcuts="e z"
     >
-      <h3>Try the shortcuts</h3>
+      <h3>Try it here</h3>
+      <p class="hint">
+        Select this inbox to use the keys, or tap the buttons below.
+      </p>
       <div class="queue">
         {mail.map(([sender, subject]) => (
           <div class="message">
@@ -58,6 +57,10 @@ const mail = [
 </section>
 <script>
   const demo = document.querySelector<HTMLElement>(".demo")!;
+  demo.addEventListener("click", (event) => {
+    if (!(event.target as HTMLElement).closest("button"))
+      demo.focus({ preventScroll: true });
+  });
   const rows = [...demo.querySelectorAll<HTMLElement>(".message")];
   const archive = demo.querySelector<HTMLButtonElement>("#archive")!;
   const undo = demo.querySelector<HTMLButtonElement>("#undo")!;
@@ -96,13 +99,13 @@ const mail = [
     grid-template-columns: 43% 49%;
   }
   .speed h2 {
-    font-size: clamp(88px, 10vw, 160px);
+    font-size: clamp(54px, 6.2vw, 102px);
     margin-bottom: 0.25em;
     font-variant-numeric: tabular-nums;
   }
   .speed em {
     color: #ff7625;
-    font-size: 0.77em;
+    font-size: 1.09em;
   }
   .speed p {
     color: #eee1d4;
@@ -117,6 +120,13 @@ const mail = [
     font-size: 24px;
     letter-spacing: -0.045em;
     margin-bottom: 18px;
+  }
+  .demo .hint {
+    font-size: 15px;
+    margin: -10px 0 18px;
+  }
+  .demo:focus-within {
+    border-color: #ff914b;
   }
   .queue {
     min-height: 232px;

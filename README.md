@@ -31,9 +31,9 @@ and every action applies instantly and syncs in the background.
 - One-time sign-in codes: detected in new mail, copied to the clipboard,
   shown in a popup under the notch
 
-Everything in this repository was tested against mock servers (a mock Gmail
-API and a mock IMAP/SMTP server). See
-[Limitations](#limitations) before pointing it at a real account.
+The [Mac download](https://github.com/PandelisZ/romail/releases/latest) is free.
+Version 0.2.1 is signed and notarized for Apple silicon Macs running macOS 14 or later.
+Check [Gmail setup](#use-it-with-gmail) and [compatibility](#limitations) before connecting an account.
 
 ![Romail](docs/screenshots/inbox.png)
 
@@ -529,15 +529,12 @@ the widget, `apple/` holds the Swift sources of the widget.
 
 ## Limitations
 
-- **Never run against real Gmail.** No Google account was available while
-  this was built. OAuth, the Gmail API, IMAP (including Gmail's extensions
-  and its error texts for app passwords and disabled IMAP), SMTP, sync,
-  sending and search are tested against mock servers that follow the
-  documented behaviour; differences from the real service are likely to
-  surface on first contact.
-- Nothing is notarised. `scripts/bundle.sh` signs ad-hoc by default and with
-  a Developer ID and an App Group when given `--team-id` and `--sign`; such
-  a build was made and launched locally, never distributed.
+- **Gmail compatibility.** Automated tests cover sign-in, syncing, sending
+  and search with local test servers. We haven’t verified those steps with
+  a live Gmail account for 0.2.1. You can [explore with sample mail](#try-it-without-a-google-account-demo-mode)
+  before connecting your account.
+- Local builds use ad-hoc signing by default. This differs from the signed
+  and notarized 0.2.1 download.
 - By default HTML mail is shown as its sender designed it (Settings >
   Reading > "Show emails as designed (full HTML)"): laid out with litehtml
   (an HTML/CSS layout engine, built in; no browser engine) and drawn on a

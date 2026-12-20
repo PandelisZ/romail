@@ -105,7 +105,7 @@ nav {
   transform: translateX(-50%);
 }
 nav a,
-.github,
+.get-app,
 footer a,
 .actions a {
   padding-block: 12px;
@@ -113,7 +113,7 @@ footer a,
 [aria-current] {
   font-weight: 820;
 }
-.github {
+.get-app {
   font-weight: 650;
 }
 a:hover,
@@ -361,7 +361,7 @@ h2 {
   letter-spacing: -0.04em;
 }
 .options button:after {
-  content: "+";
+  content: "↗";
   float: right;
   color: var(--orange);
 }
@@ -369,7 +369,7 @@ h2 {
   font-weight: 750;
 }
 .options button[aria-expanded="true"]:after {
-  content: "−";
+  content: "→";
 }
 .options p {
   padding-bottom: 22px;
@@ -407,11 +407,44 @@ dialog {
 dialog::backdrop {
   background: #1f110be8;
 }
-dialog img {
+.shots a {
+  position: relative;
+}
+.expand {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  background: var(--ink);
+  color: white;
+  font-size: 14px;
+  padding: 7px 14px;
+  border-radius: 25px;
+  z-index: 1;
+}
+.viewer-tools {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+}
+.viewer-tools button:hover {
+  color: #ff914b;
+}
+.viewport {
+  overflow: auto;
+  max-height: 78dvh;
+  overscroll-behavior: contain;
+}
+.viewport img {
   display: block;
   max-width: 100%;
-  max-height: 80vh;
+  max-height: 77dvh;
   margin: auto;
+  cursor: zoom-in;
+}
+.viewport.enlarged img {
+  max-width: none;
+  max-height: none;
+  width: max(115%, 1200px);
   cursor: zoom-out;
 }
 dialog button {
@@ -501,14 +534,14 @@ h1 {
     width: 40px;
     height: 40px;
   }
-  .github {
+  .get-app {
     display: none;
   }
   nav {
     position: static;
     transform: none;
-    gap: 14px;
-    font-size: 14px;
+    gap: clamp(9px, 3vw, 14px);
+    font-size: clamp(12px, 3.7vw, 14px);
   }
   header,
   footer {
@@ -605,5 +638,66 @@ h1 em {
       filter: blur(12px);
       transform: translateX(24px);
     }
+  }
+}
+
+.faq {
+  display: grid;
+  grid-template-columns: 36% 56%;
+  justify-content: space-between;
+  padding-block: clamp(60px, 7vw, 108px);
+  border-top: 1px solid #d7cfc5;
+}
+.faq h2 {
+  text-align: left;
+  font-size: clamp(52px, 5.6vw, 92px);
+}
+.faq details {
+  border-bottom: 1px solid #d7cfc5;
+}
+.faq summary {
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: clamp(18px, 1.55vw, 24px);
+  letter-spacing: -0.035em;
+  padding: 20px 0;
+}
+.faq summary::-webkit-details-marker {
+  display: none;
+}
+.faq summary:after {
+  content: "+";
+  color: #ab3600;
+}
+.faq details[open] summary:after {
+  content: "−";
+}
+.faq summary:hover {
+  color: #ab3600;
+}
+.faq p {
+  padding-bottom: 20px;
+  font-size: 17px;
+  max-width: 60ch;
+}
+#download small {
+  color: var(--ink);
+  margin-top: 24px;
+}
+@media (max-width: 900px) {
+  .faq {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 680px) {
+  .expand {
+    font-size: 12px;
+    bottom: 6px;
+    right: 6px;
+    padding: 4px 10px;
   }
 }
