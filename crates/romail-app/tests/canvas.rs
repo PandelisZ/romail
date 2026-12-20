@@ -232,6 +232,56 @@ fn the_demo_briefing_has_every_kind_of_block(cx: &mut TestAppContext) {
     );
 }
 
+/// The demo briefing shows the layouts that real agent output stresses: a
+/// sender group larger than its avatar stack (a "+N"), counts of one (no
+/// badge), a free-form timeline label too long for one line, and long
+/// to-dos that point at their source mail.
+#[gpui::test]
+fn the_demo_briefing_covers_the_hard_layouts(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let doc = view.read_with(cx, |v, _| v.doc().unwrap().clone());
+    let senders = doc
+        .blocks
+        .iter()
+        .find_map(|n| match &n.block {
+            Block::SenderStack { senders, .. } => Some(senders.clone()),
+            _ => None,
+        })
+        .expect("a sender group");
+    let (shown, more) = canvas::model::avatar_stack(senders.len());
+    assert!(more.is_some(), "{} senders fit the stack", senders.len());
+    assert!(shown < canvas::model::STACK_MAX, "the \"+N\" takes a disc");
+    assert!(
+        senders
+            .iter()
+            .any(|s| canvas::model::count_badge(s.count).is_none()),
+        "a sender with one message (no badge)"
+    );
+    let labels: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|n| match &n.block {
+            Block::Timeline { items, .. } => Some(items.iter().map(|i| i.label.clone())),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let width = canvas::model::timeline_label_width(labels.iter().map(String::as_str));
+    assert!(
+        width > canvas::model::TIMELINE_LABEL_MIN,
+        "a label wider than a clock time: {labels:?}"
+    );
+    let todos_with_mail = doc
+        .blocks
+        .iter()
+        .filter(|n| {
+            matches!(&n.block, Block::Todo { thread: Some(_), text, .. }
+                if inline_text(text).len() > 60)
+        })
+        .count();
+    assert!(todos_with_mail >= 1, "a long to-do with its source mail");
+}
+
 #[gpui::test]
 fn navigation_keys_move_a_block_cursor_and_x_toggles_a_todo(cx: &mut TestAppContext) {
     let (view, fake, cx) = open_demo(cx);

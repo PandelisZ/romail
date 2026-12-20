@@ -79,17 +79,81 @@ pub fn recent_days(today: LocalDay, count: usize) -> Vec<LocalDay> {
         .collect()
 }
 
-/// How many days the header's week strip shows in a window `width` points
-/// wide: the canvas pane is the window less the sidebar, and the header
-/// also holds the title, the chevrons and two buttons.
+/// How many days the header's week strip shows in a canvas pane `width`
+/// points wide. The header also holds the title and its subtitle (which
+/// keep about 300 points), the chevrons and two buttons; the strip drops
+/// its earliest days first, then goes (the chevrons and `[` / `]` stay).
 pub fn strip_days(width: f32) -> usize {
-    if width >= 1060. {
+    if width >= 900. {
         7
-    } else if width >= 900. {
+    } else if width >= 820. {
+        5
+    } else if width >= 720. {
         3
     } else {
         0
     }
+}
+
+/// The date under the header's title: "Sunday 20 December", the year only
+/// when it is not this year's (it is low value and the header is tight).
+pub fn day_subtitle(day: LocalDay, today: LocalDay) -> String {
+    match (date(day), date(today)) {
+        (Some(d), Some(t)) if d.year() == t.year() => d.format("%A %-d %B").to_string(),
+        _ => day_long(day),
+    }
+}
+
+/// Most avatars a sender stack overlaps before the rest become a "+N".
+pub const STACK_MAX: usize = 4;
+
+/// A sender stack of `count` people: how many avatars it draws and the
+/// "+N" for the rest. Never more than [`STACK_MAX`] discs in all, the
+/// chip counting as one, and never a "+1" (that disc may as well be the
+/// avatar).
+pub fn avatar_stack(count: usize) -> (usize, Option<usize>) {
+    if count <= STACK_MAX {
+        (count, None)
+    } else {
+        (STACK_MAX - 1, Some(count - (STACK_MAX - 1)))
+    }
+}
+
+/// The per-sender count badge: only when there is more than one; a "1" on
+/// every row is noise.
+pub fn count_badge(count: u32) -> Option<String> {
+    (count > 1).then(|| count.to_string())
+}
+
+/// Average advance of the timeline's label type (12 pt, medium), for
+/// sizing its column without shaping text.
+const LABEL_ADVANCE: f32 = 6.8;
+/// The timeline's label column: at least a clock time wide, at most this.
+pub const TIMELINE_LABEL_MIN: f32 = 44.;
+pub const TIMELINE_LABEL_MAX: f32 = 112.;
+/// Lines a timeline label may take before it is cut with an ellipsis.
+pub const TIMELINE_LABEL_LINES: usize = 2;
+
+/// Width of a timeline's label column for these labels: a clock time
+/// ("9:30") gets a narrow column; a free-form label ("Within 30 days of
+/// purchase") one wide enough to fit in two lines with its longest word
+/// whole, capped so the titles keep the room. Longer ones are clamped to
+/// [`TIMELINE_LABEL_LINES`] lines.
+pub fn timeline_label_width<'a>(labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let mut width = TIMELINE_LABEL_MIN;
+    for label in labels {
+        let chars = label.trim().chars().count() as f32;
+        let word = label
+            .split_whitespace()
+            .map(|w| w.chars().count())
+            .max()
+            .unwrap_or(0) as f32;
+        let lines = TIMELINE_LABEL_LINES as f32;
+        // Wrapping breaks at words: half the longest word of slack.
+        let need = (chars / lines + word / 2.).max(word) * LABEL_ADVANCE + 6.;
+        width = width.max(need);
+    }
+    width.min(TIMELINE_LABEL_MAX).ceil()
 }
 
 /// Whether `day` is a weekend day (the strip draws them quieter).
@@ -1122,9 +1186,66 @@ mod tests {
 
     #[test]
     fn the_week_strip_gives_way_in_narrow_windows() {
-        assert_eq!(strip_days(1320.), 7);
-        assert_eq!(strip_days(1000.), 3);
-        assert_eq!(strip_days(760.), 0);
+        // The pane, not the window: 1200 wide with the assistant open.
+        assert_eq!(strip_days(1200.), 7);
+        assert_eq!(strip_days(850.), 5);
+        assert_eq!(strip_days(750.), 3);
+        assert_eq!(strip_days(640.), 0);
+    }
+
+    #[test]
+    fn the_header_date_drops_this_years_year() {
+        let today = LocalDay {
+            year: 2026,
+            month: 12,
+            day: 20,
+        };
+        assert_eq!(day_subtitle(today, today), "Sunday 20 December");
+        let last_year = LocalDay {
+            year: 2025,
+            month: 12,
+            day: 31,
+        };
+        assert_eq!(day_subtitle(last_year, today), "Wednesday 31 December 2025");
+    }
+
+    #[test]
+    fn sender_stacks_cap_at_four_discs_with_a_plus_n() {
+        assert_eq!(avatar_stack(0), (0, None));
+        assert_eq!(avatar_stack(3), (3, None));
+        assert_eq!(avatar_stack(4), (4, None));
+        assert_eq!(avatar_stack(5), (3, Some(2)));
+        assert_eq!(avatar_stack(6), (3, Some(3)));
+        assert_eq!(avatar_stack(40), (3, Some(37)));
+    }
+
+    #[test]
+    fn a_count_of_one_has_no_badge() {
+        assert_eq!(count_badge(0), None);
+        assert_eq!(count_badge(1), None);
+        assert_eq!(count_badge(2).as_deref(), Some("2"));
+        assert_eq!(count_badge(12).as_deref(), Some("12"));
+    }
+
+    #[test]
+    fn timeline_labels_get_a_column_that_fits_them_in_two_lines() {
+        // Clock times: the narrow column.
+        assert_eq!(
+            timeline_label_width(["9:30", "12:00", "18:00"]),
+            TIMELINE_LABEL_MIN
+        );
+        // A long label widens it enough for two lines, its words whole.
+        let long = timeline_label_width(["9:30", "Within 30 days of purchase", "22 Jan"]);
+        assert!(
+            long > TIMELINE_LABEL_MIN && long <= TIMELINE_LABEL_MAX,
+            "{long}"
+        );
+        assert!(long >= "Within 30 days".len() as f32 * 6.8 / 1.05, "{long}");
+        // Anything longer is capped (and clamped to two lines when drawn).
+        assert_eq!(
+            timeline_label_width(["Some time after the quarterly planning meeting wraps up"]),
+            TIMELINE_LABEL_MAX
+        );
     }
 
     use super::*;

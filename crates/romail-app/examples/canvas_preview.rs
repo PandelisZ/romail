@@ -138,6 +138,14 @@ fn main() {
         } else {
             demo::install_demo_blocking(cx);
         }
+        // The demo correspondents' pictures (faces and logos), answered at
+        // once so the render shows them.
+        let emails = romail_app::integration::avatars::demo_addresses(AppState::store(cx).as_ref());
+        let refs: Vec<&str> = emails.iter().map(String::as_str).collect();
+        romail_app::ui::components::avatar::install(
+            cx,
+            Arc::new(romail_avatars::fake::demo_resolver(&refs, None)),
+        );
         let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
         let opening = cx.open_window(
             WindowOptions {

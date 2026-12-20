@@ -179,8 +179,15 @@ pub fn briefing_blocks(threads: &[ThreadSummary], accounts: &[Account]) -> Vec<B
         title: plain("Your 14:00 moved to 15:30"),
         text: plain("The organiser changed it overnight; the new invite is in your inbox and your calendar already shows it."),
     });
+    // A thread from `domain`, for the rows below that point at one.
+    let from = |domain: &str| {
+        threads
+            .iter()
+            .find(|t| t.participants.iter().any(|p| p.email.ends_with(domain)))
+            .map(|t| mail_ref(t, accounts))
+    };
     blocks.push(Block::Timeline {
-        title: Some("Today".into()),
+        title: Some("Today and coming up".into()),
         items: vec![
             TimelineItem {
                 at: at(9, 30),
@@ -219,6 +226,24 @@ pub fn briefing_blocks(threads: &[ThreadSummary], accounts: &[Account]) -> Vec<B
                 kind: TimelineKind::Deadline,
                 thread: None,
             },
+            // Agents write free-form labels too; the long ones must wrap
+            // in their column without running into the next row.
+            TimelineItem {
+                at: None,
+                label: "Within 30 days of purchase".into(),
+                title: plain("Return window for your Fernwood order"),
+                detail: plain("Free returns with the label in the shipping mail"),
+                kind: TimelineKind::Deadline,
+                thread: from("@fernwood.example"),
+            },
+            TimelineItem {
+                at: None,
+                label: "22 Jan".into(),
+                title: plain("Library books due back"),
+                detail: plain("Renew online if you need longer"),
+                kind: TimelineKind::Event,
+                thread: from("@citylibrary.example"),
+            },
         ],
     });
     // People: the busiest senders of the cached threads.
@@ -241,21 +266,35 @@ pub fn briefing_blocks(threads: &[ThreadSummary], accounts: &[Account]) -> Vec<B
     let summaries = [
         "Waiting on your answer about the launch date.",
         "Sent the revised numbers; nothing to do until Monday.",
-        "Two newsletters and a receipt.",
         "Asked for a quick intro to the design team.",
     ];
+    let notices = [
+        "A receipt and a delivery update.",
+        "An invoice, due at the end of the month.",
+        "The weekly digest; nothing addressed to you.",
+    ];
+    // Six of them: the stack shows three and "+3"; organisations (logos,
+    // some on white) come first, as in a real "can wait" group.
+    let organisational = |email: &str| romail_avatars::sources::is_organisational(email);
+    senders.sort_by_key(|(email, _)| !organisational(email));
+    let (mut person, mut org) = (0, 0);
     blocks.push(Block::SenderStack {
-        title: Some("Who wrote".into()),
+        title: Some("Can wait".into()),
         senders: senders
             .into_iter()
-            .take(4)
-            .enumerate()
-            .map(|(i, (email, (name, count, threads)))| SenderEntry {
+            .take(6)
+            .map(|(email, (name, count, threads))| SenderEntry {
+                summary: plain(if organisational(&email) {
+                    org += 1;
+                    notices[(org - 1) % notices.len()]
+                } else {
+                    person += 1;
+                    summaries[(person - 1) % summaries.len()]
+                }),
                 email,
                 name: Some(name),
                 count,
                 threads,
-                summary: plain(summaries[i % summaries.len()]),
             })
             .collect(),
     });
@@ -266,16 +305,18 @@ pub fn briefing_blocks(threads: &[ThreadSummary], accounts: &[Account]) -> Vec<B
     blocks.push(Block::Todo {
         depth: 0,
         checked: false,
-        text: plain("Answer the launch-date question"),
+        text: plain(
+            "Answer the launch-date question so Priya can lock the press schedule before the planning call",
+        ),
         due: at(17, 0),
         thread: needs.first().map(|t| mail_ref(t, accounts)),
     });
     blocks.push(Block::Todo {
         depth: 0,
         checked: true,
-        text: plain("Forward the invoice to accounting"),
+        text: plain("Forward the Hadley & Co. invoice to accounting"),
         due: None,
-        thread: None,
+        thread: from("@hadley.example"),
     });
     blocks.push(Block::Todo {
         depth: 0,
@@ -292,11 +333,11 @@ pub fn briefing_blocks(threads: &[ThreadSummary], accounts: &[Account]) -> Vec<B
             },
         ],
         due: None,
-        thread: None,
+        thread: from("@harbourlettings.example"),
     });
     blocks.push(Block::Heading {
         level: 2,
-        text: plain("Can wait"),
+        text: plain("Also new"),
     });
     for thread in &later {
         blocks.push(Block::Bullet {

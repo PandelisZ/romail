@@ -478,6 +478,10 @@ pub struct CanvasView {
     expanded_actions: std::collections::HashSet<ActionId>,
     /// Block to start editing once the document holds it.
     pending_edit: Option<(BlockId, editor::Caret)>,
+    /// The pane's width as last laid out (0 before the first frame): the
+    /// header sizes its day strip by it, not by the window, which also
+    /// holds the sidebar and maybe the assistant.
+    pane_width: std::rc::Rc<std::cell::Cell<f32>>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
 }
@@ -546,6 +550,7 @@ impl CanvasView {
             arrived: HashMap::new(),
             expanded_actions: Default::default(),
             pending_edit: None,
+            pane_width: Default::default(),
             _subscriptions: subscriptions,
             _load: None,
         };
