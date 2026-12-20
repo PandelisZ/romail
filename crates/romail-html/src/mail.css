@@ -45,3 +45,11 @@ div[align="center"] > table {
     margin-left: auto;
     margin-right: auto;
 }
+
+/* EMAIL_MASTER_CSS also collapses tables and zeroes cell padding, so the
+   cells of an unstyled table run together ("Reference635479"). Browsers
+   separate them by 2 px of spacing and 1 px of padding; mail that wants
+   tight cells says so (cellspacing="0" cellpadding="0", or CSS), which
+   still wins. */
+table { border-collapse: separate; border-spacing: 2px; }
+td, th { padding: 1px; }

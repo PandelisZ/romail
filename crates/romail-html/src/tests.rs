@@ -449,3 +449,56 @@ fn rows_of_one_word_cells_are_spread_out() {
          <TD width=\"33.333%\">&nbsp;B&nbsp;</TD><td width=\"33.333%\">C</td></tr></table>"
     );
 }
+
+/// The gap between the "Ref" and "123" cells of a one-row table.
+fn cell_gap(table_attrs: &str) -> f32 {
+    let layout = lay_out(
+        &format!("<table {table_attrs}><tr><td>Ref</td><td>123</td></tr></table>"),
+        400.,
+    );
+    let rect = |word: &str| {
+        layout
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, rect, .. } if text == word => Some(*rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{word} drawn"))
+    };
+    let (left, right) = (rect("Ref"), rect("123"));
+    right.x - (left.x + left.width)
+}
+
+#[test]
+fn table_cells_are_spaced_like_a_browser_unless_the_mail_says_otherwise() {
+    // Unstyled: 2 px spacing and 1 px padding each side, as in browsers.
+    let plain = cell_gap("");
+    assert!((plain - 4.).abs() < 0.5, "{plain}");
+    // The usual mail markup keeps its cells tight.
+    let tight = cell_gap("cellspacing=\"0\" cellpadding=\"0\"");
+    assert!(tight.abs() < 0.5, "{tight}");
+    let styled = cell_gap("style=\"border-collapse:collapse\" cellpadding=\"0\"");
+    assert!(styled.abs() < 0.5, "{styled}");
+    // cellpadding is applied (it was dropped before): 6 px each side.
+    let padded = cell_gap("cellspacing=\"0\" cellpadding=\"6\"");
+    assert!((padded - 12.).abs() < 0.5, "{padded}");
+    // The mail's own CSS beats the attribute, as in a browser.
+    let layout = lay_out(
+        "<style>td{padding:5px}</style><table cellspacing=\"0\" cellpadding=\"0\">\
+         <tr><td>Ref</td><td>123</td></tr></table>",
+        400.,
+    );
+    let x = |word: &str| {
+        layout
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, rect, .. } if text == word => Some(*rect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let gap = x("123").x - (x("Ref").x + x("Ref").width);
+    assert!((gap - 10.).abs() < 0.5, "{gap}");
+}

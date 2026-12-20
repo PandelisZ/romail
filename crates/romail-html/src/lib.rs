@@ -48,9 +48,32 @@ pub static MASTER_CSS: LazyLock<String> = LazyLock::new(|| {
         include_str!("master.css"),
         litehtml::email::EMAIL_MASTER_CSS,
         include_str!("mail.css"),
+        &cellpadding_css(),
     ]
     .join("\n")
 });
+
+/// Largest `cellpadding` given its own rule; bigger values get this much.
+const MAX_CELLPADDING: u32 = 40;
+
+/// `<table cellpadding="N">`: litehtml-rs turns the attribute into
+/// `data-cellpadding="N"` but nothing applies it, so the table's own cells
+/// get their padding here (a user-agent rule, so the mail's CSS still wins,
+/// as it does over the attribute in a browser). Nested tables keep theirs:
+/// only the table's own rows are matched.
+fn cellpadding_css() -> String {
+    let mut css = String::new();
+    for n in 0..=MAX_CELLPADDING {
+        let table = format!("table[data-cellpadding=\"{n}\"]");
+        css.push_str(&format!(
+            "{table} > tbody > tr > td, {table} > tbody > tr > th, \
+             {table} > thead > tr > td, {table} > thead > tr > th, \
+             {table} > tfoot > tr > td, {table} > tfoot > tr > th, \
+             {table} > tr > td, {table} > tr > th {{ padding: {n}px; }}\n"
+        ));
+    }
+    css
+}
 
 /// A rectangle in document pixels (CSS px).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
