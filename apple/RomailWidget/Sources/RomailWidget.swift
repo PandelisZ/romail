@@ -40,10 +40,14 @@ struct RomailWidgetEntryView: View {
             case .systemLarge, .systemExtraLarge: .large
             default: .medium
             }
-        RomailWidgetView(state: entry.state, size: size, now: entry.date)
+        let content = RomailWidgetView(state: entry.state, size: size, now: entry.date)
             // Tapping empty space (and the whole small widget) opens the Inbox.
             .widgetURL(RomailLink.inbox)
-            .containerBackground(.fill.tertiary, for: .widget)
+        if #available(macOS 14, *) {
+            content.containerBackground(.fill.tertiary, for: .widget)
+        } else {
+            content.padding().background(.tertiary)
+        }
     }
 }
 

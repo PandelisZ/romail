@@ -22,6 +22,6 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/romail-icon.XXXXXX")"
 # actool names the icon after the .icon bundle.
 cp -R "$A/app-icon/Romail.icon" "$work/$name.icon"
 xcrun actool "$work/$name.icon" --compile "$out" --app-icon "$name" \
-    --platform macosx --minimum-deployment-target 14.0 \
+    --platform macosx --minimum-deployment-target 13.0 \
     --output-partial-info-plist "$out/partial.plist" \
     --output-format human-readable-text

@@ -4,7 +4,7 @@
     appcast.py --appcast appcast.xml --version 0.2.1 --build 201 \
         --url https://github.com/.../Romail-0.2.1.zip --length 12345 \
         --signature <EdDSA base64 from sign_update> \
-        [--min-system 14.0] [--notes-file notes.md] [--full-notes-url https://...] \
+        [--min-system 13.0] [--notes-file notes.md] [--full-notes-url https://...] \
         [--notes-url https://...] [--title Romail] [--link https://github.com/...] \
         [--pub-date "RFC 2822 date"]
 
@@ -83,7 +83,7 @@ def main(argv):
     ap.add_argument("--url", required=True)
     ap.add_argument("--length", required=True, type=int)
     ap.add_argument("--signature", required=True, help="sparkle:edSignature")
-    ap.add_argument("--min-system", default="14.0")
+    ap.add_argument("--min-system", default="13.0")
     ap.add_argument("--notes-url")
     ap.add_argument("--notes-file")
     ap.add_argument("--full-notes-url")

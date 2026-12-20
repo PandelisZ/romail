@@ -268,7 +268,7 @@ fi
     echo
     echo "### Install"
     echo
-    echo "Download $DMG, open it and drag Romail to Applications. Requires macOS 14 or later."
+    echo "Download $DMG, open it and drag Romail to Applications. Requires macOS 13 or later."
     echo "Romail updates itself (Sparkle 2, EdDSA-signed updates)."
     if [[ "$NOTARIZED" == 0 ]]; then
         echo
@@ -291,7 +291,7 @@ else
 fi
 python3 -I "$ROOT/scripts/appcast/appcast.py" --appcast "$OUT/appcast.xml" \
     --version "$VERSION" --build "$BUILD" --url "$DOWNLOAD_BASE/$ZIP" --length "$ZIP_LENGTH" \
-    --signature "$ED_SIGNATURE" --notes-file "$NOTES" --full-notes-url "$NOTES_URL" --min-system 14.0
+    --signature "$ED_SIGNATURE" --notes-file "$NOTES" --full-notes-url "$NOTES_URL" --min-system 13.0
 xmllint --noout "$OUT/appcast.xml"
 echo "    $OUT/appcast.xml ($(grep -c '<item>' "$OUT/appcast.xml") item(s)); enclosure $DOWNLOAD_BASE/$ZIP"
 
