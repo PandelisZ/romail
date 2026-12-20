@@ -6,6 +6,62 @@
     <description>Updates for Romail</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.2</title>
+      <pubDate>Sun, 20 Dec 2026 22:00:04 GMT</pubDate>
+      <sparkle:version>97</sparkle:version>
+      <sparkle:shortVersionString>0.2.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.2.2&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Release 0.2.2&lt;/li&gt;
+&lt;li&gt;CRM UI: contact sheet, right-click person menus, review fixes&lt;/li&gt;
+&lt;li&gt;Drop the unified title bar: each pane&amp;#x27;s top row is the title bar&lt;/li&gt;
+&lt;li&gt;Brand the Mac installer with orange paper and serve the notarized 0.2.1 refresh&lt;/li&gt;
+&lt;li&gt;Redesign Romail guides with topic navigation, task references and illustrated reading and reply guides&lt;/li&gt;
+&lt;li&gt;Learning: reasons end as sentences before the next one&lt;/li&gt;
+&lt;li&gt;Learning: fence the profile with a short label; satisfy clippy&lt;/li&gt;
+&lt;li&gt;Publish a searchable Romail guide library with illustrated walkthroughs and crawlable articles&lt;/li&gt;
+&lt;li&gt;CRM: contact metadata store, stats, service, AI context&lt;/li&gt;
+&lt;li&gt;Learning: record actions where they happen, Settings › Learning, profile in prompts&lt;/li&gt;
+&lt;li&gt;Give Romail branded share cards, search metadata and a linked Gmail setup guide&lt;/li&gt;
+&lt;li&gt;Reader: Home in the empty state, a compact Canvas for today&lt;/li&gt;
+&lt;li&gt;Thread list: day sections (Today, Yesterday, weekdays, months) with sticky headers&lt;/li&gt;
+&lt;li&gt;Learning: app integration (stack, heartbeat timer, Canvas Suggestions, notes, MCP activity)&lt;/li&gt;
+&lt;li&gt;Publish illustrated Romail changelog with release coverage checks and shared screenshot viewer&lt;/li&gt;
+&lt;li&gt;Introduce Romail with an orange inbox banner and a focused setup and shortcuts guide&lt;/li&gt;
+&lt;li&gt;Reader: the Designed / Readable switch is remembered&lt;/li&gt;
+&lt;li&gt;Clarify Gmail setup, privacy and Mac compatibility and make the product tour readable on phones&lt;/li&gt;
+&lt;li&gt;Composer: scrolling body and quote, readable reply quotes, folded long quotes&lt;/li&gt;
+&lt;li&gt;Learning: romail-learn crate (recorder, heartbeat, detectors, suggestions, rules, memory) and the Heartbeat AI task&lt;/li&gt;
+&lt;li&gt;Keep the envelope visible through replay, show release requirements and target Ventura&lt;/li&gt;
+&lt;li&gt;Reader: n / p carry on to the next / previous conversation&lt;/li&gt;
+&lt;li&gt;Adopt the orange paper envelope and launch Romail’s Astro site on GitHub Pages&lt;/li&gt;
+&lt;li&gt;Canvas: quick actions on sender-group rows&lt;/li&gt;
+&lt;li&gt;Drafts: edit IMAP drafts in a conversation&lt;/li&gt;
+&lt;li&gt;Learning: activity log types, [heartbeat]/[learning] config, schema v9&lt;/li&gt;
+&lt;li&gt;Reader: icon view switch with a sliding highlight; sidebar: hide button and menu item&lt;/li&gt;
+&lt;li&gt;Sidebar: right-click menu, reordering and hiding entries&lt;/li&gt;
+&lt;li&gt;Designed view: browser table spacing and cellpadding&lt;/li&gt;
+&lt;li&gt;Hold ⌘ for two seconds to show every button&amp;#x27;s shortcut&lt;/li&gt;
+&lt;li&gt;Reader: less in the way before the message&lt;/li&gt;
+&lt;li&gt;Reader: Designed / Readable switch on the toolbar&lt;/li&gt;
+&lt;li&gt;Reader: recipient details slide open and closed&lt;/li&gt;
+&lt;li&gt;Full HTML on by default, laid out with the thread; spread one-word table rows; tel: links&lt;/li&gt;
+&lt;li&gt;Reader: full HTML on litehtml, drawn natively by GPUI&lt;/li&gt;
+&lt;li&gt;Reader: opt-in full HTML (&amp;quot;Show emails as designed&amp;quot;)&lt;/li&gt;
+&lt;li&gt;Canvas: calmer, legible generated briefing&lt;/li&gt;
+&lt;li&gt;Appcast: Romail 0.2.1&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.2.2.dmg, open it and drag Romail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;fd91c4f0e3fd784c5a9fef6d417f87033062661493260274105f7957cfc68666  Romail-0.2.2.zip&lt;/p&gt;
+&lt;p&gt;2cc6e2f58d7a1e61febf0edb9dfde408570445127a71bfdc74eb0b9a0d867fcb  Romail-0.2.2.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.2.2</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.2.2/Romail-0.2.2.zip" length="27533846" type="application/octet-stream" sparkle:edSignature="DLTL23KryYJNhKK15XUL53KraAHANmEK/MtxJHB3AjqlA+5xZUQlZuLVZ/u+5h/2iQ6L/wtch7UTOH5/aZ7FCQ==" />
+    </item>
+    <item>
       <title>Version 0.2.1</title>
       <pubDate>Sun, 20 Dec 2026 15:10:08 GMT</pubDate>
       <sparkle:version>47</sparkle:version>
