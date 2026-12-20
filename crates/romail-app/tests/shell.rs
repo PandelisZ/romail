@@ -589,8 +589,8 @@ fn the_ai_panel_summarizes_the_open_thread(cx: &mut TestAppContext) {
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
 }
 
-/// Audit A13: the title-bar Assistant button is a pure show / hide wherever
-/// focus is, and the panel's own × closes it.
+/// Audit A13: the Assistant button (in the reader's top row) is a pure
+/// show / hide wherever focus is, and the panel's own × closes it.
 #[gpui::test]
 fn the_assistant_button_and_close_button_show_and_hide_the_panel(cx: &mut TestAppContext) {
     let (shell, _provider, cx) = open_shell(cx);
@@ -611,7 +611,7 @@ fn the_assistant_button_and_close_button_show_and_hide_the_panel(cx: &mut TestAp
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
 
     // Closed → one click opens it.
-    click(cx, "titlebar-ai-icon");
+    click(cx, "reader-assistant-icon");
     assert!(open(&shell, cx));
 
     // Open with the list focused → one click closes it (cmd-j would only
@@ -621,7 +621,7 @@ fn the_assistant_button_and_close_button_show_and_hide_the_panel(cx: &mut TestAp
     });
     assert!(open(&shell, cx));
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
-    click(cx, "titlebar-ai-icon");
+    click(cx, "reader-assistant-icon");
     assert!(!open(&shell, cx));
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
 
@@ -1128,10 +1128,21 @@ fn shortcuts_keep_working_after_clicks_on_the_chrome_and_lost_focus(cx: &mut Tes
     };
     j_moves(cx, "start-up");
 
-    // The toolbar (between the title and the search field), the status
-    // bar and the strip by the traffic lights.
+    // The panes' top rows (the title bar: the list's between its title
+    // and its count, the reader's right of its buttons), the status bar
+    // and the strip by the traffic lights.
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let list_title = cx.debug_bounds("list-header").expect("the list's top row");
+    let list_title = point(list_title.center().x, list_title.top() + px(6.));
+    let print = cx
+        .debug_bounds("reader-print-icon")
+        .expect("the reader's toolbar");
+    let reader_title = point(print.right() + px(40.), print.center().y);
     for (what, at) in [
-        ("a click on the toolbar", point(size.width * 0.45, px(12.))),
+        ("a click on the list's title row", list_title),
+        ("a click on the reader's title row", reader_title),
         (
             "a click on the status bar",
             point(size.width * 0.5, size.height - px(6.)),
@@ -1147,7 +1158,7 @@ fn shortcuts_keep_working_after_clicks_on_the_chrome_and_lost_focus(cx: &mut Tes
     // The reader keeps the keyboard through a click on the chrome too.
     keys(cx, "enter");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
-    cx.simulate_click(point(size.width * 0.45, px(12.)), Modifiers::none());
+    cx.simulate_click(list_title, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
     keys(cx, "u");
@@ -1239,11 +1250,11 @@ fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// The palette button's badge, named by its text (`⌘K`).
-fn palette_badge() -> &'static str {
+/// The assistant button's badge, named by its text (`⌘J`).
+fn assistant_badge() -> &'static str {
     let name = format!(
-        "titlebar-palette-shortcut {}",
-        keymap::display_keys("cmd-k")
+        "reader-assistant-shortcut {}",
+        keymap::display_keys("cmd-j")
     );
     Box::leak(name.into_boxed_str())
 }
@@ -1252,15 +1263,15 @@ fn palette_badge() -> &'static str {
 fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppContext) {
     let (_shell, _, cx) = open_shell(cx);
     cx.update(|window, _| window.activate_window());
-    let palette_badge = palette_badge();
-    let icon_before = cx.debug_bounds("titlebar-palette-icon").expect("drawn");
-    assert!(cx.debug_bounds(palette_badge).is_none());
+    let assistant_badge = assistant_badge();
+    let icon_before = cx.debug_bounds("reader-assistant-icon").expect("drawn");
+    assert!(cx.debug_bounds(assistant_badge).is_none());
 
     // A short hold shows nothing.
     modifiers(cx, primary());
     wait(cx, std::time::Duration::from_millis(1500));
     assert!(!hints_shown(cx), "1.5 s is not long enough");
-    assert!(cx.debug_bounds(palette_badge).is_none());
+    assert!(cx.debug_bounds(assistant_badge).is_none());
 
     // Two seconds: every button with a shortcut shows it, toolbar letters
     // included, and nothing moves.
@@ -1268,12 +1279,23 @@ fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppCont
     assert!(hints_shown(cx));
     settle(cx);
     let badge = cx
-        .debug_bounds(palette_badge)
-        .expect("the palette button's badge");
-    assert!(cx.debug_bounds("titlebar-compose-shortcut c").is_some());
+        .debug_bounds(assistant_badge)
+        .expect("the assistant button's badge");
+    assert!(cx.debug_bounds("sidebar-compose-shortcut c").is_some());
+    assert!(
+        cx.debug_bounds(Box::leak(
+            format!(
+                "sidebar-settings-shortcut {}",
+                keymap::display_keys("cmd-,")
+            )
+            .into_boxed_str()
+        ))
+        .is_some(),
+        "the sidebar (a cached view) shows its badges too"
+    );
     assert!(cx.debug_bounds("reader-archive-shortcut e").is_some());
     assert_eq!(
-        cx.debug_bounds("titlebar-palette-icon"),
+        cx.debug_bounds("reader-assistant-icon"),
         Some(icon_before),
         "badges take no room"
     );
@@ -1286,7 +1308,7 @@ fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppCont
     modifiers(cx, gpui::Modifiers::default());
     assert!(!hints_shown(cx));
     settle(cx);
-    assert!(cx.debug_bounds(palette_badge).is_none());
+    assert!(cx.debug_bounds(assistant_badge).is_none());
 }
 
 #[gpui::test]
@@ -1382,7 +1404,7 @@ fn under_a_dialog_only_the_dialogs_buttons_show_their_keys(cx: &mut TestAppConte
         "the composer's buttons show their keys"
     );
     assert!(
-        cx.debug_bounds(palette_badge()).is_none(),
+        cx.debug_bounds(assistant_badge()).is_none(),
         "the toolbar under the dialog does not"
     );
 }

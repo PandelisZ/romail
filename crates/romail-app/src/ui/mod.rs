@@ -3,6 +3,7 @@
 //! | Module            | What                                   | Owner          |
 //! |-------------------|----------------------------------------|----------------|
 //! | `shell`           | root view, layout, focus, overlays     | shell          |
+//! | `chrome`          | each pane's top row as the title bar   | shell          |
 //! | `components`      | the reusable kit                       | shell          |
 //! | `a11y`            | roles, names and announcements         | shell          |
 //! | `text_input`      | single- and multi-line text editing    | shell          |
@@ -20,6 +21,7 @@ pub mod a11y;
 pub mod accounts;
 pub mod ai_panel;
 pub mod canvas;
+pub mod chrome;
 pub mod command_palette;
 pub mod components;
 pub mod composer;

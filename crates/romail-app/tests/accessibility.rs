@@ -246,8 +246,15 @@ fn the_window_is_a_sidebar_a_list_and_a_reader(cx: &mut TestAppContext) {
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
     assert_eq!(tree.focus, row);
 
-    // Chrome.
-    for name in ["Search mail", "Compose", "Settings", "Command palette"] {
+    // Chrome: no title bar of its own, its buttons sit in the panes'
+    // top rows and the sidebar's foot (the palette is `cmd-k`).
+    for name in [
+        "Search mail",
+        "Compose",
+        "Hide sidebar",
+        "Show assistant",
+        "Settings",
+    ] {
         assert!(tree.has(Role::Button, name), "no button {name}");
     }
     assert!(tree.has(Role::Status, "Up to date"));

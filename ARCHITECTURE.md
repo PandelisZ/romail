@@ -2019,9 +2019,9 @@ a role. `ui/a11y.rs` is the vocabulary every view uses:
   and expose no value).
 
 **The tree.** Window → `Mailboxes` list (accounts, mailboxes, labels with
-counts, section headings, sync status) → window toolbar → the thread list
-(a list named after the mailbox; each row is one option whose name is the
-precomputed `RowDisplay::spoken`: unread, starred, important, people,
+counts, section headings, sync status, Settings) → the list's title row
+and search field → the thread list (a list named after the mailbox; each
+row is one option whose name is the precomputed `RowDisplay::spoken`: unread, starred, important, people,
 message count, subject, snippet, date, attachments, draft, snooze, mute,
 labels, account; with position and size of the set, although only the rows
 on screen exist) → the reader (a document named after the conversation:
@@ -2095,10 +2095,11 @@ calm content.
 
 * **Window**: `WindowOptions::window_background =
   WindowBackgroundAppearance::Blurred` (exists at the pinned rev) so the
-  desktop shows softly through the **sidebar and toolbar**; the list and
-  reader sit on a calmer, nearly opaque content surface for legibility.
-  Transparent titlebar with the traffic lights integrated into a unified
-  toolbar.
+  desktop shows softly through the **sidebar**; the list and reader sit
+  on a calmer, nearly opaque content surface for legibility. Transparent
+  titlebar and no title bar of our own: each pane's top row is the title
+  bar where it lies (`ui/chrome.rs`), the sidebar's strip holding the
+  traffic lights, Compose and the sidebar button.
 * **Tokens only.** Every colour, radius, shadow, blur tint and duration is a
   `Theme` token (`theme.rs`). No view may contain a colour literal
   (`rgb(..)`, `hsla(..)`, hex); the design owner adds a test in

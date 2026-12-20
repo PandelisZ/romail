@@ -678,7 +678,8 @@ fn moving_an_account_changes_its_position(cx: &mut TestAppContext) {
 }
 
 /// The whole sidebar column hides from its own title strip and from its
-/// menu; the toolbar's button (and `cmd-ctrl-s`) bring it back.
+/// menu; the button the list's top row then shows (and `cmd-ctrl-s`)
+/// brings it back.
 #[gpui::test]
 fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) {
     let (shell, sidebar, cx) = open(cx);
@@ -702,12 +703,12 @@ fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) 
     assert!(hidden(cx));
     assert!(!shown(&shell, cx).contains(&Pane::Sidebar));
 
-    // Back with the toolbar's twin of it.
+    // Back with its twin in the list's top row.
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
     let at = cx
-        .debug_bounds("titlebar-sidebar-icon")
+        .debug_bounds("chrome-sidebar-icon")
         .expect("the show button is drawn")
         .center();
     cx.simulate_click(at, Modifiers::none());

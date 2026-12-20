@@ -1,19 +1,23 @@
-//! The root view: title bar, panes, overlays, focus and global actions.
+//! The root view: panes, overlays, focus and global actions.
 //! Owner: shell.
 //!
 //! ```text
-//! +--------------------------------------------------------------------+
-//! | title bar: view title            [ search ]      compose sync ai    |
 //! +-----------+----------------------+----------------------+----------+
+//! | ooo  + [▯]| Inbox            351 | archive … reply …  ✦ | Assistant|
+//! |           | [ Search mail     / ]|                      |          |
 //! | Sidebar   | ThreadList           | Reader               | AiPanel  |
 //! | accounts  | (uniform_list)       | (conversation)       | (cmd-j)  |
 //! | + labels  |                      |                      |          |
+//! | status  ⚙ |                      |                      |          |
 //! +-----------+----------------------+----------------------+----------+
-//! | status bar: sync state      pending keys            key hints      |
+//! |           | status bar: pending keys                    key hints  |
 //! +--------------------------------------------------------------------+
 //!   overlay layer (palette, search, composer, settings, help, sign-in)
 //!   toast stack · perf overlay
 //! ```
+//!
+//! There is no title bar of its own: each pane's top row is the title bar
+//! where it lies (see [`crate::ui::chrome`]).
 //!
 //! What the shell owns, so feature views do not have to:
 //!
@@ -29,7 +33,7 @@
 //!   on `Mailbox::action_targets`, compose/reply, AI commands, undo, sync,
 //!   theme, perf overlay).
 //!
-//! Overlays, toasts and the title/status bars are siblings of the pane row
+//! Overlays, toasts and the status bar are siblings of the pane row
 //! and never inside a `MailNav` key context, so single-letter shortcuts
 //! cannot fire while a text field has focus.
 
@@ -37,7 +41,7 @@ use crate::keymap::{self as km, context};
 use crate::persist;
 use crate::state::{AppState, Mailbox, ThreadOp};
 use crate::theme::{Theme, radius, space, text};
-use crate::ui::a11y::{self, Accessible as _, Announcer};
+use crate::ui::a11y::{self, Announcer};
 use crate::ui::accounts::AddAccountFlow;
 use crate::ui::ai_panel::{AiCommand, AiPanel};
 use crate::ui::canvas::{CanvasView, CanvasViewEvent};
@@ -47,7 +51,7 @@ use crate::ui::components::perf::PerfMonitor;
 use crate::ui::components::shortcut_hints;
 use crate::ui::components::toast::{self, Toast, ToastStack};
 use crate::ui::components::{
-    FixedSide, Icon, IconButton, IconName, KeyHint, ModalPlacement, SplitPane, SplitState,
+    FixedSide, IconButton, IconName, KeyHint, ModalPlacement, SplitPane, SplitState,
 };
 use crate::ui::composer::{ComposeIntent, Composer};
 use crate::ui::help::HelpOverlay;
@@ -61,12 +65,12 @@ use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, MouseButton, Render, Role, SharedString, StyleRefinement, Subscription, Window,
-    WindowBounds, WindowControlArea, deferred, div, prelude::*, px,
+    MouseButton, Render, Role, SharedString, StyleRefinement, Subscription, Window, WindowBounds,
+    deferred, div, prelude::*, px,
 };
 use romail_core::mutation::MailAction;
 use romail_core::query::{AccountScope, MailboxView};
-use romail_core::{ComposeMode, SyncPhase, system_labels};
+use romail_core::{ComposeMode, system_labels};
 
 /// The panes that can hold keyboard focus, in `tab` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,10 +119,6 @@ pub const READER_MIN_WIDTH: f32 = 340.;
 
 /// Narrowest the canvas is shown beside other panes.
 pub const CANVAS_MIN_WIDTH: f32 = 420.;
-
-/// Room the toolbar leaves at its leading edge for the traffic lights when
-/// no sidebar column carries them (see `app::TRAFFIC_LIGHTS`).
-const TRAFFIC_LIGHTS_WIDTH: f32 = 92.;
 
 /// Widths of the fixed-size panes (the reader takes what is left).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1448,228 +1448,6 @@ impl Shell {
 
     // ---- rendering ----
 
-    /// The unified toolbar over the content column. `leading_window_controls`
-    /// is false when the glass sidebar column sits to its left and carries
-    /// the traffic lights.
-    fn render_titlebar(
-        &self,
-        leading_window_controls: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = Theme::get(cx).clone();
-        let mailbox = self.mailbox.read(cx);
-        let scope: SharedString = match mailbox.current_account() {
-            Some(account) => account.email.clone().into(),
-            None if mailbox.accounts().len() > 1 => "All accounts".into(),
-            None => mailbox
-                .accounts()
-                .first()
-                .map(|a| a.email.clone())
-                .unwrap_or_default()
-                .into(),
-        };
-        let searched: Option<SharedString> = match &mailbox.query().view {
-            MailboxView::Search(text) => Some(text.clone().into()),
-            _ => None,
-        };
-        let title: SharedString = self.header_title(cx).into();
-        let syncing = mailbox.accounts_in_scope().any(|account| {
-            mailbox.sync_status(account.id).is_some_and(|status| {
-                matches!(
-                    status.phase,
-                    SyncPhase::Initial | SyncPhase::Incremental | SyncPhase::Outbox
-                )
-            })
-        });
-        // Full-screen windows have no traffic lights to leave room for, and
-        // neither has a toolbar that starts to the right of the sidebar.
-        let lights = if !cfg!(windows) && leading_window_controls && !window.is_fullscreen() {
-            TRAFFIC_LIGHTS_WIDTH
-        } else {
-            16.
-        };
-        // A8: the sidebar toggle sits right after the traffic lights when
-        // the sidebar column does not carry them (hidden or narrow window).
-        let sidebar_toggle = leading_window_controls;
-        let key = |keys: &str| km::display_keys(keys);
-        // Before the first account (onboarding) there is no mailbox to name,
-        // search or write from: the toolbar is empty but for Settings.
-        let mail = self.has_accounts(cx);
-        // A13: the title-bar button is a pure show / hide, wherever focus
-        // is (`cmd-j` keeps its open → focus → close cycle).
-        let show_hide_ai = cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-            this.show_hide_ai_panel(window, cx);
-        });
-        let title: SharedString = if mail { title } else { SharedString::default() };
-        let scope: SharedString = if mail { scope } else { SharedString::default() };
-        div()
-            .id("titlebar")
-            .role(Role::Toolbar)
-            .aria_label("Window toolbar")
-            .h(theme.titlebar_height)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .pl(px(lights))
-            .pr(space::S3)
-            .bg(theme.glass_chrome)
-            .border_b_1()
-            .border_color(theme.border)
-            .when(!cfg!(windows), |toolbar| {
-                toolbar
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_click(|event, window, _| {
-                        if event.click_count() == 2 {
-                            window.titlebar_double_click();
-                        }
-                    })
-            })
-            .when(sidebar_toggle && self.has_accounts(cx), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            IconButton::new("titlebar-sidebar", IconName::Sidebar)
-                                .tooltip(
-                                    if crate::ui::sidebar::sidebar_hidden(cx) {
-                                        "Show sidebar"
-                                    } else {
-                                        "Hide sidebar"
-                                    },
-                                    Some(&key("cmd-ctrl-s")),
-                                )
-                                .action(Box::new(km::ToggleSidebar)),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    // No `min_w_0`: the group keeps room for the title and
-                    // the search field gives way first.
-                    .flex()
-                    .flex_1()
-                    .items_baseline()
-                    .gap(space::S2)
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(200.))
-                            .truncate()
-                            .text_size(text::BASE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(a11y::text("titlebar-title", title)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::SM)
-                            .text_color(theme.text_faint)
-                            .child(a11y::text("titlebar-scope", scope)),
-                    ),
-            )
-            // The search "field" is a button: the real input lives in the overlay.
-            .when(mail, |el| {
-                el.child(
-                    div()
-                        .a11y(
-                            "titlebar-search",
-                            Role::Button,
-                            match &searched {
-                                Some(text) => {
-                                    SharedString::from(format!("Search mail, showing {text}"))
-                                }
-                                None => "Search mail".into(),
-                            },
-                        )
-                        .aria_keyshortcuts("/")
-                        .flex()
-                        .flex_shrink_1()
-                        .min_w(px(96.))
-                        .overflow_hidden()
-                        .items_center()
-                        .gap(space::S2)
-                        .w(px(320.))
-                        .h(theme.control_height)
-                        .px(space::S3)
-                        // A capsule, like the system's toolbar search field.
-                        .rounded(radius::FULL)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.control_fill)
-                        .shadow(theme.shadow_control())
-                        .text_size(text::SM)
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.control_fill_hover))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(km::Search), cx))
-                        .child(
-                            Icon::new(IconName::Search)
-                                .size(px(13.))
-                                .color(theme.text_muted),
-                        )
-                        // While results are listed, the field shows what was
-                        // searched for, as a search field would.
-                        .child(match &searched {
-                            Some(text) => div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.text)
-                                .child(text.clone()),
-                            None => div().flex_1().min_w_0().truncate().child("Search mail"),
-                        })
-                        .child(KeyHint::new("/").subtle()),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_end()
-                    .gap(space::S0_5)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(mail, |el| {
-                        el.child(
-                            IconButton::new("titlebar-compose", IconName::Compose)
-                                .tooltip("Compose", Some(&key("c")))
-                                .action(Box::new(km::Compose)),
-                        )
-                        .child(
-                            IconButton::new("titlebar-sync", IconName::Refresh)
-                                .tooltip(
-                                    if syncing { "Syncing…" } else { "Sync now" },
-                                    Some(&key("cmd-r")),
-                                )
-                                .selected(syncing)
-                                .action(Box::new(km::SyncNow)),
-                        )
-                        .child(
-                            IconButton::new("titlebar-palette", IconName::Command)
-                                .tooltip("Command palette", Some(&key("cmd-k")))
-                                .action(Box::new(km::ToggleCommandPalette)),
-                        )
-                        .child(
-                            IconButton::new("titlebar-ai", IconName::Sparkles)
-                                .tooltip("Assistant", Some(&key("cmd-j")))
-                                .selected(self.ai_open)
-                                .on_click(show_hide_ai),
-                        )
-                    })
-                    .child(
-                        IconButton::new("titlebar-settings", IconName::Settings)
-                            .tooltip("Settings", Some(&key("cmd-,")))
-                            .action(Box::new(km::OpenSettings)),
-                    ),
-            )
-    }
-
     fn render_statusbar(
         &self,
         window: &Window,
@@ -1748,6 +1526,7 @@ impl Shell {
             None => &[("cmd-k", "commands")],
         };
         let busy = mailbox.loading().actions > 0;
+        let mail = !mailbox.accounts().is_empty();
         let spoken_status: SharedString = if busy {
             format!("{summary}, saving").into()
         } else {
@@ -1775,9 +1554,40 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .gap(space::S1_5)
+                    // Without the sidebar's footer, its status (a click
+                    // syncs) and Settings are here.
                     .when(!sidebar_shown, |el| {
-                        el.child(div().size(px(6.)).rounded_full().bg(dot))
-                            .child(summary)
+                        el.child(
+                            IconButton::new("statusbar-settings", IconName::Settings)
+                                .small()
+                                .tooltip("Settings", Some(&km::display_keys("cmd-,")))
+                                .action(Box::new(km::OpenSettings)),
+                        )
+                        .child(
+                            div()
+                                .id("statusbar-sync")
+                                .flex()
+                                .items_center()
+                                .gap(space::S1_5)
+                                .px(space::S1)
+                                .rounded(radius::MD)
+                                .when(mail, |el| {
+                                    el.role(Role::Button)
+                                        .aria_label(format!("{summary}. Sync now"))
+                                        .aria_keyshortcuts(km::display_keys("cmd-r"))
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(theme.surface_hover))
+                                        .tooltip(crate::ui::components::tooltip::text(
+                                            "Sync now",
+                                            Some(&km::display_keys("cmd-r")),
+                                        ))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(Box::new(km::SyncNow), cx)
+                                        })
+                                })
+                                .child(div().size(px(6.)).rounded_full().bg(dot))
+                                .child(summary),
+                        )
                     })
                     .when(busy, |el| {
                         el.child(if sidebar_shown {
@@ -1818,73 +1628,106 @@ impl Shell {
     }
 
     /// The window below the overlays: the glass sidebar column (full height,
-    /// under the traffic lights) beside the content column (toolbar, panes,
-    /// status bar). Nothing here paints the window itself: what the sidebar
-    /// and chrome leave translucent shows the blurred desktop.
+    /// its top strip beside the traffic lights) next to the content column
+    /// (panes, status bar). There is no title bar: each pane's top row is
+    /// the title bar where it lies ([`crate::ui::chrome`]). Nothing here
+    /// paints the window itself: what the sidebar and chrome leave
+    /// translucent shows the blurred desktop.
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
-        let shown = if self.has_accounts(cx) {
+        let mail = self.has_accounts(cx);
+        let shown = if mail {
             self.panes_shown(window, cx)
         } else {
             Vec::new()
         };
-        // Alone in a narrow window the sidebar is the content.
-        let sidebar_column = shown.contains(&Pane::Sidebar) && shown.len() > 1;
-        let content = div()
-            .size_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(self.render_titlebar(!sidebar_column, window, cx))
-            .child(div().flex_1().min_h_0().flex().child(self.render_panes(
-                !sidebar_column,
-                window,
-                cx,
-            )))
-            .child(self.render_statusbar(window, cx));
+        let sidebar_column = shown.contains(&Pane::Sidebar);
+        // Without the sidebar column the leftmost pane carries the window
+        // controls. Full-screen windows have no traffic lights to leave
+        // room for, and Windows draws its caption above the panes.
+        let lights = !cfg!(windows) && !window.is_fullscreen();
+        crate::ui::chrome::set(
+            crate::ui::chrome::WindowChrome {
+                leading: if sidebar_column {
+                    None
+                } else {
+                    shown.first().copied()
+                },
+                lights,
+                ai_open: self.ai_open,
+            },
+            cx,
+        );
+        let statusbar = self.render_statusbar(window, cx);
         if !sidebar_column {
-            return content.into_any_element();
+            let panes = if mail {
+                self.render_panes(window, cx)
+            } else {
+                // Onboarding: an empty title bar, room for the traffic
+                // lights, above the welcome.
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(crate::ui::chrome::header_row("onboarding-titlebar", cx))
+                    .child(div().flex_1().min_h_0().child(self.onboarding.clone()))
+                    .into_any_element()
+            };
+            return div()
+                .size_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().flex().child(panes))
+                .child(statusbar)
+                .into_any_element();
         }
         let sidebar = div()
             .size_full()
             .flex()
             .flex_col()
-            .when(!cfg!(windows), |sidebar| {
-                // Room for the traffic lights; drags the window like a title bar.
-                sidebar.child(
-                    div()
-                        .id("sidebar-titlebar")
-                        .flex_none()
-                        .h(theme.titlebar_height)
-                        .bg(theme.glass_sidebar)
-                        .window_control_area(WindowControlArea::Drag)
-                        .on_click(|event, window, _| {
-                            if event.click_count() == 2 {
-                                window.titlebar_double_click();
-                            }
-                        })
-                        // Hide the sidebar, at the strip's trailing end (the
-                        // toolbar's twin of it shows the sidebar again).
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .pr(space::S2)
-                        .child(
-                            div()
-                                .flex_none()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    IconButton::new("sidebar-hide", IconName::Sidebar)
-                                        .tooltip(
-                                            "Hide sidebar",
-                                            Some(&km::display_keys("cmd-ctrl-s")),
-                                        )
-                                        .action(Box::new(km::ToggleSidebar)),
-                                ),
-                        ),
-                )
-            })
+            .child(
+                // Beside the traffic lights: Compose and the hide button at
+                // the trailing end; the rest drags the window.
+                crate::ui::chrome::header_row("sidebar-titlebar", cx)
+                    .bg(theme.glass_sidebar)
+                    .justify_end()
+                    .pr(space::S2)
+                    .child(
+                        crate::ui::chrome::controls()
+                            .gap(space::S0_5)
+                            .child(crate::ui::chrome::compose_button("sidebar-compose"))
+                            .child(
+                                IconButton::new("sidebar-hide", IconName::Sidebar)
+                                    .tooltip("Hide sidebar", Some(&km::display_keys("cmd-ctrl-s")))
+                                    .action(Box::new(km::ToggleSidebar)),
+                            ),
+                    ),
+            )
             .child(div().flex_1().min_h_0().child(self.sidebar_element()));
+        // Alone in a narrow window the sidebar is the content.
+        if shown.len() == 1 {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().child(sidebar))
+                .child(statusbar)
+                .into_any_element();
+        }
+        let content = div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_panes(window, cx)),
+            )
+            .child(statusbar);
         SplitPane::new(
             "sidebar-split",
             &self.sidebar_split,
@@ -1909,19 +1752,11 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The panes of the content column. `with_sidebar` is true only when
-    /// the sidebar is not drawn as its own column by [`Self::render_body`].
-    fn render_panes(
-        &self,
-        with_sidebar: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !self.has_accounts(cx) {
-            return self.onboarding.clone().into_any_element();
-        }
+    /// The panes of the content column, right of the sidebar column (which
+    /// [`Self::render_body`] draws).
+    fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.panes_shown(window, cx);
-        let has = |pane: Pane| shown.contains(&pane) && (pane != Pane::Sidebar || with_sidebar);
+        let has = |pane: Pane| shown.contains(&pane);
         // Built right to left: each fixed-width pane splits off what is
         // left, and the reader (or, without it, the last pane) flexes.
         let mut rest: Option<AnyElement> = None;
@@ -1967,19 +1802,6 @@ impl Shell {
                 )
                 .into_any_element(),
                 None => self.thread_list.clone().into_any_element(),
-            });
-        }
-        if has(Pane::Sidebar) {
-            rest = Some(match rest {
-                Some(right) => SplitPane::new(
-                    "sidebar-split",
-                    &self.sidebar_split,
-                    FixedSide::Start,
-                    self.sidebar_element(),
-                    right,
-                )
-                .into_any_element(),
-                None => self.sidebar_element(),
             });
         }
         rest.unwrap_or_else(|| self.thread_list.clone().into_any_element())
