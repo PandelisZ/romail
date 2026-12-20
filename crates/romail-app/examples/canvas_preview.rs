@@ -4,8 +4,14 @@
 //!
 //! ```sh
 //! cargo run -p romail-app --features screenshot --example canvas_preview -- \
-//!     /tmp/canvas-light.png [--dark] [--empty] [--keys "j j /"] [--size 1180x900]
+//!     /tmp/canvas-light.png [--dark] [--empty] [--keys "j j /"] [--size 1180x900] \
+//!     [--unsubscribe] [--mouse 900,640]
 //! ```
+//!
+//! `--unsubscribe` gives the organisations' mail in the sender groups a
+//! `List-Unsubscribe` header, so their rows offer Unsubscribe. `--mouse`
+//! puts the pointer at that point (window pixels) after the keys, to show
+//! hover states.
 //!
 //! Nothing touches the network, a real mailbox or the user's data: the mail
 //! is the in-memory demo provider, the canvas the in-memory fake engine.
@@ -104,6 +110,8 @@ fn main() {
     let mut path = "canvas.png".to_owned();
     let mut dark = false;
     let mut empty = false;
+    let mut unsubscribe = false;
+    let mut mouse: Option<(f32, f32)> = None;
     let mut keys = String::new();
     let mut window_size = (1180., 900.);
     let mut args = std::env::args().skip(1);
@@ -111,6 +119,13 @@ fn main() {
         match arg.as_str() {
             "--dark" => dark = true,
             "--empty" => empty = true,
+            "--unsubscribe" => unsubscribe = true,
+            "--mouse" => {
+                mouse = args.next().and_then(|s| {
+                    let (x, y) = s.split_once(',')?;
+                    Some((x.parse().ok()?, y.parse().ok()?))
+                });
+            }
             "--keys" => keys = args.next().unwrap_or_default(),
             "--size" => {
                 if let Some((w, h)) = args.next().and_then(|s| {
@@ -125,7 +140,11 @@ fn main() {
     }
     let application = gpui_platform::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
-        AppState::install(Services::demo(), cx);
+        let provider = romail_app::demo::DemoProvider::new();
+        AppState::install(
+            Services::from_demo(&provider, romail_app::demo::DemoAi::new()),
+            cx,
+        );
         app::init(
             &LaunchOptions {
                 dark: Some(dark),
@@ -136,7 +155,10 @@ fn main() {
         if empty {
             canvas::install(Arc::new(romail_canvas::fake::FakeCanvas::new()), cx);
         } else {
-            demo::install_demo_blocking(cx);
+            let fake = demo::install_demo_blocking(cx);
+            if unsubscribe {
+                offer_unsubscribe(&provider, &fake, cx);
+            }
         }
         // The demo correspondents' pictures (faces and logos), answered at
         // once so the render shows them.
@@ -179,6 +201,18 @@ fn main() {
                     .timer(Duration::from_millis(60))
                     .await;
             }
+            if let Some((x, y)) = mouse {
+                let _ = window.update(cx, |_, window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: gpui::point(px(x), px(y)),
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                });
+            }
             cx.background_executor()
                 .timer(Duration::from_millis(900))
                 .await;
@@ -187,6 +221,44 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// Give the organisations' conversations in today's sender groups a
+/// one-click `List-Unsubscribe` header.
+fn offer_unsubscribe(
+    provider: &romail_app::demo::DemoProvider,
+    fake: &romail_canvas::fake::FakeCanvas,
+    cx: &App,
+) {
+    use romail_canvas::Canvas as _;
+    use romail_canvas::blocks::Block;
+    let accounts = AppState::store(cx).list_accounts().unwrap_or_default();
+    let today = romail_canvas::DocId::briefing(canvas::model::today());
+    let Some(doc) = fake.doc(&today).ok().flatten() else {
+        return;
+    };
+    for node in &doc.blocks {
+        let Block::SenderStack { senders, .. } = &node.block else {
+            continue;
+        };
+        for sender in senders {
+            if !romail_avatars::sources::is_organisational(&sender.email) {
+                continue;
+            }
+            for mail in &sender.threads {
+                if let Some(key) = canvas::model::thread_key(mail, &accounts) {
+                    provider.set_unsubscribe(
+                        &key,
+                        romail_core::unsubscribe::UnsubscribeInfo {
+                            url: Some("https://lists.example.com/u/demo".into()),
+                            mailto: None,
+                            one_click: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(feature = "screenshot")]

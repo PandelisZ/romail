@@ -1048,3 +1048,389 @@ fn the_shell_shows_the_canvas_from_the_sidebar_and_keys_and_leaves_it_for_mail(
         assert_eq!(reader, Some(thread));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Sender groups: quick actions on their rows
+// ---------------------------------------------------------------------------
+
+/// A selector built at run time (the test context wants `&'static str`).
+fn selector(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn drawn(cx: &mut VisualTestContext, text: String) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(selector(text))
+}
+
+/// The conversations row `row` of the sender group at `ix` stands for.
+fn row_threads(
+    view: &Entity<CanvasView>,
+    cx: &mut VisualTestContext,
+    ix: usize,
+    row: usize,
+) -> Vec<romail_core::ThreadKey> {
+    view.read_with(cx, |v, cx| {
+        let accounts = AppState::mailbox(cx).read(cx).accounts().to_vec();
+        match &v.doc().unwrap().blocks[ix].block {
+            Block::SenderStack { senders, .. } => senders[row]
+                .threads
+                .iter()
+                .filter_map(|mail| canvas::model::thread_key(mail, &accounts))
+                .collect(),
+            other => panic!("not a sender group: {}", other.kind()),
+        }
+    })
+}
+
+fn summaries(
+    cx: &mut VisualTestContext,
+    keys: &[romail_core::ThreadKey],
+) -> Vec<romail_core::ThreadSummary> {
+    let store = cx.update(|_, cx| AppState::store(cx));
+    store.get_thread_summaries(keys).unwrap()
+}
+
+fn has_label(summary: &romail_core::ThreadSummary, label: &str) -> bool {
+    summary.label_ids.iter().any(|l| l.as_str() == label)
+}
+
+/// The demo's "Can wait" group, with the keyboard on its first row.
+fn on_sender_group(view: &Entity<CanvasView>, cx: &mut VisualTestContext) -> usize {
+    let ix = index_of(view, cx, "sender_stack");
+    set_cursor(view, cx, ix);
+    ix
+}
+
+#[gpui::test]
+fn sender_rows_show_their_actions_on_hover_and_on_selection(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let ix = on_sender_group(&view, cx);
+    // Arriving on the card selects its first row, which shows its actions.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 0))
+    );
+    assert!(drawn(cx, format!("canvas-sender-actions-{ix}-0")).is_some());
+    assert!(drawn(cx, format!("canvas-sender-archive-{ix}-0")).is_some());
+    assert!(drawn(cx, format!("canvas-sender-actions-{ix}-3")).is_none());
+    // j walks the rows of the card, the actions follow.
+    keys(cx, "j");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 1))
+    );
+    assert!(drawn(cx, format!("canvas-sender-actions-{ix}-1")).is_some());
+    assert!(drawn(cx, format!("canvas-sender-actions-{ix}-0")).is_none());
+    // The pointer over another row shows that row's actions too, over the
+    // row: the row keeps its size (the summary does not reflow).
+    let row = drawn(cx, format!("canvas-sender-{ix}-3")).expect("row 3 is drawn");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.hovered_sender()), Some((ix, 3)));
+    let actions = drawn(cx, format!("canvas-sender-actions-{ix}-3")).expect("hover actions");
+    let hovered = drawn(cx, format!("canvas-sender-{ix}-3")).unwrap();
+    assert_eq!(hovered.size, row.size, "nothing reflows");
+    assert!(actions.right() <= hovered.right() + gpui::px(0.5));
+    assert!(actions.top() >= hovered.top() - gpui::px(0.5));
+    // Every action is there; Unsubscribe is not (no List-Unsubscribe).
+    let offered = view.read_with(cx, |v, cx| v.sender_actions(ix, 3, cx));
+    assert_eq!(offered.len(), 5, "{offered:?}");
+    assert!(offered.contains(&canvas::RowAction::Archive));
+    assert!(offered.contains(&canvas::RowAction::Trash));
+    assert!(offered.contains(&canvas::RowAction::Snooze));
+    assert!(offered.contains(&canvas::RowAction::Open));
+    assert!(
+        offered
+            .iter()
+            .any(|a| matches!(a, canvas::RowAction::Read(_)))
+    );
+    for slug in ["archive", "trash", "read", "snooze", "open"] {
+        assert!(
+            drawn(cx, format!("canvas-sender-{slug}-{ix}-3")).is_some(),
+            "{slug} button"
+        );
+    }
+    assert!(drawn(cx, format!("canvas-sender-unsubscribe-{ix}-3")).is_none());
+}
+
+#[gpui::test]
+fn archiving_from_a_sender_row_archives_its_conversations_and_the_row_goes(
+    cx: &mut TestAppContext,
+) {
+    let (view, _fake, cx) = open_demo(cx);
+    let ix = on_sender_group(&view, cx);
+    let before = view.read_with(cx, |v, _| v.shown_senders(ix));
+    let threads = row_threads(&view, cx, ix, 0);
+    assert!(!threads.is_empty());
+    assert!(
+        summaries(cx, &threads)
+            .iter()
+            .all(|s| has_label(s, romail_core::system_labels::INBOX))
+    );
+    let badge = cx
+        .update(|_, cx| canvas::sidebar_entry(cx))
+        .and_then(|e| e.badge);
+    let archive =
+        drawn(cx, format!("canvas-sender-archive-{ix}-0")).expect("the archive button is drawn");
+    cx.simulate_click(archive.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    // Every conversation of the row is archived through the mailbox.
+    assert!(
+        summaries(cx, &threads)
+            .iter()
+            .all(|s| !has_label(s, romail_core::system_labels::INBOX)),
+        "the row's conversations left the Inbox"
+    );
+    // The row is gone from the card (and its counts); the next is selected.
+    let after = view.read_with(cx, |v, _| v.shown_senders(ix));
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(!after.contains(&0));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 1))
+    );
+    // The mailbox kept the undo, which brings the mail and the row back.
+    cx.update(|_, cx| AppState::mailbox(cx).update(cx, |m, cx| m.undo(cx)));
+    cx.run_until_parked();
+    assert!(
+        summaries(cx, &threads)
+            .iter()
+            .all(|s| has_label(s, romail_core::system_labels::INBOX))
+    );
+    assert_eq!(view.read_with(cx, |v, _| v.shown_senders(ix)), before);
+    // "Can wait" mail is not what the badge counts: it is as it was.
+    assert_eq!(
+        cx.update(|_, cx| canvas::sidebar_entry(cx))
+            .and_then(|e| e.badge),
+        badge
+    );
+}
+
+#[gpui::test]
+fn keys_act_on_the_selected_sender_row(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let opened: Rc<RefCell<Vec<romail_core::ThreadKey>>> = Rc::default();
+    let sink = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &CanvasViewEvent, _| {
+            if let CanvasViewEvent::OpenThread(key) = event {
+                sink.borrow_mut().push(key.clone());
+            }
+        })
+        .detach();
+    });
+    let ix = on_sender_group(&view, cx);
+    keys(cx, "j");
+    let second = row_threads(&view, cx, ix, 1);
+    // shift-i / shift-u: read and unread, every conversation of the row.
+    keys(cx, "shift-i");
+    assert!(summaries(cx, &second).iter().all(|s| !s.unread));
+    keys(cx, "shift-u");
+    assert!(summaries(cx, &second).iter().all(|s| s.unread));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 1)),
+        "reading keeps the row"
+    );
+    // #: to Trash, and the row goes.
+    keys(cx, "#");
+    assert!(
+        summaries(cx, &second)
+            .iter()
+            .all(|s| has_label(s, romail_core::system_labels::TRASH))
+    );
+    assert!(!view.read_with(cx, |v, _| v.shown_senders(ix)).contains(&1));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 2))
+    );
+    // h: the snooze picker, here, for all of the row's conversations.
+    let third = row_threads(&view, cx, ix, 2);
+    keys(cx, "h");
+    let picker = view
+        .read_with(cx, |v, _| v.sender_snooze_picker().cloned())
+        .expect("h opens the snooze picker on the row");
+    assert_eq!(picker.read_with(cx, |p, _| p.targets().to_vec()), third);
+    keys(cx, "enter");
+    assert!(view.read_with(cx, |v, _| v.sender_snooze_picker().is_none()));
+    assert!(
+        summaries(cx, &third)
+            .iter()
+            .all(|s| s.local.snoozed_until.is_some()),
+        "enter snoozed them"
+    );
+    assert!(!view.read_with(cx, |v, _| v.shown_senders(ix)).contains(&2));
+    // e: archive.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 3))
+    );
+    let fourth = row_threads(&view, cx, ix, 3);
+    keys(cx, "e");
+    assert!(
+        summaries(cx, &fourth)
+            .iter()
+            .all(|s| !has_label(s, romail_core::system_labels::INBOX))
+    );
+    // enter: open the selected row's conversation.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 4))
+    );
+    let fifth = row_threads(&view, cx, ix, 4);
+    keys(cx, "enter");
+    assert_eq!(opened.borrow().as_slice(), &fifth[..1]);
+    // The canvas's own keys still work there.
+    keys(cx, "j");
+    keys(cx, "k");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), ix);
+}
+
+#[gpui::test]
+fn right_clicking_a_sender_row_opens_its_menu(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = open_demo(cx);
+    let ix = on_sender_group(&view, cx);
+    let row = drawn(cx, format!("canvas-sender-{ix}-2")).expect("row 2 is drawn");
+    cx.simulate_mouse_down(
+        row.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 2)),
+        "a right click selects the row"
+    );
+    let menu = view
+        .read_with(cx, |v, _| v.sender_menu().cloned())
+        .expect("a menu");
+    let labels: Vec<String> = menu.read_with(cx, |m, _| {
+        m.labels().iter().map(|l| l.to_string()).collect()
+    });
+    let read = if labels.contains(&"Mark as read".to_owned()) {
+        "Mark as read"
+    } else {
+        "Mark as unread"
+    };
+    assert_eq!(
+        labels,
+        [
+            "Open",
+            "Archive",
+            "Move to Trash",
+            read,
+            "Snooze…",
+            "Always skip the inbox for this sender",
+            "Block sender",
+        ]
+    );
+    // Block sender (the last item): the contact card's block, the row goes.
+    let threads = row_threads(&view, cx, ix, 2);
+    keys(cx, "up");
+    assert_eq!(
+        menu.read_with(cx, |m, _| m.selected_label()).as_deref(),
+        Some("Block sender")
+    );
+    keys(cx, "enter");
+    assert!(view.read_with(cx, |v, _| v.sender_menu().is_none()));
+    assert!(!view.read_with(cx, |v, _| v.shown_senders(ix)).contains(&2));
+    assert!(
+        summaries(cx, &threads)
+            .iter()
+            .all(|s| !has_label(s, romail_core::system_labels::INBOX)),
+        "their Inbox mail went to Trash"
+    );
+}
+
+#[gpui::test]
+fn only_mail_with_a_list_unsubscribe_header_offers_unsubscribe(cx: &mut TestAppContext) {
+    let provider = DemoProvider::with_size(40);
+    cx.update(|cx| {
+        AppState::install(Services::from_demo(&provider, DemoAi::instant()), cx);
+        app::init(
+            &LaunchOptions {
+                dark: Some(true),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    hang_guard::arm();
+    let fake = cx.update(demo::install_demo_blocking);
+    // The first sender's newest conversation carries the header.
+    let store = cx.update(|cx| AppState::store(cx));
+    let accounts = store.list_accounts().unwrap();
+    let doc = fake
+        .doc(&DocId::briefing(canvas::model::today()))
+        .unwrap()
+        .unwrap();
+    let first = doc
+        .blocks
+        .iter()
+        .find_map(|n| match &n.block {
+            Block::SenderStack { senders, .. } => Some(senders[0].threads[0].clone()),
+            _ => None,
+        })
+        .unwrap();
+    let listed = canvas::model::thread_key(&first, &accounts).unwrap();
+    provider.set_unsubscribe(
+        &listed,
+        romail_core::unsubscribe::UnsubscribeInfo {
+            url: Some("https://lists.example.com/u/abc123".into()),
+            mailto: None,
+            one_click: true,
+        },
+    );
+    let (view, cx) = open_view(cx);
+    let ix = on_sender_group(&view, cx);
+    let offered = |row: usize, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| v.sender_actions(ix, row, cx))
+    };
+    assert_eq!(
+        offered(0, cx).first(),
+        Some(&canvas::RowAction::Unsubscribe)
+    );
+    assert!(!offered(1, cx).contains(&canvas::RowAction::Unsubscribe));
+    assert!(drawn(cx, format!("canvas-sender-unsubscribe-{ix}-0")).is_some());
+    // The menu offers it on that row only.
+    let labels = |row: usize, cx: &mut VisualTestContext| -> Vec<String> {
+        let bounds = drawn(cx, format!("canvas-sender-{ix}-{row}")).unwrap();
+        cx.simulate_mouse_down(
+            bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        let menu = view.read_with(cx, |v, _| v.sender_menu().cloned()).unwrap();
+        let labels = menu.read_with(cx, |m, _| {
+            m.labels().iter().map(|l| l.to_string()).collect()
+        });
+        keys(cx, "escape");
+        labels
+    };
+    assert!(labels(0, cx).contains(&"Unsubscribe…".to_owned()));
+    assert!(!labels(1, cx).contains(&"Unsubscribe…".to_owned()));
+    // The button asks first; confirming sends the request and archives.
+    keys(cx, "k");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.selected_sender()),
+        Some((ix, 0))
+    );
+    let button = drawn(cx, format!("canvas-sender-unsubscribe-{ix}-0")).unwrap();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.sender_confirm().is_some()));
+    assert!(provider.unsubscribe_calls().is_empty(), "nothing yet");
+    keys(cx, "enter");
+    assert!(view.read_with(cx, |v, _| v.sender_confirm().is_none()));
+    let calls = provider.unsubscribe_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, listed);
+    assert!(!view.read_with(cx, |v, _| v.shown_senders(ix)).contains(&0));
+    assert!(
+        summaries(cx, &[listed])
+            .iter()
+            .all(|s| !has_label(s, romail_core::system_labels::INBOX))
+    );
+}

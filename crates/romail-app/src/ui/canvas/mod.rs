@@ -19,6 +19,7 @@
 //! | `model.rs` | pure logic: days, numbering, typing shortcuts, inline markdown, inverse ops, slash items, splices |
 //! | `inline.rs` | drawing inline spans; spans ↔ the rich text field |
 //! | `blocks.rs` | the renderers of every block type, the header, the empty states |
+//! | `senders.rs` | sender groups: the card, and quick actions on its rows (hover buttons, keys, right-click menu, snooze / unsubscribe dialogs, rows leaving) |
 //! | `charts.rs` | sparklines, bar and line charts (painted paths) |
 //! | `editor.rs` | edit mode: the block's text field, enter / backspace / arrows / tab, typing shortcuts |
 //! | `menu.rs` | the slash menu and the conversation picker |
@@ -76,6 +77,8 @@ mod editor;
 pub mod inline;
 mod menu;
 pub mod model;
+mod senders;
+pub use senders::RowAction;
 
 use crate::keymap::{self as km, context};
 use crate::state::{AppState, Mailbox, MailboxEvent};
@@ -459,8 +462,11 @@ pub struct CanvasView {
     list: ListState,
     /// Block under the keyboard cursor.
     cursor: usize,
-    /// Entry inside an "actions taken" block (`j`/`k` step through them).
+    /// Entry inside an "actions taken" block, or row of a sender group
+    /// (`j`/`k` step through them).
     sub_cursor: usize,
+    /// Sender groups: hover, rows leaving, their menu and dialogs.
+    senders: senders::SenderState,
     selection: Option<Selection>,
     editing: Option<editor::Editing>,
     menu: Option<menu::Menu>,
@@ -537,6 +543,7 @@ impl CanvasView {
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             cursor: 0,
             sub_cursor: 0,
+            senders: Default::default(),
             selection: None,
             editing: None,
             menu: None,
@@ -905,6 +912,7 @@ impl CanvasView {
         };
         let accounts = self.mailbox.read(cx).accounts().to_vec();
         let keys = model::referenced_threads(doc, &accounts, LIVE_THREADS);
+        self.load_unsubscribe_offers(cx);
         if keys.is_empty() {
             return;
         }
@@ -918,6 +926,7 @@ impl CanvasView {
                     for summary in summaries {
                         this.live.insert(summary.key.clone(), summary);
                     }
+                    this.settle_sender_exits(cx);
                     cx.notify();
                 }
             })
@@ -1240,6 +1249,10 @@ impl CanvasView {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        // Inside a sender group, j/k walk its rows first.
+        if self.step_sender(delta, cx) {
+            return;
+        }
         // Inside "actions taken", j/k walk its entries first.
         if let Some(Block::ActionLog { entries, .. }) = self.cursor_block().map(|n| &n.block) {
             let next = self.sub_cursor as isize + delta;
@@ -1256,6 +1269,7 @@ impl CanvasView {
         self.move_cursor(next as usize, false, cx);
         self.sub_cursor = match self.cursor_block().map(|n| &n.block) {
             Some(Block::ActionLog { entries, .. }) if delta < 0 => entries.len().saturating_sub(1),
+            Some(Block::SenderStack { .. }) => self.entry_row(self.cursor, delta),
             _ => 0,
         };
     }
@@ -1276,9 +1290,9 @@ impl CanvasView {
                 thread: Some(thread),
                 ..
             } if node.origin != romail_canvas::doc::Origin::User => self.open_ref(thread, cx),
-            Block::SenderStack { senders, .. } => {
-                if let Some(thread) = senders.first().and_then(|s| s.threads.first()) {
-                    self.open_ref(thread, cx);
+            Block::SenderStack { .. } => {
+                if let Some(key) = self.selected_row_thread(cx) {
+                    self.open_thread(key, cx);
                 }
             }
             Block::Timeline { items, .. } => {
@@ -1533,10 +1547,11 @@ impl CanvasView {
         cx.emit(CanvasViewEvent::OpenThread(key));
     }
 
-    /// The conversation under the cursor (a thread embed or a to-do found
-    /// in mail).
+    /// The conversation under the cursor (a thread embed, a to-do found
+    /// in mail, or the newest of the selected sender row's).
     fn cursor_thread(&self, cx: &App) -> Option<ThreadKey> {
         let mail = match &self.cursor_block()?.block {
+            Block::SenderStack { .. } => return self.selected_row_thread(cx),
             Block::ThreadEmbed { thread, .. } => thread,
             Block::Todo {
                 thread: Some(thread),
@@ -1549,6 +1564,10 @@ impl CanvasView {
 
     /// A thread key acted on directly (archive, trash, star …).
     fn thread_op(&mut self, op: ThreadOp, cx: &mut Context<Self>) {
+        // A sender row: every conversation it stands for.
+        if self.row_thread_op(op, cx) {
+            return;
+        }
         let Some(key) = self.cursor_thread(cx) else {
             toast::show(Toast::new("Move to a conversation card first"), cx);
             return;
@@ -1861,6 +1880,8 @@ macro_rules! thread_commands {
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        self.senders.nav_focused = self.focus.contains_focused(window, cx);
+        self.animate_sender_exits(window, cx);
         // The navigation element: `MailNav` › `Canvas`, behind the list and
         // a sibling of it, so a block's text field is never inside it.
         let nav = div()
@@ -1941,6 +1962,23 @@ impl Render for CanvasView {
                 if !this.undo_edit(cx) {
                     cx.propagate();
                 }
+            }))
+            // On a sender row: the row's own snooze picker, unsubscribe and
+            // block; elsewhere what they always do.
+            .on_action(cx.listener(|this, _: &km::Snooze, window, cx| {
+                if !this.selected_row_action(RowAction::Snooze, window, cx) {
+                    this.thread_command(Box::new(km::Snooze), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &km::Unsubscribe, window, cx| {
+                if !this.selected_row_action(RowAction::Unsubscribe, window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &km::BlockSender, window, cx| {
+                if !this.selected_row_action(RowAction::Block, window, cx) {
+                    cx.propagate();
+                }
             }));
         let root = thread_ops!(root, cx, [
             Archive => ThreadOp::Archive,
@@ -1955,10 +1993,11 @@ impl Render for CanvasView {
             root,
             cx,
             [
-                Reply, ReplyAll, Forward, ApplyLabel, MoveTo, Snooze, Unsnooze, ToggleMute, Print,
+                Reply, ReplyAll, Forward, ApplyLabel, MoveTo, Unsnooze, ToggleMute, Print,
             ]
         );
         root.children(self.render_menu(window, cx))
+            .children(self.render_sender_layers(window, cx))
     }
 }
 
