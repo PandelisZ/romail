@@ -461,6 +461,10 @@ pub struct PreparedTable {
     /// Share of the width per column (sums to 1).
     pub widths: Vec<f32>,
     pub truncated: bool,
+    /// A later piece of a long table (see [`TABLE_PIECE_ROWS`]): no header
+    /// of its own, drawn straight under the piece above with the same
+    /// columns.
+    pub continued: bool,
 }
 
 impl Eq for PreparedTable {}
@@ -508,6 +512,7 @@ impl PreparedTable {
             align,
             widths,
             truncated: table.truncated,
+            continued: false,
         }
     }
 
@@ -676,6 +681,11 @@ fn is_foldable(block: &PreparedBlock, style: &BlockStyle) -> bool {
     style.history || (!style.explicit && matches!(block, PreparedBlock::Quote { .. }))
 }
 
+/// A later piece of a long table (see [`split_table`]).
+fn is_table_piece(block: &PreparedBlock) -> bool {
+    matches!(block, PreparedBlock::Table(table) if table.continued)
+}
+
 fn find_folds(blocks: &[PreparedBlock], styles: &[BlockStyle]) -> Vec<QuoteFold> {
     let mut folds = Vec::new();
     let mut index = 0;
@@ -689,7 +699,12 @@ fn find_folds(blocks: &[PreparedBlock], styles: &[BlockStyle]) -> Vec<QuoteFold>
             index += 1;
         }
         let trailing = index == blocks.len();
-        if index - start < FOLD_MIN_BLOCKS && !trailing {
+        // The pieces of a long table count as the one table they are.
+        let run = blocks[start..index]
+            .iter()
+            .filter(|block| !is_table_piece(block))
+            .count();
+        if run < FOLD_MIN_BLOCKS && !trailing {
             continue;
         }
         let lines = blocks[start..index]
@@ -700,7 +715,7 @@ fn find_folds(blocks: &[PreparedBlock], styles: &[BlockStyle]) -> Vec<QuoteFold>
                 | PreparedBlock::ListItem { text, .. }
                 | PreparedBlock::Heading { text, .. } => text.text.lines().count().max(1),
                 PreparedBlock::Preformatted(text) => text.lines().count().max(1),
-                PreparedBlock::Table(table) => table.rows.len() + 1,
+                PreparedBlock::Table(table) => table.rows.len() + usize::from(!table.continued),
                 _ => 1,
             })
             .sum();
@@ -801,10 +816,72 @@ impl PreparedText {
     }
 }
 
+/// Most images in one row of chips: a longer run of images (a gallery) is
+/// drawn as several rows, so a frame never builds thousands of chips.
+pub const IMAGES_PER_ROW: usize = 32;
+
+/// Most rows of a data table in one piece. A table is cut into pieces that
+/// the reader's list draws as rows of their own (same columns, no gap), so
+/// a frame lays out only the part of a long table that is on screen
+/// instead of all of its (up to 200 x 8) cells.
+pub const TABLE_PIECE_ROWS: usize = 12;
+
+/// Cut a long table into pieces of at most [`TABLE_PIECE_ROWS`] rows and
+/// about [`MAX_BLOCK_BYTES`] of text (at least one row each). The first
+/// piece keeps the header, the last one the "shortened" note.
+fn split_table(table: PreparedTable, out: &mut Vec<PreparedBlock>) {
+    let PreparedTable {
+        header,
+        rows,
+        align,
+        widths,
+        truncated,
+        continued: _,
+    } = table;
+    let mut piece_rows: Vec<Vec<PreparedText>> = Vec::new();
+    let mut bytes: usize = header.iter().map(|cell| cell.text.len()).sum();
+    let mut header = Some(header);
+    let mut push = |piece_rows: Vec<Vec<PreparedText>>, header: Option<Vec<_>>, last: bool| {
+        let continued = header.is_none();
+        out.push(PreparedBlock::Table(Arc::new(PreparedTable {
+            header: header.unwrap_or_default(),
+            rows: piece_rows,
+            align: align.clone(),
+            widths: widths.clone(),
+            truncated: truncated && last,
+            continued,
+        })));
+    };
+    let total = rows.len();
+    for (index, row) in rows.into_iter().enumerate() {
+        let row_bytes: usize = row.iter().map(|cell| cell.text.len()).sum();
+        if !piece_rows.is_empty()
+            && (piece_rows.len() >= TABLE_PIECE_ROWS || bytes + row_bytes > MAX_BLOCK_BYTES)
+        {
+            push(std::mem::take(&mut piece_rows), header.take(), false);
+            bytes = 0;
+        }
+        bytes += row_bytes;
+        piece_rows.push(row);
+        if index + 1 == total {
+            push(std::mem::take(&mut piece_rows), header.take(), true);
+        }
+    }
+}
+
 /// Push `block`, cut into several blocks of the same kind when its text is
-/// longer than [`MAX_BLOCK_BYTES`].
+/// longer than [`MAX_BLOCK_BYTES`] (a table also when it has more rows than
+/// [`TABLE_PIECE_ROWS`]).
 fn split_long_block(block: PreparedBlock, out: &mut Vec<PreparedBlock>) {
     match block {
+        PreparedBlock::Table(table)
+            if table.rows.len() > TABLE_PIECE_ROWS
+                || (table.rows.len() > 1
+                    && table.texts().map(|cell| cell.text.len()).sum::<usize>()
+                        > MAX_BLOCK_BYTES) =>
+        {
+            split_table(Arc::unwrap_or_clone(table), out);
+        }
         PreparedBlock::Paragraph(text) if text.text.len() > MAX_BLOCK_BYTES => {
             out.extend(
                 text.split(MAX_BLOCK_BYTES)
@@ -1006,10 +1083,11 @@ impl PreparedBody {
             if blank {
                 continue;
             }
-            // Consecutive images and buttons share one row.
+            // Consecutive images and buttons share one row (up to a
+            // screenful: a list row is laid out whole).
             match (blocks.last_mut(), prepared) {
                 (Some(PreparedBlock::Images(row)), PreparedBlock::Images(more))
-                    if styles.last() == Some(&style) =>
+                    if styles.last() == Some(&style) && row.len() < IMAGES_PER_ROW =>
                 {
                     row.extend(more);
                 }
@@ -1060,7 +1138,10 @@ impl PreparedBody {
                 _ => 0,
             })
             .sum();
-        let text_blocks = blocks.iter().filter(|b| b.is_text()).count();
+        let text_blocks = blocks
+            .iter()
+            .filter(|b| b.is_text() && !is_table_piece(b))
+            .count();
         let mostly_images = (images >= 2 && text_blocks < 2)
             .then(|| links.first().map(|(_, link)| link.clone()))
             .flatten();
@@ -1098,12 +1179,39 @@ impl PreparedBody {
             matches!(block, PreparedBlock::Quote { .. }) || style.quote_depth > 0
         };
         match (prev, cur) {
+            // The pieces of one long table join up; a long run of images
+            // wraps on as if it were one row.
+            (PreparedBlock::Table(_), PreparedBlock::Table(table)) if table.continued => px(0.),
+            (PreparedBlock::Images(_), PreparedBlock::Images(_)) if prev_style == cur_style => {
+                space::S1_5
+            }
             (_, PreparedBlock::Heading { level, .. }) if *level <= 3 => px(20.),
             (PreparedBlock::Heading { .. }, _) => px(8.),
             (PreparedBlock::ListItem { .. }, PreparedBlock::ListItem { .. }) => px(4.),
             _ if quoted(prev, &prev_style) && quoted(cur, &cur_style) => px(8.),
             _ if prev_style.small && cur_style.small => px(4.),
             _ => px(12.),
+        }
+    }
+
+    /// The bytes of text a row lays out when it is drawn: the measure of
+    /// the work a list row costs a frame (the reader keeps every row small,
+    /// see [`MAX_BLOCK_BYTES`] and [`TABLE_PIECE_ROWS`]).
+    pub fn row_text_bytes(&self, row: BodyRow) -> usize {
+        let BodyRow::Block(index) = row else {
+            return 0;
+        };
+        match self.blocks.get(index) {
+            Some(PreparedBlock::Preformatted(text)) => text.len(),
+            Some(PreparedBlock::Images(images)) => images.iter().map(|i| i.label.len()).sum(),
+            Some(PreparedBlock::Buttons(buttons)) => buttons.iter().map(|b| b.label.len()).sum(),
+            Some(PreparedBlock::Forwarded(header)) => {
+                header.from.len()
+                    + header.details.len()
+                    + header.subject.as_ref().map_or(0, |s| s.len())
+            }
+            Some(block) => block.texts().iter().map(|text| text.text.len()).sum(),
+            None => 0,
         }
     }
 
@@ -2576,6 +2684,46 @@ mod tests {
     /// never claim to be attachments; buttons share a row; a body that is
     /// mostly images offers its first link.
     #[test]
+    fn a_long_run_of_images_is_drawn_as_several_rows() {
+        let gallery: Vec<BodyBlock> = (0..100)
+            .map(|n| {
+                BodyBlock::Image(Box::new(romail_core::ImageBlock {
+                    alt: format!("Product {n}"),
+                    source: ImageSource::Remote {
+                        url: format!("https://img.example/{n}.png"),
+                    },
+                    link: Some(format!("https://shop.example/{n}")),
+                    width: Some(64),
+                    height: Some(64),
+                }))
+            })
+            .collect();
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: gallery,
+            blocked_remote_images: 100,
+        });
+        assert_eq!(body.blocks.len(), 100usize.div_ceil(IMAGES_PER_ROW));
+        let labels: Vec<&str> = body
+            .blocks
+            .iter()
+            .flat_map(|block| match block {
+                PreparedBlock::Images(images) => images.iter().map(|i| i.label.as_ref()),
+                _ => panic!("{block:?}"),
+            })
+            .collect();
+        assert_eq!(labels.len(), 100);
+        assert_eq!(labels[99], "Product 99");
+        assert_eq!(body.links.len(), 100);
+        // The rows wrap on with the chips' own gap.
+        assert_eq!(body.space_before(1), space::S1_5);
+        assert!(
+            body.rows(false)
+                .iter()
+                .all(|row| body.row_text_bytes(*row) < 1_000)
+        );
+    }
+
+    #[test]
     fn images_and_buttons_share_rows() {
         let image = |alt: &str, link: Option<&str>| {
             BodyBlock::Image(Box::new(romail_core::ImageBlock {
@@ -2758,6 +2906,138 @@ mod tests {
         assert_eq!(piece.links[0].range, 0..piece.text.len());
         assert_eq!(piece.links[0].url.as_ref(), "https://workshop.example/he");
         assert!(piece.runs.iter().all(|(r, _)| r.end <= piece.text.len()));
+    }
+
+    #[test]
+    fn long_tables_are_drawn_in_pieces_with_shared_columns() {
+        let cell = |t: &str| romail_core::TableCell {
+            spans: vec![span(t)],
+        };
+        let linked = |t: &str, url: &str| romail_core::TableCell {
+            spans: vec![TextSpan {
+                text: t.into(),
+                link: Some(url.into()),
+                ..Default::default()
+            }],
+        };
+        let table = |rows: usize, truncated: bool| {
+            BodyBlock::Table(Box::new(TableBlock {
+                header: vec![cell("Order"), cell("Customer"), cell("Amount")],
+                rows: (0..rows)
+                    .map(|n| {
+                        vec![
+                            linked(&format!("#{n}"), &format!("https://shop.example/{n}")),
+                            cell(&format!("Customer {n} of the northern region")),
+                            cell(&format!("{n}.00")),
+                        ]
+                    })
+                    .collect(),
+                align: vec![CellAlign::Start, CellAlign::Start, CellAlign::End],
+                truncated,
+            }))
+        };
+        let whole = PreparedTable::new(match &table(200, true) {
+            BodyBlock::Table(t) => t,
+            _ => unreachable!(),
+        });
+        let body = PreparedBody::new(&RenderedBody {
+            blocks: vec![para("Your export:"), table(200, true), para("Thanks.")],
+            ..Default::default()
+        });
+        let pieces: Vec<&PreparedTable> = body
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                PreparedBlock::Table(table) => Some(table.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pieces.len(), 200usize.div_ceil(TABLE_PIECE_ROWS));
+        assert_eq!(body.blocks.len(), pieces.len() + 2);
+        for (n, piece) in pieces.iter().enumerate() {
+            assert!((1..=TABLE_PIECE_ROWS).contains(&piece.rows.len()));
+            assert_eq!(piece.continued, n > 0);
+            assert_eq!(
+                piece.header.is_empty(),
+                n > 0,
+                "only the first has the header"
+            );
+            assert_eq!(piece.truncated, n + 1 == pieces.len(), "the note goes last");
+            assert_eq!(
+                piece.widths, whole.widths,
+                "every piece has the same columns"
+            );
+            assert_eq!(piece.align, whole.align);
+        }
+        // Nothing is lost or reordered, and the pieces sit flush.
+        let rows: Vec<&Vec<PreparedText>> = pieces.iter().flat_map(|p| &p.rows).collect();
+        assert_eq!(rows.len(), 200);
+        assert!(rows.iter().zip(&whole.rows).all(|(a, b)| *a == b));
+        assert_eq!(body.links.len(), 200);
+        assert_eq!(body.links[199].1.url.as_ref(), "https://shop.example/199");
+        for index in 2..=pieces.len() {
+            assert_eq!(body.space_before(index), px(0.));
+        }
+        assert_eq!(body.space_before(1), px(12.));
+        let unsplit = {
+            let mut text = String::from("Your export:\n");
+            text.push_str("Order\tCustomer\tAmount\n");
+            for row in &whole.rows {
+                let cells: Vec<&str> = row.iter().map(|c| c.text.as_ref()).collect();
+                text.push_str(&cells.join("\t"));
+                text.push('\n');
+            }
+            text.push_str("Thanks.");
+            text
+        };
+        assert_eq!(body.to_plain_text(), unsplit);
+
+        // Wide cells cut a table with few rows too; a short table stays whole.
+        let wide = |n: usize| cell(&"wide cell text ".repeat(30 + n % 2));
+        let few = PreparedBody::new(&RenderedBody {
+            blocks: vec![BodyBlock::Table(Box::new(TableBlock {
+                header: Vec::new(),
+                rows: (0..10)
+                    .map(|n| vec![wide(n), wide(n + 1), wide(n)])
+                    .collect(),
+                align: Vec::new(),
+                truncated: false,
+            }))],
+            ..Default::default()
+        });
+        assert!(few.blocks.len() > 1, "{} pieces", few.blocks.len());
+        assert!(few.blocks.iter().all(|block| matches!(block,
+            PreparedBlock::Table(t) if t.texts().map(|c| c.text.len()).sum::<usize>()
+                <= MAX_BLOCK_BYTES || t.rows.len() == 1)));
+        let short = PreparedBody::new(&RenderedBody {
+            blocks: vec![table(TABLE_PIECE_ROWS, false)],
+            ..Default::default()
+        });
+        assert_eq!(short.blocks.len(), 1);
+
+        // Quoted history folds as before: one long table in it is still one
+        // block, not enough to fold mid-message.
+        let history = BlockAttrs {
+            history: true,
+            ..Default::default()
+        };
+        let quoted = PreparedBody::new(&RenderedBody {
+            blocks: vec![
+                para("See the numbers."),
+                styled(table(40, false), history),
+                para("Thanks."),
+            ],
+            ..Default::default()
+        });
+        assert!(quoted.blocks.len() > 3);
+        assert!(quoted.folds.is_empty(), "{:?}", quoted.folds);
+        let trailing = PreparedBody::new(&RenderedBody {
+            blocks: vec![para("See below."), styled(table(40, false), history)],
+            ..Default::default()
+        });
+        assert_eq!(trailing.folds.len(), 1);
+        assert_eq!(trailing.folds[0].blocks, 1..trailing.blocks.len());
+        assert_eq!(trailing.folds[0].lines, 41, "40 rows and the header");
     }
 
     #[test]

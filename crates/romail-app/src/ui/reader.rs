@@ -503,6 +503,8 @@ pub struct Reader {
     rows_key: RowsKey,
     /// Rows built since the last `render` (see [`Reader::rows_drawn`]).
     rows_drawn: usize,
+    /// Message text in those rows (see [`Reader::text_bytes_drawn`]).
+    text_bytes_drawn: usize,
     /// Width of the pane at the last draw. Read in `render`, never while
     /// the list lays its rows out (its state is borrowed then).
     pane_width: f32,
@@ -594,6 +596,7 @@ impl Reader {
             rows: Vec::new(),
             rows_key: RowsKey::default(),
             rows_drawn: 0,
+            text_bytes_drawn: 0,
             pane_width: 0.,
             list_hidden: false,
             toolbar_menu: None,
@@ -696,6 +699,12 @@ impl Reader {
 
     pub fn rows_drawn(&self) -> usize {
         self.rows_drawn
+    }
+
+    /// The bytes of message text in the rows built for the frame drawn
+    /// last: the text that frame shaped or looked up (performance tests).
+    pub fn text_bytes_drawn(&self) -> usize {
+        self.text_bytes_drawn
     }
 
     /// The rows of the virtualised list, top to bottom.
@@ -2739,6 +2748,7 @@ impl Reader {
                 let Some(display) = thread.messages.get(message) else {
                     return div().into_any_element();
                 };
+                self.text_bytes_drawn += display.body.row_text_bytes(row);
                 let theme = Theme::get(cx).clone();
                 let pictures = thread
                     .detail
@@ -3583,6 +3593,7 @@ impl Render for Reader {
             self.load_visible_pictures(cx);
         }
         self.rows_drawn = 0;
+        self.text_bytes_drawn = 0;
         self.pane_width = f32::from(self.list.viewport_bounds().size.width);
         // The list sits beside the reader only when the window has room for
         // both (shell `visible_panes`).
