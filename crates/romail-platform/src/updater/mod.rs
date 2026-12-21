@@ -183,6 +183,7 @@ pub(crate) struct Shared {
     pub(crate) config: Mutex<UpdateConfig>,
     /// The validated feed override in effect (env var, then config).
     pub(crate) feed_override: Mutex<Option<String>>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) hooks: Arc<dyn UpdateHooks>,
     /// Sparkle handed over a block that installs now (a background
     /// download, or a relaunch the hooks postponed).

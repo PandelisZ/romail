@@ -121,7 +121,7 @@ fn options() -> Options {
 
 const ACCOUNT: AccountId = AccountId(1);
 
-fn main() {
+pub fn main() {
     let options = options();
     let mtm = MainThreadMarker::new().expect("the demo starts on the main thread");
     let app = NSApplication::sharedApplication(mtm);

@@ -121,8 +121,9 @@ notarization check (offline Keychain lookup of `romail-notary`), zip
 (`ditto`) and signed DMG (`hdiutil`), EdDSA signature (throwaway key in a
 dry run) verified with `sign_update --verify`, release notes with SHA-256
 sums, `appcast.xml` with the new item, and the publish commands it would
-run. `--publish` (implemented, not run) refuses unless the tree is clean on
-`main`, asks for the version as confirmation (or `--yes`), bumps and tags,
+run. `--publish` runs only in the Release workflow
+(`.github/workflows/release.yml`; it refuses outside GitHub Actions) and
+refuses unless the tree is clean on `main`, asks for the version as confirmation (or `--yes`), bumps and tags,
 notarizes + staples when the profile exists, signs with the real key,
 pushes, creates the GitHub release with the zip and DMG, and only then
 commits and pushes the appcast. It never changes repository visibility.
@@ -135,8 +136,9 @@ of commits on `HEAD`, which only grows on `main`.
 - `LICENSE` (MIT, "The Romail authors": change the holder if wanted; the
   workspace manifest already says `license = "MIT"`), `CONTRIBUTING.md`,
   `.github/workflows/ci.yml` (fmt, clippy `-D warnings`, `cargo test
-  --workspace` on `macos-15`; vendored Sparkle checked against upstream).
-  CI has not run on GitHub yet.
+  --workspace` via cargo-nextest on Linux `boxduty-4x`; vendored Sparkle
+  verified on `boxduty`). macOS runs only in `release.yml`: the full test
+  suite on `macos-15`, then build, sign, notarize and publish.
 - Secrets and PII scan of the whole history, repeated at the final gate
   (2026-12-19, all 27 commits on every local branch and tag, `gitleaks`
   8.30.1 `git --log-opts=--all` plus `gitleaks dir` on the tree, and
@@ -238,7 +240,10 @@ keeps growing.
 3. Back up the EdDSA private key (above).
 4. `scripts/release.sh <version>` (dry run) and review
    `dist/release/<version>/`.
-5. `scripts/release.sh <version> --publish`.
+5. `gh workflow run release.yml -f version=<version>` (needs the secrets
+   listed at the top of `.github/workflows/release.yml`: the Developer ID
+   `.p12`, its password, the notarization Apple ID and app password, and the
+   Sparkle EdDSA private key).
 6. Make the repository public (the appcast URL needs it), or move the
    feed to GitHub Pages and rebuild with `--feed-url`.
 7. The copy in `dist/Romail.app` predates Sparkle: install the first

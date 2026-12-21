@@ -1084,7 +1084,9 @@ fn a_rebound_shortcut_is_saved_to_config_and_works_after_a_restart(cx: &mut gpui
 /// The `romail-mcp` bridge the app ships next to its executable. Built on
 /// demand when this test runs before the binary exists.
 fn bridge_binary() -> std::path::PathBuf {
-    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {

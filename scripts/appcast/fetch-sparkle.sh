@@ -49,7 +49,11 @@ trap 'rm -rf "$WORK"' EXIT
 ARCHIVE="$WORK/Sparkle-$SPARKLE_VERSION.tar.xz"
 curl -fsSL --proto '=https' -o "$ARCHIVE" \
     "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
-ACTUAL="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+if command -v shasum >/dev/null; then
+    ACTUAL="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+else
+    ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+fi
 if [[ "$ACTUAL" != "$SPARKLE_TAR_SHA256" ]]; then
     echo "fetch-sparkle: SHA-256 mismatch for Sparkle-$SPARKLE_VERSION.tar.xz" >&2
     echo "  expected $SPARKLE_TAR_SHA256" >&2
@@ -72,10 +76,11 @@ cp "$WORK/x/bin/sign_update" "$WORK/x/bin/generate_keys" "$OUT/bin/"
 cp "$WORK/x/LICENSE" "$OUT/LICENSE"
 printf '%s\n' "$SPARKLE_VERSION" > "$OUT/VERSION"
 # Extended attributes (com.apple.provenance and the like) are not content.
-xattr -cr "$OUT"
+if command -v xattr >/dev/null; then xattr -cr "$OUT"; fi
 
 if [[ "$CHECK" == 1 ]]; then
-    if diff -r "$OUT" "$DEST" >/dev/null 2>&1 && [[ "$(cd "$OUT" && find . -type l -exec readlink {} \; | sort)" == "$(cd "$DEST" && find . -type l -exec readlink {} \; | sort)" ]]; then
+    # vendor/sparkle/README.md is ours, not upstream's; leave it out.
+    if diff -r -x README.md "$OUT" "$DEST" >/dev/null 2>&1 && [[ "$(cd "$OUT" && find . -type l -exec readlink {} \; | sort)" == "$(cd "$DEST" && find . -type l -exec readlink {} \; | sort)" ]]; then
         echo "vendor/sparkle matches Sparkle $SPARKLE_VERSION (sha256 $SPARKLE_TAR_SHA256)"
         exit 0
     fi

@@ -1,0 +1,3 @@
+self-hosted-runner:
+  # BoxDuty hosted runners (https://boxduty.com)
+  labels: [boxduty, boxduty-2x, boxduty-4x, boxduty-8x]

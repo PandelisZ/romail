@@ -29,15 +29,17 @@
 #      notes as the item's description)
 #   9. prints what --publish would do
 #
-# --publish (implemented, not run in round 4; the main session publishes
-# after review) additionally, in this order:
+# --publish runs only inside GitHub Actions (.github/workflows/release.yml;
+# start it with `gh workflow run release.yml -f version=x.y.z`). Locally it
+# refuses. It additionally, in this order:
 #
 #   a. refuses unless the tree is clean and on main
 #   b. bumps [workspace.package] version in Cargo.toml (+ Cargo.lock),
 #      commits "Release <version>", tags v<version>
 #   c. builds, signs, notarizes + staples when "romail-notary" exists
 #      (otherwise publishes signed-only and says so in the notes)
-#   d. signs the zip with the real EdDSA key from the login Keychain
+#   d. signs the zip with the real EdDSA key: the file in
+#      $SPARKLE_ED_KEY_FILE when set (the workflow), else the login Keychain
 #   e. pushes main and the tag, creates the GitHub release with the zip and
 #      DMG (gh release create)
 #   f. only then commits the updated appcast.xml and pushes it, so the feed
@@ -118,6 +120,8 @@ step "1. preconditions"
 DIRTY="$(git -C "$ROOT" status --porcelain)"
 BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 if [[ "$MODE" == "publish" ]]; then
+    [[ "${GITHUB_ACTIONS:-}" == "true" ]] \
+        || die "releases are published by the Release workflow only: gh workflow run release.yml -f version=$VERSION"
     [[ -z "$DIRTY" ]] || die "the working tree is not clean"
     [[ "$BRANCH" == "main" || "$BRANCH" == release/* ]] || die "publish from main or a release/* branch (on $BRANCH)"
     git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG exists"
@@ -172,19 +176,22 @@ notary_profile_present() {
         -a "com.apple.gke.notary.tool.saved-creds.$NOTARY_PROFILE" >/dev/null 2>&1 \
         || security find-generic-password -s com.apple.gke.notary.tool -a "$NOTARY_PROFILE" >/dev/null 2>&1
 }
+# The workflow keeps the profile in a temporary keychain ($NOTARY_KEYCHAIN).
+NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
+[[ -n "${NOTARY_KEYCHAIN:-}" ]] && NOTARY_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
 NOTARIZED=0
 if [[ "$MODE" == "publish" ]]; then
-    if xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    if xcrun notarytool history "${NOTARY_ARGS[@]}" >/dev/null 2>&1; then
         ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/notarize.zip"
-        xcrun notarytool submit "$OUT/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+        xcrun notarytool submit "$OUT/notarize.zip" "${NOTARY_ARGS[@]}" --wait
         xcrun stapler staple "$APP"
         rm -f "$OUT/notarize.zip"
         NOTARIZED=1
     else
-        echo "    WARNING: no notarytool profile \"$NOTARY_PROFILE\"; publishing signed-only (Gatekeeper will ask users to confirm the first launch)" >&2
+        die "no usable notarytool profile \"$NOTARY_PROFILE\" (check the APPLE_* secrets); not publishing an unnotarized build"
     fi
 else
-    if notary_profile_present || xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    if notary_profile_present || xcrun notarytool history "${NOTARY_ARGS[@]}" >/dev/null 2>&1; then
         would "submit to Apple's notary service with profile $NOTARY_PROFILE, wait, staple"
     else
         echo "    WARNING: no notarytool profile \"$NOTARY_PROFILE\" found; a publish would ship signed-only."
@@ -214,7 +221,7 @@ fi
 codesign --force --sign "$SIGN" --timestamp "$OUT/$DMG"
 codesign --verify "$OUT/$DMG"
 if [[ "$NOTARIZED" == 1 ]]; then
-    xcrun notarytool submit "$OUT/$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$OUT/$DMG" "${NOTARY_ARGS[@]}" --wait
     xcrun stapler staple "$OUT/$DMG"
 fi
 ZIP_LENGTH="$(stat -f %z "$OUT/$ZIP")"
@@ -224,7 +231,12 @@ ls -l "$OUT/$ZIP" "$OUT/$DMG" | awk '{print "    " $5 " bytes  " $NF}'
 # ---- 6. EdDSA signature ------------------------------------------------------------
 step "6. EdDSA signature (Sparkle)"
 SIGN_UPDATE="$SPARKLE_VENDOR/bin/sign_update"
-if [[ "$MODE" == "publish" || "$KEYCHAIN_KEY" == 1 ]]; then
+if [[ "$MODE" == "publish" && -n "${SPARKLE_ED_KEY_FILE:-}" ]]; then
+    echo "    using the release key from \$SPARKLE_ED_KEY_FILE"
+    ED_SIGNATURE="$("$SIGN_UPDATE" --ed-key-file "$SPARKLE_ED_KEY_FILE" -p "$OUT/$ZIP")"
+    "$SIGN_UPDATE" --ed-key-file "$SPARKLE_ED_KEY_FILE" --verify "$OUT/$ZIP" "$ED_SIGNATURE" >/dev/null
+    SIGNATURE_NOTE="release key"
+elif [[ "$MODE" == "publish" || "$KEYCHAIN_KEY" == 1 ]]; then
     echo "    using the release key from the login Keychain (account $SPARKLE_KEY_ACCOUNT); macOS may ask to allow sign_update once"
     ED_SIGNATURE="$("$SIGN_UPDATE" --account "$SPARKLE_KEY_ACCOUNT" -p "$OUT/$ZIP")"
     "$SIGN_UPDATE" --account "$SPARKLE_KEY_ACCOUNT" --verify "$OUT/$ZIP" "$ED_SIGNATURE" >/dev/null

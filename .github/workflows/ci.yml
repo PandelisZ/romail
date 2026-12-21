@@ -1,11 +1,27 @@
-# Build and test on every push and pull request. Everything runs against
-# the in-repository mock servers; no secrets are used or needed.
+# Build and test on every push and pull request, on Linux (BoxDuty runners).
+# Everything runs against the in-repository mock servers; no secrets are used
+# or needed. The macOS build and the macOS test run happen only in the
+# Release workflow (release.yml), when a release is built.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'website/**'
+      - 'docs/**'
+      - 'appcast.xml'
+      - '**.md'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/release.yml'
   pull_request:
+    paths-ignore:
+      - 'website/**'
+      - 'docs/**'
+      - 'appcast.xml'
+      - '**.md'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
 
 permissions:
@@ -13,38 +29,57 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded PR pushes are cancelled; every commit on main gets a result.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Line tables are only useful for local backtraces; CI links faster without.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   test:
-    name: fmt, clippy, test (macOS)
-    runs-on: macos-15
-    timeout-minutes: 90
+    name: fmt, clippy, test (Linux)
+    runs-on: boxduty-4x
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      # rustup on the runner reads rust-toolchain.toml (channel and
-      # components) on the first cargo call.
+      # GPUI's Linux libraries, plus zsh: the Canvas agent runs commands with
+      # /bin/zsh as on macOS, and its tests exercise that.
+      - name: System libraries
+        run: |
+          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            build-essential clang cmake pkg-config curl ca-certificates xz-utils python3 zsh \
+            libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev libssl-dev
+      # rustup reads rust-toolchain.toml (channel and components).
       - name: Toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: actions/cache@v4
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+          # Save even when a test fails, so the next run starts warm.
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace --no-fail-fast
+        run: cargo nextest run --workspace --profile ci
+      - name: Doc tests
+        run: cargo test --workspace --doc
       - name: Release scripts parse
         run: |
           for script in scripts/bundle.sh scripts/release.sh scripts/appcast/*.sh; do
@@ -54,8 +89,8 @@ jobs:
 
   sparkle:
     name: vendored Sparkle matches upstream
-    runs-on: macos-15
-    timeout-minutes: 15
+    runs-on: boxduty
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Compare vendor/sparkle with the digest-pinned release archive

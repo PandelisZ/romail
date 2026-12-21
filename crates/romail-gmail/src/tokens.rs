@@ -129,6 +129,7 @@ impl TokenStore for FileTokenStore {
 /// Tokens as generic-password items in the user's login Keychain: service
 /// [`KEYCHAIN_SERVICE`], account = lower-case e-mail, secret = JSON.
 pub struct KeychainTokenStore {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     service: String,
 }
 
