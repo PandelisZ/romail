@@ -279,7 +279,7 @@ enum Decoded {
 struct LoadJob {
     key: ThreadKey,
     service: Arc<dyn MailService>,
-    me: Option<String>,
+    me: Option<romail_core::identity::Me>,
     under: Under,
     prelay: Option<Prelay>,
     remote: Arc<dyn RemoteFetch>,
@@ -390,6 +390,15 @@ impl Reader {
             self.warm.full = false;
             self.schedule_warm(cx);
         }
+    }
+
+    /// The user's own addresses changed: every warmed conversation was
+    /// made with the old set ("me", Waiting), so none can be shown.
+    pub(super) fn warm_me_changed(&mut self, cx: &mut Context<Self>) {
+        self.warm.entries.clear();
+        self.warm.generation += 1;
+        self.warm.full = false;
+        self.schedule_warm(cx);
     }
 
     /// The warmed conversation `key`, taken to be shown, when it is fresh
@@ -577,11 +586,9 @@ impl Reader {
                 generation,
             ));
         }
-        let me = self
-            .mailbox
-            .read(cx)
-            .account(key.account_id)
-            .map(|account| account.email.clone());
+        // Every address and alias of every account counts as me, as in
+        // `Reader::load`.
+        let me = Some(self.mailbox.read(cx).me().clone());
         Some((
             Job::Load(Box::new(LoadJob {
                 key,
@@ -778,10 +785,9 @@ async fn warm_load(job: LoadJob, this: &WeakEntity<Reader>, cx: &mut AsyncApp) -
             async move {
                 // Mail nobody opened yet must not take the app down: the
                 // body renderer runs under the guard too.
-                let thread = guarded(|| {
-                    super::load_thread(service.as_ref(), &key, me.as_deref(), &options)
-                })?
-                .ok()?;
+                let thread =
+                    guarded(|| super::load_thread(service.as_ref(), &key, me.as_ref(), &options))?
+                        .ok()?;
                 let thread = designed::prelay(thread, prelay.as_ref());
                 let spam = thread.detail.summary.label_ids.iter().any(|label| {
                     label.as_str() == system_labels::SPAM || label.as_str() == system_labels::TRASH

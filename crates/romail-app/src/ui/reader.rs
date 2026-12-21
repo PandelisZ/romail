@@ -987,6 +987,7 @@ impl Reader {
                     let me = mailbox.read(cx).me().emails();
                     if me != self.me_emails {
                         self.me_emails = me;
+                        self.warm_me_changed(cx);
                         if self.thread.is_some() {
                             self.load(false, cx);
                         }
