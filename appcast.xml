@@ -6,6 +6,38 @@
     <description>Updates for Romail</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.3</title>
+      <pubDate>Mon, 21 Dec 2026 09:22:46 GMT</pubDate>
+      <sparkle:version>119</sparkle:version>
+      <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.2.3&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Release 0.2.3&lt;/li&gt;
+&lt;li&gt;Tests: print the darkened message with cmd-shift-p now that cmd-p opens the quick prompt&lt;/li&gt;
+&lt;li&gt;Slide the sidebar and the assistant in and out on a spring&lt;/li&gt;
+&lt;li&gt;Darken HTML mail in dark mode&lt;/li&gt;
+&lt;li&gt;Quick prompt: open rows through the reveal entry points&lt;/li&gt;
+&lt;li&gt;Quick prompt on cmd-p; Print moves to cmd-shift-p&lt;/li&gt;
+&lt;li&gt;Learning polish: rules read as text in Settings, band notes read whole&lt;/li&gt;
+&lt;li&gt;App: Tell Romail anywhere, existing mail, manage rules, band keyboard&lt;/li&gt;
+&lt;li&gt;Reveal a conversation opened from elsewhere in the list&lt;/li&gt;
+&lt;li&gt;Learning: several actions per rule, narrowed rules, existing mail, rule stats and fights&lt;/li&gt;
+&lt;li&gt;Learning: tell Romail what you want instead of a suggestion&lt;/li&gt;
+&lt;li&gt;Adopt Romail Express B across the website, brand handbook and share cards&lt;/li&gt;
+&lt;li&gt;Bulk actions on a day section of the conversation list&lt;/li&gt;
+&lt;li&gt;Appcast: Romail 0.2.2&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.2.3.dmg, open it and drag Romail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;bb38f0a952bf2998c61a5e81ec9da3853b5ace6ec17e676ecd8cd8406a578939  Romail-0.2.3.zip&lt;/p&gt;
+&lt;p&gt;c6477d0f89e7ae75ae72f4be4235e282d01ad148e945cb6facc3657688338997  Romail-0.2.3.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.2.3</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.2.3/Romail-0.2.3.zip" length="28054051" type="application/octet-stream" sparkle:edSignature="tsVv9MIahXUqOjCn+3kzFeKIWntJdI0UA71+9/7xUrBCflv9E73R6VNttswSC2VEqh8ShX+hK67B6kXrHQiWAQ==" />
+    </item>
+    <item>
       <title>Version 0.2.2</title>
       <pubDate>Sun, 20 Dec 2026 22:00:04 GMT</pubDate>
       <sparkle:version>97</sparkle:version>
