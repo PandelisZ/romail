@@ -222,6 +222,24 @@ pub struct Loading {
     pub actions: u32,
 }
 
+/// The user's identities (the accounts' own addresses when the store has
+/// none: a store without identity support still knows the accounts) and
+/// every address of theirs.
+pub(crate) fn me_of(
+    accounts: &[romail_core::Account],
+    identities: Vec<Identity>,
+) -> (Vec<Identity>, Me) {
+    let mut identities = identities;
+    if identities.is_empty() {
+        identities = accounts
+            .iter()
+            .flat_map(|a| romail_core::identity::resolve_identities(a, &[], None))
+            .collect();
+    }
+    let me = Me::new(accounts, &identities);
+    (identities, me)
+}
+
 pub struct Mailbox {
     /// A18: the display names of people whose mail was opened from
     /// Contacts (the title of `MailboxView::Contact`).
@@ -415,16 +433,8 @@ impl Mailbox {
     }
 
     fn set_identities(&mut self, identities: Vec<Identity>) {
-        // A store without identity support still knows the accounts.
-        let mut identities = identities;
-        if identities.is_empty() {
-            identities = self
-                .accounts
-                .iter()
-                .flat_map(|a| romail_core::identity::resolve_identities(a, &[], None))
-                .collect();
-        }
-        self.me = Me::new(&self.accounts, &identities);
+        let (identities, me) = me_of(&self.accounts, identities);
+        self.me = me;
         self.identities = identities;
     }
 

@@ -60,6 +60,9 @@ pub struct FirstPage {
     pub query: ThreadQuery,
     pub total: u64,
     pub page: ThreadPage,
+    /// Whom the rows the user alone wrote went to (what the list reads
+    /// with every page, `MailStore::thread_recipients`).
+    pub recipients: Vec<(romail_core::ThreadKey, romail_core::Address)>,
 }
 
 pub struct FirstPrefs {
@@ -118,16 +121,6 @@ pub fn on_first_frame() -> async_channel::Receiver<()> {
 /// Read what the first frame shows on the calling (background) thread.
 pub fn prefetch_now(store: Arc<dyn MailStore>, service: Arc<dyn MailService>, rows: u32) {
     LAUNCHING.store(true, Ordering::Relaxed);
-    let query = ThreadQuery::inbox(AccountScope::All);
-    let page = (|| {
-        let page = store.list_threads(&query, &PageRequest::offset(0, rows))?;
-        let total = store.count_threads(&query)?;
-        Ok::<_, romail_core::Error>(FirstPage {
-            query: query.clone(),
-            total,
-            page,
-        })
-    })();
     let accounts = (|| {
         let accounts = store.list_accounts()?;
         let mut labels = HashMap::new();
@@ -144,6 +137,35 @@ pub fn prefetch_now(store: Arc<dyn MailStore>, service: Arc<dyn MailService>, ro
             sync,
             shared,
             identities,
+        })
+    })();
+    let query = ThreadQuery::inbox(AccountScope::All);
+    let page = (|| {
+        let page = store.list_threads(&query, &PageRequest::offset(0, rows))?;
+        let total = store.count_threads(&query)?;
+        // The rows the user alone wrote show whom they wrote to: read it
+        // now too, so the first frame shows it without a second read.
+        let alone: Vec<_> = match &accounts {
+            Ok(first) => {
+                let (_, me) = crate::state::me_of(&first.accounts, first.identities.clone());
+                page.threads
+                    .iter()
+                    .filter(|thread| crate::ui::thread_list::only_sender_is_me(thread, &me))
+                    .map(|thread| thread.key.clone())
+                    .collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        let recipients = if alone.is_empty() {
+            Vec::new()
+        } else {
+            store.thread_recipients(&alone).unwrap_or_default()
+        };
+        Ok::<_, romail_core::Error>(FirstPage {
+            query: query.clone(),
+            total,
+            page,
+            recipients,
         })
     })();
     let prefs = FirstPrefs {

@@ -507,6 +507,7 @@ impl ThreadList {
             Some(first) => {
                 this.total = first.total as usize;
                 this.loading = false;
+                this.learn_recipients(first.recipients);
                 let rows = Arc::new(first.page.threads);
                 let display = Arc::new(this.build_displays(&rows, cx));
                 this.pages.insert(
@@ -3634,7 +3635,7 @@ pub fn show_row_avatars(cx: &App) -> bool {
 }
 
 /// The thread's only sender is the user (any of their addresses).
-fn only_sender_is_me(thread: &ThreadSummary, own: &romail_core::identity::Me) -> bool {
+pub(crate) fn only_sender_is_me(thread: &ThreadSummary, own: &romail_core::identity::Me) -> bool {
     !thread.participants.is_empty() && thread.participants.iter().all(|p| own.is_me(&p.email))
 }
 
