@@ -26,7 +26,7 @@ img(Illustration::CalloutAi.image(theme.dark, window.scale_factor())).size(px(64
 img(brand::mark(theme.dark)).size(px(20.))            // colour mark (SVG)
 img(brand::mark_mono(theme.dark)).size(px(16.))       // one-colour mark (SVG)
 img(brand::app_icon(theme.dark, 64., window.scale_factor())).size(px(64.))
-brand::wordmark_element(theme.dark, window)           // mark + "RumoMail", 108 x 32 pt
+brand::wordmark_element(theme.dark, window)           // mark + "RumoMail", 139 x 32 pt
 ```
 
 * Calling an accessor from `render` is fine: it returns a cached
@@ -61,7 +61,7 @@ brand::wordmark_element(theme.dark, window)           // mark + "RumoMail", 108 
 | `brand/logo-mark.svg`, `-dark.svg` | Sidebar header, About, onboarding header; 14 pt and up | any | `brand::mark(dark)` |
 | `brand/logo-mark-mono.svg` | Status bar, notch, menus; anywhere one colour is wanted | any | `brand::mark_mono(dark)`; any theme colour via `svg().path(brand::MARK_ASSET_PATH)` once wired |
 | `brand/logo-mark.webp` (+`@2x`, `-dark`) | Outside the app (docs, README); 64 pt raster of the mark | 64 x 64 | none (use the SVG in the app) |
-| `brand/wordmark` (+`@2x`, `-dark`) | About, onboarding header | 108 x 32 | `brand::wordmark(dark, scale)`, `brand::wordmark_element(dark, window)` |
+| `brand/wordmark` (+`@2x`, `-dark`) | About, onboarding header | 139 x 32 | `brand::wordmark(dark, scale)`, `brand::wordmark_element(dark, window)` |
 | `app-icon/app-icon-128`, `-256` (+`-dark`) | About, onboarding, notch popup | up to 128 | `brand::app_icon(dark, points, scale)` |
 | `app-icon/AppIcon.icns` | The bundle icon (`CFBundleIconFile`) | 16 to 1024 px | none (bundle script) |
 | `app-icon/AppIcon-dark.icns` | Optional alternate / docs | 16 to 1024 px | none |

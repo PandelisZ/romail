@@ -9,7 +9,7 @@ from fontTools.pens.boundsPen import BoundsPen
 font = instantiateVariableFont(TTFont("fonts/archivo.woff2"), {"wdth": 90, "wght": 900})
 glyphs = font.getGlyphSet()
 cmap = font.getBestCmap()
-tracking = {"R": -37, "o": -29, "m": -28, "a": -13, "i": -32, "l": 0}
+tracking = {"R": -37, "u": -29, "m": -28, "o": -42, "M": -34, "a": -13, "i": -32, "l": 0}
 
 
 def stem(bottom, top):

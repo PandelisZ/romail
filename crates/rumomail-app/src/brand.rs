@@ -291,7 +291,7 @@ pub fn wordmark_size() -> Size<Pixels> {
     size(px(WORDMARK_WIDTH), px(WORDMARK_HEIGHT))
 }
 
-const WORDMARK_WIDTH: f32 = 108.;
+const WORDMARK_WIDTH: f32 = 139.;
 const WORDMARK_HEIGHT: f32 = 32.;
 
 /// The mark with the name "RumoMail" beside it, as one image. Where live text
