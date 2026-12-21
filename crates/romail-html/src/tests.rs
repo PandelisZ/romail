@@ -502,3 +502,397 @@ fn table_cells_are_spaced_like_a_browser_unless_the_mail_says_otherwise() {
     let gap = x("123").x - (x("Ref").x + x("Ref").width);
     assert!((gap - 10.).abs() < 0.5, "{gap}");
 }
+
+// ---------------------------------------------------------------------------
+// Dark pages
+// ---------------------------------------------------------------------------
+
+mod dark_pages {
+    use super::*;
+    use crate::dark::{self, Backdrops, Hsl, Palette, Under, contrast, luminance};
+
+    /// The app's dark reader: its card and its text.
+    const PALETTE: Palette = Palette {
+        surface: rgb(0x21, 0x21, 0x23),
+        text: rgb(0xec, 0xec, 0xee),
+    };
+
+    const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+        Rgba { r, g, b, a: 255 }
+    }
+
+    fn hex(value: u32) -> Rgba {
+        rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+    }
+
+    fn texts(layout: &Layout) -> Vec<(String, Rgba)> {
+        layout
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text { text, color, .. } => Some((text.clone(), *color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn text_color(layout: &Layout, word: &str) -> Rgba {
+        texts(layout)
+            .into_iter()
+            .find(|(text, _)| text.trim() == word)
+            .unwrap_or_else(|| panic!("no text {word:?}"))
+            .1
+    }
+
+    /// The colour under each text item of `layout` (the page where nothing
+    /// is), with its text.
+    fn text_on(layout: &Layout, page: Rgba) -> Vec<(String, Rgba, Rgba)> {
+        let index = Backdrops::new(layout);
+        layout
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| {
+                let Item::Text {
+                    rect, text, color, ..
+                } = item
+                else {
+                    return None;
+                };
+                if text.trim().is_empty() {
+                    return None;
+                }
+                let point = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
+                let under = match index.under(at, point) {
+                    Under::Color(color) if color == dark::CANVAS => page,
+                    Under::Color(color) => color,
+                    Under::Image => return None,
+                };
+                Some((text.clone(), *color, under))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn white_becomes_the_surface_and_black_text_becomes_light() {
+        let laid = lay_out(
+            r#"<body style="background:#ffffff;color:#000000"><p>Hello</p>
+               <div style="background:#fff">World</div></body>"#,
+            600.,
+        );
+        let dark = dark::darken(&laid, &PALETTE);
+        assert!(!dark.already_dark);
+        assert_eq!(dark.page, PALETTE.surface);
+        for item in &dark.layout.items {
+            if let Item::Fill { color, .. } = item {
+                assert_eq!(*color, PALETTE.surface, "white fills become the surface");
+            }
+        }
+        // Black on white becomes the app's own text colour on the surface.
+        let hello = text_color(&dark.layout, "Hello");
+        assert!(luminance(hello) > 0.7, "{hello:?}");
+        assert!(contrast(hello, PALETTE.surface) >= contrast(PALETTE.text, PALETTE.surface) - 0.2);
+        // The original is untouched.
+        assert_eq!(text_color(&laid, "Hello"), rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn grey_text_stays_readable_and_quieter_than_black() {
+        let laid = lay_out(
+            r#"<p style="color:#000">Black</p><p style="color:#808080">Grey</p>
+               <p style="color:#999999">Faint</p><p style="color:#bbbbbb">Fainter</p>"#,
+            600.,
+        );
+        let dark = dark::darken(&laid, &PALETTE);
+        let black = text_color(&dark.layout, "Black");
+        let grey = text_color(&dark.layout, "Grey");
+        let faint = text_color(&dark.layout, "Faint");
+        let fainter = text_color(&dark.layout, "Fainter");
+        for color in [black, grey, faint, fainter] {
+            assert!(contrast(color, PALETTE.surface) >= 4.5, "{color:?}");
+            assert!(luminance(color) > luminance(PALETTE.surface));
+        }
+        // The sender's hierarchy survives: grey is quieter than black.
+        assert!(luminance(grey) < luminance(black));
+        assert!(luminance(faint) <= luminance(grey));
+    }
+
+    #[test]
+    fn brand_colours_keep_their_hue() {
+        let laid = lay_out(
+            r#"<div style="background:#7b3fe4;color:#fff;padding:8px">LOGIN</div>
+               <div style="background:#ff6a13;padding:8px;color:#fff">Orange</div>
+               <p><a href="https://a.example" style="color:#1a73e8">Link</a>
+                  <span style="color:#c62828">Red</span></p>"#,
+            600.,
+        );
+        let dark = dark::darken(&laid, &PALETTE);
+        let fills: Vec<(Rgba, Rgba)> = laid
+            .items
+            .iter()
+            .zip(&dark.layout.items)
+            .filter_map(|pair| match pair {
+                (Item::Fill { color: a, .. }, Item::Fill { color: b, .. }) => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        for (before, after) in &fills {
+            let (a, b) = (Hsl::of(*before), Hsl::of(*after));
+            assert!((a.h - b.h).abs() < 4., "{before:?} -> {after:?}");
+            // Modest darkening only.
+            assert!(
+                b.l <= a.l + 0.001 && b.l >= a.l * 0.75,
+                "{before:?} -> {after:?}"
+            );
+        }
+        assert_eq!(fills.len(), 2);
+        // Coloured text keeps its hue and is lifted to AA.
+        for (word, original) in [("Link", hex(0x1a73e8)), ("Red", hex(0xc62828))] {
+            let mapped = text_color(&dark.layout, word);
+            assert!(
+                (Hsl::of(mapped).h - Hsl::of(original).h).abs() < 6.,
+                "{word}"
+            );
+            assert!(
+                contrast(mapped, PALETTE.surface) >= 4.5,
+                "{word}: {mapped:?}"
+            );
+        }
+    }
+
+    /// Colours seen in real mail, each as text over its background.
+    const SAMPLES: &[(u32, u32)] = &[
+        (0x000000, 0xffffff),
+        (0x333333, 0xffffff),
+        (0x666666, 0xffffff),
+        (0x999999, 0xffffff),
+        (0x1a73e8, 0xffffff),
+        (0x0b6e4f, 0xffffff),
+        (0xc2185b, 0xffffff),
+        (0x2e7d32, 0xffffff),
+        (0x7b3fe4, 0xffffff),
+        (0x222222, 0xf4f4f4),
+        (0x5c4a12, 0xfdf8ea),
+        (0x7a5d00, 0xfff7d6),
+        (0x1a73e8, 0xe8f0fe),
+        (0xffffff, 0x7b3fe4),
+        (0xffffff, 0x16a34a),
+        (0x111111, 0xffd400),
+        (0xdbeafe, 0x1e3a8a),
+        (0xffffff, 0x1b1b1f),
+        (0x4b5563, 0xffffff),
+        (0x8898aa, 0xffffff),
+        (0x525f7f, 0xf6f9fc),
+        (0xffffff, 0xff6a13),
+        (0x000000, 0xf2f2f2),
+        (0x2563eb, 0xffffff),
+    ];
+
+    #[test]
+    fn text_meets_aa_over_its_mapped_background() {
+        let mut html = String::new();
+        for (n, (fg, bg)) in SAMPLES.iter().enumerate() {
+            html.push_str(&format!(
+                "<div style=\"background:#{bg:06x};padding:6px\">\
+                 <span style=\"color:#{fg:06x}\">sample{n}</span></div>"
+            ));
+        }
+        let laid = lay_out(&html, 600.);
+        let dark = dark::darken(&laid, &PALETTE);
+        let found = text_on(&dark.layout, dark.page);
+        assert_eq!(found.len(), SAMPLES.len());
+        for ((text, color, under), (fg, bg)) in found.into_iter().zip(SAMPLES) {
+            // AA, or better than the sender managed (white on a bright
+            // green button is below AA in the original too).
+            let sender = contrast(hex(*fg), hex(*bg));
+            let ratio = contrast(color, under);
+            assert!(
+                ratio >= 4.5_f32.min(sender + 0.3),
+                "{text}: {color:?} on {under:?} is {ratio:.2} (sender {sender:.2})"
+            );
+        }
+    }
+
+    #[test]
+    fn an_already_dark_mail_is_left_alone() {
+        let html = r#"<html><head><meta name="color-scheme" content="dark"></head>
+            <body style="background:#0f1115;color:#e6e6e6;margin:0">
+            <div style="background:#181b22;padding:20px">
+            <h1 style="color:#fff">What shipped</h1><p>Offline mode and a faster index.
+            <a href="https://n.example" style="color:#7aa2ff">Notes</a></p>
+            <div style="background:#4f7cff;color:#fff;padding:8px">Open</div>
+            </div></body></html>"#;
+        let laid = lay_out(html, 600.);
+        assert!(dark::is_dark(&laid));
+        let dark = dark::darken(&laid, &PALETTE);
+        assert!(dark.already_dark);
+        assert_eq!(dark.layout.items, laid.items);
+        // A light mail is not.
+        assert!(!dark::is_dark(&lay_out("<p>Plain light mail</p>", 600.)));
+    }
+
+    #[test]
+    fn images_are_not_colour_transformed() {
+        let laid = layout(
+            &prepare(
+                r#"<body style="background:#fff"><img src="cid:logo" width="120" height="40">
+                   <div style="background:url(cid:bg);height:40px">Overlay</div></body>"#,
+            ),
+            600.,
+            &Fixed,
+            &|_| Some((120., 40.)),
+        )
+        .unwrap();
+        let dark = dark::darken(&laid, &PALETTE);
+        let images = |layout: &Layout| -> Vec<Item> {
+            layout
+                .items
+                .iter()
+                .filter(|item| matches!(item, Item::Image { .. }))
+                .cloned()
+                .collect()
+        };
+        assert!(!images(&laid).is_empty());
+        assert_eq!(images(&laid), images(&dark.layout));
+        // Text over a picture keeps the sender's colour.
+        assert_eq!(
+            text_color(&dark.layout, "Overlay"),
+            text_color(&laid, "Overlay")
+        );
+    }
+
+    #[test]
+    fn text_meant_to_be_invisible_stays_invisible() {
+        let laid = lay_out(
+            r#"<body style="background:#fff"><span style="color:#ffffff">preheader</span>
+               <p>Body</p></body>"#,
+            600.,
+        );
+        let dark = dark::darken(&laid, &PALETTE);
+        assert_eq!(text_color(&dark.layout, "preheader"), PALETTE.surface);
+    }
+
+    #[test]
+    fn darkening_is_deterministic() {
+        let html = (0..40)
+            .map(|n| format!("<p style=\"color:#{:06x}\">line {n}</p>", n * 0x050403))
+            .collect::<String>();
+        let laid = lay_out(&html, 600.);
+        let a = dark::darken(&laid, &PALETTE);
+        let b = dark::darken(&laid, &PALETTE);
+        assert_eq!(a.layout.items, b.layout.items);
+        assert_eq!(a.page, b.page);
+    }
+
+    #[test]
+    fn dark_logos_on_transparency_want_a_plate() {
+        let (w, h) = (40u32, 20u32);
+        let mut logo = vec![0u8; (w * h * 4) as usize];
+        let mut white_logo = logo.clone();
+        for y in 6..14 {
+            for x in 4..36 {
+                let at = ((y * w + x) * 4) as usize;
+                logo[at..at + 4].copy_from_slice(&[12, 10, 10, 255]);
+                white_logo[at..at + 4].copy_from_slice(&[250, 250, 250, 255]);
+            }
+        }
+        assert!(dark::wants_plate(&logo, w, h));
+        assert!(!dark::wants_plate(&white_logo, w, h));
+        // A photo (opaque, mixed tones) does not.
+        let photo: Vec<u8> = (0..w * h)
+            .flat_map(|n| [(n % 255) as u8, 120, (255 - n % 255) as u8, 255])
+            .collect();
+        assert!(!dark::wants_plate(&photo, w, h));
+        assert!(dark::is_opaque(&photo));
+        assert!(!dark::is_opaque(&logo));
+        // Even a black opaque square does not: nothing would vanish.
+        assert!(!dark::wants_plate(
+            &[0, 0, 0, 255].repeat((w * h) as usize),
+            w,
+            h
+        ));
+    }
+
+    /// A receipt like the one in the user's screenshot: a dark header
+    /// block, a white body with black text, a bordered table, a purple
+    /// button and grey small print.
+    const RECEIPT: &str = r##"<html><body style="margin:0;background:#ffffff;color:#000000">
+        <table width="600" cellpadding="0" cellspacing="0">
+        <tr><td bgcolor="#1b1b1f" style="padding:28px;color:#ffffff;font-size:22px">brightvest</td></tr>
+        <tr><td style="padding:24px;font-size:26px;color:#000000">Executed</td></tr>
+        <tr><td style="padding:16px">
+          <table width="100%" cellpadding="10" cellspacing="0" style="border:1px solid #d0d0d0;border-collapse:collapse">
+          <tr style="background:#f2f2f2"><th align="left">Item</th><th align="right">Value</th></tr>
+          <tr><td style="border-bottom:1px solid #e6e6e6">Shares</td><td align="right">12.0451</td></tr>
+          </table></td></tr>
+        <tr><td align="center" style="padding:24px"><a href="https://b.example/login"
+          style="display:inline-block;background:#7b3fe4;color:#ffffff;padding:14px 48px;border-radius:24px">LOGIN</a></td></tr>
+        <tr><td style="padding:16px;font-size:12px;color:#6b6b6b">Capital at risk.</td></tr>
+        </table></body></html>"##;
+
+    #[test]
+    fn a_receipt_is_painted_dark_and_keeps_its_design() {
+        let laid = lay_out(RECEIPT, 640.);
+        let dark = dark::darken(&laid, &PALETTE);
+        assert!(!dark.already_dark);
+        let fill_of = |layout: &Layout, original: Rgba| -> Rgba {
+            let at = laid
+                .items
+                .iter()
+                .position(|item| matches!(item, Item::Fill { color, .. } if *color == original))
+                .unwrap_or_else(|| panic!("no fill {original:?}"));
+            match &layout.items[at] {
+                Item::Fill { color, .. } => *color,
+                _ => unreachable!(),
+            }
+        };
+        // The white body is the app's surface.
+        assert_eq!(fill_of(&dark.layout, hex(0xffffff)), PALETTE.surface);
+        assert_eq!(dark.page, PALETTE.surface);
+        // The dark header block stays dark (and darker than the page).
+        let header = fill_of(&dark.layout, hex(0x1b1b1f));
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
+        let original = hex(0x1b1b1f);
+        assert!(
+            near(header.r, original.r) && near(header.g, original.g) && near(header.b, original.b),
+            "{header:?}"
+        );
+        assert!(luminance(header) < luminance(PALETTE.surface));
+        // The table's header row is a step above the page, not white.
+        let row = fill_of(&dark.layout, hex(0xf2f2f2));
+        assert!(luminance(row) > luminance(PALETTE.surface) && luminance(row) < 0.06);
+        // The purple button is still purple, modestly darkened.
+        let button = fill_of(&dark.layout, hex(0x7b3fe4));
+        let (before, after) = (Hsl::of(hex(0x7b3fe4)), Hsl::of(button));
+        assert!((before.h - after.h).abs() < 4.);
+        assert!(after.l >= before.l * 0.75 && after.s > 0.5);
+        // Its label reads on it; the body text reads on the page.
+        let login = text_color(&dark.layout, "LOGIN");
+        assert!(contrast(login, button) >= 4.5, "{login:?} on {button:?}");
+        for word in ["Executed", "Shares", "Item", "Capital"] {
+            let color = text_color(&dark.layout, word);
+            assert!(contrast(color, PALETTE.surface) >= 4.5, "{word}");
+            assert!(luminance(color) > luminance(PALETTE.surface), "{word}");
+        }
+        let white_on_header = text_color(&dark.layout, "brightvest");
+        assert!(contrast(white_on_header, header) >= 7.);
+        // Borders are adapted and stay subtle.
+        let mut borders = 0;
+        for item in &dark.layout.items {
+            if let Item::Border { sides, .. } = item {
+                for side in sides.iter().filter(|side| side.width > 0.) {
+                    borders += 1;
+                    let ratio = contrast(side.color, PALETTE.surface);
+                    assert!((1.05..=3.01).contains(&ratio), "{side:?}: {ratio}");
+                }
+            }
+        }
+        assert!(borders > 0);
+        // Fast: a page of this size maps in well under a millisecond, and
+        // a big one stays cheap.
+        let big = lay_out(&RECEIPT.repeat(60), 640.);
+        let started = std::time::Instant::now();
+        let _ = dark::darken(&big, &PALETTE);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    }
+}

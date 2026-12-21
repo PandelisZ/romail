@@ -1,0 +1,17 @@
+From: Nightjar <news@nightjar.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: Nightjar: what shipped in December
+Date: Sat, 19 Dec 2026 21:40:00 +0000
+Message-ID: <04-already-dark@dark.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><meta name="color-scheme" content="dark"><style>:root{color-scheme:dark}</style></head>
+<body style="margin:0;background:#0f1115;color:#e6e6e6;font-family:Helvetica,Arial,sans-serif">
+<table width="100%" bgcolor="#0f1115" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 0">
+<table width="600" cellpadding="0" cellspacing="0" bgcolor="#181b22" style="border:1px solid #2a2f3a;border-radius:10px">
+<tr><td style="padding:28px 32px 8px;font-size:26px;font-weight:bold;color:#ffffff">What shipped in December</td></tr>
+<tr><td style="padding:8px 32px;font-size:16px;line-height:25px;color:#c9ced8">Offline mode, a faster search index and a calmer notification centre. Read the <a href="https://nightjar.example/notes" style="color:#7aa2ff">release notes</a>.</td></tr>
+<tr><td style="padding:16px 32px 28px"><a href="https://nightjar.example/app" style="display:inline-block;background:#4f7cff;color:#ffffff;padding:12px 24px;border-radius:6px;font-weight:bold;text-decoration:none">Open Nightjar</a></td></tr>
+</table></td></tr></table></body></html>

@@ -1217,6 +1217,7 @@ impl Settings {
                 self.config(cx, |c| c.reading.prefer_plain_text = on);
             }
             (R::FullHtml, V::Bool(on)) => self.config(cx, |c| c.reading.full_html = on),
+            (R::DarkenEmails, V::Bool(on)) => self.config(cx, |c| c.reading.darken_emails = on),
             (R::LoadRemoteImages, V::Bool(on)) => {
                 self.config(cx, |c| c.reading.load_remote_images = on);
             }

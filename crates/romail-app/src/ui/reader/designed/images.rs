@@ -54,6 +54,12 @@ pub struct Picture {
     /// out with; the bitmap may be smaller ([`MAX_EDGE`]).
     pub width: u32,
     pub height: u32,
+    /// Dark marks on transparency (a black logo): on a darkened page it
+    /// gets a light plate so it does not vanish
+    /// ([`romail_html::dark::wants_plate`]).
+    pub plate: bool,
+    /// No transparency at all (a photo): dimmed a little on a darkened page.
+    pub opaque: bool,
 }
 
 impl std::fmt::Debug for Picture {
@@ -136,12 +142,16 @@ pub fn decode(bytes: &[u8]) -> Result<Picture> {
     let declared = source_dimensions(bytes);
     let decoded = decode_bounded_with(bytes, limits(), Alpha::Straight)?;
     let (width, height) = declared.unwrap_or((decoded.width, decoded.height));
+    let plate = romail_html::dark::wants_plate(&decoded.bgra, decoded.width, decoded.height);
+    let opaque = romail_html::dark::is_opaque(&decoded.bgra);
     let frame = ImageFrame::from_bgra(decoded.width, decoded.height, decoded.bgra, Duration::ZERO)
         .map_err(|_| Error::invalid("image: bad bitmap"))?;
     Ok(Picture {
         image: Arc::new(RenderImage::from_frames([frame])),
         width: width.max(1),
         height: height.max(1),
+        plate,
+        opaque,
     })
 }
 

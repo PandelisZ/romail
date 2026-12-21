@@ -290,9 +290,10 @@ pub struct Theme {
     pub text_selection: Hsla,
     /// Fully transparent (for "no fill" branches).
     pub clear: Hsla,
-    /// The page a mail shown as designed (full HTML) is drawn on: white in
-    /// both modes, because senders design for white and the HTML is never
-    /// inverted.
+    /// The page a mail shown as designed (full HTML) is drawn on as its
+    /// sender designed it: white in both modes. In dark mode the page is
+    /// usually darkened instead ("Darken emails in dark mode"), and drawn
+    /// on the card's own colour; the HTML is never inverted.
     pub mail_page: Hsla,
     /// Quiet text on [`Theme::mail_page`] ("Loading…").
     pub mail_page_text: Hsla,
@@ -302,6 +303,11 @@ pub struct Theme {
     /// Selected text on [`Theme::mail_page`] (the page is light in both
     /// modes).
     pub mail_page_selection: Hsla,
+    /// Over a photo on a darkened page: dims it to about 90 %.
+    pub mail_page_dark_veil: Hsla,
+    /// Under a dark logo on transparency on a darkened page, so it does
+    /// not vanish: a soft light grey.
+    pub mail_page_dark_plate: Hsla,
     /// Fill of a raised control (secondary button, search field, segmented
     /// control) on any surface, glass included.
     pub control_fill: Hsla,
@@ -659,6 +665,8 @@ impl Theme {
             mail_page_text: gpui::hsla(0., 0., 0.42, 1.),
             mail_page_placeholder: gpui::hsla(0., 0., 0.5, 0.12),
             mail_page_selection: gpui::hsla(0.58, 0.9, 0.55, 0.3),
+            mail_page_dark_veil: BLACK.alpha(0.1),
+            mail_page_dark_plate: grey(0.8, 1.),
             control_fill,
             control_fill_hover,
             border_subtle,

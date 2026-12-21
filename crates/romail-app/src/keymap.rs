@@ -201,6 +201,10 @@ actions!(
         ReplyInline,
         /// `cmd-p`: print the conversation / save it as PDF.
         Print,
+        /// `shift-d` in the reader: in dark mode, keep the sender of the
+        /// message in its original colours, or darken its mail again
+        /// (remembered per sender).
+        ToggleOriginalColors,
         /// Unsubscribe from the open message's mailing list (asks first).
         Unsubscribe,
         /// Block the sender of the open (or selected) conversation.
@@ -718,6 +722,13 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             LIST_OR_READER,
             Print,
             "Print / save as PDF",
+            Actions
+        ),
+        shortcut!(
+            "shift-d",
+            READER,
+            ToggleOriginalColors,
+            "Dark mode: show original colours / darken",
             Actions
         ),
         // ---- composing ----

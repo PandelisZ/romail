@@ -17,15 +17,20 @@
 //!    draw calls as [`Item`]s plus the link areas and the images the
 //!    document wants.
 //!
+//! 3. [`dark`] (optional): the display list's colours remapped for a dark
+//!    reader, without laying out again.
+//!
 //! litehtml is single-threaded C++ with no `Send` documents: a document is
 //! built, laid out, drawn and dropped inside one [`layout`] call, and calls
 //! are serialised by a lock, so it can run on any background thread.
 
 mod cells;
 mod container;
+pub mod dark;
 mod prepare;
 
 pub use container::{FontKey, FontSpec, Measure, Metrics};
+pub use dark::{Darkened, Palette as DarkPalette, darken};
 pub use prepare::{LINK_ATTRIBUTE, Prepared, link_target, prepare};
 
 /// Decode a `data:` URI (base64 or percent-encoded) to its bytes.

@@ -1,0 +1,25 @@
+From: Parcelly <updates@parcelly.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: Your parcel is out for delivery
+Date: Sat, 19 Dec 2026 21:40:00 +0000
+Message-ID: <03-header-buttons@dark.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body style="margin:0;background:#eef1f5;font-family:Helvetica,Arial,sans-serif">
+<table width="100%" bgcolor="#eef1f5" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:20px 0">
+<table width="600" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="border-radius:8px">
+<tr><td bgcolor="#ff6a13" style="padding:24px 32px;color:#ffffff;font-size:24px;font-weight:bold;border-radius:8px 8px 0 0">Parcelly</td></tr>
+<tr><td style="padding:28px 32px 8px;font-size:22px;font-weight:bold;color:#1f2937">Out for delivery today</td></tr>
+<tr><td style="padding:4px 32px 16px;font-size:16px;line-height:24px;color:#4b5563">Your parcel <b style="color:#111827">PX-4471-UK</b> is on the van and should arrive between <b style="color:#111827">13:00 and 15:00</b>.</td></tr>
+<tr><td style="padding:0 32px 16px"><table width="100%" cellpadding="12" cellspacing="0" style="background:#fff7d6;border:1px solid #f5d76e;border-radius:6px"><tr><td style="color:#7a5d00;font-size:14px">Heads up: the driver may ask for a photo ID.</td></tr></table></td></tr>
+<tr><td style="padding:8px 32px 24px">
+<a href="https://parcelly.example/track" style="display:inline-block;background:#16a34a;color:#ffffff;padding:12px 24px;border-radius:6px;font-weight:bold;text-decoration:none">Track parcel</a>
+&nbsp;
+<a href="https://parcelly.example/change" style="display:inline-block;border:2px solid #2563eb;color:#2563eb;padding:10px 22px;border-radius:6px;font-weight:bold;text-decoration:none">Change delivery</a>
+&nbsp;
+<a href="https://parcelly.example/neighbour" style="display:inline-block;background:#ffd400;color:#111111;padding:12px 24px;border-radius:6px;font-weight:bold;text-decoration:none">Leave with neighbour</a>
+</td></tr>
+<tr><td bgcolor="#1e3a8a" style="padding:20px 32px;color:#dbeafe;font-size:13px;border-radius:0 0 8px 8px">Parcelly Ltd &middot; <a href="https://parcelly.example/prefs" style="color:#93c5fd">Delivery preferences</a></td></tr>
+</table></td></tr></table></body></html>

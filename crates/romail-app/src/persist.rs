@@ -13,6 +13,7 @@
 
 use gpui::{App, AppContext as _, Global, Task};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -40,6 +41,10 @@ pub struct UiState {
     pub sidebar_hidden: bool,
     /// `"system"`, `"light"` or `"dark"`; `None` = use the config file.
     pub theme: Option<String>,
+    /// Senders (lower-case addresses) whose mail keeps its original colours
+    /// in dark mode: the reader's "Show original colours", remembered per
+    /// sender like a site in Dark Reader.
+    pub original_colors: BTreeSet<String>,
 }
 
 impl UiState {
@@ -150,6 +155,7 @@ mod tests {
             sidebar_width: Some(240.),
             ai_panel_open: true,
             theme: Some("dark".into()),
+            original_colors: ["news@brand.example".to_owned()].into(),
             ..UiState::default()
         };
         state.save(&path).unwrap();

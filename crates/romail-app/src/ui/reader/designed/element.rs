@@ -107,7 +107,18 @@ pub struct Paint {
     pub selection: Hsla,
     /// No colour (the inside of a border).
     pub clear: Hsla,
+    /// The page is darkened (`romail_html::dark`): photos are dimmed a
+    /// little and dark logos on transparency get a light plate. Images are
+    /// never inverted.
+    pub dark: bool,
+    /// Over a photo on a darkened page ([`crate::theme::Theme::mail_page_dark_veil`]).
+    pub veil: Hsla,
+    /// Under a dark logo on a darkened page ([`crate::theme::Theme::mail_page_dark_plate`]).
+    pub plate: Hsla,
 }
+
+/// Room around a logo on its plate (document pixels).
+const PLATE_MARGIN: f32 = 4.;
 
 /// The element. `layout` is `None` until the first layout is ready: the
 /// element then only takes `placeholder_height` and reports its width.
@@ -742,10 +753,19 @@ fn paint_image(
                 return;
             }
             let corners = placement.radii(radii);
+            // Over a photo on a darkened page: a veil that dims it a little.
+            let veil = (paint.dark && picture.opaque).then_some(paint.veil);
             if repeat == Repeat::None {
+                if paint.dark && picture.plate {
+                    let margin = px(PLATE_MARGIN * placement.scale);
+                    window.paint_quad(fill(one.dilate(margin), paint.plate).corner_radii(margin));
+                }
                 window
                     .paint_image(one, one, corners, picture.image.clone(), 0, false)
                     .ok();
+                if let Some(veil) = veil {
+                    window.paint_quad(fill(one, veil).corner_radii(corners));
+                }
                 return;
             }
             // Tiles from the image's position outwards, over the area.
@@ -788,6 +808,9 @@ fn paint_image(
                     break;
                 }
                 y += tile_h;
+            }
+            if let Some(veil) = veil {
+                window.paint_quad(fill(area_bounds, veil));
             }
         }
         // Loading, blocked, broken: a quiet box where an `<img>` would be

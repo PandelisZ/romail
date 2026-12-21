@@ -30,8 +30,19 @@
 //! * **Images** ([`images`]): `cid:` parts of the message, `data:` URIs,
 //!   and remote `http(s)` images (HTTPS only, no cookies) unless Settings >
 //!   Reading "Load remote images" (on by default) is off.
-//! * The page is the sender's: it is drawn on a white "paper" card in both
-//!   light and dark mode, never inverted.
+//! * The page is the sender's: in light mode it is drawn on a white
+//!   "paper" card as designed. In dark mode ("Darken emails in dark mode",
+//!   `[reading] darken_emails`, on by default) its colours are remapped for
+//!   a dark page by `romail_html::dark` (light backgrounds dark, dark text
+//!   light, brand colours kept, contrast held at AA, images never inverted:
+//!   photos are dimmed a little and dark logos on transparency get a light
+//!   plate), and the page is drawn on the card's own colour so the mail
+//!   sits in the app. The remapped display list is made once per layout
+//!   and kept; the original stays as it is (printing never sees colours at
+//!   all, see `extras::print_thread`). The toolbar's sun / moon button
+//!   (`shift-d`, palette "Show original colours") keeps a sender's mail in
+//!   its original colours, remembered per sender on this Mac
+//!   (`ui-state.json`), as Dark Reader does per site.
 
 pub mod element;
 pub mod images;
@@ -48,9 +59,9 @@ use gpui::{
 };
 use images::{ImageState, Source};
 use romail_core::{AccountId, Attachment, MessageId};
-use romail_html::{Layout, Prepared};
+use romail_html::{DarkPalette, Layout, Prepared, Rgba};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +94,14 @@ pub(super) struct DesignedState {
     pub(super) choice: HashMap<MessageId, bool>,
     /// Messages that could not be laid out: readable.
     pub(super) failed: HashSet<MessageId>,
+    /// Settings > Reading "Darken emails in dark mode", and the appearance
+    /// is dark (as of the last draw).
+    pub(super) darken: bool,
+    /// Senders (lower-case addresses) kept in their original colours: the
+    /// toolbar's sun / moon button, persisted in `ui-state.json`.
+    pub(super) originals: BTreeSet<String>,
+    /// [`DesignedState::originals`] was read from the saved state.
+    originals_loaded: bool,
     docs: HashMap<MessageId, Doc>,
     next_id: u64,
 }
@@ -94,6 +113,9 @@ impl DesignedState {
             remote: true,
             choice: HashMap::new(),
             failed: HashSet::new(),
+            darken: false,
+            originals: BTreeSet::new(),
+            originals_loaded: false,
             docs: HashMap::new(),
             next_id: 0,
         }
@@ -169,6 +191,41 @@ pub fn prelay(mut thread: LoadedThread, prelay: Option<&Prelay>) -> LoadedThread
     thread
 }
 
+/// A layout with its colours remapped for a dark page.
+struct DarkLayout {
+    /// The layout it was made from (by pointer).
+    source: Arc<Layout>,
+    palette: DarkPalette,
+    layout: Arc<Layout>,
+    /// What the page is drawn on.
+    page: Rgba,
+}
+
+/// What a darkened page is mapped towards: the card it sits on and the
+/// app's text.
+pub fn dark_palette(theme: &Theme) -> DarkPalette {
+    DarkPalette {
+        surface: to_rgba(crate::theme::composite(theme.surface, theme.background)),
+        text: to_rgba(theme.text),
+    }
+}
+
+fn to_rgba(color: gpui::Hsla) -> Rgba {
+    let rgba = gpui::Rgba::from(color);
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    Rgba {
+        r: byte(rgba.r),
+        g: byte(rgba.g),
+        b: byte(rgba.b),
+        a: byte(rgba.a),
+    }
+}
+
+/// How a sender is remembered for "Show original colours".
+fn sender_key(entry: &romail_core::MessageWithBody) -> String {
+    entry.message.from.email.trim().to_lowercase()
+}
+
 /// One laid-out width of a document.
 struct Laid {
     width: f32,
@@ -192,6 +249,8 @@ struct Doc {
     layouts: Vec<Laid>,
     /// The layout drawn now.
     shown: Option<Arc<Layout>>,
+    /// [`Doc::shown`] darkened, once it was drawn darkened.
+    dark: Option<DarkLayout>,
     /// The layout running now (at most one per message).
     job: Option<Task<()>>,
     /// Bumped when an image arrives (its size can change the layout).
@@ -278,6 +337,112 @@ impl Reader {
         self.designed_doc(index)?.shown.clone()
     }
 
+    /// Whether message `index` is drawn darkened: it is shown as designed,
+    /// the appearance is dark, "Darken emails in dark mode" is on and its
+    /// sender is not kept in original colours.
+    pub fn designed_darkened(&self, index: usize) -> bool {
+        self.thread
+            .as_deref()
+            .is_some_and(|thread| self.darkens_in(thread, index))
+    }
+
+    fn darkens_in(&self, thread: &LoadedThread, index: usize) -> bool {
+        self.designed.darken
+            && self.shows_designed_in(thread, index)
+            && thread
+                .detail
+                .messages
+                .get(index)
+                .is_some_and(|entry| !self.designed.originals.contains(&sender_key(entry)))
+    }
+
+    /// What message `index` was last drawn with: the layout (darkened or
+    /// as designed) and the colour of the page under it.
+    pub fn designed_painted(&self, index: usize) -> Option<(Arc<Layout>, Rgba)> {
+        let doc = self.designed_doc(index)?;
+        let shown = doc.shown.clone()?;
+        if self.designed_darkened(index)
+            && let Some(dark) = doc
+                .dark
+                .as_ref()
+                .filter(|dark| Arc::ptr_eq(&dark.source, &shown))
+        {
+            return Some((dark.layout.clone(), dark.page));
+        }
+        Some((shown, romail_html::dark::CANVAS))
+    }
+
+    /// Whether the sender of message `index` is kept in original colours.
+    pub fn sender_shows_original(&self, index: usize) -> bool {
+        self.thread.as_deref().is_some_and(|thread| {
+            thread
+                .detail
+                .messages
+                .get(index)
+                .is_some_and(|entry| self.designed.originals.contains(&sender_key(entry)))
+        })
+    }
+
+    /// The message the toolbar's view buttons speak for: the one at the
+    /// cursor when it has HTML, else the first one that does.
+    fn conversation_html_index(&self) -> Option<usize> {
+        let thread = self.thread.as_deref()?;
+        let html = |index: &usize| {
+            thread
+                .messages
+                .get(*index)
+                .is_some_and(|display| display.html.is_some())
+        };
+        Some(self.message_cursor)
+            .filter(html)
+            .or_else(|| (0..thread.messages.len()).find(html))
+    }
+
+    /// What the toolbar's sun / moon button shows: `None` when it is not
+    /// offered (light mode, the setting off, nothing shown as designed);
+    /// else whether the message it speaks for is darkened.
+    pub fn conversation_darkened(&self) -> Option<bool> {
+        if !self.designed.darken || self.conversation_designed() != Some(true) {
+            return None;
+        }
+        Some(self.designed_darkened(self.conversation_html_index()?))
+    }
+
+    /// The sun / moon button (`shift-d`): keep the sender of the message
+    /// it speaks for in its original colours, or darken its mail again.
+    /// Remembered per sender.
+    pub fn toggle_original_colors(&mut self, cx: &mut Context<Self>) {
+        if self.conversation_darkened().is_none() {
+            return;
+        }
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let Some(entry) = self
+            .conversation_html_index()
+            .and_then(|index| thread.detail.messages.get(index))
+        else {
+            return;
+        };
+        let sender = sender_key(entry);
+        if sender.is_empty() {
+            return;
+        }
+        let original = !self.designed.originals.remove(&sender);
+        if original {
+            self.designed.originals.insert(sender.clone());
+        }
+        let originals = self.designed.originals.clone();
+        crate::persist::update(cx, |state| state.original_colors = originals);
+        let message = if original {
+            format!("Mail from {sender} keeps its original colours")
+        } else {
+            format!("Mail from {sender} is darkened again")
+        };
+        crate::ui::components::toast::show(crate::ui::components::toast::Toast::new(message), cx);
+        cx.notify();
+    }
+
     /// The laid-out height of message `index` (app pixels), once known.
     pub fn designed_height(&self, index: usize) -> Option<f32> {
         Some(self.designed_layout(index)?.height)
@@ -317,15 +482,7 @@ impl Reader {
     /// first one that does).
     pub fn conversation_designed(&self) -> Option<bool> {
         let thread = self.thread.as_deref()?;
-        let html = |index: &usize| {
-            thread
-                .messages
-                .get(*index)
-                .is_some_and(|display| display.html.is_some())
-        };
-        let index = Some(self.message_cursor)
-            .filter(html)
-            .or_else(|| (0..thread.messages.len()).find(html))?;
+        let index = self.conversation_html_index()?;
         Some(self.shows_designed_in(thread, index))
     }
 
@@ -386,6 +543,17 @@ impl Reader {
         let reading = &AppState::get(cx).config.reading;
         self.designed.by_default = reading.full_html;
         self.designed.remote = reading.load_remote_images;
+        self.designed.darken = reading.darken_emails && Theme::get(cx).dark;
+        if !self.designed.originals_loaded {
+            self.designed.originals_loaded = true;
+            self.designed.originals = crate::persist::get(cx).original_colors;
+            // Screenshots of "Show original colours" (nothing is saved in
+            // a screenshot run): the sender named here starts original.
+            #[cfg(feature = "screenshot")]
+            if let Ok(sender) = std::env::var("ROMAIL_ORIGINAL_COLORS") {
+                self.designed.originals.insert(sender.trim().to_lowercase());
+            }
+        }
     }
 
     /// After the rows are built: drop the documents no row shows any more
@@ -490,6 +658,7 @@ impl Reader {
             width: None,
             layouts: Vec::new(),
             shown: None,
+            dark: None,
             job: None,
             epoch: 0,
             images: Rc::default(),
@@ -769,8 +938,40 @@ impl Reader {
         else {
             return div().into_any_element();
         };
+        let darken = self.darkens_in(thread, index);
+        // Darkened: the remapped copy of the layout (made once per layout
+        // and palette), on a page the colour of the card.
+        let mut page_color = theme.mail_page;
+        if darken {
+            let palette = dark_palette(&theme);
+            page_color = element::color(palette.surface);
+            if let Some(doc) = self.designed.docs.get_mut(&message)
+                && let Some(shown) = doc.shown.clone()
+            {
+                let fresh = doc.dark.as_ref().is_some_and(|dark| {
+                    Arc::ptr_eq(&dark.source, &shown) && dark.palette == palette
+                });
+                if !fresh {
+                    let darkened = romail_html::darken(&shown, &palette);
+                    doc.dark = Some(DarkLayout {
+                        source: shown,
+                        palette,
+                        layout: Arc::new(darkened.layout),
+                        page: darkened.page,
+                    });
+                }
+                if let Some(dark) = &doc.dark {
+                    page_color = element::color(dark.page);
+                }
+            }
+        }
         let doc = self.designed.docs.get(&message);
-        let layout = doc.and_then(|doc| doc.shown.clone());
+        let layout = doc.and_then(|doc| match (&doc.dark, &doc.shown) {
+            (Some(dark), Some(shown)) if darken && Arc::ptr_eq(&dark.source, shown) => {
+                Some(dark.layout.clone())
+            }
+            (_, shown) => shown.clone(),
+        });
         let view = doc.map(|doc| doc.view.clone()).unwrap_or_default();
         let paint = Paint {
             images: doc.map(|doc| doc.images.clone()).unwrap_or_default(),
@@ -778,6 +979,9 @@ impl Reader {
             missing_image: theme.mail_page_placeholder,
             selection: theme.mail_page_selection,
             clear: theme.clear,
+            dark: darken,
+            veil: theme.mail_page_dark_veil,
+            plate: theme.mail_page_dark_plate,
         };
         let entity = cx.entity().downgrade();
         let width_message = message.clone();
@@ -823,7 +1027,7 @@ impl Reader {
                     .relative()
                     .w_full()
                     .rounded(radius::SM)
-                    .bg(theme.mail_page)
+                    .bg(page_color)
                     .child(page)
                     .when(loading, |page| {
                         page.child(
@@ -834,7 +1038,11 @@ impl Reader {
                                 .items_center()
                                 .justify_center()
                                 .text_size(text::SM)
-                                .text_color(theme.mail_page_text)
+                                .text_color(if darken {
+                                    theme.text_muted
+                                } else {
+                                    theme.mail_page_text
+                                })
                                 .child(a11y::text(("message-designed-loading", index), "Loading…")),
                         )
                     })

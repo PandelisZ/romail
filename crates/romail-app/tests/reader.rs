@@ -4400,6 +4400,200 @@ fn the_setting_shows_html_mail_as_designed_and_remote_images_can_be_blocked(
     });
 }
 
+// ---------------------------------------------------------------------------
+// Dark mode: mail shown as designed is darkened
+// ---------------------------------------------------------------------------
+
+/// The colours of the text runs of a laid-out message, in drawing order.
+fn designed_text_colors(layout: &romail_html::Layout) -> Vec<romail_html::Rgba> {
+    layout
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            romail_html::Item::Text { text, color, .. } if !text.trim().is_empty() => Some(*color),
+            _ => None,
+        })
+        .collect()
+}
+
+fn redraw(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn dark_mode_darkens_designed_mail_unless_the_setting_is_off(cx: &mut TestAppContext) {
+    let (fixture, _remote, _key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    redraw(cx);
+    // On by default in dark mode: the page is drawn on the card's colour
+    // with its black text made light; the layout itself is untouched.
+    let surface = cx.update(|_, cx| {
+        romail_app::ui::reader::designed::dark_palette(romail_app::theme::Theme::get(cx)).surface
+    });
+    let (painted, page, original) = reader.read_with(cx, |reader, _| {
+        assert!(reader.designed_darkened(last));
+        assert_eq!(reader.conversation_darkened(), Some(true));
+        let (painted, page) = reader.designed_painted(last).expect("drawn");
+        (painted, page, reader.designed_layout(last).unwrap())
+    });
+    assert_eq!(page, surface);
+    assert!(!Arc::ptr_eq(&painted, &original));
+    let dark_text = designed_text_colors(&painted);
+    assert!(!dark_text.is_empty());
+    for (before, after) in designed_text_colors(&original).iter().zip(&dark_text) {
+        assert!(romail_html::dark::luminance(*before) < 0.1, "{before:?}");
+        assert!(
+            romail_html::dark::contrast(*after, surface) >= 4.5,
+            "{after:?} on {surface:?}"
+        );
+    }
+    assert!(cx.debug_bounds("reader-dark-toggle-icon").is_some());
+
+    // The setting off: the original, and no toggle.
+    set_reading(cx, |reading| reading.darken_emails = false);
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.designed_darkened(last));
+        assert_eq!(reader.conversation_darkened(), None);
+        let (painted, page) = reader.designed_painted(last).unwrap();
+        assert!(Arc::ptr_eq(
+            &painted,
+            &reader.designed_layout(last).unwrap()
+        ));
+        assert_eq!(page, romail_html::dark::CANVAS);
+    });
+    assert!(cx.debug_bounds("reader-dark-toggle-icon").is_none());
+}
+
+#[gpui::test]
+fn a_senders_original_colours_are_remembered(cx: &mut TestAppContext) {
+    let (fixture, _remote, key, last, cx) = open_designed(cx);
+    // A store for `ui-state.json`, kept in memory.
+    cx.update(|_, cx| romail_app::persist::install(None, Default::default(), cx));
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    redraw(cx);
+    let sender = reader.read_with(cx, |reader, _| {
+        reader.thread().unwrap().detail.messages[last]
+            .message
+            .from
+            .email
+            .to_lowercase()
+    });
+    assert!(reader.read_with(cx, |reader, _| reader.designed_darkened(last)));
+
+    // The moon button: this sender's mail in its original colours.
+    let at = cx
+        .debug_bounds("reader-dark-toggle-icon")
+        .expect("the dark-mode button")
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.sender_shows_original(last));
+        assert!(!reader.designed_darkened(last));
+        assert_eq!(reader.conversation_darkened(), Some(false));
+        let (painted, page) = reader.designed_painted(last).unwrap();
+        assert!(Arc::ptr_eq(
+            &painted,
+            &reader.designed_layout(last).unwrap()
+        ));
+        assert_eq!(page, romail_html::dark::CANVAS);
+    });
+    assert!(
+        cx.update(|_, cx| romail_app::persist::get(cx).original_colors)
+            .contains(&sender)
+    );
+    assert!(
+        toasts(&fixture.shell, cx)
+            .iter()
+            .any(|toast| toast.contains("original colours")),
+        "{:?}",
+        toasts(&fixture.shell, cx)
+    );
+
+    // Remembered across conversations.
+    let other = inbox_details(&fixture.provider)
+        .remove(5)
+        .summary
+        .key
+        .clone();
+    read_thread(&fixture, &other, cx);
+    read_thread(&fixture, &key, cx);
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.shows_designed(last));
+        assert!(reader.sender_shows_original(last));
+        assert!(!reader.designed_darkened(last));
+    });
+
+    // `shift-d` darkens it again.
+    keys(cx, "shift-d");
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.sender_shows_original(last));
+        assert!(reader.designed_darkened(last));
+    });
+    assert!(
+        !cx.update(|_, cx| romail_app::persist::get(cx).original_colors)
+            .contains(&sender)
+    );
+}
+
+#[gpui::test]
+fn light_mode_shows_designed_mail_as_it_is(cx: &mut TestAppContext) {
+    let (fixture, _remote, _key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    cx.update(|_, cx| romail_app::theme::Theme::set_mode(romail_app::theme::ThemeMode::Light, cx));
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.shows_designed(last));
+        assert!(!reader.designed_darkened(last));
+        assert_eq!(reader.conversation_darkened(), None);
+        let (painted, page) = reader.designed_painted(last).unwrap();
+        assert!(Arc::ptr_eq(
+            &painted,
+            &reader.designed_layout(last).unwrap()
+        ));
+        assert_eq!(page, romail_html::dark::CANVAS);
+    });
+    assert!(cx.debug_bounds("reader-dark-toggle-icon").is_none());
+    // `shift-d` does nothing in light mode.
+    keys(cx, "shift-d");
+    assert!(!reader.read_with(cx, |reader, _| reader.sender_shows_original(last)));
+}
+
+#[gpui::test]
+fn printing_a_darkened_message_uses_its_original_colours(cx: &mut TestAppContext) {
+    let (fixture, _remote, key, last, cx) = open_designed(cx);
+    let reader = fixture.reader.clone();
+    let printer = Arc::new(RecordingPrinter::default());
+    cx.update(|_, cx| set_printer(cx, printer.clone()));
+    set_reading(cx, |reading| reading.full_html = true);
+    redraw(cx);
+    assert!(reader.read_with(cx, |reader, _| reader.designed_darkened(last)));
+    keys(cx, "cmd-p");
+    // The same conversation printed from light mode, with nothing darkened.
+    cx.update(|_, cx| romail_app::theme::Theme::set_mode(romail_app::theme::ThemeMode::Light, cx));
+    redraw(cx);
+    assert!(!reader.read_with(cx, |reader, _| reader.designed_darkened(last)));
+    keys(cx, "cmd-p");
+    let printed = printer.printed.lock().unwrap().clone();
+    assert_eq!(printed.len(), 2);
+    // The print-out is built from the message itself, never from the
+    // darkened page: dark mode changes nothing in it.
+    assert_eq!(printed[0], printed[1]);
+    let detail = fixture.service.load_thread(&key).unwrap();
+    let body = detail.messages[last].body.as_ref().unwrap();
+    assert_eq!(
+        printed[0].messages[last].body,
+        fixture.service.render_body(body)
+    );
+}
+
 #[gpui::test]
 fn text_dragged_over_in_the_page_is_selected_and_copied(cx: &mut TestAppContext) {
     let (fixture, _remote, _key, last, cx) = open_designed(cx);

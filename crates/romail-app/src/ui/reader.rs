@@ -2406,6 +2406,13 @@ impl Reader {
         } else {
             0.
         };
+        // The dark-mode button beside it, when offered.
+        let switch = switch
+            + if self.conversation_darkened().is_some() {
+                22. + 8.
+            } else {
+                0.
+            };
         // The assistant's button and, when the reader starts the window,
         // the window controls (see `render_header_row`).
         let chrome = 36. + self.leading_width;
@@ -2662,6 +2669,51 @@ impl Reader {
                 ))
                 .into_any_element(),
         )
+    }
+
+    /// The dark-mode button beside the view switch: a moon while the
+    /// message's mail is darkened, a sun while its sender is kept in its
+    /// original colours (`shift-d`). Only in dark mode, with "Darken emails
+    /// in dark mode" on, for mail shown as designed.
+    fn render_dark_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let darkened = self.conversation_darkened()?;
+        let keys = crate::keymap::hint::<crate::keymap::ToggleOriginalColors>();
+        let (icon, tip) = if darkened {
+            (
+                IconName::Moon,
+                "Darkened for dark mode: show this sender's original colours",
+            )
+        } else {
+            (
+                IconName::Sun,
+                "Original colours: darken this sender's mail again",
+            )
+        };
+        Some(
+            IconButton::new("reader-dark-toggle", icon)
+                .small()
+                .selected(!darkened)
+                .label(if darkened {
+                    "Show original colours"
+                } else {
+                    "Darken for dark mode"
+                })
+                .tooltip(tip, (!keys.is_empty()).then_some(keys.as_str()))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.toggle_original_colors(cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn toggle_original_colors_action(
+        &mut self,
+        _: &crate::keymap::ToggleOriginalColors,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_original_colors(cx);
     }
 
     fn render_header(&self, thread: &LoadedThread, cx: &mut Context<Self>) -> AnyElement {
@@ -4232,6 +4284,7 @@ impl Render for Reader {
                     .gap(space::S2)
                     .text_size(text::XS)
                     .children(self.render_view_switch(cx))
+                    .children(self.render_dark_toggle(cx))
                     .text_color(if self.error.is_some() {
                         theme.danger
                     } else {
@@ -4334,6 +4387,7 @@ impl Render for Reader {
                 .on_action(cx.listener(Self::unsnooze))
                 .on_action(cx.listener(Self::toggle_mute))
                 .on_action(cx.listener(Self::print))
+                .on_action(cx.listener(Self::toggle_original_colors_action))
                 .on_action(cx.listener(Self::retry_failed))
                 .on_action(cx.listener(|this, _: &PeekSender, window, cx| {
                     this.peek_current_sender(window, cx);

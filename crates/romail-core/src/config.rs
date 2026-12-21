@@ -496,6 +496,13 @@ pub struct ReadingConfig {
     /// readable renderer never loads remote images either way.
     #[serde(alias = "full_html_remote_images")]
     pub load_remote_images: bool,
+    /// "Darken emails in dark mode": in the dark appearance, a message
+    /// shown as designed has its colours remapped for a dark page (light
+    /// backgrounds dark, dark text light, brand colours kept, images never
+    /// inverted; `romail_html::dark`). **On by default**; light mode is
+    /// never touched. A sender can be kept in its original colours from
+    /// the reader's toolbar (remembered on this Mac, `ui-state.json`).
+    pub darken_emails: bool,
     /// **Home**: with no conversation open, the reader shows a compact
     /// Canvas for today (greeting, the briefing's summary, Ask, suggested
     /// actions, who is waiting on you and on whom you are waiting) instead
@@ -517,6 +524,7 @@ impl Default for ReadingConfig {
             prefer_plain_text: false,
             full_html: true,
             load_remote_images: true,
+            darken_emails: true,
             home: true,
             home_summary: true,
             home_suggestions: true,
@@ -874,6 +882,7 @@ mod tests {
         let reading = ReadingConfig::default();
         assert!(reading.full_html);
         assert!(reading.load_remote_images);
+        assert!(reading.darken_emails);
         assert!(!reading.prefer_plain_text);
         assert_eq!(AppConfig::default().reading, reading);
 
@@ -882,6 +891,7 @@ mod tests {
         assert!(old.reading.prefer_plain_text);
         assert!(old.reading.full_html);
         assert!(old.reading.load_remote_images);
+        assert!(old.reading.darken_emails);
         // Home and its sections default on for a config written before
         // they existed.
         assert!(old.reading.home && old.reading.home_summary && old.reading.home_suggestions);
@@ -897,6 +907,7 @@ mod tests {
             prefer_plain_text: false,
             full_html: false,
             load_remote_images: false,
+            darken_emails: false,
             home: false,
             home_summary: true,
             home_suggestions: false,
@@ -911,6 +922,7 @@ mod tests {
         assert!(text.contains("full_html = false"), "{text}");
         assert!(text.contains("load_remote_images = false"), "{text}");
         assert!(text.contains("home = false"), "{text}");
+        assert!(text.contains("darken_emails = false"), "{text}");
         let back: AppConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.reading, chosen);
     }
