@@ -664,7 +664,7 @@ account that authenticates with XOAUTH2.
 Installed-app flow with PKCE (S256) and a loopback redirect
 `http://127.0.0.1:<random port>/callback`; `state` is checked; the **app**
 opens `AuthFlow::authorize_url` in the system browser. Tokens go to the macOS
-Keychain (service `sh.roder.romail`, account = e-mail); `FileTokenStore`
+Keychain (service `com.rumomail.app`; Romail 0.2.x items under `sh.roder.romail` are read once and copied, `rumomail_core::keychain`, account = e-mail); `FileTokenStore`
 (0600 JSON) is for tests and demo mode. Scope: `gmail.modify`. Endpoints and
 API base are overridable (`config.toml [google]`, env `RUMOMAIL_GMAIL_API_BASE`,
 `RUMOMAIL_OAUTH_AUTH_URL`, `RUMOMAIL_OAUTH_TOKEN_URL`, `RUMOMAIL_OAUTH_REVOKE_URL`).
@@ -1447,7 +1447,7 @@ ordinary `ServiceEvent`s, so an agent's actions appear live.
 3. `Authorization: Bearer <token>` compared in constant time
    (`token::tokens_match`). The token is generated on first run
    (`token::load_or_create_token`), stored in the Keychain via `SecretStore`
-   (`mcp-bearer-token`, service `sh.roder.romail`), shown / copied /
+   (`mcp-bearer-token`, service `com.rumomail.app`; Romail 0.2.x items under `sh.roder.romail` are read once and copied, `rumomail_core::keychain`), shown / copied /
    regenerated in Settings together with ready-to-paste client snippets (HTTP
    URL + header, and the stdio bridge command with env).
 4. Body size cap, JSON-RPC validation, per-session rate limit
@@ -1695,7 +1695,7 @@ connection kind; nothing about it may regress.
 * App password: `AppPassword` (cleaned by `from_user_input`: spaces of the
   16-letter Google form removed) → `BackendProvider::store_credentials` →
   `SecretStore` item `account::password_secret_name(email)` in the Keychain
-  service `sh.roder.romail`. Read back only by `ImapProvider::open`.
+  service `com.rumomail.app`; Romail 0.2.x items under `sh.roder.romail` are read once and copied, `rumomail_core::keychain`. Read back only by `ImapProvider::open`.
 * XOAUTH2 (optional): `AuthMethod::XOAuth2`; access tokens come from
   `rumomail-gmail` through `AccessTokenSource` (same OAuth client as the API
   kind, scope `https://mail.google.com/`).

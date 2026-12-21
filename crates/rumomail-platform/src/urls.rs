@@ -52,10 +52,12 @@ where
         .into_iter()
         .map(|a| a.as_ref().to_owned())
         .filter(|a| {
-            a.get(..9)
-                .is_some_and(|p| p.eq_ignore_ascii_case("rumomail://"))
-                || a.get(..7)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+            let has_prefix = |prefix: &str| {
+                a.get(..prefix.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+            };
+            // `romail://`: links from before the rename (Romail 0.2.x).
+            has_prefix("rumomail://") || has_prefix("romail://") || has_prefix("mailto:")
         })
         .collect();
     parse_urls(&candidates)
@@ -255,6 +257,8 @@ mod tests {
     fn command_line_links() {
         let links = links_from_args(["--demo", "RUMOMAIL://inbox", "rumomail://nope", "x"]);
         assert_eq!(links, vec![DeepLink::Inbox { account: None }]);
+        let legacy = links_from_args(["romail://inbox"]);
+        assert_eq!(legacy, vec![DeepLink::Inbox { account: None }]);
         assert!(links_from_args(Vec::<String>::new()).is_empty());
     }
 }

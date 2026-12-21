@@ -519,7 +519,7 @@ impl fmt::Debug for OAuthTokens {
 /// Where tokens are kept. Keyed by account e-mail (lower-case).
 ///
 /// Implementations in `rumomail-gmail`: `KeychainTokenStore` (macOS Keychain,
-/// service `"sh.roder.romail"`, kept from Romail 0.2.x), `FileTokenStore` (JSON file with mode 0600;
+/// service `"com.rumomail.app"`, reading Romail 0.2.x items under `"sh.roder.romail"` once), `FileTokenStore` (JSON file with mode 0600;
 /// tests and demo mode), `MemoryTokenStore` (tests).
 pub trait TokenStore: Send + Sync {
     fn load(&self, email: &str) -> Result<Option<OAuthTokens>>;

@@ -283,7 +283,10 @@ fn bulk_html(rng: &mut Prng, sender: &Bulk, subject: &str) -> (String, String) {
 }
 
 fn fake_pdf(rng: &mut Prng, size: usize) -> Vec<u8> {
-    let mut data = b"%PDF-1.4\n% rumomail mock attachment\n".to_vec();
+    // Same length as before the rename ("% romail mock attachment"): the
+    // header length decides how much of the seeded random stream the
+    // padding uses, so a longer one changes every mailbox generated after.
+    let mut data = b"%PDF-1.4\n% rumomail mock document\n".to_vec();
     while data.len() < size {
         data.extend_from_slice(&rng.next_u64().to_le_bytes());
     }
