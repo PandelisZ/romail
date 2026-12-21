@@ -2,6 +2,7 @@
 #include "render_inline_context.h"
 #include "render_block_context.h"
 #include "document.h"
+#include "cancel.h"
 #include "document_container.h"
 #include "html_tag.h"
 #include "types.h"
@@ -250,7 +251,7 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y, con
 	}
 
 	// re-render content with new width if required
-	if (requires_rerender && !second_pass && !is_root())
+	if (requires_rerender && !second_pass && !is_root() && !render_cancelled())
 	{
 		if(src_el()->is_block_formatting_context())
 		{

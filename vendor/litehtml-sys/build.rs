@@ -120,6 +120,8 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
                 "flex_line.cpp",
                 "background.cpp",
                 "gradient.cpp",
+                // Romail patch: the layout deadline (include/litehtml/cancel.h).
+                "cancel.cpp",
             ]
             .iter()
             .map(|f| litehtml_src.join(f)),

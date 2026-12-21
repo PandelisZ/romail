@@ -11,6 +11,11 @@
 //!   3 ms for the corpus' newsletters and receipts), so it appears laid
 //!   out. Larger mail shows the white page at a placeholder height until
 //!   its layout is ready; it never shows the readable view first.
+//! * **Budgets** ([`slow`]): laying out with the thread stops after
+//!   [`slow::PRELAY_BUDGET`] (the message is then laid out on demand), a
+//!   layout on demand after about two seconds; mail that slow (deeply
+//!   nested tables) is shown readable with a note, remembered across
+//!   launches, until "Show designed anyway".
 //!
 //! * **Layout** is litehtml's (`romail-html`): the sender's HTML goes
 //!   through litehtml's email preparation (charset, legacy attributes, the
@@ -47,6 +52,7 @@
 pub mod element;
 pub mod images;
 pub mod measure;
+pub mod slow;
 
 use super::{LoadedThread, Reader, ReaderRow, body};
 use crate::state::AppState;
@@ -104,6 +110,8 @@ pub(super) struct DesignedState {
     originals_loaded: bool,
     docs: HashMap<MessageId, Doc>,
     next_id: u64,
+    /// Messages too slow to lay out (kept across conversations).
+    pub(super) slow: slow::SlowLayouts,
 }
 
 impl DesignedState {
@@ -118,6 +126,7 @@ impl DesignedState {
             originals_loaded: false,
             docs: HashMap::new(),
             next_id: 0,
+            slow: slow::SlowLayouts::default(),
         }
     }
 
@@ -135,6 +144,8 @@ pub struct Prelay {
     /// The width the page will be drawn at (from the reader's pane).
     width: f32,
     measure: measure::GpuiMeasure,
+    /// Messages ([`slow::key`]) known to be too slow: not laid out.
+    skip: Arc<HashSet<String>>,
 }
 
 /// A message laid out with its thread.
@@ -160,26 +171,43 @@ impl Prelaid {
 
 /// Lay out, with the thread and off the UI thread, the messages that will
 /// be shown as designed as it opens (expanded by default, an HTML part of
-/// at most [`PRELAY_MAX_BYTES`]).
+/// at most [`PRELAY_MAX_BYTES`], not known to be too slow), within
+/// [`slow::PRELAY_BUDGET`] for them all: what does not fit is laid out on
+/// demand once the thread is on screen.
 pub fn prelay(mut thread: LoadedThread, prelay: Option<&Prelay>) -> LoadedThread {
     let Some(prelay) = prelay else {
         return thread;
     };
+    let until = Instant::now() + slow::PRELAY_BUDGET;
     let expanded = super::default_expanded(&thread.detail);
     thread.prelaid = thread
         .messages
         .iter()
+        .zip(&thread.detail.messages)
         .zip(expanded)
-        .map(|(display, open)| {
+        .map(|((display, entry), open)| {
             let html = display
                 .html
                 .as_ref()
                 .filter(|html| html.len() <= PRELAY_MAX_BYTES);
             let html = html.filter(|_| open)?;
+            if prelay
+                .skip
+                .contains(&slow::key(entry.message.account_id, &entry.message.id))
+                || Instant::now() >= until
+            {
+                return None;
+            }
             let started = Instant::now();
             let prepared = Arc::new(guarded(|| romail_html::prepare(html))?);
             let layout = guarded(|| {
-                romail_html::layout(&prepared, prelay.width, &prelay.measure, &|_| None)
+                romail_html::layout(
+                    &prepared,
+                    prelay.width,
+                    &prelay.measure,
+                    &|_| None,
+                    romail_html::Budget::until(until),
+                )
             })?
             .ok()?;
             Some(Arc::new(Prelaid {
@@ -304,6 +332,10 @@ impl Reader {
         let id = &entry.message.id;
         display.html.is_some()
             && !self.designed.failed.contains(id)
+            && !self
+                .designed
+                .slow
+                .contains(&slow::key(entry.message.account_id, id))
             && self
                 .designed
                 .choice
@@ -506,6 +538,10 @@ impl Reader {
             if display.html.is_some() {
                 // Asking again after a failure tries again.
                 self.designed.failed.remove(&entry.message.id);
+                // Even a message that was too slow ("Show designed anyway").
+                if designed {
+                    self.force_designed(slow::key(entry.message.account_id, &entry.message.id), cx);
+                }
             }
         }
         // The switch is the user's preference, not a one-off: every
@@ -529,22 +565,28 @@ impl Reader {
             return;
         };
         let now = self.shows_designed_in(&thread, index);
-        let id = thread.detail.messages[index].message.id.clone();
+        let entry = &thread.detail.messages[index];
+        let id = entry.message.id.clone();
         self.message_cursor = index;
-        // Asking again after a failure tries again.
+        // Asking again after a failure tries again (even one that was too
+        // slow: "Show designed anyway").
         self.designed.failed.remove(&id);
+        if !now {
+            self.force_designed(slow::key(entry.message.account_id, &id), cx);
+        }
         self.designed.choice.insert(id, !now);
         cx.notify();
     }
 
     /// What [`prelay`] needs, when HTML mail opens as designed and the
     /// pane's width is known.
-    pub(super) fn designed_prelay(&self, cx: &mut App) -> Option<Prelay> {
+    pub(super) fn designed_prelay(&mut self, cx: &mut App) -> Option<Prelay> {
         let reading = &AppState::get(cx).config.reading;
         let width = self.pane_width - 2. * CARD_INSET;
         (reading.full_html && width > 1.).then(|| Prelay {
             width,
             measure: measure::GpuiMeasure::new(cx),
+            skip: Arc::new(self.prelay_skipped(cx)),
         })
     }
 
@@ -554,6 +596,7 @@ impl Reader {
         self.designed.by_default = reading.full_html;
         self.designed.remote = reading.load_remote_images;
         self.designed.darken = reading.darken_emails && Theme::get(cx).dark;
+        self.designed.slow.load(cx);
         if !self.designed.originals_loaded {
             self.designed.originals_loaded = true;
             self.designed.originals = crate::persist::get(cx).original_colors;
@@ -740,14 +783,23 @@ impl Reader {
             .collect();
         let measure = measure::GpuiMeasure::new(cx);
         let doc_id = doc.id;
+        let account = doc.account;
+        let budget = slow::on_demand_budget(
+            prepared.html.len(),
+            self.designed.slow.forced(&slow::key(account, message)),
+        );
         let message = message.clone();
         doc.job = Some(cx.spawn(async move |this, cx| {
             let laid = cx
                 .background_spawn(async move {
                     guarded(|| {
-                        romail_html::layout(&prepared, width, &measure, &|src| {
-                            sizes.get(src).copied()
-                        })
+                        romail_html::layout(
+                            &prepared,
+                            width,
+                            &measure,
+                            &|src| sizes.get(src).copied(),
+                            budget,
+                        )
                     })
                     .unwrap_or_else(|| {
                         Err(romail_html::Error::Document("the layout panicked".into()))
@@ -789,10 +841,19 @@ impl Reader {
                         this.lay_out_designed(&message, cx);
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "a message shown as designed fell back to readable");
                         this.designed.docs.remove(&message);
-                        this.designed.failed.insert(message.clone());
-                        cx.notify();
+                        if error.is_too_slow() {
+                            this.designed_too_slow_now(account, &message, &error, cx);
+                        } else if matches!(error, romail_html::Error::Busy) {
+                            this.designed_engine_busy(account, &message, cx);
+                        } else {
+                            tracing::warn!(
+                                %error,
+                                "a message shown as designed fell back to readable"
+                            );
+                            this.designed.failed.insert(message.clone());
+                            cx.notify();
+                        }
                     }
                 }
             })

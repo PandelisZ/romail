@@ -690,7 +690,14 @@ Mail is hostile input. These rules are not negotiable.
    attributes to CSS, its sanitiser: no `script`, `iframe`, `object`,
    `embed`, `form` or `on*` attribute, no style sheet `<link>`), is laid out
    by litehtml (C++, vendored, no script engine) on a background thread and
-   drawn by a GPUI element from the recorded draw calls. `import_css`
+   drawn by a GPUI element from the recorded draw calls. Every layout has a
+   budget, because litehtml's table layout is exponential in the nesting
+   depth: a deadline checked inside litehtml's render paths (Romail's patch,
+   `vendor/litehtml-sys/README.romail.md`), a bounded wait for the
+   process-wide layout lock, and a byte-scan preflight that skips mail
+   nesting tables deeper than `romail_html::MAX_TABLE_DEPTH`. Mail over
+   budget is shown readable with a note and remembered
+   (`designed/slow.rs`). `import_css`
    returns nothing, so no style sheet or font is ever fetched. Images:
    `cid:` from the message's own parts, `data:`, and `http(s)` only when
    `[reading] load_remote_images` is on (the default): HTTPS only (`http`

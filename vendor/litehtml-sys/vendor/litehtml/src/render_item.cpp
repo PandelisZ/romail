@@ -3,6 +3,7 @@
 #include <typeinfo>
 #include "document_container.h"
 #include "types.h"
+#include "cancel.h"
 
 litehtml::render_item::render_item(std::shared_ptr<element>  _src_el) :
         m_element(std::move(_src_el)),
@@ -30,6 +31,9 @@ litehtml::render_item::render_item(std::shared_ptr<element>  _src_el) :
 litehtml::pixel_t litehtml::render_item::render(pixel_t x, pixel_t y, const containing_block_context& containing_block_size, formatting_context* fmt_ctx, bool second_pass)
 {
 	pixel_t ret;
+
+	// Romail patch: past the layout deadline, stop (see cancel.h).
+	if (render_cancelled()) return 0;
 
 	calc_outlines(containing_block_size.width);
 

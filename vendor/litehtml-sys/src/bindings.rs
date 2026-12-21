@@ -734,6 +734,16 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn lh_document_render(doc: *mut lh_document_t, max_width: f32) -> f32;
 }
+// Romail patch: the layout deadline (csrc/litehtml_c.h).
+unsafe extern "C" {
+    pub fn lh_render_deadline_set(seconds: f64);
+}
+unsafe extern "C" {
+    pub fn lh_render_deadline_clear();
+}
+unsafe extern "C" {
+    pub fn lh_render_deadline_expired() -> ::std::os::raw::c_int;
+}
 unsafe extern "C" {
     pub fn lh_document_draw(
         doc: *mut lh_document_t,

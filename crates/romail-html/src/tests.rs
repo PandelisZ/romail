@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 /// Every character is `size * 0.5` wide; ascent 0.8, descent 0.2.
 struct Fixed;
@@ -21,7 +22,7 @@ impl Measure for Fixed {
 }
 
 fn lay_out(html: &str, width: f32) -> Layout {
-    layout(&prepare(html), width, &Fixed, &|_| None).unwrap()
+    layout(&prepare(html), width, &Fixed, &|_| None, Budget::DEFAULT).unwrap()
 }
 
 #[test]
@@ -210,9 +211,13 @@ fn a_small_mail_becomes_text_fills_links_and_an_image_placeholder() {
 #[test]
 fn known_image_sizes_are_used_and_wide_mail_is_shrunk_to_fit() {
     let prepared = prepare("<img src=\"cid:logo\"><p>x</p>");
-    let layout = layout(&prepared, 500., &Fixed, &|src| {
-        (src == "cid:logo").then_some((120., 40.))
-    })
+    let layout = layout(
+        &prepared,
+        500.,
+        &Fixed,
+        &|src| (src == "cid:logo").then_some((120., 40.)),
+        Budget::DEFAULT,
+    )
     .unwrap();
     let image = layout
         .items
@@ -294,12 +299,12 @@ fn timing_of_the_large_fixture() {
         let started = std::time::Instant::now();
         let prepared = prepare(&html);
         let prepared_at = started.elapsed();
-        let laid = super::layout(&prepared, 640., &Fixed, &|_| None).unwrap();
+        let laid = super::layout(&prepared, 640., &Fixed, &|_| None, Budget::DEFAULT).unwrap();
         let total = started.elapsed();
         let mut no_links = prepared.clone();
         no_links.links.clear();
         let started_plain = std::time::Instant::now();
-        let _ = super::layout(&no_links, 640., &Fixed, &|_| None).unwrap();
+        let _ = super::layout(&no_links, 640., &Fixed, &|_| None, Budget::DEFAULT).unwrap();
         println!("  without link lookup: {:?}", started_plain.elapsed());
         println!(
             "{megabytes} MB: prepare {prepared_at:?}, prepare+layout {total:?}, {} items, {} links, height {}",
@@ -379,7 +384,7 @@ fn dump() {
     };
     let html = std::fs::read_to_string(path).unwrap();
     let prepared = prepare(&html);
-    let laid = super::layout(&prepared, 900., &Fixed, &|_| None).unwrap();
+    let laid = super::layout(&prepared, 900., &Fixed, &|_| None, Budget::DEFAULT).unwrap();
     for item in laid.items.iter().take(60) {
         match item {
             Item::Fill { rect, color, .. } => eprintln!("fill {rect:?} {color:?}"),
@@ -405,7 +410,7 @@ fn rows_of_one_word_cells_are_spread_out() {
          <td align=\"center\"><a href=\"https://s.example/gear\">GEAR</a></td>\
          </tr></table>";
     let prepared = prepare(nav);
-    let laid = super::layout(&prepared, 600., &Fixed, &|_| None).unwrap();
+    let laid = super::layout(&prepared, 600., &Fixed, &|_| None, Budget::DEFAULT).unwrap();
     let mut lefts: Vec<(f32, f32)> = laid
         .links
         .iter()
@@ -741,6 +746,7 @@ mod dark_pages {
             600.,
             &Fixed,
             &|_| Some((120., 40.)),
+            Budget::DEFAULT,
         )
         .unwrap();
         let dark = dark::darken(&laid, &PALETTE);
@@ -894,5 +900,243 @@ mod dark_pages {
         let started = std::time::Instant::now();
         let _ = dark::darken(&big, &PALETTE);
         assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    }
+}
+
+/// Tables nested `depth` deep, each in the only cell of the one above, with
+/// what `cell` adds to every cell (before the nested table).
+fn nested_tables(depth: usize, table: &str, cell: &str) -> String {
+    let mut html = String::from("<html><body>");
+    for _ in 0..depth {
+        html.push_str(&format!("<table{table}><tr><td>{cell}"));
+    }
+    html.push_str("The innermost words of the mail.");
+    for _ in 0..depth {
+        html.push_str("</td></tr></table>");
+    }
+    html.push_str("</body></html>");
+    html
+}
+
+/// A mail whose layout would take hours: tables nested 16 deep (under
+/// [`MAX_TABLE_DEPTH`], so it is really laid out), each cell with a float
+/// and inline content before the next table, as in the stack sampled from
+/// the hang (table / block / inline context / float, about 3.6x per level).
+fn pathological_mail() -> Prepared {
+    prepare(&nested_tables(
+        16,
+        "",
+        "<div style=\"float:left\">a</div>word <span>w</span> ",
+    ))
+}
+
+/// A newsletter's shape: a 600 px centred table holding header, story and
+/// footer tables, nested 8 deep in places, with floats and images.
+fn newsletter() -> Prepared {
+    let story = |n: usize| {
+        format!(
+            "<table width=\"100%\" cellpadding=\"0\"><tr><td>\
+             <table align=\"left\" width=\"200\"><tr><td><img src=\"https://cdn.example/{n}.png\" width=\"200\" height=\"120\"></td></tr></table>\
+             <table width=\"100%\"><tr><td><h2>Story {n}</h2><p>Words <a href=\"https://news.example/{n}\">read more</a>.</p>\
+             <table><tr><td><table><tr><td><table><tr><td><table><tr><td>Deep {n}</td></tr></table></td></tr></table></td></tr></table></td></tr></table>\
+             </td></tr></table></td></tr></table>"
+        )
+    };
+    let stories: String = (0..6).map(story).collect();
+    prepare(&format!(
+        "<html><body style=\"background:#eeeeee\"><table width=\"100%\"><tr><td align=\"center\">\
+         <table width=\"600\" style=\"background:#ffffff\"><tr><td>{stories}</td></tr></table>\
+         </td></tr></table></body></html>"
+    ))
+}
+
+/// Tests that time layouts or hold the engine on purpose run one at a time
+/// (the engine is process-wide: two of them in parallel would wait for
+/// each other).
+fn timing() -> std::sync::MutexGuard<'static, ()> {
+    static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TIMING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn budget(run_ms: u64) -> Budget {
+    Budget {
+        run: Duration::from_millis(run_ms),
+        ..Budget::DEFAULT
+    }
+}
+
+#[test]
+fn table_depth_counts_nested_tables_only() {
+    assert_eq!(table_depth("<p>no tables</p>"), 0);
+    assert_eq!(table_depth(&nested_tables(3, "", "")), 3);
+    assert_eq!(
+        table_depth("<TABLE><tr><td><Table\nwidth=1><tr><td></TABLE></table>"),
+        2
+    );
+    // Siblings are not nesting; other tags that start with "table" do not count.
+    assert_eq!(
+        table_depth("<table></table><table><tr><td><tablex><table-ish></td></table>"),
+        1
+    );
+    // Unclosed tables count as nested; stray closing tags do not go below 0.
+    assert_eq!(table_depth("</table></table><table><table>"), 2);
+    // Ends inside a tag.
+    assert_eq!(table_depth("<table><tab"), 1);
+    assert_eq!(table_depth("<"), 0);
+    assert_eq!(table_depth("<table"), 1);
+}
+
+#[test]
+fn a_pathological_mail_times_out_within_its_deadline() {
+    let _timing = timing();
+    let prepared = pathological_mail();
+    let started = Instant::now();
+    let result = layout(&prepared, 600., &Fixed, &|_| None, budget(300));
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(result, Err(Error::TimedOut(_))),
+        "{:?}",
+        result.map(|_| ())
+    );
+    assert!(result.unwrap_err().is_too_slow());
+    assert!(elapsed < Duration::from_millis(300 + 250), "{elapsed:?}");
+    // The deadline was this layout's only: the next one on this thread runs
+    // to the end.
+    let laid = layout(&newsletter(), 600., &Fixed, &|_| None, Budget::DEFAULT).unwrap();
+    assert!(laid.height > 100.);
+}
+
+#[test]
+fn mail_nested_too_deep_is_not_tried() {
+    let _timing = timing();
+    let prepared = prepare(&nested_tables(MAX_TABLE_DEPTH + 4, "", ""));
+    let started = Instant::now();
+    let result = layout(&prepared, 600., &Fixed, &|_| None, Budget::DEFAULT);
+    assert!(
+        matches!(result, Err(Error::TooDeep(depth)) if depth == MAX_TABLE_DEPTH + 4),
+        "{:?}",
+        result.map(|_| ())
+    );
+    assert!(started.elapsed() < Duration::from_millis(100));
+    // At the limit it is tried (and, plain tables, stopped by the deadline).
+    let at_limit = prepare(&nested_tables(MAX_TABLE_DEPTH, "", ""));
+    assert!(matches!(
+        layout(&at_limit, 600., &Fixed, &|_| None, budget(100)),
+        Err(Error::TimedOut(_))
+    ));
+}
+
+#[test]
+fn a_newsletter_lays_out_well_within_its_budget() {
+    let _timing = timing();
+    let prepared = newsletter();
+    assert_eq!(table_depth(&prepared.html), 8);
+    let started = Instant::now();
+    let laid = layout(&prepared, 600., &Fixed, &|_| None, Budget::DEFAULT).unwrap();
+    // Milliseconds alone; generous for a loaded test machine.
+    assert!(
+        started.elapsed() < Duration::from_millis(1_500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(laid.height > 600., "{}", laid.height);
+    assert_eq!(laid.links.len(), 6);
+    let texts: String = laid
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains("Deep") && texts.contains("Story"), "{texts}");
+}
+
+#[test]
+fn a_layout_started_while_a_pathological_one_runs_completes_promptly() {
+    let _timing = timing();
+    let slow = std::thread::spawn(|| {
+        let prepared = pathological_mail();
+        layout(&prepared, 600., &Fixed, &|_| None, budget(800)).map(|_| ())
+    });
+    // Let the slow one take the engine first.
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let laid = layout(&newsletter(), 600., &Fixed, &|_| None, Budget::DEFAULT);
+    let elapsed = started.elapsed();
+    assert!(laid.is_ok(), "{:?}", laid.map(|_| ()));
+    // It waited for the slow one's deadline at most, not for its layout.
+    assert!(elapsed < Duration::from_millis(800 + 500), "{elapsed:?}");
+    assert!(matches!(slow.join().unwrap(), Err(Error::TimedOut(_))));
+}
+
+#[test]
+fn waiting_for_the_engine_is_bounded() {
+    let _timing = timing();
+    let slow = std::thread::spawn(|| {
+        let prepared = pathological_mail();
+        layout(&prepared, 600., &Fixed, &|_| None, budget(1_000)).map(|_| ())
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let result = layout(
+        &newsletter(),
+        600.,
+        &Fixed,
+        &|_| None,
+        Budget {
+            wait: Duration::from_millis(150),
+            ..Budget::DEFAULT
+        },
+    );
+    assert!(
+        matches!(result, Err(Error::Busy)),
+        "{:?}",
+        result.map(|_| ())
+    );
+    assert!(!result.unwrap_err().is_too_slow());
+    assert!(started.elapsed() < Duration::from_millis(600));
+    assert!(matches!(slow.join().unwrap(), Err(Error::TimedOut(_))));
+}
+
+/// How layout time grows with table nesting, per shape (run with
+/// `--ignored --nocapture`; the numbers behind [`MAX_TABLE_DEPTH`]).
+#[test]
+#[ignore]
+fn growth_of_nested_tables() {
+    let _timing = timing();
+    let shapes = [
+        ("tables", "", ""),
+        ("100% wide", " width=\"100%\"", ""),
+        ("align=left", " align=\"left\"", ""),
+        ("float in cell", "", "<div style=\"float:left\">a</div>"),
+        ("inline in cell", "", "word <span>w</span> "),
+        (
+            "float+inline",
+            "",
+            "<div style=\"float:left\">a</div>word <span>w</span> ",
+        ),
+        ("50% sibling", " width=\"100%\"", "x</td><td>"),
+    ];
+    let unlimited = Budget {
+        max_depth: None,
+        ..budget(2_000)
+    };
+    for (name, table, cell) in shapes {
+        let mut line = format!("{name:16}");
+        for depth in 1..=30 {
+            let prepared = prepare(&nested_tables(depth, table, cell));
+            let started = Instant::now();
+            let result = layout(&prepared, 600., &Fixed, &|_| None, unlimited);
+            let ms = started.elapsed().as_secs_f64() * 1000.;
+            line.push_str(&format!(" {depth}:{ms:.1}"));
+            if result.is_err() {
+                line.push_str(" (stopped)");
+                break;
+            }
+        }
+        eprintln!("{line}");
     }
 }

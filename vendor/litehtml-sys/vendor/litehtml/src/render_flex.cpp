@@ -1,6 +1,7 @@
 #include "types.h"
 #include "render_flex.h"
 #include "html_tag.h"
+#include "cancel.h"
 
 litehtml::pixel_t litehtml::render_item_flex::_render_content(pixel_t x, pixel_t y, bool /*second_pass*/, const containing_block_context &self_size, formatting_context* fmt_ctx)
 {
@@ -138,7 +139,9 @@ litehtml::pixel_t litehtml::render_item_flex::_render_content(pixel_t x, pixel_t
 		}
 		if(!m_lines.empty())
 		{
-			while (free_cross_size > 0)
+			// Romail patch: the deadline ends a one-pixel walk that would
+			// not finish (see cancel.h).
+			while (free_cross_size > 0 && !render_cancelled())
 			{
 				pixel_t distributeStep = 1;
 				for (auto &ln: m_lines)

@@ -23,6 +23,17 @@
 //! litehtml is single-threaded C++ with no `Send` documents: a document is
 //! built, laid out, drawn and dropped inside one [`layout`] call, and calls
 //! are serialised by a lock, so it can run on any background thread.
+//!
+//! Every layout has a [`Budget`]: litehtml's table layout is exponential
+//! in the nesting depth (each table lays its cells out for their minimum,
+//! maximum and final widths, at every level: about 3x per level), so one
+//! mail of deeply nested tables could hold the lock for hours and every
+//! other mail would queue behind it. Mail nested deeper than
+//! [`MAX_TABLE_DEPTH`] tables is not tried at all ([`table_depth`]); the
+//! rest stops at the budget's deadline (Romail's patch of litehtml-sys, a
+//! per-thread deadline checked in litehtml's render paths, see
+//! `vendor/litehtml-sys/README.romail.md`), and waiting for the lock is
+//! bounded too.
 
 mod cells;
 mod container;
@@ -38,7 +49,8 @@ pub use prepare::{LINK_ATTRIBUTE, Prepared, link_target, prepare};
 pub use litehtml::html::decode_data_uri;
 
 use std::cell::RefCell;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 /// Wide mail is shrunk to fit the column, but never below this scale; past
 /// it, the rest is clipped (the reader draws the left part).
@@ -291,35 +303,188 @@ pub struct Layout {
 pub enum Error {
     /// The HTML has an interior NUL, or litehtml could not build a document.
     Document(String),
+    /// The layout ran past [`Budget::run`] and was stopped: this mail is
+    /// too slow to lay out (with this budget).
+    TimedOut(Duration),
+    /// Another layout held the engine past [`Budget::wait`]: nothing is
+    /// known about this mail; try again later.
+    Busy,
+    /// The mail nests tables deeper than [`Budget::max_depth`]: not tried
+    /// (it would run past any budget).
+    TooDeep(usize),
+}
+
+impl Error {
+    /// The mail itself is too slow to lay out (not a broken document, not
+    /// a busy engine).
+    pub fn is_too_slow(&self) -> bool {
+        matches!(self, Error::TimedOut(_) | Error::TooDeep(_))
+    }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Document(message) => write!(f, "the HTML could not be laid out: {message}"),
+            Error::TimedOut(after) => write!(f, "the layout was stopped after {after:?}"),
+            Error::Busy => write!(f, "another layout held the engine too long"),
+            Error::TooDeep(depth) => write!(f, "tables nested {depth} deep were not laid out"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-/// litehtml keeps some process-wide state; one document at a time.
-static ENGINE: Mutex<()> = Mutex::new(());
+/// Deepest table nesting laid out by default ([`Budget::max_depth`]).
+///
+/// Measured (Apple silicon, optimised litehtml, a 600 px column) on
+/// tables nested in each other's only cell: about 3x per level, so 10
+/// deep is 40 ms, 12 is 0.34 s, 13 is 1 s and 14 is 3 s; with
+/// `width="100%"` on every table it is 2x per level (17 deep: 40 ms, 20:
+/// 0.3 s, 22: 1.25 s); a float or inline content in each cell is 3x to
+/// 3.6x. Nested `<div>`s, floating or not, stay linear (40 deep: 1 ms), so
+/// only tables count. Real newsletters nest 6 to 12 tables. Past 20 every
+/// shape measured runs well past [`Budget::DEFAULT`]'s two seconds (the
+/// 3x shapes for hours), so it is not worth trying; between 13 and 20 the
+/// deadline decides.
+pub const MAX_TABLE_DEPTH: usize = 20;
 
-/// Lay out `prepared` for a column `width` app pixels wide. `image_size`
-/// gives the natural size of an image the app has (by `src` as written);
-/// unknown images are laid out from their `width`/`height` attributes or
-/// as empty. Blocking: call it on a background thread.
+/// How long a [`layout`] may take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+    /// Longest wait for the engine while another layout holds it
+    /// ([`Error::Busy`] past it).
+    pub wait: Duration,
+    /// Longest the layout may run once it has the engine (both passes,
+    /// when wide mail is shrunk to fit; [`Error::TimedOut`] past it).
+    pub run: Duration,
+    /// Mail nesting tables deeper than this is not tried
+    /// ([`Error::TooDeep`]); `None`: any depth.
+    pub max_depth: Option<usize>,
+    /// Waiting and running together end here at the latest (a budget
+    /// shared by several layouts); `None`: no such end.
+    pub until: Option<Instant>,
+}
+
+impl Budget {
+    /// A layout on demand: a mail being opened or resized.
+    pub const DEFAULT: Budget = Budget {
+        wait: Duration::from_secs(3),
+        run: Duration::from_secs(2),
+        max_depth: Some(MAX_TABLE_DEPTH),
+        until: None,
+    };
+
+    /// Waiting and running together end at `until`.
+    pub fn until(until: Instant) -> Budget {
+        let left = until.saturating_duration_since(Instant::now());
+        Budget {
+            wait: left,
+            run: left,
+            until: Some(until),
+            ..Budget::DEFAULT
+        }
+    }
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget::DEFAULT
+    }
+}
+
+/// How deeply `html` nests `<table>`s: a byte scan of its tags (no
+/// parsing), so it costs next to nothing next to a layout.
+pub fn table_depth(html: &str) -> usize {
+    let bytes = html.as_bytes();
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let mut at = 0;
+    while let Some(offset) = bytes[at..].iter().position(|&b| b == b'<') {
+        at += offset + 1;
+        let closing = bytes.get(at) == Some(&b'/');
+        let name = at + usize::from(closing);
+        let is_table = bytes
+            .get(name..name + 5)
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(b"table"))
+            && bytes
+                .get(name + 5)
+                .is_none_or(|&b| b == b'>' || b == b'/' || b.is_ascii_whitespace());
+        if !is_table {
+            continue;
+        }
+        if closing {
+            depth = depth.saturating_sub(1);
+        } else {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+    }
+    deepest
+}
+
+/// litehtml keeps process-wide state that is not safe to share between
+/// threads (its interned-string table hands out references into a vector
+/// that other documents grow, and a static map of property keywords is
+/// filled in on use), so one document at a time.
+static ENGINE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// The layout deadline of this thread (litehtml-sys, Romail's patch):
+/// armed while alive, cleared when dropped (also on a panic).
+struct Deadline;
+
+impl Deadline {
+    fn arm(run: Duration) -> Deadline {
+        // SAFETY: sets a thread-local in litehtml; no pointers.
+        unsafe { litehtml_sys::lh_render_deadline_set(run.as_secs_f64()) };
+        Deadline
+    }
+
+    fn expired(&self) -> bool {
+        // SAFETY: reads a thread-local in litehtml.
+        unsafe { litehtml_sys::lh_render_deadline_expired() != 0 }
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        // SAFETY: clears a thread-local in litehtml.
+        unsafe { litehtml_sys::lh_render_deadline_clear() };
+    }
+}
+
+/// Lay out `prepared` for a column `width` app pixels wide, within
+/// `budget`. `image_size` gives the natural size of an image the app has
+/// (by `src` as written); unknown images are laid out from their
+/// `width`/`height` attributes or as empty. Blocking: call it on a
+/// background thread.
 pub fn layout(
     prepared: &Prepared,
     width: f32,
     measure: &dyn Measure,
     image_size: &dyn Fn(&str) -> Option<(f32, f32)>,
+    budget: Budget,
 ) -> Result<Layout, Error> {
     let width = width.max(1.);
-    let _engine = ENGINE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(max) = budget.max_depth {
+        let depth = table_depth(&prepared.html);
+        if depth > max {
+            return Err(Error::TooDeep(depth));
+        }
+    }
+    let mut wait = budget.wait;
+    if let Some(until) = budget.until {
+        wait = wait.min(until.saturating_duration_since(Instant::now()));
+    }
+    let Some(_engine) = ENGINE.try_lock_for(wait) else {
+        return Err(Error::Busy);
+    };
+    let started = Instant::now();
+    let mut run = budget.run;
+    if let Some(until) = budget.until {
+        run = run.min(until.saturating_duration_since(started));
+    }
+    let deadline = Deadline::arm(run);
+    let timed_out = || Error::TimedOut(started.elapsed());
     // What the container records, readable while the document (which
     // borrows the container) is still alive.
     let recorded = RefCell::new(container::Recorded::default());
@@ -334,6 +499,10 @@ pub fn layout(
         litehtml::Document::from_html(&prepared.html, &mut container, Some(&MASTER_CSS), None)
             .map_err(|error| Error::Document(error.to_string()))?;
     let _ = document.render(width);
+    if deadline.expired() {
+        // Half laid out: dropped, never drawn.
+        return Err(timed_out());
+    }
     // Fixed-width mail (a 600 px table in a narrower column): lay it out at
     // its own width and shrink it to fit, within reason.
     let content = document.width();
@@ -341,7 +510,11 @@ pub fn layout(
     if content > width + 0.5 {
         scale = (width / content).max(MIN_SCALE);
         let _ = document.render(width / scale);
+        if deadline.expired() {
+            return Err(timed_out());
+        }
     }
+    drop(deadline);
     let height = document.height();
     document.draw(litehtml::DrawContext::default(), 0., 0., None);
     let container::Recorded { items, images, .. } = recorded.take();

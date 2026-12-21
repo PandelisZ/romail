@@ -14,6 +14,9 @@ members = [
     "crates/romail-html",
     "crates/romail-app",
 ]
+# Vendored, patched crates (see [patch.crates-io] below): built as
+# dependencies, never linted or tested as workspace members.
+exclude = ["vendor/litehtml-sys"]
 
 [workspace.package]
 version = "0.2.4"
@@ -130,6 +133,9 @@ resvg = { version = "0.51", default-features = false }
 # macOS, MSVC on Windows). `email` adds its sanitiser, charset decoding,
 # legacy-attribute preprocessing and email master stylesheet.
 litehtml = { version = "0.2.6", features = ["email"] }
+# Its raw bindings, for the one call the safe crate has no wrapper for: the
+# layout deadline Romail patches in (vendor/litehtml-sys, below).
+litehtml-sys = { version = "0.2.5", default-features = false }
 
 # ---- misc -------------------------------------------------------------------
 anyhow = "1"
@@ -151,6 +157,13 @@ unused_dependencies = "allow"
 # Same reason at workspace level: `romail-mcp` and `romail-platform` are
 # declared for the integration step, which adds them to `romail-app`.
 unused_workspace_dependencies = "allow"
+
+# litehtml-sys with Romail's patch: a per-thread layout deadline, so a mail
+# whose layout would run for hours (deeply nested tables) stops after a
+# budget instead of holding the layout lock forever. See
+# vendor/litehtml-sys/README.romail.md.
+[patch.crates-io]
+litehtml-sys = { path = "vendor/litehtml-sys" }
 
 [profile.dev]
 # Keep the shared target dir small: line tables are enough for backtraces.

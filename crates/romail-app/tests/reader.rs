@@ -115,6 +115,9 @@ struct TestService {
     html_body: Option<Arc<String>>,
     /// The only conversation that gets `html_body` (`None`: none does).
     html_thread: Mutex<Option<ThreadKey>>,
+    /// Give `html_thread` one unread message per entry (copies of its last
+    /// one), each with its own HTML (over `html_body`).
+    html_bodies: Option<Vec<Arc<String>>>,
     /// Give `html_thread` this many unread messages (copies of its last
     /// one), each with `html_body`: a long conversation.
     thread_messages: Option<usize>,
@@ -145,6 +148,7 @@ impl TestService {
             fetched: Mutex::new(Vec::new()),
             html_body: None,
             html_thread: Mutex::new(None),
+            html_bodies: None,
             thread_messages: None,
             render_time: Mutex::new(None),
             display_body: None,
@@ -238,6 +242,27 @@ impl MailService for TestService {
                     .collect();
             }
         }
+        if let Some(bodies) = &self.html_bodies
+            && self.html_thread.lock().unwrap().as_ref() == Some(key)
+            && let Some(template) = detail.messages.last().cloned()
+        {
+            detail.messages = bodies
+                .iter()
+                .enumerate()
+                .map(|(n, html)| {
+                    let mut entry = template.clone();
+                    entry.message.id = MessageId::new(format!("{}-{n}", template.message.id));
+                    if !entry.message.is_unread() {
+                        entry.message.label_ids.push(LabelId::new("UNREAD"));
+                    }
+                    entry.body = Some(MessageBody {
+                        plain: None,
+                        html: Some(html.as_ref().clone()),
+                    });
+                    entry
+                })
+                .collect();
+        }
         Ok(detail)
     }
     fn render_body_with(
@@ -264,7 +289,7 @@ impl MailService for TestService {
         if let Some(display) = &self.display_body {
             return display.clone();
         }
-        if self.html_body.is_some() && body.html.is_some() {
+        if (self.html_body.is_some() || self.html_bodies.is_some()) && body.html.is_some() {
             // The production path: sanitise and convert the HTML.
             let started = Instant::now();
             let rendered = romail_gmail::mime::render::render_body(body);
@@ -422,12 +447,70 @@ struct Fixture {
     provider: DemoProvider,
     service: Arc<TestService>,
     opener: Arc<RecordingOpener>,
+    _engine: EngineUse,
+}
+
+/// The layout engine is process-wide and every layout now has a budget: a
+/// test that holds it on purpose (a mail too slow to lay out) runs alone,
+/// so the others' layouts never find it busy past their budgets.
+static ENGINE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+enum EngineUse {
+    Shared(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
+    Alone(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>),
+    /// A second fixture of the same test: the first one holds it.
+    Again,
+}
+
+thread_local! {
+    static ENGINE_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl EngineUse {
+    fn take(alone: bool) -> EngineUse {
+        if ENGINE_HELD.with(|held| held.replace(true)) {
+            return EngineUse::Again;
+        }
+        if alone {
+            EngineUse::Alone(
+                ENGINE
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            )
+        } else {
+            EngineUse::Shared(
+                ENGINE
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            )
+        }
+    }
+}
+
+impl Drop for EngineUse {
+    fn drop(&mut self) {
+        if !matches!(self, EngineUse::Again) {
+            ENGINE_HELD.with(|held| held.set(false));
+        }
+    }
 }
 
 fn open_with(
     configure: impl FnOnce(&mut TestService),
     cx: &mut TestAppContext,
 ) -> (Fixture, &mut VisualTestContext) {
+    open_with_saved(configure, None, false, cx)
+}
+
+/// [`open_with`], with `saved` as the `ui-state.json` read at launch (kept
+/// in memory); `alone`: no other test lays mail out meanwhile.
+fn open_with_saved(
+    configure: impl FnOnce(&mut TestService),
+    saved: Option<romail_app::persist::UiState>,
+    alone: bool,
+    cx: &mut TestAppContext,
+) -> (Fixture, &mut VisualTestContext) {
+    let engine = EngineUse::take(alone);
     // No window test may run for ever (T1).
     hang_guard::arm();
     let provider = DemoProvider::with_size(60);
@@ -448,6 +531,9 @@ fn open_with(
             },
             cx,
         );
+        if let Some(saved) = saved {
+            romail_app::persist::install(None, saved, cx);
+        }
     });
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.run_until_parked();
@@ -461,6 +547,7 @@ fn open_with(
             provider,
             service,
             opener,
+            _engine: engine,
         },
         cx,
     )
@@ -5007,4 +5094,246 @@ fn corpus_open_time_designed_and_readable() {
     with_real_text_system("corpus_open_time_marketing", |cx| {
         run(cx, "10-marketing-heavy-tables-html.eml")
     });
+}
+
+// ---------------------------------------------------------------------------
+// Mail too slow to lay out as designed (the 0.2.4 hang): budgets, the note,
+// "Show designed anyway"
+// ---------------------------------------------------------------------------
+
+/// Tables nested 16 deep with a float and inline words in every cell: hours
+/// of litehtml layout without a deadline (the shape of the 0.2.4 hang).
+fn pathological_html() -> String {
+    let mut html = String::from("<html><body><p>Too slow to lay out</p>");
+    for _ in 0..16 {
+        html.push_str("<table><tr><td><div style=\"float:left\">a</div>word <span>w</span> ");
+    }
+    html.push_str("innermost");
+    for _ in 0..16 {
+        html.push_str("</td></tr></table>");
+    }
+    html.push_str("</body></html>");
+    html
+}
+
+/// 30 unclosed tables in a row: nested 30 deep to the preflight's byte
+/// scan (past `MAX_TABLE_DEPTH`), siblings to the parser (a `<table>` after
+/// a row closes the table before it), so quick to lay out when asked to
+/// anyway.
+fn too_deep_html() -> String {
+    format!(
+        "<p>Deep but quick</p>{}",
+        "<table><tr><td>cell</td></tr>".repeat(30)
+    )
+}
+
+fn small_html(words: &str) -> String {
+    format!("<html><body><p>{words} <b>designed</b>.</p></body></html>")
+}
+
+/// A conversation of one unread message per body, each with its own HTML,
+/// shown as designed; the pane has its width. Not opened yet.
+fn designed_bodies(
+    bodies: Vec<String>,
+    saved: Option<romail_app::persist::UiState>,
+    cx: &mut TestAppContext,
+) -> (Fixture, ThreadKey, &mut VisualTestContext) {
+    // A mail that holds the layout engine to its deadline: alone.
+    let alone = bodies.iter().any(|html| *html == pathological_html());
+    let bodies = bodies.into_iter().map(Arc::new).collect();
+    let saved = Some(saved.unwrap_or_default());
+    let (fixture, cx) = open_with_saved(
+        |service| service.html_bodies = Some(bodies),
+        saved,
+        alone,
+        cx,
+    );
+    cx.update(|_, cx| install_remote(Arc::new(FakeRemote::default()), cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    set_reading(cx, |reading| reading.full_html = true);
+    let details = inbox_details(&fixture.provider);
+    // Something read first: the pane has its width.
+    read_thread(&fixture, &details[5].summary.key, cx);
+    let key = details[3].summary.key.clone();
+    *fixture.service.html_thread.lock().unwrap() = Some(key.clone());
+    (fixture, key, cx)
+}
+
+#[gpui::test]
+fn a_message_too_slow_to_lay_out_opens_readable_with_a_note_and_others_stay_designed(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, key, cx) = designed_bodies(
+        vec![
+            small_html("First"),
+            pathological_html(),
+            small_html("Third"),
+        ],
+        None,
+        cx,
+    );
+    // Tall enough for all three on screen (the readable one is long).
+    cx.simulate_resize(size(px(1200.), px(2400.)));
+    let reader = fixture.reader.clone();
+    let started = Instant::now();
+    read_thread(&fixture, &key, cx);
+    redraw(cx);
+    let opened = started.elapsed();
+    reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        assert_eq!(thread.messages.len(), 3);
+        // The thread opened without waiting for it: laying out with the
+        // thread gave up on it within its budget, and the first message was
+        // ready with the thread (not behind the slow one's two seconds).
+        assert!(thread.prelaid.get(1).cloned().flatten().is_none());
+        let first = reader.designed_open_time(0).expect("laid out");
+        assert!(first < Duration::from_secs(1), "{first:?}");
+        // Its layout on demand ran out of time: readable, remembered.
+        assert!(!reader.shows_designed(1));
+        assert!(reader.designed_too_slow(1));
+        assert!(reader.designed_layout(1).is_none());
+        // The others are designed.
+        for index in [0, 2] {
+            assert!(reader.shows_designed(index), "message {index}");
+            assert!(!reader.designed_too_slow(index));
+            assert!(reader.designed_layout(index).is_some(), "message {index}");
+        }
+    });
+    // Budgets: about 0.3 s with the thread, 2 s on demand (generous margin
+    // for a loaded machine; without them this never ends).
+    assert!(opened < Duration::from_secs(8), "opening took {opened:?}");
+    assert!(
+        cx.debug_bounds("message-slow-layout-1").is_some(),
+        "the note"
+    );
+    assert!(cx.debug_bounds("message-show-designed-anyway-1").is_some());
+    assert!(cx.debug_bounds("message-slow-layout-0").is_none());
+    assert!(cx.debug_bounds("message-slow-layout-2").is_none());
+    let saved = cx.update(|_, cx| romail_app::persist::get(cx).slow_layouts);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(saved[0].ends_with("-1"), "{saved:?}");
+
+    // Remembered for the session: another conversation and back, and it is
+    // not tried again (no budget spent, nothing laid out).
+    read_thread(
+        &fixture,
+        &inbox_details(&fixture.provider)[5].summary.key,
+        cx,
+    );
+    let started = Instant::now();
+    read_thread(&fixture, &key, cx);
+    redraw(cx);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        assert!(thread.prelaid.get(1).cloned().flatten().is_none());
+        assert!(!reader.shows_designed(1));
+        assert!(reader.designed_layout(1).is_none());
+        assert!(reader.shows_designed(0) && reader.shows_designed(2));
+    });
+    assert!(cx.debug_bounds("message-slow-layout-1").is_some());
+}
+
+#[gpui::test]
+fn a_message_saved_as_too_slow_opens_readable_and_can_be_shown_designed_anyway(
+    cx: &mut TestAppContext,
+) {
+    // The message as the service will serve it (the first copy of the
+    // conversation's last message).
+    let provider = DemoProvider::with_size(60);
+    let details = inbox_details(&provider);
+    let key = details[3].summary.key.clone();
+    let template = provider
+        .load_thread(&key)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .message
+        .clone();
+    let slow_key = format!("{}/{}-0", template.account_id, template.id);
+    let saved = romail_app::persist::UiState {
+        slow_layouts: vec![slow_key.clone()],
+        ..Default::default()
+    };
+    let (fixture, key, cx) = designed_bodies(vec![small_html("Saved")], Some(saved), cx);
+    let reader = fixture.reader.clone();
+    read_thread(&fixture, &key, cx);
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        let thread = reader.thread().unwrap();
+        assert_eq!(
+            thread.detail.messages[0].message.id.as_str(),
+            format!("{}-0", template.id)
+        );
+        // Not even tried: neither with the thread nor on demand.
+        assert!(thread.prelaid.first().cloned().flatten().is_none());
+        assert!(reader.designed_too_slow(0));
+        assert!(!reader.shows_designed(0));
+        assert!(reader.designed_layout(0).is_none());
+        // The switch reads Readable: this conversation shows text.
+        assert_eq!(reader.conversation_designed(), Some(false));
+    });
+    assert!(cx.debug_bounds("message-slow-layout-0").is_some());
+
+    // "Show designed anyway".
+    click(cx, "message-show-designed-anyway-0");
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.shows_designed(0));
+        assert!(!reader.designed_too_slow(0));
+        let layout = reader.designed_layout(0).expect("laid out");
+        assert!(designed_words(&layout).join(" ").contains("Saved"));
+    });
+    assert!(cx.debug_bounds("message-slow-layout-0").is_none());
+    assert!(cx.debug_bounds("message-designed").is_some());
+    assert!(
+        cx.update(|_, cx| romail_app::persist::get(cx).slow_layouts)
+            .is_empty(),
+        "forgotten"
+    );
+}
+
+#[gpui::test]
+fn mail_nested_too_deep_is_readable_until_the_designed_switch_asks_for_it(cx: &mut TestAppContext) {
+    let (fixture, key, cx) = designed_bodies(vec![too_deep_html()], None, cx);
+    let reader = fixture.reader.clone();
+    let started = Instant::now();
+    read_thread(&fixture, &key, cx);
+    redraw(cx);
+    // The preflight's byte scan says no at once: no deadline is waited for.
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.designed_too_slow(0));
+        assert!(!reader.shows_designed(0));
+        assert_eq!(reader.conversation_designed(), Some(false));
+    });
+    assert!(cx.debug_bounds("message-slow-layout-0").is_some());
+    assert_eq!(
+        cx.update(|_, cx| romail_app::persist::get(cx).slow_layouts.len()),
+        1
+    );
+
+    // The toolbar's Designed: shown as designed anyway (no depth limit).
+    click(cx, "reader-view-designed");
+    redraw(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.shows_designed(0));
+        assert!(!reader.designed_too_slow(0));
+        let layout = reader.designed_layout(0).expect("laid out");
+        assert!(designed_words(&layout).join(" ").contains("Deep"));
+    });
+    assert!(cx.debug_bounds("message-slow-layout-0").is_none());
+    assert!(
+        cx.update(|_, cx| romail_app::persist::get(cx).slow_layouts)
+            .is_empty()
+    );
 }

@@ -8,6 +8,7 @@
 #include "litehtml_c.h"
 #include <litehtml.h>
 #include <litehtml/render_item.h>
+#include <litehtml/cancel.h>
 #include <cstring>
 #include <string>
 #include <type_traits>
@@ -1661,3 +1662,22 @@ float lh_element_get_line_height(lh_element_t* el)
 }
 
 } /* extern "C" */
+
+/* --------------------------------------------------------------------------
+ * Romail patch: layout deadline (see litehtml/cancel.h)
+ * -------------------------------------------------------------------------- */
+
+void lh_render_deadline_set(double seconds)
+{
+    litehtml::render_deadline_set(seconds);
+}
+
+void lh_render_deadline_clear(void)
+{
+    litehtml::render_deadline_clear();
+}
+
+int lh_render_deadline_expired(void)
+{
+    return litehtml::render_deadline_expired() ? 1 : 0;
+}

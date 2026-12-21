@@ -3,6 +3,7 @@
 #include "element.h"
 #include "render_item.h"
 #include "types.h"
+#include "cancel.h"
 
 void litehtml::table_grid::add_cell(const std::shared_ptr<render_item>& el)
 {
@@ -398,7 +399,9 @@ litehtml::pixel_t litehtml::table_grid::calc_table_width(pixel_t block_width, bo
 						}
 					}
 				}
-				if(cur_width == block_width || !shrunk)
+				// Romail patch: one pixel per step can take very long (or
+				// forever, past float precision); the deadline ends it.
+				if(cur_width == block_width || !shrunk || render_cancelled())
 				{
 					break;
 				}

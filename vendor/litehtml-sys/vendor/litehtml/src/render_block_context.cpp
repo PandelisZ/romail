@@ -1,6 +1,7 @@
 #include "render_block_context.h"
 #include "document.h"
 #include "types.h"
+#include "cancel.h"
 
 litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /*x*/, pixel_t /*y*/, bool second_pass, const containing_block_context &self_size, formatting_context* fmt_ctx)
 {
@@ -13,6 +14,8 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
     bool is_first = true;
     for (const auto& el : m_children)
     {
+        // Romail patch: past the layout deadline, stop (see cancel.h).
+        if (render_cancelled()) break;
         // we don't need to process absolute and fixed positioned element on the second pass
         if (second_pass)
         {

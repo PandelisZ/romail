@@ -327,6 +327,15 @@ void  lh_document_draw(lh_document_t* doc,
 float lh_document_width(const lh_document_t* doc);
 float lh_document_height(const lh_document_t* doc);
 
+/* Romail patch: a deadline for layout, per thread (see
+   vendor/litehtml/include/litehtml/cancel.h). Once `seconds` have passed,
+   lh_document_render on this thread stops early and returns; the document is
+   then half laid out and should only be destroyed. Clear it when done. */
+void lh_render_deadline_set(double seconds);
+void lh_render_deadline_clear(void);
+/* 1 if the deadline fired since it was last set (the layout is incomplete). */
+int  lh_render_deadline_expired(void);
+
 /* Add and immediately apply a CSS stylesheet to the document.
    Requires a subsequent render() to update layout. */
 void lh_document_add_stylesheet(lh_document_t* doc,

@@ -13,4 +13,8 @@ workspace = true
 # litehtml (C++17, vendored and built by litehtml-sys's build script) with
 # its email preprocessing: charset decoding, sanitising, legacy attributes.
 litehtml.workspace = true
+# The layout deadline (Romail's patch of litehtml-sys, vendor/litehtml-sys).
+litehtml-sys.workspace = true
 tracing.workspace = true
+# The engine lock is taken with a bounded wait (`try_lock_for`).
+parking_lot.workspace = true
