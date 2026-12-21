@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: boxduty-2x
     defaults:
       run:
         working-directory: website
@@ -38,7 +38,7 @@ jobs:
           path: website/dist
   deploy:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: boxduty
     permissions:
       pages: write
       id-token: write
