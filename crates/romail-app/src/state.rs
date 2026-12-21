@@ -143,6 +143,9 @@ pub enum MailboxEvent {
     OpenThreadChanged,
     /// The list cursor or the multi-selection changed.
     SelectionChanged,
+    /// The conversations around the list cursor changed
+    /// ([`Mailbox::upcoming`]): the reader warms them.
+    UpcomingChanged,
     /// Threads changed in the cache: lists showing an affected label reload,
     /// a reader showing an affected thread refetches.
     ThreadsChanged(ChangeSet),
@@ -190,6 +193,8 @@ pub struct Mailbox {
     query: ThreadQuery,
     open_thread: Option<ThreadKey>,
     cursor: Option<ThreadKey>,
+    /// See [`Mailbox::upcoming`].
+    upcoming: Vec<ThreadKey>,
     selection: Vec<ThreadKey>,
     sync: HashMap<AccountId, SyncStatus>,
     ai_status: Option<AiStatus>,
@@ -269,6 +274,7 @@ impl Mailbox {
             open_thread: None,
             contact_names: HashMap::new(),
             cursor: None,
+            upcoming: Vec::new(),
             selection: Vec::new(),
             sync: HashMap::new(),
             ai_status: None,
@@ -700,6 +706,20 @@ impl Mailbox {
 
     pub fn is_selected(&self, key: &ThreadKey) -> bool {
         self.selection.contains(key)
+    }
+
+    /// The conversations next to the cursor row, nearest first, most of
+    /// them in the direction the cursor last moved (the list publishes
+    /// them; the reader warms them so that moving there is instant).
+    pub fn upcoming(&self) -> &[ThreadKey] {
+        &self.upcoming
+    }
+
+    pub fn set_upcoming(&mut self, keys: Vec<ThreadKey>, cx: &mut Context<Self>) {
+        if self.upcoming != keys {
+            self.upcoming = keys;
+            cx.emit(MailboxEvent::UpcomingChanged);
+        }
     }
 
     pub fn set_cursor(&mut self, key: Option<ThreadKey>, cx: &mut Context<Self>) {

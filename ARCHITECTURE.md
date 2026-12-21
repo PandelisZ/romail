@@ -703,9 +703,15 @@ Mail is hostile input. These rules are not negotiable.
    `[reading] load_remote_images` is on (the default): HTTPS only (`http`
    upgraded), no cookies, no Referer, public addresses only, capped in
    size, through one background fetcher with a per-host limit and a disk
-   cache (`mail-images/` in the data directory). A link opens only on a
-   click, through the reader's normal link path (rule 2). TLS validation is
-   never relaxed.
+   cache (`mail-images/` in the data directory). The reader warms the
+   conversations next to the list's cursor ahead of time
+   (`romail-app/src/ui/reader/warm.rs`) and fetches less for them than
+   opening would, never more: remote images only with that setting on,
+   never for mail in Spam or Trash, and never one that could be a tracking
+   pixel (only images the mail sizes larger than 2 px on both sides); the
+   rest load when the message is opened. Warming marks nothing read and
+   logs nothing as seen. A link opens only on a click, through the
+   reader's normal link path (rule 2). TLS validation is never relaxed.
 2. **Links open only on explicit user action** (click/keyboard on a link, with
    the real target shown). Only `http:`, `https:` and `mailto:` (and, in
    full HTML, `tel:` with a plausible number) survive

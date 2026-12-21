@@ -48,6 +48,7 @@ pub mod home;
 pub mod inline_images;
 pub mod nested;
 pub mod sample;
+pub mod warm;
 
 pub use extras::{print_thread, set_printer};
 
@@ -656,6 +657,9 @@ pub struct Reader {
     nested: std::collections::HashMap<(MessageId, String), nested::NestedState>,
     /// Full HTML ([`designed`]): what the reader knows about it.
     designed: designed::DesignedState,
+    /// The conversations near the list's cursor, made ready to show
+    /// ([`warm`]).
+    warm: warm::WarmState,
     /// What the pane shows with no conversation open ([`home`]).
     home: Entity<home::Home>,
     _subscriptions: Vec<Subscription>,
@@ -732,6 +736,7 @@ impl Reader {
             pictures_for: Vec::new(),
             nested: Default::default(),
             designed: designed::DesignedState::new(),
+            warm: warm::WarmState::default(),
             _subscriptions: vec![
                 subscription,
                 extras_subscription,
@@ -956,7 +961,9 @@ impl Reader {
                 }
                 self.load(true, cx)
             }
+            MailboxEvent::UpcomingChanged => self.warm_upcoming_changed(cx),
             MailboxEvent::ThreadsChanged(changes) => {
+                self.warm_threads_changed(changes, cx);
                 let affected = mailbox.read(cx).open_thread().is_some_and(|open| {
                     open.account_id == changes.account_id
                         && changes.threads_changed.contains(&open.thread_id)
@@ -1281,6 +1288,15 @@ impl Reader {
             self.cancel.cancel();
             self.cancel = CancelToken::new();
             self.busy_attachments.clear();
+            // Warmed ([`warm`]): shown finished in the next frame.
+            if let Some(entry) = self.take_warm(&key, cx) {
+                self.loading = false;
+                self.fetching_bodies = false;
+                self.adopt_warm(entry, cx);
+                self.schedule_warm(cx);
+                cx.notify();
+                return;
+            }
         }
         self.loading = true;
         let service = self.service.clone();
@@ -1340,6 +1356,8 @@ impl Reader {
                 }
                 this.loading = false;
                 this.fetching_bodies = false;
+                // The open conversation is in: warm the ones near it.
+                this.schedule_warm(cx);
                 match loaded {
                     Ok(thread) => this.show(thread, cx),
                     Err(error) => {
@@ -1368,6 +1386,17 @@ impl Reader {
     /// Put a loaded thread on screen, carrying view state over when it is
     /// the thread already shown.
     fn show(&mut self, thread: LoadedThread, cx: &mut Context<Self>) {
+        self.show_shared(Arc::new(thread), Vec::new(), cx);
+    }
+
+    /// [`Reader::show`], with inline pictures decoded ahead of time
+    /// ([`warm`]).
+    fn show_shared(
+        &mut self,
+        thread: Arc<LoadedThread>,
+        pictures: Vec<(MessageId, SharedString, inline_images::InlinePicture)>,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         let same = self
             .thread
@@ -1440,12 +1469,17 @@ impl Reader {
             self.extras.close();
         }
         if !same {
+            // Still near the cursor: kept to come back to.
+            self.stash_current(cx);
             self.drop_pictures(cx);
             self.nested.clear();
             self.designed.reset();
         }
+        for (message, content_id, picture) in pictures {
+            self.pictures.adopt(message, content_id, picture);
+        }
         self.inline_requests = thread.inline_requests.clone();
-        self.thread = Some(Arc::new(thread));
+        self.thread = Some(thread);
         self.rebuild_header_chips(cx);
         self.load_visible_pictures(cx);
     }
@@ -4234,6 +4268,7 @@ impl Render for Reader {
         self.rows_drawn = 0;
         self.text_bytes_drawn = 0;
         self.pane_width = f32::from(self.list.viewport_bounds().size.width);
+        self.warm_frame(cx);
         self.leading_width = crate::ui::chrome::leading_width(crate::ui::shell::Pane::Reader, cx);
         // The list sits beside the reader only when the window has room for
         // both (shell `visible_panes`).

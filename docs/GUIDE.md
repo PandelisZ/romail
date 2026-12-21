@@ -236,6 +236,11 @@ every start, separately from your real cache.
   from the message. "Load remote images" (on by default) lets that view
   fetch the sender's images over HTTPS without cookies, which tells the
   sender when and where the mail was opened; turn it off to block them.
+  To make moving through your mail instant, Romail gets the next few
+  conversations ready while you read; for those it fetches only images
+  the mail gives a real size (never tracking pixels), and none at all when
+  "Load remote images" is off. Getting a conversation ready does not mark
+  it read.
   Turning full HTML off, or the toolbar's Designed / Readable switch, shows the
   readable view instead: the HTML converted to styled text, which never
   loads remote content (inline images are listed as attachments).

@@ -10,7 +10,10 @@
 //!   thread's background load at the pane's width ([`prelay`]: about 2 to
 //!   3 ms for the corpus' newsletters and receipts), so it appears laid
 //!   out. Larger mail shows the white page at a placeholder height until
-//!   its layout is ready; it never shows the readable view first.
+//!   its layout is ready; it never shows the readable view first. The
+//!   conversations next to the list's cursor are warmed ahead of time
+//!   (`super::warm`): laid out, their images decoded, darkened; opening
+//!   one takes that document as it is.
 //! * **Budgets** ([`slow`]): laying out with the thread stops after
 //!   [`slow::PRELAY_BUDGET`] (the message is then laid out on demand), a
 //!   layout on demand after about two seconds; mail that slow (deeply
@@ -53,6 +56,7 @@ pub mod element;
 pub mod images;
 pub mod measure;
 pub mod slow;
+pub(super) mod warm_doc;
 
 use super::{LoadedThread, Reader, ReaderRow, body};
 use crate::state::AppState;
@@ -225,7 +229,7 @@ pub fn prelay(mut thread: LoadedThread, prelay: Option<&Prelay>) -> LoadedThread
 /// input to third-party parsers; a panic in a background task (or a
 /// render) aborts the whole app, so each step is caught and the message
 /// falls back to readable (or to its own colours).
-fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+pub(super) fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
@@ -260,7 +264,7 @@ fn to_rgba(color: gpui::Hsla) -> Rgba {
 }
 
 /// How a sender is remembered for "Show original colours".
-fn sender_key(entry: &romail_core::MessageWithBody) -> String {
+pub(super) fn sender_key(entry: &romail_core::MessageWithBody) -> String {
     entry.message.from.email.trim().to_lowercase()
 }
 

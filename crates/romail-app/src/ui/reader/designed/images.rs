@@ -12,7 +12,10 @@
 //!   `//host` URLs are tried as `https://`; never downgraded), no cookies,
 //!   no Referer, public addresses only, at most [`FETCH_THREADS`] at a time
 //!   and [`PER_HOST`] per host, bodies capped at [`MAX_IMAGE_BYTES`], with
-//!   an on-disk cache under `Paths::mail_image_cache_dir()`.
+//!   an on-disk cache under `Paths::mail_image_cache_dir()`. Fetches for
+//!   conversations not open yet (`super::super::warm`) wait behind every
+//!   other one and take at most [`BACKGROUND_FETCHES`] threads; a fetch
+//!   nobody waits for any more is dropped from the queue unstarted.
 //! * anything else (relative paths, `file:`) — not loaded.
 //!
 //! Every image is decoded by the shared hardened decoder
@@ -43,6 +46,8 @@ pub const MAX_EDGE: u32 = 2048;
 pub const FETCH_THREADS: usize = 6;
 /// Remote fetches at a time to one host.
 pub const PER_HOST: usize = 2;
+/// Background fetches ([`RemoteFetch::fetch_background`]) at a time.
+pub const BACKGROUND_FETCHES: usize = 2;
 /// The remote-image cache is trimmed (oldest first) to this size.
 pub const CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -60,6 +65,14 @@ pub struct Picture {
     pub plate: bool,
     /// No transparency at all (a photo): dimmed a little on a darkened page.
     pub opaque: bool,
+}
+
+impl Picture {
+    /// Bytes of decoded pixels held.
+    pub fn pixel_bytes(&self) -> usize {
+        let size = self.image.size(0);
+        (size.width.0.max(0) as usize) * (size.height.0.max(0) as usize) * 4
+    }
 }
 
 impl std::fmt::Debug for Picture {
@@ -193,8 +206,16 @@ pub fn inline_bytes(
 /// install their own with [`install_remote`].
 pub trait RemoteFetch: Send + Sync {
     /// Start fetching `url` (HTTPS); the bytes, or why not, arrive on the
-    /// returned channel.
+    /// returned channel. Dropping the receiver before the fetch started
+    /// drops the fetch.
     fn fetch(&self, url: &str) -> async_channel::Receiver<Result<Vec<u8>>>;
+
+    /// [`RemoteFetch::fetch`] for an image nobody is looking at yet (a
+    /// conversation warmed ahead of the cursor): it waits behind every
+    /// ordinary fetch, and only a few run at a time.
+    fn fetch_background(&self, url: &str) -> async_channel::Receiver<Result<Vec<u8>>> {
+        self.fetch(url)
+    }
 }
 
 struct InstalledRemote(Arc<dyn RemoteFetch>);
@@ -231,13 +252,57 @@ struct Job {
     url: String,
     host: String,
     reply: async_channel::Sender<Result<Vec<u8>>>,
+    /// From [`RemoteFetch::fetch_background`].
+    background: bool,
 }
 
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
+    /// Background fetches, served when no ordinary one can start.
+    background: VecDeque<Job>,
     busy: HashMap<String, usize>,
+    /// Background fetches running now.
+    background_busy: usize,
     threads: usize,
+}
+
+impl Queue {
+    /// The next job a fetch thread may start: ordinary ones first, then (a
+    /// few at a time) background ones; each within its host's limit. Jobs
+    /// nobody waits for any more are dropped on the way.
+    fn next(&mut self) -> Option<Job> {
+        self.jobs.retain(|job| !job.reply.is_closed());
+        self.background.retain(|job| !job.reply.is_closed());
+        let busy = &self.busy;
+        let free = |job: &Job| busy.get(&job.host).copied().unwrap_or(0) < PER_HOST;
+        let job = match self.jobs.iter().position(free) {
+            Some(at) => self.jobs.remove(at),
+            None if self.background_busy < BACKGROUND_FETCHES => self
+                .background
+                .iter()
+                .position(free)
+                .and_then(|at| self.background.remove(at)),
+            None => None,
+        }?;
+        *self.busy.entry(job.host.clone()).or_default() += 1;
+        if job.background {
+            self.background_busy += 1;
+        }
+        Some(job)
+    }
+
+    fn done(&mut self, job: &Job) {
+        if let Some(count) = self.busy.get_mut(&job.host) {
+            *count -= 1;
+            if *count == 0 {
+                self.busy.remove(&job.host);
+            }
+        }
+        if job.background {
+            self.background_busy = self.background_busy.saturating_sub(1);
+        }
+    }
 }
 
 /// The app's [`RemoteFetch`]: a small pool of fetch threads over one
@@ -267,12 +332,7 @@ impl RemoteImages {
                         let (lock, ready) = &*shared;
                         let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
-                            let next = queue.jobs.iter().position(|job| {
-                                queue.busy.get(&job.host).copied().unwrap_or(0) < PER_HOST
-                            });
-                            if let Some(at) = next {
-                                let job = queue.jobs.remove(at).expect("position is in range");
-                                *queue.busy.entry(job.host.clone()).or_default() += 1;
+                            if let Some(job) = queue.next() {
                                 break job;
                             }
                             queue = ready.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -282,12 +342,7 @@ impl RemoteImages {
                     job.reply.try_send(result).ok();
                     let (lock, ready) = &*shared;
                     let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(count) = queue.busy.get_mut(&job.host) {
-                        *count -= 1;
-                        if *count == 0 {
-                            queue.busy.remove(&job.host);
-                        }
-                    }
+                    queue.done(&job);
                     ready.notify_all();
                 }
             });
@@ -299,6 +354,16 @@ impl RemoteImages {
 
 impl RemoteFetch for RemoteImages {
     fn fetch(&self, url: &str) -> async_channel::Receiver<Result<Vec<u8>>> {
+        self.enqueue(url, false)
+    }
+
+    fn fetch_background(&self, url: &str) -> async_channel::Receiver<Result<Vec<u8>>> {
+        self.enqueue(url, true)
+    }
+}
+
+impl RemoteImages {
+    fn enqueue(&self, url: &str, background: bool) -> async_channel::Receiver<Result<Vec<u8>>> {
         let (reply, receiver) = async_channel::bounded(1);
         let host = url::Url::parse(url)
             .ok()
@@ -307,11 +372,17 @@ impl RemoteFetch for RemoteImages {
         let start_thread = {
             let (lock, ready) = &*self.shared;
             let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
-            queue.jobs.push_back(Job {
+            let job = Job {
                 url: url.to_owned(),
                 host,
                 reply,
-            });
+                background,
+            };
+            if background {
+                queue.background.push_back(job);
+            } else {
+                queue.jobs.push_back(job);
+            }
             ready.notify_all();
             let more = queue.threads < FETCH_THREADS;
             if more {
@@ -503,6 +574,45 @@ mod tests {
         ] {
             assert_eq!(classify(src, &parts, true), Source::Unsupported, "{src}");
         }
+    }
+
+    fn job(url: &str, background: bool) -> (Job, async_channel::Receiver<Result<Vec<u8>>>) {
+        let (reply, receiver) = async_channel::bounded(1);
+        let host = url::Url::parse(url).unwrap().host_str().unwrap().to_owned();
+        let job = Job {
+            url: url.into(),
+            host,
+            reply,
+            background,
+        };
+        (job, receiver)
+    }
+
+    #[test]
+    fn background_fetches_wait_behind_ordinary_ones_a_few_at_a_time() {
+        let mut queue = Queue::default();
+        let mut receivers = Vec::new();
+        for n in 0..4 {
+            let (job, receiver) = job(&format!("https://b{n}.example/x.png"), true);
+            queue.background.push_back(job);
+            receivers.push(receiver);
+        }
+        let (ordinary, _ordinary) = job("https://open.example/x.png", false);
+        queue.jobs.push_back(ordinary);
+        // The open conversation's image first, though asked for last.
+        let first = queue.next().unwrap();
+        assert_eq!(first.url, "https://open.example/x.png");
+        // Then at most `BACKGROUND_FETCHES` background ones at a time.
+        let started: Vec<Job> = std::iter::from_fn(|| queue.next()).collect();
+        assert_eq!(started.len(), BACKGROUND_FETCHES);
+        assert!(started.iter().all(|job| job.background));
+        queue.done(&started[0]);
+        // One that nobody waits for any more is dropped, never fetched.
+        drop(receivers.remove(2));
+        let next = queue.next().unwrap();
+        assert_eq!(next.url, "https://b3.example/x.png");
+        assert!(queue.next().is_none());
+        assert!(queue.background.is_empty());
     }
 
     #[test]

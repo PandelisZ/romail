@@ -366,6 +366,36 @@ impl ThreadPictures {
         images
     }
 
+    /// Take the decoded pictures out (the conversation is left, and kept
+    /// warm: `super::warm`).
+    pub fn take_ready(&mut self) -> Vec<(MessageId, SharedString, InlinePicture)> {
+        let mut out = Vec::new();
+        for (message, pictures) in &mut self.by_message {
+            for (content_id, picture) in pictures.ready.drain() {
+                out.push((message.clone(), content_id, picture));
+            }
+        }
+        out
+    }
+
+    /// A picture decoded ahead of time (`super::warm`), within the thread's
+    /// pixel budget; false when refused.
+    pub fn adopt(
+        &mut self,
+        message: MessageId,
+        content_id: SharedString,
+        picture: InlinePicture,
+    ) -> bool {
+        if self.pixel_bytes() + picture.pixel_bytes() > MAX_THREAD_PIXEL_BYTES {
+            return false;
+        }
+        self.by_message
+            .entry(message)
+            .or_default()
+            .set_ready(content_id, picture);
+        true
+    }
+
     /// Requests still pending are failed (the load was abandoned).
     pub fn abandon_pending(&mut self) {
         for pictures in self.by_message.values_mut() {
