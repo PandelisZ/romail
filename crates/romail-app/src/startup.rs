@@ -62,21 +62,108 @@ pub struct FirstPage {
     pub page: ThreadPage,
 }
 
+pub struct FirstPrefs {
+    pub density: Option<String>,
+    pub send_later: Option<String>,
+}
+
 #[derive(Default)]
 struct FirstLoad {
     accounts: Option<FirstAccounts>,
     page: Option<FirstPage>,
+    prefs: Option<FirstPrefs>,
 }
 
 static FIRST_LOAD: Mutex<Option<FirstLoad>> = Mutex::new(None);
+static FIRST_FRAME_WAITERS: Mutex<Vec<async_channel::Sender<()>>> = Mutex::new(Vec::new());
 
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
+
+/// Mark that we are in the startup critical path (until the first page or
+/// first frame is presented).
+pub fn set_launching() {
+    LAUNCHING.store(true, Ordering::Relaxed);
+}
 
 /// Whether the app is between process start and its first painted page:
 /// work the first frame does not need (the menu bar, looking for Roder)
 /// waits while this is true. Always false in tests and before `prefetch`.
 pub fn launching() -> bool {
-    LAUNCHING.load(Ordering::Relaxed) && !reached(FIRST_PAGE_PRESENTED)
+    LAUNCHING.load(Ordering::Relaxed) && !reached(FIRST_PAGE_PRESENTED) && !reached(FIRST_FRAME)
+}
+
+/// Signal anyone waiting for the first frame to finish painting.
+pub fn notify_first_frame() {
+    let waiters = std::mem::take(&mut *FIRST_FRAME_WAITERS.lock());
+    for tx in waiters {
+        let _ = tx.try_send(());
+    }
+}
+
+/// A receiver that resolves once `FIRST_FRAME` has been presented (immediately
+/// if it already happened).
+pub fn on_first_frame() -> async_channel::Receiver<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    if reached(FIRST_FRAME) {
+        let _ = tx.try_send(());
+        return rx;
+    }
+    FIRST_FRAME_WAITERS.lock().push(tx);
+    if reached(FIRST_FRAME) {
+        notify_first_frame();
+    }
+    rx
+}
+
+/// Read what the first frame shows on the calling (background) thread.
+pub fn prefetch_now(store: Arc<dyn MailStore>, service: Arc<dyn MailService>, rows: u32) {
+    LAUNCHING.store(true, Ordering::Relaxed);
+    let query = ThreadQuery::inbox(AccountScope::All);
+    let page = (|| {
+        let page = store.list_threads(&query, &PageRequest::offset(0, rows))?;
+        let total = store.count_threads(&query)?;
+        Ok::<_, romail_core::Error>(FirstPage {
+            query: query.clone(),
+            total,
+            page,
+        })
+    })();
+    let accounts = (|| {
+        let accounts = store.list_accounts()?;
+        let mut labels = HashMap::new();
+        let mut sync = HashMap::new();
+        for account in &accounts {
+            labels.insert(account.id, store.list_labels(account.id)?);
+            sync.insert(account.id, service.sync_status(account.id));
+        }
+        let shared = store.list_shared_labels().unwrap_or_default();
+        let identities = store.list_identities(AccountScope::All).unwrap_or_default();
+        Ok::<_, romail_core::Error>(FirstAccounts {
+            accounts,
+            labels,
+            sync,
+            shared,
+            identities,
+        })
+    })();
+    let prefs = FirstPrefs {
+        density: store
+            .get_setting(crate::ui::settings::prefs::DENSITY_KEY)
+            .ok()
+            .flatten(),
+        send_later: store
+            .get_setting(crate::ui::settings::prefs::SEND_LATER_KEY)
+            .ok()
+            .flatten(),
+    };
+    // A failed read is simply not offered: the views read again and
+    // report the error their usual way.
+    *FIRST_LOAD.lock() = Some(FirstLoad {
+        accounts: accounts.ok(),
+        page: page.ok(),
+        prefs: Some(prefs),
+    });
+    mark("first_load_read");
 }
 
 /// Start reading what the first frame shows. Returns at once.
@@ -84,46 +171,15 @@ pub fn prefetch(store: Arc<dyn MailStore>, service: Arc<dyn MailService>, rows: 
     LAUNCHING.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
         .name("romail-first-load".into())
-        .spawn(move || {
-            let query = ThreadQuery::inbox(AccountScope::All);
-            let page = (|| {
-                let page = store.list_threads(&query, &PageRequest::offset(0, rows))?;
-                let total = store.count_threads(&query)?;
-                Ok::<_, romail_core::Error>(FirstPage {
-                    query: query.clone(),
-                    total,
-                    page,
-                })
-            })();
-            let accounts = (|| {
-                let accounts = store.list_accounts()?;
-                let mut labels = HashMap::new();
-                let mut sync = HashMap::new();
-                for account in &accounts {
-                    labels.insert(account.id, store.list_labels(account.id)?);
-                    sync.insert(account.id, service.sync_status(account.id));
-                }
-                let shared = store.list_shared_labels().unwrap_or_default();
-                let identities = store.list_identities(AccountScope::All).unwrap_or_default();
-                Ok::<_, romail_core::Error>(FirstAccounts {
-                    accounts,
-                    labels,
-                    sync,
-                    shared,
-                    identities,
-                })
-            })();
-            // A failed read is simply not offered: the views read again and
-            // report the error their usual way.
-            *FIRST_LOAD.lock() = Some(FirstLoad {
-                accounts: accounts.ok(),
-                page: page.ok(),
-            });
-            mark("first_load_read");
-        });
+        .spawn(move || prefetch_now(store, service, rows));
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start the first-load thread");
     }
+}
+
+/// The prefetched preferences (`ui.density`, `compose.send_later`), once.
+pub fn take_prefs() -> Option<FirstPrefs> {
+    FIRST_LOAD.lock().as_mut()?.prefs.take()
 }
 
 /// The prefetched accounts, once (and only when the read has finished).

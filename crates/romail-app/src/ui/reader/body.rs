@@ -1903,11 +1903,13 @@ fn render_block(
             .into_any_element(),
         PreparedBlock::Heading { level, text } => {
             // (R18) Reading type scale.
+            let body_px = f32::from(theme.body_font_size);
+            let body_line = px((body_px * 1.6).round());
             let (size, line) = match level {
-                1 => (px(22.), px(28.)),
-                2 => (px(18.), px(26.)),
-                3 => (px(16.), px(24.)),
-                _ => (BODY_SIZE, BODY_LINE),
+                1 => (px(body_px + 7.), px((body_px + 7.) * 1.3)),
+                2 => (px(body_px + 3.), px((body_px + 3.) * 1.44)),
+                3 => (px(body_px + 1.), body_line),
+                _ => (theme.body_font_size, body_line),
             };
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1962,8 +1964,8 @@ fn render_block(
             .border_color(theme.border)
             .bg(theme.surface_hover)
             .font_family(theme.font_mono.clone())
-            .text_size(CODE_SIZE)
-            .line_height(CODE_LINE)
+            .text_size(px((f32::from(theme.body_font_size) - 2.).max(11.)))
+            .line_height(px(((f32::from(theme.body_font_size) - 2.).max(11.) * 1.54).round()))
             .whitespace_nowrap()
             .child(a11y::text(("body-pre", id), text.clone()))
             .into_any_element(),
@@ -2010,10 +2012,13 @@ fn finish_block(content: AnyElement, style: BlockStyle, theme: &Theme) -> AnyEle
 /// The click handler of a "show quoted text" toggle.
 pub type ToggleQuotes = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
-/// Text styling shared by every body row (R2): 15/24 body text.
+/// Text styling shared by every body row (R2): 15/24 by default, scaling with
+/// `Theme::body_font_size`.
 pub fn body_text_style(el: gpui::Div, theme: &Theme) -> gpui::Div {
-    el.text_size(BODY_SIZE)
-        .line_height(BODY_LINE)
+    let size = theme.body_font_size;
+    let line = px((f32::from(size) * 1.6).round());
+    el.text_size(size)
+        .line_height(line)
         .text_color(theme.text)
 }
 

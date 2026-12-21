@@ -36,8 +36,8 @@ pub struct Integration {
     pending_threads: Vec<(ThreadKey, bool)>,
     _tasks: Vec<Task<()>>,
     /// Sleep/wake and network-path observers (adaptive polling); removed
-    /// when dropped.
-    _activity: romail_platform::activity::ActivityObserver,
+    /// when dropped. Installed after the first frame (`install_deferred`).
+    _activity: Option<romail_platform::activity::ActivityObserver>,
     _subscriptions: Vec<gpui::Subscription>,
     /// When the last `UserInput` was reported to the sync workers.
     last_input: Option<std::time::Instant>,
@@ -103,8 +103,16 @@ pub fn with_main_shell(
 /// Connect a backend to the app. Requires `AppState` to be installed from
 /// the same backend (`backend.services()`).
 pub fn install(backend: Arc<Backend>, cx: &mut App) {
+    install_core(backend, cx);
+    install_deferred(cx);
+}
+
+/// Fast startup half of [`install`]: installs the `Integration` global,
+/// preferences (from prefetched settings), MCP hooks, and event pumps without
+/// starting `nw_path_monitor`, `NSWorkspace` observers, or the learning hub
+/// before the first frame.
+pub fn install_core(backend: Arc<Backend>, cx: &mut App) {
     prefs::install(cx);
-    recent::init(cx);
 
     // Mail text sent to the assistant is scanned and codes are cut out.
     set_code_guard(
@@ -157,16 +165,33 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
         });
     });
 
-    // Adaptive polling: wake and network changes come from the platform
-    // observers (the pipeline forwards them to the service); focus and
-    // input are reported from the window below.
+    cx.set_global(Integration {
+        backend,
+        pending_links: Vec::new(),
+        pending_threads: Vec::new(),
+        _tasks: vec![platform_task, confirm_task],
+        _activity: None,
+        _subscriptions: Vec::new(),
+        last_input: None,
+    });
+}
+
+/// Post-first-frame half of [`install`]: network/wake observers, command
+/// recents, keystroke activity tracking, and the learning hub. Idempotent.
+pub fn install_deferred(cx: &mut App) {
+    let Some(backend) = backend(cx) else {
+        return;
+    };
+    if cx.global::<Integration>()._activity.is_some() {
+        return;
+    }
+    recent::init(cx);
     let activity = romail_platform::activity::ActivityObserver::install(
         backend.pipeline.events().clone(),
         romail_platform::activity::ActivityOptions::default(),
     );
     let input = cx.observe_keystrokes(|_, _, cx| note_user_input(cx));
 
-    // Learning: the activity log, the heartbeat timer, Canvas suggestions.
     let pipeline = backend.pipeline.clone();
     crate::ui::learn::install(
         crate::ui::learn::LearnDeps {
@@ -178,15 +203,9 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
         cx,
     );
 
-    cx.set_global(Integration {
-        backend,
-        pending_links: Vec::new(),
-        pending_threads: Vec::new(),
-        _tasks: vec![platform_task, confirm_task],
-        _activity: activity,
-        _subscriptions: vec![input],
-        last_input: None,
-    });
+    let integration = cx.global_mut::<Integration>();
+    integration._activity = Some(activity);
+    integration._subscriptions.push(input);
 }
 
 /// Tell the sync workers about the user's activity (off the UI thread).

@@ -200,6 +200,12 @@ impl Paths {
         self.data_dir.join("memory")
     }
 
+    /// Custom user theme files (`<name>.toml`), discovered alongside the
+    /// built-in themes.
+    pub fn themes_dir(&self) -> PathBuf {
+        self.data_dir.join("themes")
+    }
+
     /// Create `data_dir` (and parents) if needed.
     pub fn ensure(&self) -> Result<()> {
         std::fs::create_dir_all(&self.data_dir)?;
@@ -454,7 +460,18 @@ impl SyncConfig {
 pub struct UiConfig {
     /// `"dark"`, `"light"` or `"system"`.
     pub theme: String,
-    /// Base UI font size in pixels.
+    /// Active colour theme id (one of the built-in themes such as
+    /// `"default"`, `"paper"`, `"nord"`, `"forest"`, `"rose-pine"`, or the
+    /// stem of a `.toml` file in `themes/`). `None` uses `"default"`.
+    #[serde(alias = "palette", alias = "preset")]
+    pub theme_name: Option<String>,
+    /// Optional UI font family override (applies on top of the active theme).
+    /// `None` uses the theme's font (or macOS `.SystemUIFont`).
+    pub font_ui: Option<String>,
+    /// Optional monospace font family override (code blocks, addresses, keys).
+    /// `None` uses the theme's monospace font (or `Menlo`).
+    pub font_mono: Option<String>,
+    /// Reading body font size in pixels (12..=20; default 14).
     pub font_size: u32,
     /// Window translucency (the glass sidebar and chrome): `None` follows
     /// the system's "Reduce transparency" setting, `Some(false)` forces the
@@ -468,6 +485,9 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            theme_name: None,
+            font_ui: None,
+            font_mono: None,
             font_size: 14,
             translucency: None,
             high_contrast: None,

@@ -60,11 +60,22 @@
 //! it: [`Theme::dark`] / [`Theme::light`] / [`Theme::resolve`] are pure and
 //! solid (no glass, built-in accent), so renders are deterministic.
 
+pub mod catalog;
+
+pub use catalog::{
+    ACCENT_SWATCHES, DARK_BG_SWATCHES, DEFAULT_THEME_ID, LIGHT_BG_SWATCHES, PaletteColors,
+    RECOMMENDED_MONO_FONTS, RECOMMENDED_UI_FONTS, ThemePreview, ThemeSpec, builtin_themes,
+    default_theme, delete_custom_theme, discover_themes, ensure_themes_folder, find_builtin,
+    hsla_to_hex, load_theme_by_id, normalize_slug, parse_hex, parse_theme_toml, save_custom_theme,
+};
+
 use gpui::{
     App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, Task, Window, WindowAppearance,
     WindowBackgroundAppearance, hsla, point, px,
 };
 use romail_core::platform::SystemAppearance;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Type scale in pixels. Use with `.text_size(text::SM)`.
@@ -234,8 +245,49 @@ impl ThemeEnv {
     }
 }
 
+/// User-configured font overrides from `[ui]` in `config.toml`. Kept
+/// orthogonal to [`ThemeEnv`] so [`ThemeEnv`] stays `Copy` and font choices
+/// survive switching colour themes or light/dark modes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontOverrides {
+    /// UI font family override (`None` = theme's font or `.SystemUIFont`).
+    pub ui: Option<SharedString>,
+    /// Monospace font family override (`None` = theme's font or `Menlo`).
+    pub mono: Option<SharedString>,
+    /// Reading body font size in pixels (`None` = default 15 px).
+    pub body_size: Option<u32>,
+}
+
+impl FontOverrides {
+    pub fn from_ui_config(ui: &romail_core::config::UiConfig) -> Self {
+        let clean = |s: &Option<String>| -> Option<SharedString> {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| SharedString::from(v.to_owned()))
+        };
+        Self {
+            ui: clean(&ui.font_ui),
+            mono: clean(&ui.font_mono),
+            // `UiConfig::default().font_size` is 14; treat 12..=20 as explicit
+            // reading scale (default 14 maps to 15 px reading body for parity
+            // with existing layout, or any custom size maps cleanly).
+            body_size: (ui.font_size != 14).then_some(ui.font_size.clamp(12, 20)),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Theme {
+    /// Stable theme identifier (`"default"`, `"paper"`, `"nord"`, ...).
+    pub id: SharedString,
+    /// Display name of the active colour theme (`"Default"`, `"Paper"`, ...).
+    pub name: SharedString,
+    /// Full specification of the active colour theme (kept so mode changes
+    /// and system appearance flips rebuild the same theme cleanly).
+    pub spec: Arc<ThemeSpec>,
+    /// Active user font overrides (preserved across theme & mode switches).
+    pub fonts: FontOverrides,
     pub dark: bool,
     /// The mode that produced this palette.
     pub mode: ThemeMode,
@@ -367,6 +419,9 @@ pub struct Theme {
     // ---- typography ----
     pub font_ui: SharedString,
     pub font_mono: SharedString,
+    /// Reading body text size in pixels (default 15 px, configurable via
+    /// Settings → General → Appearance → Reading text size).
+    pub body_font_size: Pixels,
 
     // ---- metrics ----
     /// Height of one thread-list row. The list is a `uniform_list`, so every
@@ -477,56 +532,183 @@ impl Theme {
         Self::build(ThemeMode::Light, false, ThemeEnv::default())
     }
 
-    /// The palette: a pure function of mode, darkness and the system inputs.
+    /// The palette for the built-in Default theme: a pure function of mode,
+    /// darkness and the system inputs.
     pub fn build(mode: ThemeMode, dark: bool, env: ThemeEnv) -> Self {
+        Self::build_from_spec(Arc::new(default_theme()), mode, dark, env)
+    }
+
+    /// Build a complete token palette from any built-in or custom [`ThemeSpec`],
+    /// preserving glass translucency, High Contrast mode, and WCAG AA contrast
+    /// guarantees over any wallpaper.
+    pub fn build_from_spec(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        requested_dark: bool,
+        env: ThemeEnv,
+    ) -> Self {
+        Self::build_with_fonts(spec, mode, requested_dark, env, FontOverrides::default())
+    }
+
+    /// [`Self::build_from_spec`] with user-configured [`FontOverrides`].
+    pub fn build_with_fonts(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        requested_dark: bool,
+        env: ThemeEnv,
+        fonts: FontOverrides,
+    ) -> Self {
+        let dark = spec.resolve_dark(requested_dark);
         let glass = env.translucent;
         let hc = env.high_contrast;
+        let pal = spec.palette(dark);
 
-        // ---- neutral surfaces ----
-        let (background, list, raised) = if dark {
+        // ---- base surfaces (theme overrides fall back to neutral macOS greys) ----
+        let (default_bg, default_list, default_raised) = if dark {
             (grey(0.118, 1.), grey(0.132, 0.95), grey(0.165, 1.))
         } else {
             (grey(1.0, 1.), grey(0.972, 0.95), grey(0.962, 1.))
         };
-        let (sidebar_solid, chrome_solid, panel_solid) = if dark {
+        let (default_sidebar_solid, default_chrome_solid, default_panel_solid) = if dark {
             (grey(0.145, 1.), grey(0.158, 1.), grey(0.172, 1.))
         } else {
             (grey(0.948, 1.), grey(0.962, 1.), grey(0.992, 1.))
         };
+        let background = pal.background.map(|c| c.alpha(1.)).unwrap_or(default_bg);
+        let list_solid = pal
+            .surface
+            .map(|c| c.alpha(1.))
+            .unwrap_or_else(|| default_list.alpha(1.));
+        let list = list_solid.alpha(0.95);
+        let raised = pal
+            .surface_raised
+            .map(|c| c.alpha(1.))
+            .unwrap_or(default_raised);
+        let sidebar_solid = pal
+            .sidebar
+            .map(|c| c.alpha(1.))
+            .unwrap_or(default_sidebar_solid);
+        let chrome_solid = pal
+            .chrome
+            .map(|c| c.alpha(1.))
+            .unwrap_or(default_chrome_solid);
+        let panel_solid = pal
+            .panel
+            .map(|c| c.alpha(1.))
+            .unwrap_or(default_panel_solid);
+
         // Alphas are as low as WCAG AA allows for `text_muted` over the
         // worst backdrop (white behind dark glass, black behind light
         // glass); see `glass_keeps_text_readable_over_any_wallpaper`.
         let (glass_sidebar, glass_chrome, glass_panel) = if dark {
-            (grey(0.10, 0.82), grey(0.125, 0.86), grey(0.172, 1.))
+            let gs = pal.glass_sidebar.unwrap_or_else(|| {
+                if pal.sidebar.is_some() {
+                    sidebar_solid.alpha(0.86)
+                } else {
+                    grey(0.10, 0.82)
+                }
+            });
+            let gc = pal.glass_chrome.unwrap_or_else(|| {
+                if pal.chrome.is_some() {
+                    chrome_solid.alpha(0.89)
+                } else {
+                    grey(0.125, 0.86)
+                }
+            });
+            (gs, gc, panel_solid)
         } else {
-            (grey(0.955, 0.83), grey(0.975, 0.87), grey(0.992, 1.))
+            let gs = pal.glass_sidebar.unwrap_or_else(|| {
+                if pal.sidebar.is_some() {
+                    sidebar_solid.alpha(0.86)
+                } else {
+                    grey(0.955, 0.83)
+                }
+            });
+            let gc = pal.glass_chrome.unwrap_or_else(|| {
+                if pal.chrome.is_some() {
+                    chrome_solid.alpha(0.89)
+                } else {
+                    grey(0.975, 0.87)
+                }
+            });
+            (gs, gc, panel_solid)
         };
-        let surface = if glass { list } else { list.alpha(1.) };
+        let surface = if glass { list } else { list_solid };
         let (sidebar, chrome, panel) = if glass {
             (glass_sidebar, glass_chrome, glass_panel)
         } else {
             (sidebar_solid, chrome_solid, panel_solid)
         };
 
+        // ---- worst-case composited surfaces for contrast verification ----
+        let worst = if dark { WHITE } else { BLACK };
+        let seen = |surfaces: &[Hsla]| -> Vec<Hsla> {
+            surfaces.iter().map(|s| composite(*s, worst)).collect()
+        };
+        let content = seen(&[
+            background,
+            surface,
+            raised,
+            panel,
+            sidebar_solid,
+            chrome_solid,
+            panel_solid,
+        ]);
+        let glassy = seen(&[sidebar, chrome]);
+        let mut all_seen = content.clone();
+        all_seen.extend_from_slice(&glassy);
+
         // ---- text ----
         let (mut text, mut text_muted, mut text_faint) = if dark {
-            (grey(0.93, 1.), grey(0.70, 1.), grey(0.585, 1.))
+            (
+                pal.text.map(|c| c.alpha(1.)).unwrap_or(grey(0.93, 1.)),
+                pal.text_muted.map(|c| c.alpha(1.)).unwrap_or(grey(0.70, 1.)),
+                pal.text_faint
+                    .map(|c| c.alpha(1.))
+                    .unwrap_or(grey(0.585, 1.)),
+            )
         } else {
-            (grey(0.105, 1.), grey(0.33, 1.), grey(0.435, 1.))
+            (
+                pal.text.map(|c| c.alpha(1.)).unwrap_or(grey(0.105, 1.)),
+                pal.text_muted.map(|c| c.alpha(1.)).unwrap_or(grey(0.33, 1.)),
+                pal.text_faint
+                    .map(|c| c.alpha(1.))
+                    .unwrap_or(grey(0.435, 1.)),
+            )
         };
         if hc {
             text = if dark { WHITE } else { BLACK };
             text_faint = text_muted;
             text_muted = if dark { grey(0.84, 1.) } else { grey(0.20, 1.) };
         }
+        // Guarantee WCAG contrast even on custom or tinted palettes.
+        text = ensure_contrast(text, &all_seen, 7.0, dark);
+        text_muted = ensure_contrast(text_muted, &all_seen, 4.5, dark);
+        text_faint = ensure_contrast(text_faint, &content, 4.5, dark);
+        text_faint = ensure_contrast(text_faint, &glassy, 3.0, dark);
 
         // ---- lines and fills: translucent ink, so they sit on any surface ----
         let ink = if dark { WHITE } else { BLACK };
         let line = |normal: f32, strong: f32| ink.alpha(if hc { strong } else { normal });
-        let (border_subtle, border, border_strong) = if dark {
+        let (default_border_subtle, default_border, default_border_strong) = if dark {
             (line(0.055, 0.22), line(0.09, 0.34), line(0.16, 0.55))
         } else {
             (line(0.055, 0.25), line(0.10, 0.38), line(0.17, 0.60))
+        };
+        let border_subtle = if hc {
+            default_border_subtle
+        } else {
+            pal.border_subtle.unwrap_or(default_border_subtle)
+        };
+        let border = if hc {
+            default_border
+        } else {
+            pal.border.unwrap_or(default_border)
+        };
+        let border_strong = if hc {
+            default_border_strong
+        } else {
+            pal.border_strong.unwrap_or(default_border_strong)
         };
         let (surface_hover, surface_active, selection_inactive) = if dark {
             (ink.alpha(0.06), ink.alpha(0.10), ink.alpha(0.10))
@@ -546,27 +728,18 @@ impl Theme {
         };
 
         // ---- accent ----
-        // What text is drawn on, as the eye sees it: each surface over the
-        // backdrop that is worst for this palette's text.
-        let worst = if dark { WHITE } else { BLACK };
-        let seen = |surfaces: &[Hsla]| -> Vec<Hsla> {
-            surfaces.iter().map(|s| composite(*s, worst)).collect()
-        };
-        let content = seen(&[
-            background,
-            surface,
-            raised,
-            panel,
-            sidebar_solid,
-            chrome_solid,
-            panel_solid,
-        ]);
-        let glassy = seen(&[sidebar, chrome]);
-        let system = env.accent.unwrap_or(if dark {
+        let default_accent = if dark {
             hsla(211. / 360., 1.0, 0.52, 1.)
         } else {
             hsla(211. / 360., 1.0, 0.50, 1.)
-        });
+        };
+        let system = if let Some(theme_accent) = pal.accent {
+            theme_accent
+        } else if spec.uses_system_accent {
+            env.accent.unwrap_or(default_accent)
+        } else {
+            default_accent
+        };
         let system = Hsla { a: 1., ..system };
         // As text and icons: readable on the content surfaces (AA), and at
         // least "large text" readable on glass over the worst backdrop.
@@ -581,7 +754,7 @@ impl Theme {
             ..accent
         };
         // As a fill: white text when the hue allows it, dark text otherwise
-        // (yellow, light graphite).
+        // (yellow, light graphite, bright frost).
         let dark_ink = grey(0.08, 1.);
         let (accent_fill, text_on_accent) = {
             let darkened = ensure_contrast(system, &[WHITE], 4.5, false);
@@ -603,38 +776,57 @@ impl Theme {
         // The cursor row: an opaque wash of the accent's hue whose lightness
         // is set so `text_muted` (snippets, dates) still meets AA on it,
         // whatever the hue and whatever is behind the surface.
-        let selection = ensure_contrast(
+        let base_selection = pal.selection.map(|c| c.alpha(1.)).unwrap_or_else(|| {
             if dark {
                 hsla(system.h, system.s.min(0.62) * 0.85, 0.27, 1.)
             } else {
                 hsla(system.h, system.s.min(0.95), 0.905, 1.)
-            },
-            &[text_muted],
-            4.6,
-            !dark,
-        );
+            }
+        });
+        let selection = ensure_contrast(base_selection, &[text_muted], 4.6, !dark);
 
         let mut semantic = if dark {
             [
-                hsla(3. / 360., 0.92, 0.66, 1.),
-                hsla(36. / 360., 0.92, 0.60, 1.),
-                hsla(140. / 360., 0.55, 0.56, 1.),
-                hsla(46. / 360., 0.96, 0.58, 1.),
+                pal.danger.unwrap_or(hsla(3. / 360., 0.92, 0.66, 1.)),
+                pal.warning.unwrap_or(hsla(36. / 360., 0.92, 0.60, 1.)),
+                pal.success.unwrap_or(hsla(140. / 360., 0.55, 0.56, 1.)),
+                pal.star.unwrap_or(hsla(46. / 360., 0.96, 0.58, 1.)),
             ]
         } else {
             [
-                hsla(3. / 360., 0.78, 0.46, 1.),
-                hsla(30. / 360., 0.94, 0.36, 1.),
-                hsla(142. / 360., 0.64, 0.29, 1.),
-                hsla(40. / 360., 0.96, 0.44, 1.),
+                pal.danger.unwrap_or(hsla(3. / 360., 0.78, 0.46, 1.)),
+                pal.warning.unwrap_or(hsla(30. / 360., 0.94, 0.36, 1.)),
+                pal.success.unwrap_or(hsla(142. / 360., 0.64, 0.29, 1.)),
+                pal.star.unwrap_or(hsla(40. / 360., 0.96, 0.44, 1.)),
             ]
         };
         for color in &mut semantic[..3] {
-            *color = ensure_contrast(*color, &content, 4.5, dark);
+            *color = ensure_contrast(color.alpha(1.), &content, 4.5, dark);
         }
         let [danger, warning, success, star] = semantic;
 
+        let account_colors = pal
+            .account_colors
+            .clone()
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(|| account_palette(dark));
+        let font_ui = fonts
+            .ui
+            .clone()
+            .or_else(|| pal.font_ui.clone())
+            .unwrap_or_else(|| ".SystemUIFont".into());
+        let font_mono = fonts
+            .mono
+            .clone()
+            .or_else(|| pal.font_mono.clone())
+            .unwrap_or_else(|| "Menlo".into());
+        let body_font_size = px(fonts.body_size.map_or(15., |s| s.clamp(12, 20) as f32));
+
         Self {
+            id: SharedString::from(spec.id.clone()),
+            name: SharedString::from(spec.name.clone()),
+            spec,
+            fonts,
             dark,
             mode,
             env,
@@ -697,9 +889,10 @@ impl Theme {
             warning,
             success,
             star,
-            account_colors: account_palette(dark),
-            font_ui: ".SystemUIFont".into(),
-            font_mono: "Menlo".into(),
+            account_colors,
+            font_ui,
+            font_mono,
+            body_font_size,
             row_height: px(54.),
             compact_row_height: px(28.),
             sidebar_width: px(224.),
@@ -716,6 +909,31 @@ impl Theme {
         Self::build(mode, mode.is_dark(appearance), ThemeEnv::default())
     }
 
+    /// The solid palette for a specific [`ThemeSpec`], `mode`, and font overrides.
+    pub fn resolve_with_fonts(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        appearance: WindowAppearance,
+        fonts: FontOverrides,
+    ) -> Self {
+        Self::build_with_fonts(
+            spec,
+            mode,
+            mode.is_dark(appearance),
+            ThemeEnv::default(),
+            fonts,
+        )
+    }
+
+    /// The solid palette for a specific [`ThemeSpec`] and `mode`.
+    pub fn resolve_with_spec(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        appearance: WindowAppearance,
+    ) -> Self {
+        Self::resolve_with_fonts(spec, mode, appearance, FontOverrides::default())
+    }
+
     /// The palette for `mode` under the system's settings and the user's
     /// overrides (`UiConfig::translucency`, `UiConfig::high_contrast`).
     pub fn from_system(
@@ -724,21 +942,65 @@ impl Theme {
         translucency: Option<bool>,
         high_contrast: Option<bool>,
     ) -> Self {
+        Self::from_system_with_spec(
+            Arc::new(default_theme()),
+            mode,
+            system,
+            translucency,
+            high_contrast,
+        )
+    }
+
+    /// [`Self::from_system`] for an explicit [`ThemeSpec`] and font overrides.
+    pub fn from_system_with_fonts(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        system: &SystemAppearance,
+        translucency: Option<bool>,
+        high_contrast: Option<bool>,
+        fonts: FontOverrides,
+    ) -> Self {
         let dark = match mode {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
             ThemeMode::System => system.dark,
         };
-        Self::build(
+        Self::build_with_fonts(
+            spec,
             mode,
             dark,
             ThemeEnv::from_system(system, translucency, high_contrast),
+            fonts,
+        )
+    }
+
+    /// [`Self::from_system`] for an explicit [`ThemeSpec`].
+    pub fn from_system_with_spec(
+        spec: Arc<ThemeSpec>,
+        mode: ThemeMode,
+        system: &SystemAppearance,
+        translucency: Option<bool>,
+        high_contrast: Option<bool>,
+    ) -> Self {
+        Self::from_system_with_fonts(
+            spec,
+            mode,
+            system,
+            translucency,
+            high_contrast,
+            FontOverrides::default(),
         )
     }
 
     /// The same palette with other system inputs.
     pub fn with_env(&self, env: ThemeEnv) -> Self {
-        Self::build(self.mode, self.dark, env)
+        Self::build_with_fonts(
+            self.spec.clone(),
+            self.mode,
+            self.dark,
+            env,
+            self.fonts.clone(),
+        )
     }
 
     /// The active theme. Panics if [`Theme::install`] has not run, which is a
@@ -751,15 +1013,80 @@ impl Theme {
         cx.set_global(theme);
     }
 
-    /// Switch mode at runtime (settings, `ToggleTheme`). Keeps the system
-    /// inputs (accent, glass, contrast).
+    /// Switch mode at runtime (settings, `ToggleTheme`). Keeps the active
+    /// colour theme, font overrides, and system inputs (accent, glass, contrast).
     pub fn set_mode(mode: ThemeMode, cx: &mut App) {
-        let env = cx.try_global::<Theme>().map(|t| t.env).unwrap_or_default();
+        let (spec, env, fonts) = cx
+            .try_global::<Theme>()
+            .map(|t| (t.spec.clone(), t.env, t.fonts.clone()))
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(default_theme()),
+                    ThemeEnv::default(),
+                    FontOverrides::default(),
+                )
+            });
         let dark = match (mode, cx.try_global::<SystemFollower>()) {
             (ThemeMode::System, Some(follower)) => follower.last.dark,
             _ => mode.is_dark(cx.window_appearance()),
         };
-        Self::apply(Self::build(mode, dark, env), cx);
+        Self::apply(Self::build_with_fonts(spec, mode, dark, env, fonts), cx);
+    }
+
+    /// Switch the active colour theme at runtime. Keeps the current mode
+    /// (System / Light / Dark), font overrides, and system inputs.
+    pub fn set_spec(spec: Arc<ThemeSpec>, cx: &mut App) {
+        let (mode, env, fonts) = cx
+            .try_global::<Theme>()
+            .map(|t| (t.mode, t.env, t.fonts.clone()))
+            .unwrap_or_default();
+        let dark = match (mode, cx.try_global::<SystemFollower>()) {
+            (ThemeMode::System, Some(follower)) => follower.last.dark,
+            _ => mode.is_dark(cx.window_appearance()),
+        };
+        Self::apply(Self::build_with_fonts(spec, mode, dark, env, fonts), cx);
+    }
+
+    /// Update the user's font overrides at runtime, keeping the active colour
+    /// theme, mode, and system inputs.
+    pub fn set_fonts(fonts: FontOverrides, cx: &mut App) {
+        let (spec, mode, env, dark) = cx
+            .try_global::<Theme>()
+            .map(|t| (t.spec.clone(), t.mode, t.env, t.dark))
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(default_theme()),
+                    ThemeMode::default(),
+                    ThemeEnv::default(),
+                    false,
+                )
+            });
+        Self::apply(Self::build_with_fonts(spec, mode, dark, env, fonts), cx);
+    }
+
+    /// Switch to the theme named `id` (built-in or custom in `themes_dir`).
+    /// Falls back to Default if `id` is not found; returns the applied spec.
+    pub fn set_by_id(id: &str, themes_dir: Option<&Path>, cx: &mut App) -> Arc<ThemeSpec> {
+        let spec = Arc::new(load_theme_by_id(id, themes_dir).unwrap_or_else(default_theme));
+        Self::set_spec(spec.clone(), cx);
+        spec
+    }
+
+    /// Cycle to the next available colour theme (built-in + custom). Returns
+    /// the newly applied [`ThemeSpec`].
+    pub fn cycle_theme(themes_dir: Option<&Path>, cx: &mut App) -> Arc<ThemeSpec> {
+        let all = discover_themes(themes_dir);
+        let current_id = cx
+            .try_global::<Theme>()
+            .map(|t| t.id.as_ref())
+            .unwrap_or(DEFAULT_THEME_ID);
+        let next_index = all
+            .iter()
+            .position(|t| t.id == current_id)
+            .map_or(0, |i| (i + 1) % all.len());
+        let spec = Arc::new(all.into_iter().nth(next_index).unwrap_or_else(default_theme));
+        Self::set_spec(spec.clone(), cx);
+        spec
     }
 
     /// Called when the window's appearance flips. No-op unless the mode is
@@ -769,15 +1096,22 @@ impl Theme {
         if current.mode != ThemeMode::System {
             return;
         }
-        let dark = ThemeMode::System.is_dark(window.appearance());
+        let requested_dark = ThemeMode::System.is_dark(window.appearance());
+        let dark = current.spec.resolve_dark(requested_dark);
         if dark != current.dark {
-            let theme = Self::build(ThemeMode::System, dark, current.env);
+            let theme = Self::build_with_fonts(
+                current.spec.clone(),
+                ThemeMode::System,
+                requested_dark,
+                current.env,
+                current.fonts.clone(),
+            );
             Self::apply(theme, cx);
         }
     }
 
     /// The system's settings changed (`PlatformEvent::AppearanceChanged`):
-    /// rebuild with the current mode and the stored overrides.
+    /// rebuild with the current theme, mode, fonts and stored overrides.
     pub fn apply_system(system: &SystemAppearance, cx: &mut App) {
         let (translucency, high_contrast) = cx
             .try_global::<SystemFollower>()
@@ -786,9 +1120,18 @@ impl Theme {
         if cx.has_global::<SystemFollower>() {
             cx.global_mut::<SystemFollower>().last = system.clone();
         }
-        let mode = cx.try_global::<Theme>().map(|t| t.mode).unwrap_or_default();
+        let (spec, mode, fonts) = cx
+            .try_global::<Theme>()
+            .map(|t| (t.spec.clone(), t.mode, t.fonts.clone()))
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(default_theme()),
+                    ThemeMode::default(),
+                    FontOverrides::default(),
+                )
+            });
         Self::apply(
-            Self::from_system(mode, system, translucency, high_contrast),
+            Self::from_system_with_fonts(spec, mode, system, translucency, high_contrast, fonts),
             cx,
         );
     }
@@ -951,16 +1294,33 @@ struct SystemFollower {
 
 impl Global for SystemFollower {}
 
-/// Adopt the system's appearance now (dark/light, accent colour, Reduce
-/// Transparency, Increase Contrast, Reduce Motion) and rebuild the theme on
-/// every later change. `translucency` / `high_contrast` are the user's
-/// overrides from `UiConfig` (`None` follows the system). Idempotent; call
-/// it before the main window is created so [`Theme::window_background`] is
-/// already right for `WindowOptions`. Main thread only (it is the app
-/// thread). Not called by tests: they keep the deterministic solid palette.
-pub fn follow_system(translucency: Option<bool>, high_contrast: Option<bool>, cx: &mut App) {
+/// Read the current system appearance once (no notification observers yet)
+/// and install the matching theme. Call [`watch_system`] after the first frame
+/// to start observing live changes without paying for
+/// `NSDistributedNotificationCenter` IPC before the window paints.
+pub fn apply_system_snapshot(translucency: Option<bool>, high_contrast: Option<bool>, cx: &mut App) {
     if cx.has_global::<SystemFollower>() {
         set_overrides(translucency, high_contrast, cx);
+        return;
+    }
+    let system = romail_platform::appearance::read();
+    cx.set_global(SystemFollower {
+        last: system.clone(),
+        translucency,
+        high_contrast,
+        _source: None,
+        _task: None,
+    });
+    Theme::apply_system(&system, cx);
+}
+
+/// Start watching the system appearance for live changes. Call after the first
+/// frame when [`apply_system_snapshot`] was used at startup. Idempotent.
+pub fn watch_system(cx: &mut App) {
+    let already_watching = cx
+        .try_global::<SystemFollower>()
+        .is_some_and(|f| f._source.is_some());
+    if already_watching {
         return;
     }
     let events = std::sync::Arc::new(romail_core::event::EventBus::default());
@@ -974,14 +1334,40 @@ pub fn follow_system(translucency: Option<bool>, high_contrast: Option<bool>, cx
             }
         }
     });
-    cx.set_global(SystemFollower {
-        last: system.clone(),
-        translucency,
-        high_contrast,
-        _source: Some(source),
-        _task: Some(task),
-    });
-    Theme::apply_system(&system, cx);
+    if cx.has_global::<SystemFollower>() {
+        let changed = {
+            let follower = cx.global_mut::<SystemFollower>();
+            let changed = follower.last != system;
+            follower.last = system.clone();
+            follower._source = Some(source);
+            follower._task = Some(task);
+            changed
+        };
+        if changed {
+            Theme::apply_system(&system, cx);
+        }
+    } else {
+        cx.set_global(SystemFollower {
+            last: system.clone(),
+            translucency: None,
+            high_contrast: None,
+            _source: Some(source),
+            _task: Some(task),
+        });
+        Theme::apply_system(&system, cx);
+    }
+}
+
+/// Adopt the system's appearance now (dark/light, accent colour, Reduce
+/// Transparency, Increase Contrast, Reduce Motion) and rebuild the theme on
+/// every later change. `translucency` / `high_contrast` are the user's
+/// overrides from `UiConfig` (`None` follows the system). Idempotent; call
+/// it before the main window is created so [`Theme::window_background`] is
+/// already right for `WindowOptions`. Main thread only (it is the app
+/// thread). Not called by tests: they keep the deterministic solid palette.
+pub fn follow_system(translucency: Option<bool>, high_contrast: Option<bool>, cx: &mut App) {
+    apply_system_snapshot(translucency, high_contrast, cx);
+    watch_system(cx);
 }
 
 /// Change the user's overrides (Settings: "Translucent sidebar", "Increase
@@ -1435,5 +1821,255 @@ mod tests {
             "colour literals in views:\n{}",
             found.join("\n")
         );
+    }
+
+    #[test]
+    fn five_builtin_themes_exist_and_meet_wcag_aa_in_all_variants() {
+        let builtins = builtin_themes();
+        assert_eq!(builtins.len(), 5, "five default themes");
+        let ids: Vec<&str> = builtins.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["default", "paper", "nord", "forest", "rose-pine"]);
+
+        for spec in builtins {
+            let spec = Arc::new(spec);
+            for dark in [true, false] {
+                for translucent in [false, true] {
+                    for high_contrast in [false, true] {
+                        let theme = Theme::build_from_spec(
+                            spec.clone(),
+                            if dark {
+                                ThemeMode::Dark
+                            } else {
+                                ThemeMode::Light
+                            },
+                            dark,
+                            ThemeEnv {
+                                accent: None,
+                                translucent,
+                                high_contrast,
+                                reduce_motion: false,
+                                reduce_transparency: false,
+                            },
+                        );
+                        let which = format!(
+                            "theme={} dark={dark} glass={translucent} hc={high_contrast}",
+                            spec.id
+                        );
+                        assert_eq!(theme.id.as_ref(), spec.id.as_str());
+                        assert_eq!(theme.name.as_ref(), spec.name.as_str());
+                        assert_eq!(theme.dark, dark);
+                        assert_eq!(theme.account_colors.len(), 8);
+
+                        for (name, surface) in seen_surfaces(&theme) {
+                            let on = |color: Hsla| contrast_ratio(color, surface);
+                            assert!(
+                                on(theme.text) >= 7.0,
+                                "text on {name} is {:.2}: {which}",
+                                on(theme.text)
+                            );
+                            assert!(
+                                on(theme.text_muted) >= 4.5,
+                                "text_muted on {name} is {:.2}: {which}",
+                                on(theme.text_muted)
+                            );
+                            assert!(
+                                on(theme.text_faint) >= 3.0,
+                                "text_faint on {name} is {:.2}: {which}",
+                                on(theme.text_faint)
+                            );
+                            assert!(
+                                on(theme.accent) >= 3.0,
+                                "accent on {name} is {:.2}: {which}",
+                                on(theme.accent)
+                            );
+                            for fill in [
+                                theme.selection,
+                                theme.selection_inactive,
+                                theme.surface_active,
+                            ] {
+                                let selected = composite(fill, surface);
+                                assert!(
+                                    contrast_ratio(theme.text, selected) >= 4.5,
+                                    "text on selected {name} is {:.2}: {which}",
+                                    contrast_ratio(theme.text, selected)
+                                );
+                            }
+                        }
+
+                        for surface in [theme.background, theme.surface_raised, theme.panel_solid] {
+                            for (name, color) in [
+                                ("accent", theme.accent),
+                                ("danger", theme.danger),
+                                ("warning", theme.warning),
+                                ("success", theme.success),
+                                ("text_faint", theme.text_faint),
+                            ] {
+                                assert!(
+                                    contrast_ratio(color, surface) >= 4.5,
+                                    "{name} on content is {:.2}: {which}",
+                                    contrast_ratio(color, surface)
+                                );
+                            }
+                        }
+                        assert!(
+                            contrast_ratio(theme.text_on_accent, theme.accent_fill) >= 4.5,
+                            "text_on_accent on accent_fill: {which}"
+                        );
+                        assert!(
+                            contrast_ratio(theme.text_on_accent, theme.accent_fill_hover) >= 4.0,
+                            "text_on_accent on accent_fill_hover: {which}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn custom_toml_themes_parse_discover_and_enforce_contrast() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_themes_folder(dir.path()).unwrap();
+        assert!(dir.path().join("example.toml.sample").is_file());
+
+        // Single-polarity dark theme with inferred dark appearance.
+        std::fs::write(
+            dir.path().join("midnight-amber.toml"),
+            r##"
+name = "Midnight Amber"
+description = "Warm dark studio"
+author = "Tester"
+background = "#141312"
+surface = "#1a1816"
+accent = "#f0a030"
+font_mono = "JetBrains Mono"
+"##,
+        )
+        .unwrap();
+
+        // Adaptive theme with both [light] and [dark].
+        std::fs::write(
+            dir.path().join("ocean.toml"),
+            r##"
+name = "Ocean"
+[light]
+background = "#f4f9fb"
+accent = "#0077b6"
+[dark]
+background = "#0e1a22"
+accent = "#48cae4"
+"##,
+        )
+        .unwrap();
+
+        // Invalid theme file is ignored cleanly.
+        std::fs::write(dir.path().join("broken.toml"), "accent = \"not-hex\"").unwrap();
+
+        let all = discover_themes(Some(dir.path()));
+        assert_eq!(all.len(), 7, "5 built-in + 2 valid custom");
+        assert!(all.iter().any(|t| t.id == "midnight-amber" && !t.builtin));
+        assert!(all.iter().any(|t| t.id == "ocean" && !t.builtin));
+
+        let amber = load_theme_by_id("midnight-amber", Some(dir.path())).unwrap();
+        assert_eq!(amber.forced_dark, Some(true));
+        let built = Theme::build_from_spec(
+            Arc::new(amber),
+            ThemeMode::Light,
+            false,
+            ThemeEnv::default(),
+        );
+        assert!(built.dark, "dark-only custom theme stays dark");
+        assert_eq!(built.font_mono.as_ref(), "JetBrains Mono");
+        assert!(contrast_ratio(built.text, built.background) >= 7.0);
+        assert!(contrast_ratio(built.accent, built.background) >= 4.5);
+
+        let ocean = load_theme_by_id("ocean", Some(dir.path())).unwrap();
+        assert_eq!(ocean.forced_dark, None);
+        let ocean = Arc::new(ocean);
+        let light = Theme::build_from_spec(
+            ocean.clone(),
+            ThemeMode::Light,
+            false,
+            ThemeEnv::default(),
+        );
+        let dark = Theme::build_from_spec(ocean, ThemeMode::Dark, true, ThemeEnv::default());
+        assert!(!light.dark && dark.dark);
+        assert_ne!(light.background, dark.background);
+
+        assert!(parse_theme_toml("bad", "background = 'nope'").is_err());
+        assert!(parse_theme_toml("bad", "appearance = 'neon'").is_err());
+    }
+
+    #[gpui::test]
+    fn switching_colour_theme_and_mode_preserve_each_other(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let env = ThemeEnv {
+                translucent: true,
+                high_contrast: false,
+                reduce_motion: true,
+                ..ThemeEnv::default()
+            };
+            Theme::install(Theme::build(ThemeMode::Dark, true, env), cx);
+            assert_eq!(Theme::get(cx).id.as_ref(), DEFAULT_THEME_ID);
+
+            Theme::set_by_id("nord", None, cx);
+            let theme = Theme::get(cx);
+            assert_eq!(theme.id.as_ref(), "nord");
+            assert!(theme.dark && theme.glass && theme.reduce_motion);
+
+            Theme::set_mode(ThemeMode::Light, cx);
+            let theme = Theme::get(cx);
+            assert_eq!(theme.id.as_ref(), "nord", "mode change keeps colour theme");
+            assert!(!theme.dark && theme.glass);
+
+            let next = Theme::cycle_theme(None, cx);
+            assert_eq!(next.id, "forest");
+            assert_eq!(Theme::get(cx).id.as_ref(), "forest");
+            assert!(!Theme::get(cx).dark);
+        });
+    }
+
+    #[test]
+    fn custom_theme_toml_round_trips_and_saves_and_deletes_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = ThemeSpec {
+            id: "studio-warm".into(),
+            name: "Studio Warm".into(),
+            description: "Hand-built theme".into(),
+            author: Some("Alex".into()),
+            builtin: false,
+            uses_system_accent: false,
+            forced_dark: Some(true),
+            light: PaletteColors::default(),
+            dark: PaletteColors {
+                background: parse_hex("#181614"),
+                surface: parse_hex("#201d1a"),
+                sidebar: parse_hex("#1c1917"),
+                text: parse_hex("#f2ece2"),
+                accent: parse_hex("#e07c54"),
+                font_ui: Some("Georgia".into()),
+                font_mono: Some("JetBrains Mono".into()),
+                ..PaletteColors::default()
+            },
+        };
+        let path = save_custom_theme(dir.path(), &spec).unwrap();
+        assert!(path.is_file());
+        let loaded = load_theme_by_id("studio-warm", Some(dir.path())).unwrap();
+        assert_eq!(loaded.name, "Studio Warm");
+        assert_eq!(loaded.forced_dark, Some(true));
+        assert_eq!(loaded.dark.font_ui.as_deref(), Some("Georgia"));
+        assert_eq!(loaded.dark.font_mono.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(
+            hsla_to_hex(loaded.dark.accent.unwrap()),
+            "#e07c54"
+        );
+
+        // Built-in names cannot be overwritten or deleted.
+        let mut bad = spec.clone();
+        bad.id = "nord".into();
+        assert!(save_custom_theme(dir.path(), &bad).is_err());
+        assert!(delete_custom_theme(dir.path(), "nord").is_err());
+
+        delete_custom_theme(dir.path(), "studio-warm").unwrap();
+        assert!(!path.exists());
     }
 }

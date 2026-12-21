@@ -554,15 +554,28 @@ impl BackendParts {
     /// application finishes launching (the notification delegate has to
     /// exist by then to receive the click that launched the app).
     pub fn native(config: &AppConfig) -> BackendParts {
+        let events = Arc::new(EventBus::new());
+        let notifier = Arc::new(romail_platform::notifications::UserNotifier::new(
+            events.clone(),
+        ));
+        Self::native_with(config, events, notifier)
+    }
+
+    /// Build the real platform services from an already-created event bus and
+    /// notifier (so `UserNotifier` can be installed on the main thread while
+    /// the rest of [`Backend::open`] runs on a background thread in parallel
+    /// with GPUI startup).
+    pub fn native_with(
+        config: &AppConfig,
+        events: Arc<EventBus<romail_core::platform::PlatformEvent>>,
+        notifier: Arc<dyn romail_core::platform::Notifier>,
+    ) -> BackendParts {
         use romail_platform::clipboard::Pasteboard;
         use romail_platform::notch::NotchPanel;
-        use romail_platform::notifications::UserNotifier;
         use romail_platform::otp::Extractor;
 
-        let events = Arc::new(EventBus::new());
         let clipboard: Arc<dyn Clipboard> = Arc::new(Pasteboard::general());
         let notch = NotchPanel::new(events.clone()).with_clipboard(clipboard.clone());
-        let notifier = UserNotifier::new(events.clone());
 
         // Demo data never reaches the real Keychain or the real widget: the
         // widget's snapshot path is fixed, so only the instance that owns the
@@ -624,7 +637,7 @@ impl BackendParts {
                 scanner: Arc::new(Extractor::new()),
                 clipboard,
                 notch: Arc::new(notch),
-                notifier: Arc::new(notifier),
+                notifier,
                 widget,
                 // Once per process; a second backend in the same process
                 // (never in the app) simply has no signal guard.
@@ -713,8 +726,10 @@ impl Backend {
     ) -> Result<Backend> {
         config.paths.ensure()?;
         let store = Arc::new(SqliteStore::open(config.paths.database_file())?);
-        // The first page query then finds an open reader (P1).
-        {
+        // When the startup thread is about to prefetch on this same thread,
+        // skip spawning a competing warm-reader thread (which would open a
+        // duplicate reader connection).
+        if !crate::startup::launching() {
             let warm = store.clone();
             let _ = std::thread::Builder::new()
                 .name("romail-db-warm".into())
@@ -800,6 +815,8 @@ impl Backend {
         if self.started.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        self.learning.reload_rules();
+        romail_platform::otp::Extractor::warm();
         self.pipeline
             .spawn()
             .map_err(|e| Error::Internal(format!("cannot start the platform thread: {e}")))?;

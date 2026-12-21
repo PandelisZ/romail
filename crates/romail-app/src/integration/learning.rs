@@ -104,6 +104,14 @@ pub struct Told {
     pub existing: ExistingMail,
 }
 
+/// The learned rules, and the ones the pipeline applies.
+#[derive(Clone, Default)]
+struct Rules {
+    all: Vec<LearnedRule>,
+    /// Not paused.
+    active: Vec<LearnedRule>,
+}
+
 pub struct LearningStack {
     pub learn: Arc<dyn LearningStore>,
     pub mail: Arc<dyn MailStore>,
@@ -116,10 +124,11 @@ pub struct LearningStack {
     ai: Option<Arc<dyn AiEngine>>,
     /// Whether Roder is busy with something the user asked for.
     busy: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// The learned rules (reloaded after every change).
-    rules: RwLock<Vec<LearnedRule>>,
-    /// The ones the pipeline applies (not paused).
-    active: RwLock<Vec<LearnedRule>>,
+    /// The learned rules, and the ones the pipeline applies (not paused);
+    /// reloaded after every change. `None` until first read or
+    /// [`Self::reload_rules`], so startup never blocks on SQLite before the
+    /// first frame.
+    rules: RwLock<Option<Rules>>,
     /// One beat at a time.
     beating: Mutex<()>,
     /// Signalled after a beat changed what is shown (the UI listens; at
@@ -150,8 +159,6 @@ impl LearningStack {
             },
             record,
         );
-        let rules = learn.list_rules().unwrap_or_default();
-        let active = stats::active(learn.as_ref(), &rules);
         Self {
             learn,
             mail,
@@ -161,8 +168,7 @@ impl LearningStack {
             config,
             ai,
             busy,
-            rules: RwLock::new(rules),
-            active: RwLock::new(active),
+            rules: RwLock::new(None),
             beating: Mutex::new(()),
             changed: async_channel::bounded(1),
         }
@@ -237,15 +243,27 @@ impl LearningStack {
 
     /// Read the rules again (after a change made elsewhere).
     pub fn reload_rules(&self) {
-        if let Ok(rules) = self.learn.list_rules() {
-            *self.active.write() = stats::active(self.learn.as_ref(), &rules);
-            *self.rules.write() = rules;
+        if let Ok(all) = self.learn.list_rules() {
+            let active = stats::active(self.learn.as_ref(), &all);
+            *self.rules.write() = Some(Rules { all, active });
         }
+    }
+
+    /// The rules, read from the store on first use.
+    fn current_rules(&self) -> Rules {
+        if let Some(rules) = self.rules.read().as_ref() {
+            return rules.clone();
+        }
+        let all = self.learn.list_rules().unwrap_or_default();
+        let active = stats::active(self.learn.as_ref(), &all);
+        let loaded = Rules { all, active };
+        *self.rules.write() = Some(loaded.clone());
+        loaded
     }
 
     pub fn snapshot(&self, now: Timestamp) -> LearnSnapshot {
         let all = self.learn.list_suggestions().unwrap_or_default();
-        let rules = self.rules.read().clone();
+        let rules = self.current_rules().all;
         let mut capabilities = std::collections::HashMap::new();
         let rule_rows = rules
             .iter()
@@ -384,11 +402,10 @@ impl LearningStack {
     /// suggestion `id` (accepted or typed), applied once; undone with it.
     pub fn apply_existing(&self, id: &str) -> Result<usize> {
         let rules: Vec<LearnedRule> = self
-            .rules
-            .read()
-            .iter()
+            .current_rules()
+            .all
+            .into_iter()
             .filter(|r| r.suggestion.as_deref() == Some(id))
-            .cloned()
             .collect();
         if rules.is_empty() {
             return Err(romail_core::Error::NotFound("that rule is gone".into()));
@@ -609,11 +626,10 @@ impl LearningStack {
     /// Gmail account (only when the user asks; never automatic).
     pub fn save_gmail_filter(&self, id: i64) -> Result<()> {
         let rule = self
-            .rules
-            .read()
-            .iter()
+            .current_rules()
+            .all
+            .into_iter()
             .find(|r| r.id == id)
-            .cloned()
             .ok_or_else(|| romail_core::Error::NotFound("that rule is gone".into()))?;
         let caps = self.service.account_capabilities(rule.account).ok();
         if let GmailFilter::Unavailable(why) = gmail_availability(caps.as_ref()) {
@@ -682,7 +698,7 @@ impl LearningStack {
     /// Apply the learned rules to mail that just arrived (pipeline thread).
     /// Returns the conversations that left the Inbox (not announced).
     pub fn on_new_mail(&self, messages: &[Message]) -> HashSet<ThreadKey> {
-        let rules = self.active.read().clone();
+        let rules = self.current_rules().active;
         if rules.is_empty() {
             return HashSet::new();
         }

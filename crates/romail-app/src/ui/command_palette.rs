@@ -87,6 +87,11 @@ pub enum PaletteTarget {
     /// `None` is the unified view.
     Account(Option<AccountId>),
     Thread(ThreadKey),
+    /// Switch to a colour theme by id.
+    Theme(String),
+    /// Jump into Settings > General on a specific appearance row (e.g. create
+    /// a custom theme or pick a font) and activate it immediately.
+    SettingsStart(crate::ui::settings::rows::RowId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +478,61 @@ impl CommandPalette {
         };
         items.sort_by_key(|item| order(item).unwrap_or(usize::MAX));
 
+        // Colour themes (5 built-in + custom themes from `<data_dir>/themes/`).
+        let themes_dir = crate::ui::settings::themes_dir(cx);
+        for spec in crate::theme::discover_themes(themes_dir.as_deref()) {
+            let active = spec.id == theme.id.as_ref();
+            let preview = spec.preview(theme.dark, theme.env.accent);
+            items.push(PaletteItem {
+                target: PaletteTarget::Theme(spec.id),
+                title: format!("Theme: {}", spec.name),
+                detail: if active {
+                    format!("Active · {}", spec.description)
+                } else {
+                    spec.description
+                },
+                keys: String::new(),
+                kind: Kind::Command,
+                icon: IconName::Dot,
+                color: Some(preview.accent),
+                recent: false,
+                thread_scoped: false,
+            });
+        }
+        items.push(PaletteItem {
+            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::CreateCustomTheme),
+            title: "Theme: Create custom theme…".to_owned(),
+            detail: "Appearance · build your own theme with live preview".to_owned(),
+            keys: String::new(),
+            kind: Kind::Command,
+            icon: IconName::Plus,
+            color: None,
+            recent: false,
+            thread_scoped: false,
+        });
+        items.push(PaletteItem {
+            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::FontUi),
+            title: "Font: Change interface font…".to_owned(),
+            detail: "Appearance · pick any font installed on this Mac".to_owned(),
+            keys: String::new(),
+            kind: Kind::Command,
+            icon: IconName::Text,
+            color: None,
+            recent: false,
+            thread_scoped: false,
+        });
+        items.push(PaletteItem {
+            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::FontMono),
+            title: "Font: Change monospace font…".to_owned(),
+            detail: "Appearance · code blocks and preformatted mail".to_owned(),
+            keys: String::new(),
+            kind: Kind::Command,
+            icon: IconName::Code,
+            color: None,
+            recent: false,
+            thread_scoped: false,
+        });
+
         // Shared labels, then labels per account.
         for shared in mailbox.shared_labels() {
             items.push(PaletteItem {
@@ -797,6 +857,30 @@ impl CommandPalette {
             PaletteTarget::Thread(key) => {
                 cx.emit(DismissEvent);
                 open_thread(&self.mailbox, key, window, cx);
+            }
+            PaletteTarget::Theme(id) => {
+                cx.emit(DismissEvent);
+                let spec = crate::ui::settings::set_color_theme(&id, cx);
+                crate::ui::components::toast::show(
+                    crate::ui::components::toast::Toast::new(format!(
+                        "Colour theme: {}",
+                        spec.name
+                    )),
+                    cx,
+                );
+            }
+            PaletteTarget::SettingsStart(row) => {
+                cx.emit(DismissEvent);
+                let start = crate::ui::settings::StartAt {
+                    page: crate::ui::settings::Page::General,
+                    expand: None,
+                    row,
+                    activate: true,
+                };
+                crate::ui::settings::request_start(start, cx);
+                window.defer(cx, |window, cx| {
+                    window.dispatch_action(Box::new(keymap::OpenSettings), cx);
+                });
             }
         }
     }

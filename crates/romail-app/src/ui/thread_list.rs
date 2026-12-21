@@ -500,9 +500,9 @@ impl ThreadList {
             _subscriptions: subscriptions,
         };
         this.decor_signature = this.compute_decor_signature(cx);
-        // Start-up: the first page was read while the window was being
-        // created (`startup::prefetch`); show it in the first frame. It is
-        // marked stale, so the first frame also asks for a fresh copy.
+        // Start-up: the first page was read while GPUI was starting
+        // (`startup::prefetch_now`), before any sync started; show it in the
+        // first frame without firing a redundant reload right away.
         match crate::startup::take_page(&this.query) {
             Some(first) => {
                 this.total = first.total as usize;
@@ -517,7 +517,6 @@ impl ThreadList {
                         built_at: this.now,
                     },
                 );
-                this.stale.insert(0);
                 this.sync_cursor(cx);
                 crate::startup::mark("list_page_loaded");
             }

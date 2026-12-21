@@ -33,6 +33,7 @@
 
 pub mod assistant;
 pub mod chrome;
+pub mod font_picker;
 pub mod learning;
 pub mod mcp_confirm;
 pub mod model_picker;
@@ -40,6 +41,7 @@ pub mod more;
 pub mod pages;
 pub mod prefs;
 pub mod rows;
+pub mod theme_builder;
 
 use crate::keymap::{self, AddAccount, Cancel, Confirm, SelectNext, SelectPrev, display_keys};
 use crate::persist;
@@ -55,8 +57,8 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use pages::{
-    CLEAR_DELAYS, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, UNDO_WINDOWS, account_swatches,
-    label_swatches,
+    CLEAR_DELAYS, FONT_SIZES, NOTCH_DURATIONS_MS, POLICIES, POST_ACTIONS, UNDO_WINDOWS,
+    account_swatches, label_swatches,
 };
 use prefs::{Density, presets_with};
 use romail_core::ai::AiStatus;
@@ -156,6 +158,61 @@ pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
     Theme::set_mode(mode, cx);
     persist::update(cx, |state| state.theme = Some(mode.as_config().to_owned()));
     cx.refresh_windows();
+}
+
+/// Directory containing custom `.toml` themes for the current data directory.
+pub fn themes_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<AppState>()
+        .map(|state| state.config.paths.themes_dir())
+}
+
+/// Change the active colour theme everywhere and remember it in `ui-state.json`
+/// and `config.toml`.
+pub fn set_color_theme(id: &str, cx: &mut App) -> std::sync::Arc<crate::theme::ThemeSpec> {
+    let dir = themes_dir(cx);
+    let spec = Theme::set_by_id(id, dir.as_deref(), cx);
+    let saved_id = spec.id.clone();
+    persist::update(cx, move |state| state.theme_name = Some(saved_id));
+    let config_id = spec.id.clone();
+    prefs::update_config(cx, move |config| config.ui.theme_name = Some(config_id));
+    cx.refresh_windows();
+    spec
+}
+
+/// Cycle to the next available colour theme (built-in + custom) and remember it.
+pub fn cycle_color_theme(cx: &mut App) -> std::sync::Arc<crate::theme::ThemeSpec> {
+    let dir = themes_dir(cx);
+    let spec = Theme::cycle_theme(dir.as_deref(), cx);
+    let saved_id = spec.id.clone();
+    persist::update(cx, move |state| state.theme_name = Some(saved_id));
+    let config_id = spec.id.clone();
+    prefs::update_config(cx, move |config| config.ui.theme_name = Some(config_id));
+    cx.refresh_windows();
+    spec
+}
+
+/// Apply and persist global UI font (`None` = theme/system default).
+pub fn set_font_ui(font: Option<String>, cx: &mut App) {
+    let cleaned = font.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    prefs::update_config(cx, |config| config.ui.font_ui = cleaned.clone());
+    let fonts = crate::theme::FontOverrides::from_ui_config(&AppState::get(cx).config.ui);
+    Theme::set_fonts(fonts, cx);
+}
+
+/// Apply and persist global monospace font (`None` = theme/default Menlo).
+pub fn set_font_mono(font: Option<String>, cx: &mut App) {
+    let cleaned = font.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    prefs::update_config(cx, |config| config.ui.font_mono = cleaned.clone());
+    let fonts = crate::theme::FontOverrides::from_ui_config(&AppState::get(cx).config.ui);
+    Theme::set_fonts(fonts, cx);
+}
+
+/// Apply and persist reading body text size in pixels (12..=20).
+pub fn set_font_size(size: u32, cx: &mut App) {
+    let size = size.clamp(12, 20);
+    prefs::update_config(cx, |config| config.ui.font_size = size);
+    let fonts = crate::theme::FontOverrides::from_ui_config(&AppState::get(cx).config.ui);
+    Theme::set_fonts(fonts, cx);
 }
 
 /// The pages, in the order of the left column.
@@ -306,11 +363,18 @@ pub struct Settings {
     roder_info: Option<assistant::RoderInfo>,
     /// The model picker, open over Settings.
     model_picker: Option<HostedModelPicker>,
+    /// The searchable font picker, open over Settings.
+    font_picker: Option<HostedFontPicker>,
+    /// Live custom theme builder draft when creating/editing a custom theme.
+    pub(super) theme_draft: Option<theme_builder::ThemeDraft>,
     suggestions: Vec<SharedLabelSuggestion>,
     audit: Vec<McpAuditEntry>,
     mcp_token: Option<Result<String, String>>,
     mcp_snippets: Vec<(String, String)>,
     mcp_status: Option<McpServerStatus>,
+    /// Available colour themes (5 built-in + custom `.toml` files), discovered
+    /// once when Settings opens so rendering never touches the filesystem.
+    pub(super) themes: Vec<crate::theme::ThemeSpec>,
     /// Capabilities, retention, rules and the shortcut recorder (`more.rs`).
     extra: more::Extra,
     /// Settings › Learning (`learning.rs`).
@@ -323,6 +387,20 @@ impl EventEmitter<DismissEvent> for Settings {}
 /// The model picker and what keeps it connected to Settings.
 struct HostedModelPicker {
     view: Entity<model_picker::ModelPicker>,
+    _subscriptions: [Subscription; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontTarget {
+    GlobalUi,
+    GlobalMono,
+    DraftUi,
+    DraftMono,
+}
+
+struct HostedFontPicker {
+    target: FontTarget,
+    view: Entity<font_picker::FontPicker>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -433,11 +511,14 @@ impl Settings {
             ai_checking: false,
             roder_info: None,
             model_picker: None,
+            font_picker: None,
+            theme_draft: None,
             suggestions: Vec::new(),
             audit: Vec::new(),
             mcp_token: None,
             mcp_snippets: Vec::new(),
             mcp_status: None,
+            themes: crate::theme::discover_themes(themes_dir(cx).as_deref()),
             extra: more::Extra::default(),
             learning: learning::PageState::default(),
             _subscriptions: subscriptions,
@@ -596,6 +677,113 @@ impl Settings {
             if self.editing.is_none() {
                 window.focus(&self.focus_handle, cx);
             }
+            cx.notify();
+        }
+    }
+
+    fn open_font_picker(&mut self, target: FontTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.font_picker.is_some() {
+            return;
+        }
+        let (role, default_label, current) = match target {
+            FontTarget::GlobalUi => (
+                font_picker::FontRole::Ui,
+                "System / theme default",
+                AppState::get(cx).config.ui.font_ui.clone(),
+            ),
+            FontTarget::GlobalMono => (
+                font_picker::FontRole::Mono,
+                "Menlo / theme default",
+                AppState::get(cx).config.ui.font_mono.clone(),
+            ),
+            FontTarget::DraftUi => {
+                let dark = Theme::get(cx).dark;
+                let cur = self
+                    .theme_draft
+                    .as_ref()
+                    .and_then(|d| d.colors(dark).font_ui.clone());
+                (font_picker::FontRole::Ui, "System default", cur)
+            }
+            FontTarget::DraftMono => {
+                let dark = Theme::get(cx).dark;
+                let cur = self
+                    .theme_draft
+                    .as_ref()
+                    .and_then(|d| d.colors(dark).font_mono.clone());
+                (font_picker::FontRole::Mono, "Menlo (default)", cur)
+            }
+        };
+        let view =
+            cx.new(|cx| font_picker::FontPicker::new(role, default_label, current, window, cx));
+        let subscriptions = [
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &font_picker::FontPickerEvent, _window, cx| {
+                    let font_picker::FontPickerEvent::Chosen(choice) = event;
+                    this.choose_font(choice.clone(), cx);
+                },
+            ),
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_font_picker(window, cx);
+            }),
+        ];
+        window.focus(&view.focus_handle(cx), cx);
+        self.font_picker = Some(HostedFontPicker {
+            target,
+            view,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    fn close_font_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.font_picker.take().is_some() {
+            if self.editing.is_none() {
+                window.focus(&self.focus_handle, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn choose_font(&mut self, choice: font_picker::FontChoice, cx: &mut Context<Self>) {
+        let Some(target) = self.font_picker.as_ref().map(|p| p.target) else {
+            return;
+        };
+        let family = match choice {
+            font_picker::FontChoice::Default => None,
+            font_picker::FontChoice::Family(name) => Some(name),
+        };
+        match target {
+            FontTarget::GlobalUi => set_font_ui(family, cx),
+            FontTarget::GlobalMono => set_font_mono(family, cx),
+            FontTarget::DraftUi => {
+                let dark = Theme::get(cx).dark;
+                if let Some(draft) = &mut self.theme_draft {
+                    draft.colors_mut(dark).font_ui = family;
+                    self.preview_theme_draft(cx);
+                }
+            }
+            FontTarget::DraftMono => {
+                let dark = Theme::get(cx).dark;
+                if let Some(draft) = &mut self.theme_draft {
+                    draft.colors_mut(dark).font_mono = family;
+                    self.preview_theme_draft(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn preview_theme_draft(&self, cx: &mut App) {
+        if let Some(draft) = &self.theme_draft {
+            Theme::set_spec(std::sync::Arc::new(draft.to_spec()), cx);
+        }
+    }
+
+    fn cancel_theme_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.theme_draft.take() {
+            Theme::set_spec(draft.previous, cx);
             cx.notify();
         }
     }
@@ -918,6 +1106,226 @@ impl Settings {
             (R::Density, V::Index(i)) => {
                 if let Some(density) = Density::ALL.get(i) {
                     prefs::set_density(*density, cx);
+                }
+            }
+            (R::ColorTheme, V::Index(i)) => {
+                if let Some(spec) = self.themes.get(i).cloned() {
+                    self.theme_draft = None;
+                    set_color_theme(&spec.id, cx);
+                }
+            }
+            (R::CreateCustomTheme, V::Press) => {
+                let draft = theme_builder::ThemeDraft::from_current(Theme::get(cx), false);
+                self.theme_draft = Some(draft);
+                self.preview_theme_draft(cx);
+                self.cursor = Some(R::DraftThemeName);
+                cx.notify();
+            }
+            (R::EditCustomTheme, V::Press) => {
+                let draft = theme_builder::ThemeDraft::from_current(Theme::get(cx), true);
+                self.theme_draft = Some(draft);
+                self.preview_theme_draft(cx);
+                self.cursor = Some(R::DraftThemeName);
+                cx.notify();
+            }
+            (R::DeleteCustomTheme, V::Press) => {
+                if self.confirmed(&R::DeleteCustomTheme, cx)
+                    && let Some(dir) = themes_dir(cx)
+                {
+                    let active = Theme::get(cx).spec.clone();
+                    match crate::theme::delete_custom_theme(&dir, &active.id) {
+                        Ok(()) => {
+                            self.themes = crate::theme::discover_themes(Some(&dir));
+                            set_color_theme(crate::theme::DEFAULT_THEME_ID, cx);
+                            toast::show(
+                                Toast::new(format!("Deleted theme \"{}\"", active.name)),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            toast::show(Toast::error(error), cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            (R::DraftThemeName, V::Text(name)) => {
+                if let Some(draft) = &mut self.theme_draft {
+                    draft.name = name;
+                    self.preview_theme_draft(cx);
+                }
+            }
+            (R::DraftThemeDescription, V::Text(description)) => {
+                if let Some(draft) = &mut self.theme_draft {
+                    draft.description = description;
+                }
+            }
+            (R::DraftThemeAppearance, V::Index(i)) => {
+                if let (Some(draft), Some(&polarity)) = (
+                    &mut self.theme_draft,
+                    theme_builder::ThemePolarity::ALL.get(i),
+                ) {
+                    draft.polarity = polarity;
+                    self.preview_theme_draft(cx);
+                }
+            }
+            (R::DraftThemeAccentSwatch, V::Index(i)) => {
+                let dark = Theme::get(cx).dark;
+                if let (Some(draft), Some(&hex)) =
+                    (&mut self.theme_draft, crate::theme::ACCENT_SWATCHES.get(i))
+                {
+                    draft.colors_mut(dark).accent = hex.to_owned();
+                    self.preview_theme_draft(cx);
+                }
+            }
+            (R::DraftThemeAccentHex, V::Text(raw)) => {
+                let trimmed = raw.trim();
+                if crate::theme::parse_hex(trimmed).is_some() {
+                    let dark = Theme::get(cx).dark;
+                    if let Some(draft) = &mut self.theme_draft {
+                        draft.colors_mut(dark).accent = trimmed.to_owned();
+                        self.preview_theme_draft(cx);
+                    }
+                } else {
+                    toast::show(
+                        Toast::error("Enter a hex colour such as #0a84ff"),
+                        cx,
+                    );
+                }
+            }
+            (R::DraftThemeBgSwatch, V::Index(i)) => {
+                let dark = Theme::get(cx).dark;
+                if let Some(draft) = &mut self.theme_draft {
+                    let palette = if draft.editing_dark(dark) {
+                        &crate::theme::DARK_BG_SWATCHES
+                    } else {
+                        &crate::theme::LIGHT_BG_SWATCHES
+                    };
+                    if let Some(&hex) = palette.get(i) {
+                        draft.set_background_preset(hex, dark);
+                        self.preview_theme_draft(cx);
+                    }
+                }
+            }
+            (R::DraftThemeBgHex, V::Text(raw)) => {
+                let trimmed = raw.trim();
+                if crate::theme::parse_hex(trimmed).is_some() {
+                    let dark = Theme::get(cx).dark;
+                    if let Some(draft) = &mut self.theme_draft {
+                        draft.set_background_preset(trimmed, dark);
+                        self.preview_theme_draft(cx);
+                    }
+                } else {
+                    toast::show(
+                        Toast::error("Enter a hex colour such as #1c1916"),
+                        cx,
+                    );
+                }
+            }
+            (R::DraftThemeSurfaceHex, V::Text(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || crate::theme::parse_hex(trimmed).is_some() {
+                    let dark = Theme::get(cx).dark;
+                    if let Some(draft) = &mut self.theme_draft {
+                        draft.colors_mut(dark).surface = trimmed.to_owned();
+                        self.preview_theme_draft(cx);
+                    }
+                } else {
+                    toast::show(Toast::error("Enter a hex colour or leave blank for auto"), cx);
+                }
+            }
+            (R::DraftThemeSidebarHex, V::Text(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || crate::theme::parse_hex(trimmed).is_some() {
+                    let dark = Theme::get(cx).dark;
+                    if let Some(draft) = &mut self.theme_draft {
+                        draft.colors_mut(dark).sidebar = trimmed.to_owned();
+                        self.preview_theme_draft(cx);
+                    }
+                } else {
+                    toast::show(Toast::error("Enter a hex colour or leave blank for auto"), cx);
+                }
+            }
+            (R::DraftThemeTextHex, V::Text(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || crate::theme::parse_hex(trimmed).is_some() {
+                    let dark = Theme::get(cx).dark;
+                    if let Some(draft) = &mut self.theme_draft {
+                        draft.colors_mut(dark).text = trimmed.to_owned();
+                        self.preview_theme_draft(cx);
+                    }
+                } else {
+                    toast::show(Toast::error("Enter a hex colour or leave blank for auto"), cx);
+                }
+            }
+            (R::DraftThemeFontUi, V::Press) => {
+                self.open_font_picker(FontTarget::DraftUi, window, cx);
+            }
+            (R::DraftThemeFontMono, V::Press) => {
+                self.open_font_picker(FontTarget::DraftMono, window, cx);
+            }
+            (R::DraftThemeSave, V::Press) => {
+                if let (Some(draft), Some(dir)) = (self.theme_draft.clone(), themes_dir(cx)) {
+                    let spec = draft.to_spec();
+                    match crate::theme::save_custom_theme(&dir, &spec) {
+                        Ok(_) => {
+                            // If the user renamed an existing custom theme, remove the old file.
+                            if let Some(old_id) = draft.editing_id.as_deref()
+                                && old_id != spec.id
+                            {
+                                let _ = crate::theme::delete_custom_theme(&dir, old_id);
+                            }
+                            self.theme_draft = None;
+                            self.themes = crate::theme::discover_themes(Some(&dir));
+                            set_color_theme(&spec.id, cx);
+                            self.cursor = Some(R::ColorTheme);
+                            toast::show(
+                                Toast::success(format!("Saved theme \"{}\"", spec.name)),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            toast::show(Toast::error(error), cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            (R::DraftThemeCancel, V::Press) => {
+                self.cancel_theme_draft(cx);
+                self.cursor = Some(R::ColorTheme);
+            }
+            (R::FontUi, V::Press) => {
+                self.open_font_picker(FontTarget::GlobalUi, window, cx);
+            }
+            (R::FontMono, V::Press) => {
+                self.open_font_picker(FontTarget::GlobalMono, window, cx);
+            }
+            (R::FontSize, V::Index(i)) => {
+                if let Some(&size) = FONT_SIZES.get(i) {
+                    set_font_size(size, cx);
+                }
+            }
+            (R::OpenThemesFolder, V::Press) => {
+                if let Some(dir) = themes_dir(cx) {
+                    match crate::theme::ensure_themes_folder(&dir) {
+                        Ok(()) => {
+                            self.themes = crate::theme::discover_themes(Some(&dir));
+                            #[cfg(target_os = "macos")]
+                            let _ = std::process::Command::new("open").arg(&dir).spawn();
+                            toast::show(
+                                Toast::new(format!("Themes folder: {}", dir.display())),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            toast::show(
+                                Toast::error(format!("Could not create themes folder: {error}")),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
                 }
             }
             (R::DayHeaders, V::Bool(on)) => self.config(cx, |c| c.list.day_headers = on),
@@ -1611,12 +2019,16 @@ impl Settings {
     }
 
     fn on_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model_picker.is_some() {
+        if self.font_picker.is_some() {
+            self.close_font_picker(window, cx);
+        } else if self.model_picker.is_some() {
             self.close_model_picker(window, cx);
         } else if self.editing.is_some() {
             self.cancel_edit(window, cx);
         } else if self.recording().is_some() {
             self.cancel_recording(cx);
+        } else if self.theme_draft.is_some() {
+            self.cancel_theme_draft(cx);
         } else if self.confirm.take().is_some() {
             cx.notify();
         } else {
@@ -1627,8 +2039,8 @@ impl Settings {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        // The model picker's field has the keyboard: its keys are its own.
-        if self.model_picker.is_some() {
+        // A sub-picker's field has the keyboard: its keys are its own.
+        if self.model_picker.is_some() || self.font_picker.is_some() {
             return;
         }
         if self.editing.is_some() {
@@ -1829,6 +2241,88 @@ impl Settings {
                         .child(arrow(at + 1 < options.len(), "›"))
                         .into_any_element()
                 }
+            }
+            Control::Themes {
+                options,
+                selected: at,
+            } => {
+                let dark = theme.dark;
+                let sys_accent = theme.env.accent;
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .max_w(px(430.))
+                    .gap(space::S1_5)
+                    .children(options.iter().enumerate().map(|(option, item)| {
+                        let id = id.clone();
+                        let active = option == *at;
+                        let preview = self
+                            .themes
+                            .get(option)
+                            .map(|spec| spec.preview(dark, sys_accent));
+                        let (bg_dot, surface_dot, accent_dot) = match preview {
+                            Some(p) => (p.background, p.surface, p.accent),
+                            None => (theme.background, theme.sidebar_solid, theme.accent),
+                        };
+                        div()
+                            .a11y(
+                                ("settings-theme", index * 64 + option),
+                                Role::RadioButton,
+                                item.name.clone(),
+                            )
+                            .aria_toggled(if active {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .px(space::S2)
+                            .h(px(26.))
+                            .rounded(radius::MD)
+                            .border_1()
+                            .border_color(if active {
+                                theme.border_focused
+                            } else {
+                                theme.border_strong
+                            })
+                            .bg(if active {
+                                theme.accent_subtle
+                            } else {
+                                theme.control_fill
+                            })
+                            .text_size(text::SM)
+                            .text_color(if active {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            })
+                            .when(!active, |el| {
+                                el.hover(|style| style.bg(theme.surface_hover))
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.cursor = Some(id.clone());
+                                this.apply(id.clone(), Value::Index(option), window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .overflow_hidden()
+                                    .rounded(radius::FULL)
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                                    .child(div().w(px(6.)).h(px(12.)).bg(bg_dot))
+                                    .child(div().w(px(5.)).h(px(12.)).bg(surface_dot))
+                                    .child(div().w(px(6.)).h(px(12.)).bg(accent_dot)),
+                            )
+                            .child(item.name.clone())
+                    }))
+                    .into_any_element()
             }
             Control::Swatches {
                 colors,
@@ -2317,6 +2811,19 @@ impl Render for Settings {
                 cx,
             )
         });
+        let font_picker = self.font_picker.as_ref().map(|hosted| {
+            let settings = cx.weak_entity();
+            crate::ui::thread_list::picker::window_layer(
+                hosted.view.clone(),
+                move |window, cx| {
+                    settings
+                        .update(cx, |settings, cx| settings.close_font_picker(window, cx))
+                        .ok();
+                },
+                window,
+                cx,
+            )
+        });
         div()
             .a11y(
                 "settings",
@@ -2336,7 +2843,7 @@ impl Render for Settings {
             // `tab` in a field being edited saves it instead of leaving it;
             // in the model picker's field it does nothing.
             .capture_action(cx.listener(|this, _: &ti::FocusNextField, window, cx| {
-                if this.model_picker.is_some() {
+                if this.model_picker.is_some() || this.font_picker.is_some() {
                     cx.stop_propagation();
                 } else if this.editing.is_some() {
                     this.commit_edit(window, cx);
@@ -2344,7 +2851,7 @@ impl Render for Settings {
                 }
             }))
             .capture_action(cx.listener(|this, _: &ti::FocusPrevField, window, cx| {
-                if this.model_picker.is_some() {
+                if this.model_picker.is_some() || this.font_picker.is_some() {
                     cx.stop_propagation();
                 } else if this.editing.is_some() {
                     this.commit_edit(window, cx);
@@ -2408,10 +2915,14 @@ impl Render for Settings {
                                 Button::new("settings-close", "Done")
                                     .primary()
                                     .key(display_keys("escape"))
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_theme_draft(cx);
+                                        cx.emit(DismissEvent);
+                                    })),
                             ),
                     ),
             )
             .children(model_picker)
+            .children(font_picker)
     }
 }

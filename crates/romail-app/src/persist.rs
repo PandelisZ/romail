@@ -49,6 +49,9 @@ pub struct UiState {
     /// shown readable from the start, until "Show designed anyway". Oldest
     /// first, a few hundred at most.
     pub slow_layouts: Vec<String>,
+    /// Selected colour theme id (`"default"`, `"paper"`, `"nord"`, `"forest"`,
+    /// `"rose-pine"`, or a custom theme slug from `themes/`).
+    pub theme_name: Option<String>,
 }
 
 impl UiState {
