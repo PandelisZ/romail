@@ -551,11 +551,7 @@ impl CommandPalette {
                     target: PaletteTarget::Account(Some(account.id)),
                     title: format!("Switch to {}", account.tag()),
                     detail: format!("Account · {}", account.email),
-                    keys: if index < 9 {
-                        keymap::display_keys(&format!("cmd-{}", index + 1))
-                    } else {
-                        String::new()
-                    },
+                    keys: keymap::switch_account_keys(index).unwrap_or_default(),
                     kind: Kind::Account,
                     icon: IconName::User,
                     color: Some(theme.account_tag(account)),

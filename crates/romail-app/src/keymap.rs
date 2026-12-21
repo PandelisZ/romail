@@ -310,7 +310,8 @@ actions!(
     ]
 );
 
-/// `cmd-1` .. `cmd-9`: switch to the account at `index` (0-based).
+/// `cmd-2` .. `cmd-9`: switch to the account at `index` (0-based, sidebar
+/// order; `cmd-1` is "All accounts", listed first).
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = romail, no_json)]
 pub struct SwitchAccount {
@@ -379,8 +380,8 @@ impl Shortcut {
         self.action().name()
     }
     /// Whether the shortcut editor offers this row. Aliases stay as they
-    /// are, and so do the per-account `cmd-1`…`cmd-9` (one action name with
-    /// nine different payloads cannot be told apart by an action id).
+    /// are, and so do the per-account `cmd-2`…`cmd-9` (one action name with
+    /// eight different payloads cannot be told apart by an action id).
     pub fn customizable(&self) -> bool {
         !self.alias && !self.keys.is_empty() && self.id() != SWITCH_ACCOUNT
     }
@@ -468,6 +469,25 @@ pub fn display_keys_for(action_name: &str) -> Option<String> {
         .into_iter()
         .find(|s| !s.alias && s.action == action_name && !s.keys.is_empty())
         .map(|s| s.display_keys())
+}
+
+/// How many accounts have a key of their own: `cmd-2`…`cmd-9` (`cmd-1` is
+/// "All accounts", first in the sidebar).
+pub const NUMBERED_ACCOUNTS: usize = 8;
+
+/// The key of the account at `index` (0-based, sidebar order): `⌘2` for the
+/// first. `None` past the eighth.
+pub fn switch_account_keys(index: usize) -> Option<String> {
+    (index < NUMBERED_ACCOUNTS).then(|| display_keys(&format!("cmd-{}", index + 2)))
+}
+
+/// The keys of every account at once, for lists of shortcuts: `⌘2–⌘9`.
+pub fn switch_account_range() -> String {
+    format!(
+        "{}–{}",
+        display_keys("cmd-2"),
+        display_keys(&format!("cmd-{}", NUMBERED_ACCOUNTS + 1))
+    )
 }
 
 /// [`display_keys_for`] by action type: `keymap::hint::<Archive>()`.
@@ -572,28 +592,32 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("cmd-p", None, ToggleQuickPrompt, "Quick prompt", Ai),
         shortcut!("cmd-j", None, ToggleAiPanel, "AI panel", Ai),
         shortcut!("cmd-r", None, SyncNow, "Sync now", Application),
+        // The numbers follow the sidebar: "All accounts" first, then the
+        // accounts in order. `cmd-0` (the old key for "All accounts") stays
+        // as an alias, bound first: the menu bar shows the binding bound
+        // last, `cmd-1`.
+        shortcut!(alias "cmd-0", None, SwitchToAllAccounts, "All accounts", Application),
         shortcut!(
             "cmd-1",
-            None,
-            SwitchAccount { index: 0 },
-            "Switch to account 1–9",
-            Application
-        ),
-        shortcut!(alias "cmd-2", None, SwitchAccount { index: 1 }, "Switch to account 2", Application),
-        shortcut!(alias "cmd-3", None, SwitchAccount { index: 2 }, "Switch to account 3", Application),
-        shortcut!(alias "cmd-4", None, SwitchAccount { index: 3 }, "Switch to account 4", Application),
-        shortcut!(alias "cmd-5", None, SwitchAccount { index: 4 }, "Switch to account 5", Application),
-        shortcut!(alias "cmd-6", None, SwitchAccount { index: 5 }, "Switch to account 6", Application),
-        shortcut!(alias "cmd-7", None, SwitchAccount { index: 6 }, "Switch to account 7", Application),
-        shortcut!(alias "cmd-8", None, SwitchAccount { index: 7 }, "Switch to account 8", Application),
-        shortcut!(alias "cmd-9", None, SwitchAccount { index: 8 }, "Switch to account 9", Application),
-        shortcut!(
-            "cmd-0",
             None,
             SwitchToAllAccounts,
             "All accounts",
             Application
         ),
+        shortcut!(
+            "cmd-2",
+            None,
+            SwitchAccount { index: 0 },
+            "Switch to account 1–8",
+            Application
+        ),
+        shortcut!(alias "cmd-3", None, SwitchAccount { index: 1 }, "Switch to account 2", Application),
+        shortcut!(alias "cmd-4", None, SwitchAccount { index: 2 }, "Switch to account 3", Application),
+        shortcut!(alias "cmd-5", None, SwitchAccount { index: 3 }, "Switch to account 4", Application),
+        shortcut!(alias "cmd-6", None, SwitchAccount { index: 4 }, "Switch to account 5", Application),
+        shortcut!(alias "cmd-7", None, SwitchAccount { index: 5 }, "Switch to account 6", Application),
+        shortcut!(alias "cmd-8", None, SwitchAccount { index: 6 }, "Switch to account 7", Application),
+        shortcut!(alias "cmd-9", None, SwitchAccount { index: 7 }, "Switch to account 8", Application),
         shortcut!(
             "cmd-alt-p",
             None,
@@ -1423,7 +1447,9 @@ mod tests {
             ("l", "romail::ApplyLabel"),
             ("v", "romail::MoveTo"),
             ("x", "romail::ToggleSelect"),
-            ("cmd-1", "romail::SwitchAccount"),
+            ("cmd-1", "romail::SwitchToAllAccounts"),
+            ("cmd-0", "romail::SwitchToAllAccounts"),
+            ("cmd-2", "romail::SwitchAccount"),
             ("cmd-9", "romail::SwitchAccount"),
             ("cmd-enter", "romail::Send"),
             ("escape", "romail::Cancel"),
@@ -1441,6 +1467,40 @@ mod tests {
                 "{keys} should map to {action}"
             );
         }
+    }
+
+    #[test]
+    fn the_account_numbers_follow_the_sidebar() {
+        let shortcuts = default_shortcuts();
+        let index_of = |keys: &str| {
+            shortcuts.iter().find(|s| s.keys == keys).and_then(|s| {
+                s.action()
+                    .as_any()
+                    .downcast_ref::<SwitchAccount>()
+                    .map(|a| a.index)
+            })
+        };
+        // `cmd-1` is "All accounts" (first in the sidebar), `cmd-2`… the
+        // accounts in order.
+        assert_eq!(index_of("cmd-1"), None);
+        for n in 2..=9 {
+            assert_eq!(index_of(&format!("cmd-{n}")), Some(n - 2));
+        }
+        assert_eq!(switch_account_keys(0), Some(display_keys("cmd-2")));
+        assert_eq!(switch_account_keys(7), Some(display_keys("cmd-9")));
+        assert_eq!(switch_account_keys(8), None);
+        // The menu bar shows the binding bound last: `cmd-1`, not the
+        // `cmd-0` alias. Tooltips and help show the primary too.
+        let all: Vec<&Shortcut> = shortcuts
+            .iter()
+            .filter(|s| s.id() == "romail::SwitchToAllAccounts")
+            .collect();
+        assert_eq!(all.last().map(|s| s.keys), Some("cmd-1"));
+        assert!(all.iter().any(|s| s.keys == "cmd-0" && s.alias));
+        assert_eq!(
+            display_keys_for("romail::SwitchToAllAccounts"),
+            Some(display_keys("cmd-1"))
+        );
     }
 
     #[test]

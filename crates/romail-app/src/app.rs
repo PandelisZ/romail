@@ -51,7 +51,8 @@ Options:
   --light | --dark       Force a theme (default: follow the system)
   --window-size <WxH>    Open the window at this size, e.g. 1440x900
   --keys <KEYSTROKES>    After start-up, type these keystrokes (GPUI syntax,
-                         space separated, e.g. \"j j enter\")
+                         space separated, e.g. \"j j enter\"); `hold-cmd`
+                         holds ⌘ until the shortcut badges show
   --perf                 Show the frame-time overlay
   --perf-report <SECS>   Move through the list for SECS seconds from the moment
                          the window opens (so during the first sync and the
@@ -129,12 +130,18 @@ fn parse_keystroke(key: &str) -> Option<Keystroke> {
     Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac).ok()
 }
 
+/// `--keys` token that holds ⌘ (Ctrl on Windows) until the hold-⌘ shortcut
+/// badges are up, for screenshots of them.
+const HOLD_PRIMARY: &str = "hold-cmd";
+
 fn parse_keys(value: &str) -> Result<Vec<String>, String> {
     value
         .split_whitespace()
         .map(|key| {
-            parse_keystroke(key)
-                .map(|_| key.to_owned())
+            (key == HOLD_PRIMARY)
+                .then_some(())
+                .or_else(|| parse_keystroke(key).map(|_| ()))
+                .map(|()| key.to_owned())
                 .ok_or_else(|| format!("--keys: `{key}` is not a keystroke"))
         })
         .collect()
@@ -635,6 +642,41 @@ fn automate(
                 .ok();
         }
         for key in keys {
+            if key == HOLD_PRIMARY {
+                use crate::ui::components::shortcut_hints;
+                let primary = if cfg!(windows) {
+                    gpui::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    }
+                } else {
+                    gpui::Modifiers::command()
+                };
+                // Start-up can still move focus and cancel a hold (the window
+                // becoming key): hold again until the badges are up.
+                for _ in 0..4 {
+                    window
+                        .update(cx, |_, window, cx| {
+                            shortcut_hints::modifiers_changed(primary, window, cx);
+                        })
+                        .ok();
+                    pause(shortcut_hints::HOLD.as_millis() as u64 + 300).await;
+                    let up = window
+                        .update(cx, |_, window, cx| shortcut_hints::visible(window, cx))
+                        .unwrap_or(true);
+                    if up {
+                        break;
+                    }
+                }
+                // A window the system is not showing frames for (covered,
+                // another Space) would keep the frame from before the hold:
+                // draw the badges once the fade is over.
+                pause(300).await;
+                window
+                    .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                    .ok();
+                continue;
+            }
             let Some(keystroke) = parse_keystroke(&keymap::platform_keys(&key)) else {
                 continue;
             };
@@ -1007,6 +1049,7 @@ mod tests {
                 .contains("at least")
         );
         assert!(parse(&["--keys", "cmd-nonsense-key-"]).is_err());
+        assert_eq!(parse(&["--keys", "hold-cmd"]).unwrap().keys, ["hold-cmd"]);
         assert!(parse(&["--screenshot"]).unwrap_err().contains("file path"));
     }
 

@@ -173,7 +173,9 @@ which also shows them. The essentials:
 | `/`, `cmd-k` | Search, command palette |
 | `cmd-p` | Quick prompt: search mail or ask the assistant |
 | `g i`, `g s`, `g d`, `g l` | Go to Inbox, Starred, Drafts, a label |
-| `cmd-1` … `cmd-9`, `cmd-0` | Switch to an account, all accounts |
+| `cmd-1` (or `cmd-0`) | All accounts |
+| `cmd-2` … `cmd-9` | Switch to account 1 … 8, in sidebar order |
+| hold `cmd` | After two seconds, show the ⌘ shortcuts of what is on screen |
 | `tab` | Move between sidebar, list and reader |
 | `left` / `right` | Collapse / expand a nested label in the sidebar |
 | `cmd-j` | AI panel |

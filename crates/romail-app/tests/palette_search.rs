@@ -116,8 +116,12 @@ fn the_palette_lists_commands_with_keys_labels_accounts_and_recent_threads(
             .any(|(t, d, _)| t == "Finance" && d == "Label · Work"),
         "{rows:?}"
     );
-    // Accounts by alias, with their switch keys.
-    assert_eq!(find("Switch to Personal").2, "⌘2");
+    // Accounts by alias, with their switch keys: the second account is
+    // `cmd-3` (`cmd-1` is "All accounts", first in the sidebar).
+    assert_eq!(
+        find("Switch to Personal").2,
+        romail_app::keymap::display_keys("cmd-3")
+    );
     // Recent threads: nothing opened yet, so the newest inbox mail.
     assert!(
         rows.iter().any(|(t, _, _)| *t == newest.subject),

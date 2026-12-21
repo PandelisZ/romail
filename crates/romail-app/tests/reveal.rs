@@ -415,7 +415,7 @@ fn a_deep_link_to_another_accounts_conversation_widens_the_scope(cx: &mut TestAp
     shell.update_in(cx, |shell, window, cx| {
         shell.focus_pane(Pane::ThreadList, window, cx)
     });
-    keys(cx, "cmd-1");
+    keys(cx, "cmd-2");
     let other = accounts[1].clone();
     let target = row_at(
         &provider,

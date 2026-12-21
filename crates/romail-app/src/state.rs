@@ -640,7 +640,7 @@ impl Mailbox {
         self.set_query(ThreadQuery::new(scope, view), cx);
     }
 
-    /// `cmd-1`..`cmd-9`. Returns false when there is no such account.
+    /// `cmd-2`..`cmd-9` (account `index + 1`). Returns false when there is no such account.
     pub fn switch_account(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         match self.accounts.get(index).map(|a| a.id) {
             Some(id) => {

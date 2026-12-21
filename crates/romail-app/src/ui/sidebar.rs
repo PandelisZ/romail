@@ -36,6 +36,7 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::a11y::Accessible as _;
+use crate::ui::components::shortcut_hints::{Placement, ShortcutBadge};
 use crate::ui::components::{
     Avatar, Badge, BadgeTone, ContextMenu, Icon, IconName, ListRow, MenuItem, scroll,
 };
@@ -1266,6 +1267,27 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// The badge name and key of an "All accounts" or account row:
+    /// `cmd-1`, then `cmd-2`… in the accounts' order (`SwitchAccount`).
+    fn scope_keys(&self, scope: AccountScope, cx: &App) -> Option<(SharedString, String)> {
+        match scope {
+            AccountScope::All => crate::keymap::display_keys_for(gpui::Action::name(
+                &crate::keymap::SwitchToAllAccounts,
+            ))
+            .map(|keys| ("sidebar-all-accounts".into(), keys)),
+            AccountScope::One(id) => {
+                let index = self
+                    .mailbox
+                    .read(cx)
+                    .accounts()
+                    .iter()
+                    .position(|a| a.id == id)?;
+                crate::keymap::switch_account_keys(index)
+                    .map(|keys| (format!("sidebar-account-{}", index + 1).into(), keys))
+            }
+        }
+    }
+
     fn render_row(
         &self,
         row: SidebarRow,
@@ -1347,9 +1369,25 @@ impl Sidebar {
                         .text_color(label_color)
                         .child(title),
                 )
-                .when(unread > 0 && scope != AccountScope::All, |row| {
-                    row.trailing(Badge::count(unread))
-                })
+                // Holding ⌘: `⌘1` by "All accounts", `⌘2`… by the accounts,
+                // in one column over the unread counts.
+                .trailing(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .min_w(px(28.))
+                        .h(px(20.))
+                        .when(unread > 0 && scope != AccountScope::All, |el| {
+                            el.child(Badge::count(unread))
+                        })
+                        .children(
+                            self.scope_keys(scope, cx).map(|(id, keys)| {
+                                ShortcutBadge::new(id, keys, Placement::Trailing)
+                            }),
+                        ),
+                )
                 .into_any_element(),
             SidebarRow::Mailbox {
                 icon, title, count, ..
@@ -1713,7 +1751,7 @@ impl Render for Sidebar {
                             })
                     }),
             )
-            .child(self.render_status(&theme, cx))
+            .child(self.render_status(&theme, window, cx))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }
@@ -1881,7 +1919,14 @@ impl Sidebar {
 
     /// A9: the one status line and, when it is open, the per-account
     /// popover.
-    fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_status(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        // Holding ⌘: the ⌘R badge takes the place of the key at the end.
+        let hints = crate::ui::components::shortcut_hints::visible(window, cx);
         let line = self.status_line(cx);
         let dot = match line.tone {
             status::Tone::Failure => theme.danger,
@@ -1994,10 +2039,10 @@ impl Sidebar {
                     cx.notify();
                 }),
             )
-            .child(crate::ui::components::shortcut_hints::ShortcutBadge::new(
+            .child(ShortcutBadge::new(
                 "sidebar-status",
                 sync_keys,
-                crate::ui::components::shortcut_hints::Placement::Below,
+                Placement::Trailing,
             ))
             .child(
                 div()
@@ -2018,7 +2063,7 @@ impl Sidebar {
             // The key that leads to the fix, as the user has it bound (it
             // is the Outbox's), drawn like every other shortcut (A23).
             .when_some(
-                line.key.map(|default| {
+                line.key.filter(|_| !hints).map(|default| {
                     crate::keymap::display_keys_for(gpui::Action::name(&crate::keymap::GoToOutbox))
                         .unwrap_or_else(|| crate::keymap::display_keys(default))
                 }),

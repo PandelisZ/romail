@@ -465,7 +465,7 @@ fn search_shows_results_in_the_list_and_escape_leaves_it(cx: &mut TestAppContext
 
     // The search is scoped to the current account.
     let personal = provider.list_accounts().unwrap()[1].id;
-    keys(cx, "cmd-2");
+    keys(cx, "cmd-3");
     assert_eq!(
         shell.read_with(cx, |shell, cx| shell.mailbox().read(cx).scope()),
         AccountScope::One(personal)
@@ -489,18 +489,24 @@ fn account_keys_switch_scope(cx: &mut TestAppContext) {
     };
     let all = list_len(&shell, cx);
 
-    keys(cx, "cmd-1");
+    // The numbers follow the sidebar: "All accounts", then the accounts.
+    keys(cx, "cmd-2");
     assert_eq!(scope(cx), AccountScope::One(accounts[0].id));
     let first = list_len(&shell, cx);
     assert!(first > 0 && first < all);
-    keys(cx, "cmd-3");
+    keys(cx, "cmd-4");
     assert_eq!(scope(cx), AccountScope::One(accounts[2].id));
     keys(cx, "cmd-9");
     assert_eq!(scope(cx), AccountScope::One(accounts[2].id), "unchanged");
-    assert!(toasts(&shell, cx).contains(&"There is no account 9".to_owned()));
-    keys(cx, "cmd-0");
+    assert!(toasts(&shell, cx).contains(&"There is no account 8".to_owned()));
+    keys(cx, "cmd-1");
     assert_eq!(scope(cx), AccountScope::All);
     assert_eq!(list_len(&shell, cx), all);
+    keys(cx, "cmd-3");
+    assert_eq!(scope(cx), AccountScope::One(accounts[1].id));
+    // `cmd-0`, the old key, still shows all accounts.
+    keys(cx, "cmd-0");
+    assert_eq!(scope(cx), AccountScope::All);
 }
 
 #[gpui::test]
@@ -1275,6 +1281,36 @@ fn assistant_badge() -> &'static str {
     Box::leak(name.into_boxed_str())
 }
 
+/// The bounds of the badge of control `id` with `keys` (GPUI syntax).
+fn badge_bounds(
+    cx: &mut VisualTestContext,
+    id: &str,
+    keys: &str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let selector = format!("{id}-shortcut {}", keymap::display_keys(keys));
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+}
+
+/// Every pair of `badges` is apart, and each is inside the window.
+fn assert_apart_and_inside(
+    cx: &mut VisualTestContext,
+    badges: &[(&str, gpui::Bounds<gpui::Pixels>)],
+) {
+    let window = cx.update(|window, _| window.viewport_size());
+    for (i, (name, a)) in badges.iter().enumerate() {
+        assert!(
+            a.left() >= gpui::px(0.)
+                && a.top() >= gpui::px(0.)
+                && a.right() <= window.width
+                && a.bottom() <= window.height,
+            "{name} {a:?} is inside the {window:?} window"
+        );
+        for (other, b) in &badges[i + 1..] {
+            assert!(!a.intersects(b), "{name} {a:?} overlaps {other} {b:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppContext) {
     let (_shell, _, cx) = open_shell(cx);
@@ -1289,15 +1325,16 @@ fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppCont
     assert!(!hints_shown(cx), "1.5 s is not long enough");
     assert!(cx.debug_bounds(assistant_badge).is_none());
 
-    // Two seconds: every button with a shortcut shows it, toolbar letters
-    // included, and nothing moves.
+    // Two seconds: every button with a ⌘ shortcut shows it, and nothing
+    // moves. Plain letters (`c`, `e`) do not: they do nothing with ⌘ held.
     wait(cx, std::time::Duration::from_millis(600));
     assert!(hints_shown(cx));
     settle(cx);
     let badge = cx
         .debug_bounds(assistant_badge)
         .expect("the assistant button's badge");
-    assert!(cx.debug_bounds("sidebar-compose-shortcut c").is_some());
+    assert!(cx.debug_bounds("sidebar-compose-shortcut c").is_none());
+    assert!(cx.debug_bounds("reader-archive-shortcut e").is_none());
     assert!(
         cx.debug_bounds(Box::leak(
             format!(
@@ -1309,7 +1346,6 @@ fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppCont
         .is_some(),
         "the sidebar (a cached view) shows its badges too"
     );
-    assert!(cx.debug_bounds("reader-archive-shortcut e").is_some());
     assert_eq!(
         cx.debug_bounds("reader-assistant-icon"),
         Some(icon_before),
@@ -1325,6 +1361,80 @@ fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppCont
     assert!(!hints_shown(cx));
     settle(cx);
     assert!(cx.debug_bounds(assistant_badge).is_none());
+}
+
+#[gpui::test]
+fn the_sidebar_numbers_all_accounts_then_each_account(cx: &mut TestAppContext) {
+    let (_shell, _, cx) = open_shell(cx);
+    cx.update(|window, _| window.activate_window());
+    modifiers(cx, primary());
+    wait(
+        cx,
+        shortcut_hints::HOLD + std::time::Duration::from_millis(50),
+    );
+    settle(cx);
+    let all = badge_bounds(cx, "sidebar-all-accounts", "cmd-1").expect("⌘1 by All accounts");
+    let first = badge_bounds(cx, "sidebar-account-1", "cmd-2").expect("⌘2 by the first account");
+    let second = badge_bounds(cx, "sidebar-account-2", "cmd-3").expect("⌘3 by the second");
+    // One column, in sidebar order, each centred on its row's height.
+    assert_eq!(all.right(), first.right());
+    assert_eq!(first.right(), second.right());
+    assert!(all.top() < first.top() && first.top() < second.top());
+    let row = (0..6)
+        .filter_map(|n| {
+            cx.debug_bounds(Box::leak(
+                format!("sidebar-row-{n}-trailing").into_boxed_str(),
+            ))
+        })
+        .find(|row| row.top() <= first.center().y && first.center().y <= row.bottom())
+        .expect("the first account's row");
+    assert!((f32::from(row.center().y) - f32::from(first.center().y)).abs() <= 1.);
+    assert_eq!(row.right(), first.right(), "over the unread count");
+    // Nothing with the old numbering.
+    assert!(badge_bounds(cx, "sidebar-account-1", "cmd-1").is_none());
+
+    let mut badges = vec![("⌘1", all), ("⌘2", first), ("⌘3", second)];
+    for (name, id, keys) in [
+        ("assistant", "reader-assistant", "cmd-j"),
+        ("settings", "sidebar-settings", "cmd-,"),
+        ("sync", "sidebar-status", "cmd-r"),
+        ("sidebar", "sidebar-hide", "cmd-ctrl-s"),
+    ] {
+        if let Some(bounds) = badge_bounds(cx, id, keys) {
+            badges.push((name, bounds));
+        }
+    }
+    assert!(badges.len() >= 5, "{badges:?}");
+    assert_apart_and_inside(cx, &badges);
+}
+
+#[gpui::test]
+fn the_composers_dense_toolbar_badges_never_overlap(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_shell(cx);
+    keys(cx, "c");
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    modifiers(cx, primary());
+    wait(
+        cx,
+        shortcut_hints::HOLD + std::time::Duration::from_millis(50),
+    );
+    settle(cx);
+    let mut badges = Vec::new();
+    for (id, keys) in [
+        ("composer-bold", "cmd-b"),
+        ("composer-italic", "cmd-i"),
+        ("composer-underline", "cmd-u"),
+        ("composer-strikethrough", "cmd-shift-x"),
+        ("composer-code", "cmd-e"),
+        ("composer-bullets", "cmd-shift-8"),
+        ("composer-numbers", "cmd-shift-7"),
+        ("composer-quote", "cmd-shift-9"),
+        ("composer-attach", "cmd-shift-a"),
+    ] {
+        let bounds = badge_bounds(cx, id, keys).unwrap_or_else(|| panic!("{id} shows {keys}"));
+        badges.push((id, bounds));
+    }
+    assert_apart_and_inside(cx, &badges);
 }
 
 #[gpui::test]
