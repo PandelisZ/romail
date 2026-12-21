@@ -194,6 +194,8 @@ fn a_plain_search_lists_results_without_the_ai_and_enter_opens_one(cx: &mut Test
     assert_eq!(overlay(&shell, cx), None);
     assert_eq!(open_thread(&shell, cx), Some(results[0].clone()));
     assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    // A search hit keeps the list's view.
+    assert_eq!(title(&shell, cx), "Inbox");
 }
 
 #[gpui::test]
@@ -354,6 +356,12 @@ fn conversations_the_agent_found_are_rows_and_enter_opens_one(cx: &mut TestAppCo
     keys(cx, "enter");
     assert_eq!(overlay(&shell, cx), None);
     assert_eq!(open_thread(&shell, cx), Some(found[0].clone()));
+    // The list shows where it is.
+    assert_eq!(
+        cursor_thread(&shell, cx).key,
+        found[0],
+        "revealed in the list"
+    );
 }
 
 #[gpui::test]

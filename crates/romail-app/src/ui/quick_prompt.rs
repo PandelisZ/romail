@@ -854,10 +854,9 @@ impl QuickPrompt {
                     );
                     return;
                 };
+                let search_hit = !self.showing_found();
                 cx.emit(DismissEvent);
-                with_shell(window, cx, move |shell, window, cx| {
-                    shell.open_thread(key, false, window, cx);
-                });
+                self.open_conversation(key, search_hit, window, cx);
             }
             Row::Command(ix) => {
                 let Some(action) = self
@@ -869,6 +868,27 @@ impl QuickPrompt {
                 };
                 run_command(action, window, cx);
             }
+        }
+    }
+
+    /// The one place the bar opens a conversation: in the reader, with the
+    /// list selecting it and scrolled to it. A local search hit keeps the
+    /// list's view (as the search bar does), unless the Canvas is on
+    /// screen; a conversation the agent named may switch the list to a
+    /// view that holds it.
+    fn open_conversation(
+        &self,
+        key: ThreadKey,
+        search_hit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if search_hit && self.context.place != "Canvas" {
+            crate::ui::command_palette::open_search_result(&self.mailbox, key, window, cx);
+        } else {
+            with_shell(window, cx, move |shell, window, cx| {
+                shell.open_thread(key, false, window, cx);
+            });
         }
     }
 
