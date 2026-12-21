@@ -2132,3 +2132,122 @@ fn the_learning_page_manages_rules_and_what_not_to_suggest(cx: &mut TestAppConte
     assert!(row(&settings, &RowId::LearnRuleDelete(id), cx).is_none());
     assert!(rule_row(cx).is_none());
 }
+
+#[gpui::test]
+fn an_account_gets_addresses_to_send_as(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Accounts, cx);
+    let account = first_account(&provider);
+    keys(cx, "right");
+    // Its own address is listed, as the default.
+    let own = RowId::Identity(account.id, account.email.clone());
+    assert!(row(&settings, &own, cx).is_some());
+
+    // Add one: "Name <address>".
+    select(&settings, RowId::IdentityAdd(account.id), cx);
+    keys(cx, "enter");
+    type_text(cx, "Ada (Sales) <Sales@Demo.example>");
+    keys(cx, "enter");
+    let added = |provider: &DemoProvider| {
+        provider
+            .list_identities(AccountScope::One(account.id))
+            .unwrap()
+            .into_iter()
+            .find(|i| i.email == "sales@demo.example")
+    };
+    let sales = added(&provider).expect("the address was added");
+    assert_eq!(sales.name, "Ada (Sales)");
+    assert!(!sales.is_default);
+    let key = RowId::Identity(account.id, sales.email.clone());
+    let Control::Disclosure { detail, open, .. } = row(&settings, &key, cx).unwrap().control else {
+        panic!("an address is a disclosure");
+    };
+    assert!(open, "a new address opens to be edited");
+    assert!(detail.contains("added here"), "{detail}");
+
+    // Edit it.
+    select(
+        &settings,
+        RowId::IdentityReplyTo(account.id, sales.email.clone()),
+        cx,
+    );
+    keys(cx, "enter");
+    type_text(cx, "team@demo.example");
+    keys(cx, "enter");
+    assert_eq!(
+        added(&provider).unwrap().reply_to.as_deref(),
+        Some("team@demo.example")
+    );
+    select(
+        &settings,
+        RowId::IdentityName(account.id, sales.email.clone()),
+        cx,
+    );
+    keys(cx, "enter cmd-a");
+    type_text(cx, "Sales desk");
+    keys(cx, "enter");
+    assert_eq!(added(&provider).unwrap().name, "Sales desk");
+
+    // Make it the default for new mail.
+    select(
+        &settings,
+        RowId::IdentityDefault(account.id, sales.email.clone()),
+        cx,
+    );
+    keys(cx, "enter");
+    assert!(added(&provider).unwrap().is_default);
+    assert!(
+        row(
+            &settings,
+            &RowId::IdentityDefault(account.id, sales.email.clone()),
+            cx
+        )
+        .is_none(),
+        "the default needs no \"Use for new mail\""
+    );
+    let mine = provider
+        .list_identities(AccountScope::One(account.id))
+        .unwrap();
+    assert_eq!(mine.iter().filter(|i| i.is_default).count(), 1);
+
+    // Remove it: asks twice; the account's own address is the default again.
+    select(
+        &settings,
+        RowId::IdentityRemove(account.id, sales.email.clone()),
+        cx,
+    );
+    keys(cx, "enter");
+    assert!(added(&provider).is_some());
+    assert!(current(&settings, cx).label.starts_with("Press again"));
+    keys(cx, "enter");
+    assert!(added(&provider).is_none());
+    assert!(row(&settings, &key, cx).is_none());
+    let left = provider
+        .list_identities(AccountScope::One(account.id))
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].is_default && left[0].email == account.email);
+    // The account's own address cannot be removed.
+    select(&settings, own.clone(), cx);
+    keys(cx, "right");
+    assert!(
+        row(
+            &settings,
+            &RowId::IdentityRemove(account.id, account.email.clone()),
+            cx
+        )
+        .is_none()
+    );
+
+    // Not an address: nothing is added and it says so.
+    select(&settings, RowId::IdentityAdd(account.id), cx);
+    keys(cx, "enter");
+    type_text(cx, "not an address");
+    keys(cx, "enter");
+    assert_eq!(
+        provider
+            .list_identities(AccountScope::One(account.id))
+            .unwrap()
+            .len(),
+        1
+    );
+}

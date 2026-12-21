@@ -1061,7 +1061,7 @@ impl Settings {
             if section == Section::Compose {
                 // The composer's own keys (not in the global keymap).
                 for (title, keys) in [
-                    ("Send from the next account", composer_keys::NEXT_FROM),
+                    ("Choose the From address", composer_keys::CHOOSE_FROM),
                     ("Open the composer in a window", composer_keys::POP_OUT),
                     ("Edit the quoted text", composer_keys::EDIT_QUOTE),
                     (

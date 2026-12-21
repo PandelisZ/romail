@@ -791,13 +791,7 @@ impl ThreadList {
         }
         let (source, query, generation) =
             (self.source.clone(), self.query.clone(), self.generation);
-        let own: Vec<(romail_core::AccountId, String)> = self
-            .mailbox
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|account| (account.id, account.email.clone()))
-            .collect();
+        let own = self.mailbox.read(cx).me().clone();
         cx.spawn(async move |this, cx| {
             let request = PageRequest::offset((page * PAGE_SIZE) as u64, PAGE_SIZE as u32);
             let result = cx
@@ -1054,6 +1048,8 @@ impl ThreadList {
                     .hash(&mut hasher);
             }
         }
+        // Every address that reads "me" (accounts and their aliases).
+        mailbox.me().emails().hash(&mut hasher);
         for shared in mailbox.shared_labels() {
             (shared.id, &shared.name, &shared.color).hash(&mut hasher);
             for link in &shared.links {
@@ -1080,6 +1076,7 @@ impl ThreadList {
             show_account: self.query.scope == AccountScope::All && mailbox.accounts().len() > 1,
             view: &self.query.view,
             shared: mailbox.shared_labels(),
+            me: Some(mailbox.me()),
         };
         rows.iter()
             .map(|thread| {
@@ -1901,14 +1898,11 @@ impl ThreadList {
         }
         let thread = self.selected_thread()?;
         let mailbox = self.mailbox.read(cx);
-        let me = mailbox
-            .account(thread.key.account_id)
-            .map(|account| account.email.to_lowercase());
         let sender = thread
             .participants
             .iter()
             .rev()
-            .find(|p| me.as_deref() != Some(p.email.to_lowercase().as_str()))
+            .find(|p| !mailbox.is_me(&p.email))
             .or_else(|| thread.participants.last())?;
         Some((sender.email.clone(), sender.display().to_owned()))
     }
@@ -3605,12 +3599,9 @@ pub fn show_row_avatars(cx: &App) -> bool {
         && crate::ui::settings::prefs::density(cx) != crate::ui::settings::prefs::Density::Compact
 }
 
-/// The thread's only sender is the user (the address of its account).
-fn only_sender_is_me(thread: &ThreadSummary, own: &[(romail_core::AccountId, String)]) -> bool {
-    let Some((_, me)) = own.iter().find(|(id, _)| *id == thread.key.account_id) else {
-        return false;
-    };
-    !thread.participants.is_empty() && thread.participants.iter().all(|p| p.same_mailbox(me))
+/// The thread's only sender is the user (any of their addresses).
+fn only_sender_is_me(thread: &ThreadSummary, own: &romail_core::identity::Me) -> bool {
+    !thread.participants.is_empty() && thread.participants.iter().all(|p| own.is_me(&p.email))
 }
 
 /// Show `view` of the current scope (and leave any auxiliary view).

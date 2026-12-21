@@ -289,6 +289,8 @@ impl Home {
         let generation = self.generation;
         let store = AppState::store(cx);
         let accounts = self.mailbox.read(cx).accounts().to_vec();
+        // Every address of the user (accounts and aliases).
+        let own = self.mailbox.read(cx).me().clone();
         // Unread in the Inbox: the sidebar's own count, already in memory.
         let unread: u64 = {
             let mailbox = self.mailbox.read(cx);
@@ -305,11 +307,7 @@ impl Home {
                 unread: Some(unread),
                 ..Loaded::default()
             };
-            let me = |address: &Address| {
-                accounts
-                    .iter()
-                    .any(|account| address.same_mailbox(&account.email))
-            };
+            let me = |address: &Address| own.is_me(&address.email);
             // Today's briefing, as written (never made or regenerated here).
             if let Some(canvas) = canvas {
                 let today = DocId::briefing(crate::ui::canvas::model::today());

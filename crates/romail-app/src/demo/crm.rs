@@ -104,10 +104,12 @@ struct Exchange<'a> {
 }
 
 impl Data {
+    /// Every address of the user: the accounts and their identities.
     fn own_addresses(&self) -> Vec<String> {
         self.accounts
             .iter()
             .map(|a| normalize_email(&a.email))
+            .chain(self.identities.iter().map(|i| normalize_email(&i.email)))
             .collect()
     }
 

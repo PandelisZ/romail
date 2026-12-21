@@ -77,6 +77,7 @@ use gpui::{
     SharedString, Subscription, Transformation, Window, actions, canvas, div, list, prelude::*, px,
     radians,
 };
+use romail_core::identity::Me;
 use romail_core::mutation::MailAction;
 use romail_core::service::MailService;
 use romail_core::{
@@ -332,7 +333,7 @@ fn address_list(addresses: &[Address]) -> String {
 }
 
 /// `to me, Jonas, Priya +2`.
-fn recipients_line(to: &[Address], cc: &[Address], me: Option<&str>) -> String {
+fn recipients_line(to: &[Address], cc: &[Address], me: Option<&Me>) -> String {
     const SHOWN: usize = 3;
     let all: Vec<&Address> = to.iter().chain(cc).collect();
     if all.is_empty() {
@@ -342,7 +343,7 @@ fn recipients_line(to: &[Address], cc: &[Address], me: Option<&str>) -> String {
         .iter()
         .take(SHOWN)
         .map(|address| {
-            if me.is_some_and(|me| address.same_mailbox(me)) {
+            if me.is_some_and(|me| me.is_me(&address.email)) {
                 "me"
             } else {
                 address.short()
@@ -360,7 +361,7 @@ impl MessageDisplay {
     pub fn build(
         entry: &MessageWithBody,
         rendered: &RenderedBody,
-        me: Option<&str>,
+        me: Option<&Me>,
         now: Timestamp,
     ) -> Self {
         let message = &entry.message;
@@ -419,7 +420,7 @@ pub fn default_expanded(detail: &ThreadDetail) -> Vec<bool> {
 fn load_thread(
     service: &dyn MailService,
     key: &ThreadKey,
-    me: Option<&str>,
+    me: Option<&Me>,
     options: &RenderOptions,
 ) -> romail_core::Result<LoadedThread> {
     Ok(prepare_thread(
@@ -436,7 +437,7 @@ fn load_thread(
 fn load_cached_thread(
     service: &dyn MailService,
     key: &ThreadKey,
-    me: Option<&str>,
+    me: Option<&Me>,
     options: &RenderOptions,
 ) -> Option<LoadedThread> {
     let detail = service.load_thread_cached(key).ok().flatten()?;
@@ -470,7 +471,7 @@ pub fn designed_source(
 fn prepare_thread(
     service: &dyn MailService,
     detail: ThreadDetail,
-    me: Option<&str>,
+    me: Option<&Me>,
     options: &RenderOptions,
 ) -> LoadedThread {
     // (R1) The display form prefers the HTML part; quoting and AI context
@@ -604,6 +605,8 @@ pub struct Reader {
     selection_summary: Option<SelectionSummary>,
     selection_generation: u64,
     thread: Option<Arc<LoadedThread>>,
+    /// The user's addresses the open conversation was drawn with.
+    me_emails: Vec<String>,
     loading: bool,
     /// The cached thread is on screen and its missing bodies are being
     /// downloaded.
@@ -686,6 +689,7 @@ impl Reader {
             let focus = focus_handle.clone();
             cx.new(|cx| home::Home::new(focus, cx))
         };
+        let me_emails = mailbox.read(cx).me().emails();
         let mut this = Self {
             focus_handle,
             home,
@@ -703,6 +707,7 @@ impl Reader {
             toolbar_menu: None,
             selection_summary: None,
             selection_generation: 0,
+            me_emails,
             thread: None,
             loading: false,
             fetching_bodies: false,
@@ -968,6 +973,18 @@ impl Reader {
             MailboxEvent::LabelsChanged(_)
             | MailboxEvent::SharedLabelsChanged
             | MailboxEvent::AccountsChanged => {
+                if matches!(event, MailboxEvent::AccountsChanged) {
+                    // An address that became (or stopped being) one of the
+                    // user's reads "me" (or its name): draw the open
+                    // conversation again.
+                    let me = mailbox.read(cx).me().emails();
+                    if me != self.me_emails {
+                        self.me_emails = me;
+                        if self.thread.is_some() {
+                            self.load(false, cx);
+                        }
+                    }
+                }
                 self.rebuild_header_chips(cx);
                 cx.notify();
             }
@@ -1284,11 +1301,8 @@ impl Reader {
         }
         self.loading = true;
         let service = self.service.clone();
-        let me = self
-            .mailbox
-            .read(cx)
-            .account(key.account_id)
-            .map(|account| account.email.clone());
+        // Every address of the user (accounts and aliases) reads "me".
+        let me = Some(self.mailbox.read(cx).me().clone());
         let options = crate::integration::ui::backend(cx)
             .map(|backend| backend.config().reading.render_options())
             .unwrap_or_default();
@@ -1306,7 +1320,7 @@ impl Reader {
                     load_cached_thread(
                         early_service.as_ref(),
                         &early_key,
-                        early_me.as_deref(),
+                        early_me.as_ref(),
                         &early_options,
                     )
                     .map(|thread| designed::prelay(thread, early_prelay.as_ref()))
@@ -1330,7 +1344,7 @@ impl Reader {
             }
             let loaded = cx
                 .background_spawn(async move {
-                    load_thread(service.as_ref(), &key, me.as_deref(), &options)
+                    load_thread(service.as_ref(), &key, me.as_ref(), &options)
                         .map(|thread| designed::prelay(thread, prelay.as_ref()))
                 })
                 .await;
@@ -4551,7 +4565,7 @@ mod tests {
         let display = MessageDisplay::build(
             &entry,
             &sample::rich_body(),
-            Some("ADA@example.com"),
+            Some(&Me::single("ADA@example.com")),
             Timestamp::from_millis(1_770_000_000_000),
         );
         assert_eq!(display.from_name.as_ref(), "Maya Okafor");

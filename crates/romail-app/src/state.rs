@@ -29,6 +29,7 @@ use crate::ui::components::toast::{self, Toast};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use romail_core::ai::{AiEngine, AiStatus};
 use romail_core::config::AppConfig;
+use romail_core::identity::{Identity, Me};
 use romail_core::mutation::{ActionReceipt, MailAction};
 use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
 use romail_core::service::{ContactBlock, MailService};
@@ -185,6 +186,11 @@ pub struct Mailbox {
     ai: Arc<dyn AiEngine>,
 
     accounts: Vec<Account>,
+    /// Every account's sender identities (`MailStore::list_identities`),
+    /// sidebar order, each account's primary address first.
+    identities: Vec<Identity>,
+    /// Every address of the user, from `accounts` and `identities`.
+    me: Me,
     labels: HashMap<AccountId, Vec<Label>>,
     shared_labels: Vec<SharedLabel>,
     query: ThreadQuery,
@@ -263,6 +269,8 @@ impl Mailbox {
             service: services.service.clone(),
             ai: services.ai.clone(),
             accounts: Vec::new(),
+            identities: Vec::new(),
+            me: Me::default(),
             labels: HashMap::new(),
             shared_labels: Vec::new(),
             query: ThreadQuery::inbox(AccountScope::All),
@@ -291,6 +299,7 @@ impl Mailbox {
                 this.labels = first.labels;
                 this.sync = first.sync;
                 this.shared_labels = first.shared;
+                this.set_identities(first.identities);
                 this.loading.accounts = false;
                 crate::startup::mark("accounts_loaded");
             }
@@ -320,6 +329,51 @@ impl Mailbox {
 
     pub fn account(&self, id: AccountId) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// Every account's sender identities, grouped by account in sidebar
+    /// order, each account's own address first.
+    pub fn identities(&self) -> &[Identity] {
+        &self.identities
+    }
+
+    /// The identities of one account.
+    pub fn identities_of(&self, account: AccountId) -> impl Iterator<Item = &Identity> {
+        self.identities
+            .iter()
+            .filter(move |i| i.account_id == account)
+    }
+
+    /// The identity new mail of `account` starts from.
+    pub fn default_identity(&self, account: AccountId) -> Option<&Identity> {
+        self.identities_of(account)
+            .find(|i| i.is_default)
+            .or_else(|| self.identities_of(account).next())
+    }
+
+    /// Every address of the user (accounts and identities): the one answer
+    /// to "is this me?" in the UI.
+    pub fn me(&self) -> &Me {
+        &self.me
+    }
+
+    /// Whether `email` is one of the user's addresses.
+    pub fn is_me(&self, email: &str) -> bool {
+        self.me.is_me(email)
+    }
+
+    fn set_identities(&mut self, identities: Vec<Identity>) {
+        // A store without identity support still knows the accounts.
+        let mut identities = identities;
+        if identities.is_empty() {
+            identities = self
+                .accounts
+                .iter()
+                .flat_map(|a| romail_core::identity::resolve_identities(a, &[], None))
+                .collect();
+        }
+        self.me = Me::new(&self.accounts, &identities);
+        self.identities = identities;
     }
 
     /// Labels of one account with local counts, system labels first.
@@ -389,18 +443,20 @@ impl Mailbox {
                     // A store without shared-label support yet is not a
                     // reason to show no accounts.
                     let shared = store.list_shared_labels().unwrap_or_default();
-                    Ok::<_, romail_core::Error>((accounts, labels, sync, shared))
+                    let identities = store.list_identities(AccountScope::All).unwrap_or_default();
+                    Ok::<_, romail_core::Error>((accounts, labels, sync, shared, identities))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 crate::startup::mark("accounts_loaded");
                 this.loading.accounts = false;
                 match loaded {
-                    Ok((accounts, labels, sync, shared)) => {
+                    Ok((accounts, labels, sync, shared, identities)) => {
                         this.accounts = accounts;
                         this.labels = labels;
                         this.shared_labels = shared;
                         this.sync = sync;
+                        this.set_identities(identities);
                         this.repair_scope(cx);
                         cx.emit(MailboxEvent::AccountsChanged);
                     }

@@ -22,8 +22,9 @@ actions!(
     [
         /// `cmd-shift-z`: cancel the message that was just sent and reopen it.
         UndoSend,
-        /// `cmd-shift-f`: send from the next account.
-        NextFromAccount,
+        /// `cmd-shift-f`: choose the address to send from (every identity of
+        /// every account).
+        ChooseFrom,
         /// `cmd-shift-o`: move the composer into its own window.
         PopOut,
         /// `cmd-shift-e`: put the quoted original into the editable body.
@@ -49,7 +50,7 @@ actions!(
 /// Keys of the composer's own actions, in GPUI syntax, for hints.
 pub mod keys {
     pub const UNDO_SEND: &str = "cmd-shift-z";
-    pub const NEXT_FROM: &str = "cmd-shift-f";
+    pub const CHOOSE_FROM: &str = "cmd-shift-f";
     pub const POP_OUT: &str = "cmd-shift-o";
     pub const EDIT_QUOTE: &str = "cmd-shift-e";
     pub const TOGGLE_QUOTE: &str = "cmd-alt-e";
@@ -86,7 +87,7 @@ pub fn init(cx: &mut App) {
     crate::keymap::bind_local_keys(
         cx,
         [
-            KeyBinding::new(keys::NEXT_FROM, NextFromAccount, composer),
+            KeyBinding::new(keys::CHOOSE_FROM, ChooseFrom, composer),
             KeyBinding::new(keys::POP_OUT, PopOut, composer),
             KeyBinding::new(keys::EDIT_QUOTE, EditQuotedText, composer),
             KeyBinding::new(keys::TOGGLE_QUOTE, ToggleQuotedText, composer),

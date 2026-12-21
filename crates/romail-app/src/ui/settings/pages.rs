@@ -14,6 +14,7 @@ use gpui::App;
 use romail_core::account::{Availability, Feature};
 use romail_core::ai::AiStatus;
 use romail_core::color::{ACCOUNT_COLORS, normalize_hex};
+use romail_core::identity::IdentitySource;
 use romail_core::mcp::{ActionPolicy, McpServerStatus};
 use romail_core::notify::NotifyRule;
 use romail_core::otp::OtpPostAction;
@@ -372,6 +373,131 @@ impl Settings {
         rows
     }
 
+    /// "Send as": the account's addresses. Its own address first; Gmail's
+    /// "Send mail as" addresses are read-only here (changed in Gmail, with
+    /// a refresh); addresses added here can be edited and removed. Any of
+    /// them can be the one new mail starts from.
+    fn identity_rows(&self, account: &Account, cx: &App) -> Vec<Row> {
+        let mailbox = self.mailbox.read(cx);
+        let id = account.id;
+        let gmail = account.connection.settings().is_none();
+        let mut rows = vec![Row::info("Send as", "").help(if gmail {
+            "Addresses this account sends from. Gmail's \"Send mail as\" addresses come \
+             from Gmail; others can be added here."
+        } else {
+            "Addresses this account sends from, through its own SMTP server. The server \
+             must allow them."
+        })];
+        let several = mailbox.identities_of(id).count() > 1;
+        for identity in mailbox.identities_of(id) {
+            let email = identity.email.clone();
+            let key = RowId::Identity(id, email.clone());
+            let open = self.expanded.contains(&key);
+            let name = identity.display_name(Some(account));
+            let label = if name.is_empty() {
+                email.clone()
+            } else {
+                format!("{name} <{email}>")
+            };
+            let mut detail: Vec<&str> = Vec::new();
+            if identity.is_default && several {
+                detail.push("Default");
+            }
+            match identity.source {
+                IdentitySource::Gmail if !identity.is_primary_of(account) => {
+                    detail.push("from Gmail")
+                }
+                IdentitySource::Manual => detail.push("added here"),
+                _ => detail.push("account address"),
+            }
+            if !identity.verified {
+                detail.push("not verified in Gmail");
+            }
+            rows.push(Row::disclosure(key, label, open, detail.join(" · "), None));
+            if !open {
+                continue;
+            }
+            let mut inner: Vec<Row> = Vec::new();
+            if identity.is_editable() {
+                inner.push(Row::text(
+                    RowId::IdentityName(id, email.clone()),
+                    "Name",
+                    identity.name.clone(),
+                    account.display_name.clone(),
+                    TextKind::Plain,
+                ));
+                inner.push(
+                    Row::text(
+                        RowId::IdentityReplyTo(id, email.clone()),
+                        "Reply-To",
+                        identity.reply_to.clone().unwrap_or_default(),
+                        "Replies come back to this address",
+                        TextKind::Plain,
+                    )
+                    .help("Optional: where replies to mail from this address go."),
+                );
+                inner.push(Row::text(
+                    RowId::IdentitySignature(id, email.clone()),
+                    "Signature",
+                    identity.signature.clone().unwrap_or_default(),
+                    "The account's signature",
+                    TextKind::Multiline,
+                ));
+            } else if identity.is_primary_of(account) {
+                inner.push(Row::note(
+                    "The account's own address: its name and signature are set above.",
+                ));
+            } else {
+                inner.push(Row::info("Name", identity.name.clone()));
+                if let Some(reply_to) = &identity.reply_to {
+                    inner.push(Row::info("Reply-To", reply_to.clone()));
+                }
+                inner.push(Row::note(
+                    "From Gmail's \"Send mail as\" settings: change or remove it in Gmail \
+                     (Settings › Accounts), then refresh.",
+                ));
+            }
+            if !identity.is_default {
+                inner.push(
+                    Row::button(
+                        RowId::IdentityDefault(id, email.clone()),
+                        "Use for new mail",
+                    )
+                    .disabled(!identity.verified),
+                );
+            }
+            if identity.is_editable() {
+                let remove = RowId::IdentityRemove(id, email.clone());
+                inner.push(Row::danger(
+                    remove.clone(),
+                    if self.confirm.as_ref() == Some(&remove) {
+                        format!("Press again to remove {email}")
+                    } else {
+                        "Remove address…".to_owned()
+                    },
+                ));
+            }
+            rows.extend(inner.into_iter().map(|row| row.indent(1)));
+        }
+        rows.push(
+            Row::text(
+                RowId::IdentityAdd(id),
+                "Add an address",
+                String::new(),
+                "Name <address@example.com>",
+                TextKind::Plain,
+            )
+            .help("Another address this account sends from (an alias)."),
+        );
+        if gmail {
+            rows.push(
+                Row::button(RowId::IdentityRefresh(id), "Refresh from Gmail")
+                    .help("Reads \"Send mail as\" again (Romail also does every few hours)."),
+            );
+        }
+        rows
+    }
+
     fn account_rows(&self, cx: &App) -> Vec<Row> {
         let mailbox = self.mailbox.read(cx);
         let config = &AppState::get(cx).config;
@@ -471,6 +597,17 @@ impl Settings {
                 ]
                 .map(|row| row.indent(1)),
             );
+            // The addresses the account sends as.
+            let at = rows.len() - 2;
+            let identities: Vec<Row> = self
+                .identity_rows(account, cx)
+                .into_iter()
+                .map(|row| {
+                    let level = row.indent + 1;
+                    row.indent(level)
+                })
+                .collect();
+            rows.splice(at..at, identities);
             // Before "Sign in again" and "Remove": how it connects and
             // what it keeps.
             let at = rows.len() - 2;

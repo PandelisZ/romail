@@ -52,10 +52,14 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 /// Sender column of a list row: `Maya`, `Maya, Jonas`, `Maya .. Priya (5)`.
-/// `me` is the account's address, shown as "me".
-pub fn participants(people: &[Address], message_count: u32, me: Option<&str>) -> String {
+/// `me` is every address of the user (accounts and aliases), shown as "me".
+pub fn participants(
+    people: &[Address],
+    message_count: u32,
+    me: Option<&romail_core::identity::Me>,
+) -> String {
     let name = |a: &Address| -> String {
-        if me.is_some_and(|me| a.same_mailbox(me)) {
+        if me.is_some_and(|me| me.is_me(&a.email)) {
             "me".to_owned()
         } else {
             a.short().to_owned()
@@ -64,7 +68,7 @@ pub fn participants(people: &[Address], message_count: u32, me: Option<&str>) ->
     let mut out = match people {
         [] => "(no sender)".to_owned(),
         [one] => {
-            if me.is_some_and(|me| one.same_mailbox(me)) {
+            if me.is_some_and(|me| me.is_me(&one.email)) {
                 "me".to_owned()
             } else {
                 one.display().to_owned()
@@ -95,6 +99,7 @@ pub fn count_noun(count: u64, singular: &str, plural: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use romail_core::identity::Me;
     use std::time::Duration;
 
     #[test]
@@ -147,13 +152,37 @@ mod tests {
         );
         assert_eq!(participants(&[bare], 1, None), "noreply@example.com");
         assert_eq!(
-            participants(&[maya.clone(), me.clone()], 2, Some("ADA@example.com")),
+            participants(
+                &[maya.clone(), me.clone()],
+                2,
+                Some(&Me::single("ADA@example.com"))
+            ),
             "Maya, me (2)"
         );
         assert_eq!(
-            participants(&[maya, me.clone(), jonas], 5, Some("ada@example.com")),
+            participants(
+                &[maya, me.clone(), jonas],
+                5,
+                Some(&Me::single("ada@example.com"))
+            ),
             "Maya .. Jonas (5)"
         );
-        assert_eq!(participants(&[me], 1, Some("ada@example.com")), "me");
+        assert_eq!(
+            participants(&[me], 1, Some(&Me::single("ada@example.com"))),
+            "me"
+        );
+        // An alias is me too.
+        let aliases = Me::from_emails([
+            ("ada@example.com", romail_core::AccountId(1)),
+            ("sales@example.com", romail_core::AccountId(1)),
+        ]);
+        assert_eq!(
+            participants(
+                &[Address::new("Sales", "Sales@example.com")],
+                1,
+                Some(&aliases)
+            ),
+            "me"
+        );
     }
 }
