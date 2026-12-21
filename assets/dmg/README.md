@@ -9,9 +9,9 @@ To regenerate the 1× and 2× TIFF on macOS, install Chrome and ImageMagick,
 then run these commands from the repository root.
 
 ```sh
-cd website
+cd assets
 npm ci
-node scripts/installer.mjs
+npm run installer
 ```
 
 The renderer uses the website fonts and the app icon’s paper artwork.

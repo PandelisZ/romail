@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The website moved to https://rumomail.com. pages.yml publishes this folder
+     so old pandelisz.github.io/romail/ links keep working. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RumoMail has moved to rumomail.com</title>
+<meta name="robots" content="noindex">
+<link rel="canonical" href="https://rumomail.com/">
+<script>
+  // Keep the page and anchor, drop the old /romail/ (or /rumomail/) base.
+  location.replace("https://rumomail.com" +
+    location.pathname.replace(/^\/(romail|rumomail)(\/|$)/, "/").replace(/\/index\.html$/, "/") +
+    location.search + location.hash);
+</script>
+<meta http-equiv="refresh" content="1; url=https://rumomail.com/">
+</head>
+<body>
+<p>RumoMail has moved to <a href="https://rumomail.com/">rumomail.com</a>.</p>
+</body>
+</html>

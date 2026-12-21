@@ -1,18 +1,21 @@
-// Run from website/ with Chrome, ImageMagick and macOS tiffutil.
+// Renders background.tiff. Needs Chrome, ImageMagick and macOS tiffutil;
+// run `npm ci` in assets/ first, then `node assets/dmg/installer.mjs`.
 // Finder positions the two icons and their labels. Keep these out of the art.
 import { chromium } from "playwright-core";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const data = (path) => readFileSync(path).toString("base64");
-const paper = data("../assets/app-icon/Romail.icon/Assets/paper.png");
+const here = (path) => new URL(path, import.meta.url);
+const data = (path) => readFileSync(here(path)).toString("base64");
+const paper = data("../app-icon/Romail.icon/Assets/paper.png");
 const sans = data(
-  "node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2",
+  "../node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2",
 );
 const italic = data(
-  "node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2",
+  "../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2",
 );
 const markup = `<!doctype html><meta charset="utf-8">
 <style>
@@ -27,8 +30,8 @@ svg,.fold,.fold:before,.fold:after{position:absolute;inset:0}
 .fold:before,.fold:after{content:'';background:#ff791f url(data:image/png;base64,${paper}) center bottom/100% 660px;clip-path:polygon(0 67%,100% 100%,0 100%)}
 .fold:after{transform:scaleX(-1);filter:brightness(1.08) drop-shadow(2px 4px 6px #88260080)}
 </style>
-<h1>Install <em>Romail</em></h1>
-<p>Drag Romail to the Applications folder.</p>
+<h1>Install <em>RumoMail</em></h1>
+<p>Drag RumoMail to the Applications folder.</p>
 <svg width="660" height="440" viewBox="0 0 660 440">
 <path d="M240 218 C290 255 356 256 398 210" fill="none" stroke="#e75708" stroke-linecap="round" stroke-width="2.8" stroke-dasharray="4 8"/>
 <g transform="translate(399 209) rotate(-37)">
@@ -37,7 +40,7 @@ svg,.fold,.fold:before,.fold:after{position:absolute;inset:0}
 <path d="M-4 0L30 0L-5 3Z" fill="#fff4de"/>
 </g>
 </svg><div class="fold"></div>`;
-const tmp = mkdtempSync(join(tmpdir(), "romail-art-"));
+const tmp = mkdtempSync(join(tmpdir(), "rumomail-art-"));
 const chrome = await chromium.launch({ channel: "chrome" });
 try {
   const files = [];
@@ -68,7 +71,7 @@ try {
     "-cathidpicheck",
     ...files,
     "-out",
-    "../assets/dmg/background.tiff",
+    fileURLToPath(here("background.tiff")),
   ]);
 } finally {
   await chrome.close();

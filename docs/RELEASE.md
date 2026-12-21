@@ -71,7 +71,7 @@ and CI runs it).
 
 - Info.plist: `SUFeedURL` =
   `https://raw.githubusercontent.com/PandelisZ/romail/main/appcast.xml`
-  (`--feed-url` to change; GitHub Pages works too),
+  (`--feed-url` to change; https://rumomail.com/appcast.xml mirrors it),
   `SUPublicEDKey` from `scripts/appcast/ed25519-public-key`
   (`--ed-public-key`), `SUEnableAutomaticChecks` true,
   `SUAutomaticallyUpdate` false, `SUAllowsAutomaticUpdates` true (so the

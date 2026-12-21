@@ -1,13 +1,13 @@
-name: Website
+# The website moved to https://rumomail.com (the rumomail-platform repository).
+# This publishes a small redirect site so old pandelisz.github.io/romail/<path>
+# links land on https://rumomail.com/<path>. GitHub Pages serves 404.html for
+# every path that has no file, and its script keeps the path and anchor.
+name: Website redirect
 on:
   push:
     branches: [main]
     paths:
-      - 'website/**'
-      - 'assets/app-icon/**'
-      - 'assets/express/**'
-      - 'docs/screenshots/**'
-      - 'appcast.xml'
+      - '.github/pages/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -21,21 +21,11 @@ permissions:
 jobs:
   build:
     runs-on: boxduty-2x
-    defaults:
-      run:
-        working-directory: website
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: website/package-lock.json
-      - run: npm ci
-      - run: npm run build
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: website/dist
+          path: .github/pages
   deploy:
     needs: build
     runs-on: boxduty

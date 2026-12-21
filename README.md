@@ -1,10 +1,10 @@
-[![Romail — Fast mail. Full focus. An orange envelope opens to reveal the inbox in dark mode.](docs/romail-banner.jpg)](https://pandelisz.github.io/romail/)
+[![Romail — Fast mail. Full focus. An orange envelope opens to reveal the inbox in dark mode.](docs/romail-banner.jpg)](https://rumomail.com/)
 
 # Romail
 
 **A free, open-source Gmail app for Mac.** Search across accounts, reply from the keyboard and keep working when the connection drops.
 
-**[Download for Mac](https://github.com/PandelisZ/romail/releases/latest)** · [Take the tour](https://pandelisz.github.io/romail/#tour) · [Try the shortcuts](https://pandelisz.github.io/romail/#shortcuts) · [What’s new](https://pandelisz.github.io/romail/changelog/) · [Guides](https://pandelisz.github.io/romail/docs/) · [Setup](https://pandelisz.github.io/romail/gmail-setup/) · [Build from source](#build)
+**[Download for Mac](https://rumomail.com/download)** · [Take the tour](https://rumomail.com/#tour) · [Try the shortcuts](https://rumomail.com/#shortcuts) · [What’s new](https://rumomail.com/changelog/) · [Guides](https://rumomail.com/docs/) · [Setup](https://rumomail.com/gmail-setup/) · [Build from source](#build)
 
 [Version 0.2.1](https://github.com/PandelisZ/romail/releases/tag/v0.2.1) is signed and notarized for **Apple silicon Macs running macOS 14 or later**.
 
@@ -81,7 +81,7 @@ cargo run --release -p romail-app -- --demo
 
 Run `cargo test --workspace` for the test suite or `scripts/bundle.sh` to create `dist/Romail.app`. The source build targets macOS 13 and later. [Windows x64 build instructions](docs/BUILD.md#windows-x64) are also available.
 
-[Build guide](docs/BUILD.md) · [Architecture](ARCHITECTURE.md) · [Test results and benchmarks](docs/VERIFICATION.md) · [Website development](website/README.md)
+[Build guide](docs/BUILD.md) · [Architecture](ARCHITECTURE.md) · [Test results and benchmarks](docs/VERIFICATION.md) · [Website](https://rumomail.com/) (built from the rumomail-platform repository)
 
 ## Contributing
 

@@ -7,17 +7,18 @@ The editable handbook is `guide.html`. To render all graphics and the PDF, insta
 Chrome, then run these commands from the repository root.
 
 ```sh
-cd website
+cd assets
 npm ci
 npm run cards
-cd ../assets/express
-node render.cjs
+npm run handbook
 ```
 
-The site uses six JPEGs from `website/src/cards/`. Commit these after changing
-the HTML templates. The handbook renderer also produces square and portrait PNGs
-for the five feature layouts. Open `guide.html` after rendering for the complete
-illustrated edition. The PDF and PNG exports are local build outputs.
+The website (https://rumomail.com, in the rumomail-platform repository) uses
+six JPEGs in its `site/src/cards/`. `npm run cards` renders them into
+`express/cards/`; copy them there after changing the HTML templates. The
+handbook renderer also produces square and portrait PNGs for the five feature
+layouts. Open `guide.html` after rendering for the complete illustrated
+edition. The PDF and PNG exports are local build outputs.
 
 See [the photography guide](generation.md) for prompt recipes. Keep real app
 screens in product illustrations. The fonts and their licences are in `fonts/`.

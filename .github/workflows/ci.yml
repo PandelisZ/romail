@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - 'website/**'
+      - '.github/pages/**'
       - 'docs/**'
       - 'appcast.xml'
       - '**.md'
@@ -16,7 +16,7 @@ on:
       - '.github/workflows/release.yml'
   pull_request:
     paths-ignore:
-      - 'website/**'
+      - '.github/pages/**'
       - 'docs/**'
       - 'appcast.xml'
       - '**.md'

@@ -27,7 +27,6 @@ on:
 
 permissions:
   contents: write # version bump, tag, release, appcast commit
-  actions: write # dispatch the Website workflow after the appcast changes
 
 concurrency:
   group: release
@@ -127,12 +126,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           scripts/release.sh "$VERSION" --publish --yes
-      # Pushes made with GITHUB_TOKEN do not trigger workflows, so the site
-      # (which serves appcast.xml) is rebuilt explicitly.
-      - name: Rebuild the website
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --ref main
       - name: Remove signing material
         if: always()
         run: |

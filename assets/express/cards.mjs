@@ -1,9 +1,15 @@
-// Render from the same Express B templates as the handbook.
+// Render the website's six link-preview cards from the same Express B
+// templates as the handbook. Run `npm ci` in assets/ first, then
+// `node assets/express/cards.mjs [output folder]`, and copy the JPEGs to
+// site/src/cards/ in the rumomail-platform repository.
 import { chromium } from "playwright-core";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 
-const output = new URL("../src/cards/", import.meta.url);
+const output = process.argv[2]
+  ? pathToFileURL(resolve(process.argv[2]) + "/")
+  : new URL("cards/", import.meta.url);
 mkdirSync(output, { recursive: true });
 const templates = {
   home: "launch",
@@ -19,10 +25,7 @@ try {
     viewport: { width: 1200, height: 630 },
   });
   for (const [name, template] of Object.entries(templates)) {
-    const src = new URL(
-      `../../assets/express/templates/${template}.html`,
-      import.meta.url,
-    );
+    const src = new URL(`templates/${template}.html`, import.meta.url);
     await page.goto(src.href);
     await page.evaluate(async () => {
       await document.fonts.ready;

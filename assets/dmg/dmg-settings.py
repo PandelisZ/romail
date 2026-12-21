@@ -4,7 +4,7 @@
 #       -D assets=<repo>/assets/dmg "Romail <version>" Romail-<version>.dmg
 #
 # The window is 660x440 points; background.tiff holds the 1x and 2x art.
-# Run node scripts/installer.mjs from website/ to regenerate both scales.
+# Run node assets/dmg/installer.mjs (after npm ci in assets/) to regenerate both scales.
 # Finder draws the app and Applications icons either side of the paper plane.
 import os.path
 

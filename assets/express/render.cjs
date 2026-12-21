@@ -1,4 +1,4 @@
-const { chromium } = require("../../website/node_modules/playwright-core");
+const { chromium } = require("playwright-core");
 const { pathToFileURL } = require("node:url");
 (async () => {
   const browser = await chromium.launch({ channel: "chrome" });
