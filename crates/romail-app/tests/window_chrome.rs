@@ -81,6 +81,20 @@ fn sidebar_hidden(cx: &mut VisualTestContext) -> bool {
     cx.read(romail_app::ui::sidebar::sidebar_hidden)
 }
 
+/// Let a sidebar or assistant slide finish: frames 100 ms apart until the
+/// spring is at rest (tests have no frame loop; the clock moves only when
+/// told to).
+fn settle_slide(cx: &mut VisualTestContext) {
+    for _ in 0..6 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+}
+
 /// The top of the window is the panes' own top rows, one per pane, side by
 /// side at the title bar's height: no row sits above them.
 #[gpui::test]
@@ -204,6 +218,7 @@ fn every_title_bar_action_is_a_click_away(cx: &mut TestAppContext) {
     // Hide the sidebar, then show it again from the list's row.
     click(cx, "sidebar-hide-icon");
     assert!(sidebar_hidden(cx));
+    settle_slide(cx);
     assert!(bounds(cx, "sidebar-compose-icon").is_none());
     click(cx, "chrome-compose-icon");
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
@@ -214,6 +229,7 @@ fn every_title_bar_action_is_a_click_away(cx: &mut TestAppContext) {
     keys(cx, "escape");
     click(cx, "chrome-sidebar-icon");
     assert!(!sidebar_hidden(cx));
+    settle_slide(cx);
     assert!(bounds(cx, "chrome-sidebar-icon").is_none());
 }
 
@@ -231,6 +247,7 @@ fn without_the_sidebar_the_list_leaves_room_for_the_traffic_lights(cx: &mut Test
 
     keys(cx, "cmd-ctrl-s");
     assert!(!shown(&shell, cx).contains(&Pane::Sidebar));
+    settle_slide(cx);
     let list = title(cx);
     assert_eq!(list.left(), px(0.));
     let show = bounds(cx, "chrome-sidebar-icon").expect("the show button");

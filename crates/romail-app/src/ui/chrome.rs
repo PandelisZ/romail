@@ -19,6 +19,11 @@
 //!   window) the leftmost pane on screen leaves room for the traffic lights
 //!   and shows those buttons instead: the shell says which pane that is
 //!   each frame ([`set`]) and the pane draws [`leading_controls`] first.
+//! * While the sidebar slides in or out the leading pane keeps its
+//!   controls, in a slot that narrows as the sidebar column widens
+//!   ([`WindowChrome::sidebar`]), so the pane's title glides instead of
+//!   jumping; the controls fade out as the sidebar strip's fade in (one set
+//!   at a time is clickable: the one that stays).
 
 use crate::keymap as km;
 use crate::theme::{Theme, space};
@@ -26,8 +31,8 @@ use crate::ui::components::{IconButton, IconName};
 use crate::ui::shell::Pane;
 use gpui::{
     AnyElement, App, Div, Global, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Stateful, StatefulInteractiveElement, Styled, WindowControlArea, div, prelude::FluentBuilder,
-    px,
+    Pixels, Stateful, StatefulInteractiveElement, Styled, WindowControlArea, div,
+    prelude::FluentBuilder, px,
 };
 use std::cell::Cell;
 
@@ -36,11 +41,17 @@ use std::cell::Cell;
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = 92.;
 
 /// Where the window controls go this frame (set by the shell as it draws).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowChrome {
     /// The pane whose top row starts the window: on screen without the
-    /// sidebar column to its left. `None` while the sidebar column shows.
+    /// sidebar column to its left, or beside it while it slides. `None`
+    /// while the sidebar column shows at rest.
     pub leading: Option<Pane>,
+    /// How much of the sidebar column is on screen, 0..=1 (between while
+    /// it slides). The leading pane's controls take the rest of their room.
+    pub sidebar: f32,
+    /// The sidebar column is shown or on its way in.
+    pub sidebar_target: bool,
     /// The leading pane leaves room for the traffic lights (macOS, not in
     /// full screen).
     pub lights: bool,
@@ -62,9 +73,24 @@ pub fn get(cx: &App) -> WindowChrome {
     cx.try_global::<WindowChrome>().copied().unwrap_or_default()
 }
 
-/// The sidebar column is on screen (its strip holds the window controls).
+/// The sidebar column is on screen, or on its way in (its strip holds the
+/// window controls).
 pub fn sidebar_column_shown(cx: &App) -> bool {
-    get(cx).leading.is_none()
+    let chrome = get(cx);
+    chrome.leading.is_none() || chrome.sidebar_target
+}
+
+/// How much room the leading controls have, 0..=1: all of it without the
+/// sidebar column, less as it slides in.
+fn leading_presence(chrome: &WindowChrome) -> f32 {
+    (1. - chrome.sidebar).clamp(0., 1.)
+}
+
+/// The leading controls' opacity as they hand over to the sidebar strip's
+/// (`presence` 1: all theirs): each set is seen over its own half of the
+/// slide, so the two never stack up.
+pub fn handover_opacity(presence: f32) -> f32 {
+    ((presence - 0.5) * 2.).clamp(0., 1.)
 }
 
 thread_local! {
@@ -143,44 +169,77 @@ pub fn compose_button(id: &'static str) -> IconButton {
 
 /// The traffic lights' room, the show-sidebar button and Compose, when
 /// `pane` leads the window; `None` otherwise. Draw it first in the pane's
-/// top row.
-pub fn leading_controls(pane: Pane, cx: &App) -> Option<AnyElement> {
+/// top row. `collapse` is the room the row gives up besides this element
+/// when it goes (the row's gap after it, less any padding the row adds back
+/// without it), so that while the sidebar slides the row's content moves
+/// continuously all the way.
+pub fn leading_controls(pane: Pane, collapse: Pixels, cx: &App) -> Option<AnyElement> {
     let chrome = get(cx);
     if chrome.leading != Some(pane) {
         return None;
     }
     let hidden = crate::ui::sidebar::sidebar_hidden(cx);
+    let full = full_leading_width(&chrome, cx);
+    let controls = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .w(px(full))
+        .pl(px(if chrome.lights {
+            TRAFFIC_LIGHTS_WIDTH - 12.
+        } else {
+            0.
+        }))
+        .child(
+            controls()
+                .gap(space::S0_5)
+                .child(
+                    IconButton::new("chrome-sidebar", IconName::Sidebar)
+                        .tooltip(
+                            if hidden {
+                                "Show sidebar"
+                            } else {
+                                "Hide sidebar"
+                            },
+                            Some(&km::display_keys("cmd-ctrl-s")),
+                        )
+                        .action(Box::new(km::ToggleSidebar)),
+                )
+                .child(compose_button("chrome-compose")),
+        );
+    let presence = leading_presence(&chrome);
+    if presence >= 1. {
+        return Some(controls.into_any_element());
+    }
+    // The sidebar is sliding: a slot as wide as the room the column does
+    // not take yet, the controls clipped in it and fading.
     Some(
         div()
+            .relative()
             .flex()
             .flex_none()
-            .items_center()
             .h_full()
-            .pl(px(if chrome.lights {
-                TRAFFIC_LIGHTS_WIDTH - 12.
-            } else {
-                0.
-            }))
-            .child(
-                controls()
-                    .gap(space::S0_5)
-                    .child(
-                        IconButton::new("chrome-sidebar", IconName::Sidebar)
-                            .tooltip(
-                                if hidden {
-                                    "Show sidebar"
-                                } else {
-                                    "Hide sidebar"
-                                },
-                                Some(&km::display_keys("cmd-ctrl-s")),
-                            )
-                            .action(Box::new(km::ToggleSidebar)),
-                    )
-                    .child(compose_button("chrome-compose")),
-            )
-            .child(div().w(space::S2))
+            .w(px(full * presence))
+            .mr(-collapse * (1. - presence))
+            .overflow_hidden()
+            .child(controls.opacity(handover_opacity(presence)))
+            // On their way out: not to be clicked.
+            .when(chrome.sidebar_target, |el| {
+                el.child(div().absolute().top_0().left_0().size_full().occlude())
+            })
             .into_any_element(),
     )
+}
+
+fn full_leading_width(chrome: &WindowChrome, cx: &App) -> f32 {
+    let control = f32::from(Theme::get(cx).control_height);
+    let lights = if chrome.lights {
+        TRAFFIC_LIGHTS_WIDTH - 12.
+    } else {
+        0.
+    };
+    lights + 2. * control + 2. + 8.
 }
 
 /// How wide [`leading_controls`] are for `pane` (0 when it does not lead),
@@ -190,13 +249,7 @@ pub fn leading_width(pane: Pane, cx: &App) -> f32 {
     if chrome.leading != Some(pane) {
         return 0.;
     }
-    let control = f32::from(Theme::get(cx).control_height);
-    let lights = if chrome.lights {
-        TRAFFIC_LIGHTS_WIDTH - 12.
-    } else {
-        0.
-    };
-    lights + 2. * control + 2. + 8.
+    full_leading_width(&chrome, cx) * leading_presence(&chrome)
 }
 
 /// The assistant panel's show / hide button (a pure show / hide: `cmd-j`

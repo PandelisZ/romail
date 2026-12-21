@@ -571,6 +571,7 @@ impl CanvasView {
             .child(measure)
             .children(crate::ui::chrome::leading_controls(
                 crate::ui::shell::Pane::Canvas,
+                space::S4,
                 cx,
             ))
             .child(canvas_mark(px(30.), true, cx))

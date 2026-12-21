@@ -2792,7 +2792,13 @@ impl ThreadList {
         let theme = Theme::get(cx);
         let mailbox = self.mailbox.read(cx);
         let selected = mailbox.selection().len();
-        let leading = chrome::leading_controls(crate::ui::shell::Pane::ThreadList, cx);
+        let leading = chrome::leading_controls(
+            crate::ui::shell::Pane::ThreadList,
+            // The gap after it, less the 4 pt more padding the row has
+            // without it.
+            space::S2 - (space::S4 - space::S3),
+            cx,
+        );
         let frame = chrome::header_row("list-header", cx)
             .gap(space::S2)
             .when(leading.is_none(), |el| el.pl(space::S4))
