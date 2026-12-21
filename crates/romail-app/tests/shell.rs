@@ -338,11 +338,12 @@ fn archive_goes_through_the_service_and_z_undoes_it(cx: &mut TestAppContext) {
     assert_eq!(inbox_count(&provider), before);
     assert_eq!(list_len(&shell, cx), before);
     assert_eq!(cursor_thread(&shell, cx).key, first.key);
-    assert!(toasts(&shell, cx).contains(&"Undone: Archived".to_owned()));
+    // The confirmation replaced the first in place.
+    assert_eq!(toasts(&shell, cx), vec!["Undone: Archived"]);
 
     // Nothing left to undo.
     keys(cx, "z");
-    assert!(toasts(&shell, cx).contains(&"Nothing to undo".to_owned()));
+    assert_eq!(toasts(&shell, cx), vec!["Nothing to undo"]);
 }
 
 #[gpui::test]

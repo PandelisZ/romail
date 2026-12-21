@@ -499,7 +499,7 @@ All in `crate::ui::components` (re-exported from the module root).
 | `tooltip::text(label, key)` | pass to any element's `.tooltip(..)` |
 | `ModalFrame::new()` | `.title()` `.width()` `.max_height()` `.flush()` `.header(el)` `.footer(el)` + children |
 | `popover(anchor, popover_panel(cx).child(..))` | floating menu |
-| `toast::show(Toast::new("Archived").action("Undo", "z", Box::new(Undo)), cx)` | also `Toast::success/warning/error`, `.duration(..)` |
+| `toast::show(Toast::new("Archived").action("Undo", "z", Box::new(Undo)), cx)` | also `Toast::success/warning/error`, `.duration(..)`. Confirmations, notices and warnings are **one line on the left of the status bar** (icon, message, "Undo z"; a newer one replaces it; it clears on timeout or the next keystroke that runs an action). Only `Toast::error` floats (bottom left of the content, with a close button); the line floats too while a dialog's scrim covers the bar |
 | `ScrollArea::new(id, &scroll_handle)` | vertical scrolling with an overlay scrollbar that is **hidden when idle** (fades in on any scroll or track hover, out ~1 s later; no layout space; no frames while idle); parent needs a definite height (`flex_1().min_h_0()`); `scroll::scroll_by(&handle, px)` for keys. Next to a `uniform_list`/`list`: `scroll::scrollbar(&handle, cx)` / `scroll::list_scrollbar(&state, cx)` (one call site per surface: the fade state is keyed by it) |
 | `ListRow::selection_fill(false)` | the list draws one gliding highlight instead of per-row fills (palette) |
 | `SplitPane::new(id, &split_state, FixedSide::Start, a, b)` | draggable divider; `SplitState::new(size, min, max)` lives in an entity |
@@ -509,7 +509,7 @@ All in `crate::ui::components` (re-exported from the module root).
 | `motion::Presence`, `motion::Pulse`, `motion::effects::{Sweep, GlassOverlay, StreamGlow}`, `motion::{Flourish, FlourishIcon}` | **(Round 4)** appear/disappear springs, one-shot timelines, the glass light, the AI-stream wash, action flourishes. See section 12 |
 | `motion::IdleFade::SCROLLBAR` | **(Round 4)** the hidden-when-idle rule (what `ScrollArea` and `scroll::scrollbar` use; nothing else needs it) |
 | `Icon::new(..).transformation(Transformation)` | scale/rotate/nudge/fade a glyph inside its box without layout change |
-| `Toast::for_action(&action, text)`, `.flourish(Flourish::Copied)`, `.icon(IconName::X)` | **(Round 4, A14)** the action's own glyph and flourish |
+| `Toast::for_action(&action, text)`, `.flourish(Flourish::Copied)`, `.icon(IconName::X)` | **(Round 4, A14)** the action's own glyph and its tint (nothing plays) |
 
 Long lists use `gpui::uniform_list` with fixed-height rows (see
 `thread_list.rs`); the row builder must return `AnyElement` (edition 2024
@@ -644,7 +644,7 @@ self.glow.note_len(text.len(), now, prefs);                // StreamGlow
 block.when_some(self.glow.wash(&theme, now), |el, bg| el.bg(bg))
 
 // Action feedback:
-toast::show(Toast::for_action(&action, text), cx);         // glyph + flourish
+toast::show(Toast::for_action(&action, text), cx);         // glyph + tint, no motion
 toast::show(Toast::success("Code copied").flourish(Flourish::Copied), cx);
 FlourishIcon::new(Flourish::Star, self.star_pulse.progress(now))  // in place
 ```
@@ -658,10 +658,10 @@ with the glass light and one specular sweep; the command palette drives
 its frame from `motion::palette::PaletteMotion`: liquid open, a selection
 highlight that glides between rows and shimmers where it lands, a height
 that morphs to the results and a fresh sweep when the mode (`>`, `#`, `@`)
-changes. Toasts spring up, catch a sweep, play the action's flourish
-(archive drops in, trash shakes, send flies in, snooze winds, star pops
-with sparks, undo rewinds, copied pops with sparks) and spring away when
-dismissed. Context menus drop open from the pointer. Scrollbars follow the
+changes. Toasts only fade (110 ms, `theme::motion::FAST`; instant under
+Reduce Motion): the status bar's line in and out, a floating error the
+same; no slide, spring, sweep or flourish (action feedback must not pull
+the eye off the mail). Context menus drop open from the pointer. Scrollbars follow the
 idle rule. **Hooks for other owners:** canvas blocks and briefings
 (`Sweep` + `GlassOverlay`, `StreamGlow` for agent output, `Presence` for
 blocks appearing), the reader (a `Sweep` on a newly arrived message card,

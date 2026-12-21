@@ -1132,11 +1132,11 @@ fn space_and_shift_space_scroll_the_conversation(cx: &mut TestAppContext) {
         "shift-space goes back a page"
     );
 
-    // `j` / `k` nudge by a few lines.
-    keys(cx, "j");
+    // The arrows nudge by a few lines (`j` / `k` change conversation).
+    keys(cx, "down");
     let nudged = top(cx);
     assert!(nudged > one_page && nudged - one_page < 100.);
-    keys(cx, "k");
+    keys(cx, "up");
     assert!((top(cx) - one_page).abs() < 1.);
 
     // Ends: `shift-g` to the bottom (and no further), `g g` to the top.
@@ -4754,10 +4754,10 @@ fn keys_keep_working_after_a_click_in_the_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.update(|window, _| reader_focus.is_focused(window)));
     let before = reader.read_with(cx, |reader, _| reader.scroll_top());
-    keys(cx, "j j j");
+    keys(cx, "down down down");
     let after = reader.read_with(cx, |reader, _| reader.scroll_top());
-    assert!(after > before, "j scrolled: {before} -> {after}");
-    keys(cx, "k");
+    assert!(after > before, "down scrolled: {before} -> {after}");
+    keys(cx, "up");
     assert!(reader.read_with(cx, |reader, _| reader.scroll_top()) < after);
 }
 

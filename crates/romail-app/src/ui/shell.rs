@@ -10,10 +10,10 @@
 //! | + labels  |                      |                      |          |
 //! | status  ⚙ |                      |                      |          |
 //! +-----------+----------------------+----------------------+----------+
-//! |           | status bar: pending keys                    key hints  |
+//! |           | status bar: ✓ Archived  Undo z · pending keys key hints|
 //! +--------------------------------------------------------------------+
 //!   overlay layer (palette, search, composer, settings, help, sign-in)
-//!   toast stack · perf overlay
+//!   floating toasts (errors, bottom left) · perf overlay
 //! ```
 //!
 //! There is no title bar of its own: each pane's top row is the title bar
@@ -318,6 +318,17 @@ impl Shell {
                 |this, _, event: &crate::state::MailboxEvent, cx| {
                     if matches!(event, crate::state::MailboxEvent::QueryChanged) {
                         this.close_canvas(cx);
+                    }
+                },
+            ),
+            // An undo brought an archived (trashed, moved…) conversation
+            // back: put the user back on it.
+            cx.subscribe_in(
+                &mailbox,
+                window,
+                |this, _, event: &crate::state::MailboxEvent, window, cx| {
+                    if let crate::state::MailboxEvent::Restored(restored) = event {
+                        this.reopen_restored(restored, window, cx);
                     }
                 },
             ),
@@ -972,6 +983,45 @@ impl Shell {
         }
     }
 
+    /// After an undo brought conversations back ("Archived", `z`): the one
+    /// that was under the cursor opens in the reader and the list selects
+    /// it and scrolls to it ([`Self::reveal_conversation`]); a multi-selection
+    /// is checked again. A search keeps its results; elsewhere the list
+    /// switches views only if the conversation is not in this one. On the
+    /// Canvas, its card simply comes back and the Canvas stays.
+    pub fn reopen_restored(
+        &mut self,
+        restored: &crate::state::Restored,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_open && self.panes_shown(window, cx).contains(&Pane::Canvas) {
+            return;
+        }
+        let key = restored.first.clone();
+        let search = matches!(self.mailbox.read(cx).query().view, MailboxView::Search(_));
+        self.mailbox.update(cx, |mailbox, cx| {
+            if !restored.selection.is_empty() {
+                mailbox.set_selection(restored.selection.clone(), cx);
+            }
+            mailbox.set_open_thread(Some(key.clone()), cx);
+        });
+        let within = if search {
+            RevealIn::CurrentView
+        } else {
+            RevealIn::AnyView
+        };
+        self.reveal_conversation(key, within, cx);
+        // The list or the reader keeps the keyboard (where the user was);
+        // from anywhere else, the reader takes it.
+        if !matches!(
+            self.focused_pane(window, cx),
+            Some(Pane::ThreadList | Pane::Reader)
+        ) {
+            self.focus_pane(Pane::Reader, window, cx);
+        }
+    }
+
     /// Bring the conversation the reader shows into the list: the list and
     /// the reader replace the Canvas, and the list selects `key` and
     /// scrolls to it (see [`crate::ui::thread_list::reveal`]). The one way
@@ -1544,34 +1594,15 @@ impl Shell {
         }
     }
 
-    fn render_statusbar(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = Theme::get(cx).clone();
-        // A9: one status area. The sidebar's footer shows it; this bar
-        // repeats it only when the sidebar is not on screen (hidden, or a
-        // narrow window), and always tells assistive technology.
-        let line = self.sidebar.read(cx).status_line(cx);
-        let sidebar_shown =
-            self.has_accounts(cx) && self.panes_shown(window, cx).contains(&Pane::Sidebar);
-        let mailbox = self.mailbox.read(cx);
-        let summary = line.text.clone();
-        let dot = {
-            use crate::ui::sidebar::status::{StatusKind, Tone};
-            match (line.kind, line.tone) {
-                (StatusKind::NoAccounts, _) => theme.text_faint,
-                (_, Tone::Calm) => theme.success,
-                (_, Tone::Failure) => theme.danger,
-                (_, Tone::Attention | Tone::Busy) => theme.warning,
-                (_, Tone::Quiet) => theme.text_faint,
-            }
-        };
+    /// The status bar's key hints, `(keys, label)`, for the pane with the
+    /// keyboard. When a confirmation's line needs the room they give way
+    /// from the right, so put the most useful first.
+    pub fn key_hints(&self, window: &Window, cx: &App) -> &'static [(&'static str, &'static str)] {
+        let search = matches!(self.mailbox.read(cx).query().view, MailboxView::Search(_));
         let aux = crate::ui::thread_list::views::MailViews::try_global(cx)
             .and_then(|views| views.read(cx).kind());
         use crate::ui::thread_list::views::AuxKind;
-        let hints: &[(&str, &str)] = match self.focused_pane(window, cx) {
+        match self.focused_pane(window, cx) {
             _ if self.overlay.is_some() => &[("escape", "close")],
             // The Outbox, Scheduled and Contacts lists have their own keys.
             Some(Pane::ThreadList) if aux == Some(AuxKind::Outbox) => &[
@@ -1602,9 +1633,21 @@ impl Shell {
                 ("x", "select"),
                 ("?", "shortcuts"),
             ],
+            // In the reader `j` / `k` go to the next / previous
+            // conversation and `u` back to the list (over search results,
+            // to them). The first hints stay longest.
+            Some(Pane::Reader) if search => &[
+                ("j", "next"),
+                ("k", "previous"),
+                ("u", "results"),
+                ("r", "reply"),
+                ("e", "archive"),
+                ("?", "shortcuts"),
+            ],
             Some(Pane::Reader) => &[
-                ("u", "back"),
-                ("n", "next message"),
+                ("j", "next"),
+                ("k", "previous"),
+                ("u", "list"),
                 ("r", "reply"),
                 ("e", "archive"),
                 ("?", "shortcuts"),
@@ -1620,7 +1663,34 @@ impl Shell {
                 ("[", "previous day"),
             ],
             None => &[("cmd-k", "commands")],
+        }
+    }
+
+    fn render_statusbar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = Theme::get(cx).clone();
+        // A9: one status area. The sidebar's footer shows it; this bar
+        // repeats it only when the sidebar is not on screen (hidden, or a
+        // narrow window), and always tells assistive technology.
+        let line = self.sidebar.read(cx).status_line(cx);
+        let sidebar_shown =
+            self.has_accounts(cx) && self.panes_shown(window, cx).contains(&Pane::Sidebar);
+        let mailbox = self.mailbox.read(cx);
+        let summary = line.text.clone();
+        let dot = {
+            use crate::ui::sidebar::status::{StatusKind, Tone};
+            match (line.kind, line.tone) {
+                (StatusKind::NoAccounts, _) => theme.text_faint,
+                (_, Tone::Calm) => theme.success,
+                (_, Tone::Failure) => theme.danger,
+                (_, Tone::Attention | Tone::Busy) => theme.warning,
+                (_, Tone::Quiet) => theme.text_faint,
+            }
         };
+        let hints = self.key_hints(window, cx);
         let busy = mailbox.loading().actions > 0;
         let mail = !mailbox.accounts().is_empty();
         let spoken_status: SharedString = if busy {
@@ -1628,8 +1698,17 @@ impl Shell {
         } else {
             summary.clone().into()
         };
+        // The line of a confirmation, unless a dialog covers the bar (then
+        // it floats with the errors).
+        let line = if self.toasts.read(cx).bar_present() {
+            toast::bar_line(&self.toasts, window, cx)
+        } else {
+            None
+        };
+        let line_shown = line.is_some();
         div()
             .id("statusbar")
+            .debug_selector(|| "statusbar".to_owned())
             .role(Role::Status)
             .aria_label(spoken_status)
             .h(theme.statusbar_height)
@@ -1647,11 +1726,16 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(space::S1_5)
-                    // Without the sidebar's footer, its status (a click
-                    // syncs) and Settings are here.
+                    // The line of a confirmation can shrink (its message
+                    // is cut short) once the hints have given way.
+                    .when_else(
+                        line.is_some(),
+                        |el| el.min_w_0().flex_shrink_1(),
+                        |el| el.flex_none(),
+                    )
+                    // Without the sidebar's footer, Settings is here.
                     .when(!sidebar_shown, |el| {
                         el.child(
                             IconButton::new("statusbar-settings", IconName::Settings)
@@ -1659,7 +1743,14 @@ impl Shell {
                                 .tooltip("Settings", Some(&km::display_keys("cmd-,")))
                                 .action(Box::new(km::OpenSettings)),
                         )
-                        .child(
+                    })
+                    // A confirmation ("Archived · Undo z") takes the left
+                    // of the bar while it is up.
+                    .children(line)
+                    // Otherwise, without the sidebar's footer, its status
+                    // (a click syncs) is here.
+                    .when(!sidebar_shown && !line_shown, |el| {
+                        el.child(
                             div()
                                 .id("statusbar-sync")
                                 .flex()
@@ -1685,7 +1776,7 @@ impl Shell {
                                 .child(summary),
                         )
                     })
-                    .when(busy, |el| {
+                    .when(busy && !line_shown, |el| {
                         el.child(if sidebar_shown {
                             "Saving…"
                         } else {
@@ -1704,17 +1795,27 @@ impl Shell {
                         .child("…"),
                 )
             })
+            // The key hints: whole ones only (those that do not fit wrap
+            // onto a hidden second row), and they give way first to a
+            // confirmation's line.
             .child(
                 div()
+                    .id("statusbar-hints")
+                    .debug_selector(|| "statusbar-hints".to_owned())
                     .flex()
+                    .flex_wrap()
+                    .justify_end()
                     .min_w_0()
-                    .items_center()
+                    .flex_shrink(1000.)
+                    .h(theme.statusbar_height)
                     .gap(space::S3)
                     .overflow_hidden()
-                    .children(hints.iter().map(|(keys, label)| {
+                    .children(hints.iter().enumerate().map(|(ix, (keys, label))| {
                         div()
+                            .debug_selector(move || format!("statusbar-hint-{ix}"))
                             .flex()
                             .flex_none()
+                            .h(theme.statusbar_height)
                             .items_center()
                             .gap(space::S1)
                             .child(KeyHint::keys(keys).subtle())
@@ -1967,6 +2068,19 @@ impl Render for Shell {
             Vec::new()
         };
         self.update_motion(&shown, window, cx);
+        // The status bar shows the line of a confirmation unless a dialog's
+        // scrim covers it; then the line floats with the errors.
+        let sheet = crate::ui::contact_sheet::layer(window, cx);
+        let bar_present = self.overlay.is_none() && sheet.is_none();
+        self.toasts
+            .update(cx, |toasts, _| toasts.set_bar_present(bar_present));
+        // Floating toasts sit at the bottom left of the content, clear of
+        // the sidebar column.
+        let toast_left = if shown.contains(&Pane::Sidebar) {
+            self.sidebar_split.read(cx).size() + space::S3
+        } else {
+            space::S3
+        };
         let body = self.render_body(&shown, window, cx);
         shortcut_hints::set_covered(window, self.overlay.is_some(), cx);
         let overlay = self.overlay.as_ref().map(|overlay| {
@@ -2319,19 +2433,18 @@ impl Render for Shell {
             .children(overlay)
             // The contact sheet: above any overlay (it opens from the
             // composer's To field), below the toasts.
-            .children(crate::ui::contact_sheet::layer(window, cx))
-            // Toasts float above everything, centred over the status bar;
-            // over the Canvas they sit above its floating ask bar.
+            .children(sheet)
+            // Floating toasts (errors; a confirmation while a dialog covers
+            // the status bar) above everything, at the bottom left of the
+            // content just above the status bar; over the Canvas, above its
+            // floating ask bar.
             .child(
                 deferred(
                     div()
                         .absolute()
-                        .left_0()
-                        .right_0()
+                        .left(toast_left)
                         .bottom(theme.statusbar_height + toast_lift)
                         .debug_selector(|| "toast-layer".to_owned())
-                        .flex()
-                        .justify_center()
                         .child(self.toasts.clone()),
                 )
                 .priority(2),

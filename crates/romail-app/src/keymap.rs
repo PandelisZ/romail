@@ -619,6 +619,24 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         // ---- navigation ----
         shortcut!("j", NAV, SelectNext, "Next", Navigation),
         shortcut!("k", NAV, SelectPrev, "Previous", Navigation),
+        // In the reader `j` / `k` go to the next / previous conversation
+        // (the list's cursor follows), as in Gmail; the arrows and
+        // `space` / `shift-space` scroll it. Bound after the `MailNav`
+        // pair so they win in the reader.
+        shortcut!(
+            "j",
+            READER,
+            NextConversation,
+            "Next conversation",
+            Navigation
+        ),
+        shortcut!(
+            "k",
+            READER,
+            PrevConversation,
+            "Previous conversation",
+            Navigation
+        ),
         shortcut!(alias "down", NAV, SelectNext, "Next", Navigation),
         shortcut!(alias "up", NAV, SelectPrev, "Previous", Navigation),
         shortcut!(alias "down", MODAL, SelectNext, "Next", Navigation),
@@ -634,8 +652,20 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("enter", NAV, OpenSelected, "Open", Navigation),
         shortcut!(alias "o", NAV, OpenSelected, "Open", Navigation),
         shortcut!("u", NAV, BackToList, "Back to list", Navigation),
-        shortcut!("n", READER, NextMessage, "Next message", Navigation),
-        shortcut!("p", READER, PrevMessage, "Previous message", Navigation),
+        shortcut!(
+            "n",
+            READER,
+            NextMessage,
+            "Next message in this conversation (then the next conversation)",
+            Navigation
+        ),
+        shortcut!(
+            "p",
+            READER,
+            PrevMessage,
+            "Previous message in this conversation (then the previous conversation)",
+            Navigation
+        ),
         shortcut!("g i", NAV, GoToInbox, "Go to Inbox", Navigation),
         shortcut!("g s", NAV, GoToStarred, "Go to Starred", Navigation),
         shortcut!("g d", NAV, GoToDrafts, "Go to Drafts", Navigation),

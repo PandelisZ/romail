@@ -153,6 +153,48 @@ pub enum MailboxEvent {
     /// Every other service event, forwarded as is (drafts, sent mail, OAuth
     /// results, failed mutations, new mail, loaded bodies).
     Service(ServiceEvent),
+    /// An undo brought conversations back into the list (an archive, a
+    /// move to Trash, …, reversed): the shell puts the user back on them.
+    /// Not sent when the user went elsewhere while the undo was applied.
+    Restored(Restored),
+}
+
+/// Conversations an undo brought back into the list ([`MailboxEvent::Restored`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Restored {
+    /// What the action took out of the view, in its order.
+    pub threads: Vec<ThreadKey>,
+    /// The one to reopen: the one under the cursor when the action was
+    /// taken, else the first.
+    pub first: ThreadKey,
+    /// The multi-selection the action applied to (empty: there was none).
+    pub selection: Vec<ThreadKey>,
+}
+
+/// How long after `z` the restored conversation may still be selected:
+/// past it (a slow server), the user has moved on and the cursor stays.
+pub const REOPEN_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether `action` takes its conversations out of a list showing `view`
+/// (so undoing it brings them back): archive, Trash, spam, snooze, move,
+/// mute, or removing the label the view shows. Stars, read state and
+/// other labels leave them where they are.
+fn leaves_view(action: &MailAction, view: &MailboxView) -> bool {
+    match action {
+        MailAction::Archive { .. }
+        | MailAction::Trash { .. }
+        | MailAction::MarkSpam { .. }
+        | MailAction::Snooze { .. }
+        | MailAction::Move { .. }
+        | MailAction::SetMuted { muted: true, .. } => true,
+        MailAction::ModifyLabels { delta, .. } => {
+            matches!(view, MailboxView::Label(label) if delta.remove.contains(label))
+        }
+        MailAction::ModifySharedLabels { remove, .. } => {
+            matches!(view, MailboxView::SharedLabel(label) if remove.contains(label))
+        }
+        _ => false,
+    }
 }
 
 /// Thread operations bound to single keys; see [`Mailbox::perform`].
@@ -210,8 +252,9 @@ const UNDO_LIMIT: usize = 50;
 
 /// One step `z` / `cmd-z` / a toast's Undo reverses.
 enum UndoEntry {
-    /// A thread action (`Mailbox::dispatch`).
-    Action(ActionReceipt),
+    /// A thread action (`Mailbox::dispatch`), and what undoing it brings
+    /// back into the list.
+    Action(ActionReceipt, Option<Restored>),
     /// A18: "Block" on the contact card: the blocks it created and the
     /// conversations it moved to Trash.
     Block(ContactBlock),
@@ -220,7 +263,7 @@ enum UndoEntry {
 impl UndoEntry {
     fn description(&self) -> String {
         match self {
-            UndoEntry::Action(receipt) => receipt.description.clone(),
+            UndoEntry::Action(receipt, _) => receipt.description.clone(),
             UndoEntry::Block(block) => format!("Blocked {}", block.email),
         }
     }
@@ -756,6 +799,21 @@ impl Mailbox {
         self.loading.actions += 1;
         cx.notify();
         let shown = action.clone();
+        // What undoing it would bring back, as things are now: the cursor
+        // and the checked conversations (cleared once it is applied).
+        let restores = leaves_view(&action, &self.query.view).then(|| {
+            let threads = action.threads().to_vec();
+            let first = self
+                .cursor
+                .clone()
+                .filter(|cursor| threads.contains(cursor))
+                .unwrap_or_else(|| threads[0].clone());
+            Restored {
+                threads,
+                first,
+                selection: self.selection.clone(),
+            }
+        });
         // Keyboard or mouse, decided now (the result arrives later).
         let source = crate::ui::learn::source(cx);
         cx.spawn(async move |this, cx| {
@@ -777,7 +835,7 @@ impl Mailbox {
                         };
                         let undoable = !receipt.undo.is_empty();
                         if undoable {
-                            this.push_undo(UndoEntry::Action(receipt));
+                            this.push_undo(UndoEntry::Action(receipt, restores));
                         }
                         // The checked threads have been dealt with.
                         this.set_selection(Vec::new(), cx);
@@ -896,17 +954,26 @@ impl Mailbox {
             return;
         };
         let service = self.service.clone();
-        cx.spawn(async move |_this, cx| {
+        // Where the user is now: if they go elsewhere before the undo is
+        // applied, the cursor is not pulled back to what it restores.
+        let open_before = self.open_thread.clone();
+        let query_before = self.query.clone();
+        let started = cx.background_executor().now();
+        cx.spawn(async move |this, cx| {
             let description = entry.description();
+            let restored = match &entry {
+                UndoEntry::Action(_, restored) => restored.clone(),
+                UndoEntry::Block(_) => None,
+            };
             let result = cx
                 .background_spawn(async move {
                     match &entry {
-                        UndoEntry::Action(receipt) => service.undo(receipt),
+                        UndoEntry::Action(receipt, _) => service.undo(receipt),
                         UndoEntry::Block(block) => service.undo_block_contact(block),
                     }
                 })
                 .await;
-            cx.update(|cx| match result {
+            this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     toast::show(
                         Toast::new(format!("Undone: {description}"))
@@ -914,11 +981,26 @@ impl Mailbox {
                             .flourish(Flourish::Undo),
                         cx,
                     );
+                    let Some(restored) = restored else {
+                        return;
+                    };
+                    // The reader may already have followed the list onto a
+                    // restored row; anything else means the user moved on.
+                    let stayed = this.open_thread == open_before
+                        || this
+                            .open_thread
+                            .as_ref()
+                            .is_some_and(|open| restored.threads.contains(open));
+                    let prompt = cx.background_executor().now() - started <= REOPEN_WINDOW;
+                    if stayed && prompt && this.query == query_before {
+                        cx.emit(MailboxEvent::Restored(restored));
+                    }
                 }
                 Err(error) => {
                     toast::show(Toast::error(format!("Could not undo: {error}")), cx);
                 }
-            });
+            })
+            .ok();
         })
         .detach();
     }

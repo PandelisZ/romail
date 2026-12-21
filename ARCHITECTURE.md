@@ -2041,8 +2041,8 @@ a role. `ui/a11y.rs` is the vocabulary every view uses:
 * The shared components carry roles themselves: `Button`/`IconButton`
   (name = label, else tooltip, else the icon's spoken name; shortcut,
   disabled, selected), `ListRow` (`.label()`, `.position()`, `.active()`),
-  `ModalFrame` (dialog named by its title), `Toast` (live status; errors
-  assertive), `EmptyState`/`Callout`, `Chip` remove buttons, `TextField`
+  `ModalFrame` (dialog named by its title), `Toast` (live status, in the
+  status bar's line or floating; errors assertive), `EmptyState`/`Callout`, `Chip` remove buttons, `TextField`
   (its visible label names the input; masked inputs are `PasswordInput`
   and expose no value).
 

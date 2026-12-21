@@ -998,25 +998,77 @@ fn the_shell_shows_the_canvas_from_the_sidebar_and_keys_and_leaves_it_for_mail(
     });
     assert_eq!(current, 1, "only the Canvas row is highlighted");
 
-    // Toasts (an undo after archiving from a card) sit above the floating
-    // ask bar instead of covering it.
+    // A confirmation (an undo after archiving from a card) is a line in
+    // the status bar under the Canvas, clear of the floating ask bar;
+    // errors float above the ask bar instead of covering it.
     cx.update(|_, cx| {
         romail_app::ui::components::toast::show(
             romail_app::ui::components::toast::Toast::new("Archived"),
             cx,
         );
+        romail_app::ui::components::toast::show(
+            romail_app::ui::components::toast::Toast::error("Could not archive: offline"),
+            cx,
+        );
     });
     cx.run_until_parked();
-    let layer = cx
-        .debug_bounds("toast-layer")
-        .expect("the toast layer is drawn");
+    cx.update(|window, cx| {
+        window.refresh();
+        window.simulate_next_frame(cx);
+    });
     let ask = cx
         .debug_bounds("canvas-ask-bar")
         .expect("the ask bar is drawn");
+    let bar = cx
+        .debug_bounds("statusbar")
+        .expect("the status bar is drawn");
+    let line = cx
+        .debug_bounds("toast-line")
+        .expect("the confirmation is in the status bar");
+    assert!(
+        line.top() >= bar.top() && line.bottom() <= bar.bottom() && line.top() >= ask.bottom(),
+        "the line is in the bar, under the ask bar: line {line:?}, bar {bar:?}, ask bar {ask:?}"
+    );
+    let layer = cx
+        .debug_bounds("toast-layer")
+        .expect("the toast layer is drawn");
     assert!(
         layer.bottom() <= ask.top(),
-        "toasts clear the ask bar: layer {layer:?}, ask bar {ask:?}"
+        "errors clear the ask bar: layer {layer:?}, ask bar {ask:?}"
     );
+
+    // `e` on a conversation card archives it and the bar says so, with
+    // Undo; on any other block it says to move to a card.
+    let view = shell.read_with(cx, |shell, _| shell.canvas().cloned().unwrap());
+    let line = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .toasts()
+                .read(cx)
+                .line_message()
+                .map(|m| m.to_string())
+        })
+    };
+    let not_a_card = view.read_with(cx, |v, _| {
+        v.doc()
+            .unwrap()
+            .blocks
+            .iter()
+            .position(|n| !matches!(n.block.kind(), "thread_embed" | "todo" | "sender_stack"))
+            .expect("a block that is not a card")
+    });
+    set_cursor(&view, cx, not_a_card);
+    keys(cx, "e");
+    assert_eq!(
+        line(cx).as_deref(),
+        Some("Move to a conversation card first")
+    );
+    let embed = index_of(&view, cx, "thread_embed");
+    set_cursor(&view, cx, embed);
+    keys(cx, "e");
+    let said = line(cx).unwrap_or_default();
+    assert!(said.starts_with("Archived"), "{said:?}");
+    assert!(cx.debug_bounds("toast-action").is_some(), "with Undo");
 
     // A mailbox key gives the window back to the mail.
     keys(cx, "g i");
