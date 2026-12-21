@@ -1983,7 +1983,7 @@ impl Printer for RecordingPrinter {
 }
 
 #[gpui::test]
-fn cmd_p_hands_the_conversation_to_the_printer(cx: &mut TestAppContext) {
+fn cmd_shift_p_hands_the_conversation_to_the_printer(cx: &mut TestAppContext) {
     let (fixture, cx) = open_with(|service| service.rich_bodies = true, cx);
     let printer = Arc::new(RecordingPrinter::default());
     cx.update(|_, cx| set_printer(cx, printer.clone()));
@@ -1994,7 +1994,7 @@ fn cmd_p_hands_the_conversation_to_the_printer(cx: &mut TestAppContext) {
     let key = detail.summary.key.clone();
     read_thread(&fixture, &key, cx);
 
-    keys(cx, "cmd-p");
+    keys(cx, "cmd-shift-p");
     let printed = printer.printed.lock().unwrap().clone();
     assert_eq!(printed.len(), 1, "one print job");
     let document = &printed[0];
@@ -2029,7 +2029,7 @@ fn cmd_p_hands_the_conversation_to_the_printer(cx: &mut TestAppContext) {
         shell.focus_pane(Pane::ThreadList, window, cx);
     });
     cx.run_until_parked();
-    keys(cx, "cmd-p");
+    keys(cx, "cmd-shift-p");
     assert_eq!(printer.printed.lock().unwrap().len(), 2);
 }
 

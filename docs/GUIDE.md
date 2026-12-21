@@ -168,9 +168,10 @@ which also shows them. The essentials:
 | `g o`, `g c` | Outbox, contacts |
 | `g b` | The Canvas (today's briefing); `[` / `]` previous / next day, `i` ask here |
 | `cmd-ctrl-s` | Show / hide the sidebar |
-| `cmd-p` | Print the conversation |
+| `cmd-shift-p` | Print the conversation |
 | `cmd-enter`, `escape` | Send, close |
 | `/`, `cmd-k` | Search, command palette |
+| `cmd-p` | Quick prompt: search mail or ask the assistant |
 | `g i`, `g s`, `g d`, `g l` | Go to Inbox, Starred, Drafts, a label |
 | `cmd-1` … `cmd-9`, `cmd-0` | Switch to an account, all accounts |
 | `tab` | Move between sidebar, list and reader |
@@ -285,7 +286,7 @@ every start, separately from your real cache.
 - One-click unsubscribe is sent only to `https` targets, without cookies,
   and only after you confirm; it was exercised against the mock endpoint
   only.
-- Printing (`cmd-p`) builds the page from the sanitised message text (no
+- Printing (`cmd-shift-p`) builds the page from the sanitised message text (no
   web view) and opens the system print panel; it was opened once in demo
   mode, nothing was printed.
 - On a plain (non-Gmail) IMAP server a label is a folder. Deleting it moves

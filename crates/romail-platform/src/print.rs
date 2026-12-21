@@ -1,4 +1,4 @@
-//! Print a conversation, or save it as a PDF (`cmd-p`).
+//! Print a conversation, or save it as a PDF (`cmd-shift-p`).
 //!
 //! [`AppKitPrinter`] implements [`Printer`](romail_core::platform::Printer):
 //! it lays the [`PrintDocument`] out as an attributed string in an off-screen

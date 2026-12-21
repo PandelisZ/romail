@@ -214,6 +214,8 @@ pub enum OverlayKind {
     AddAccount,
     /// An agent asks for approval (MCP "ask in app").
     McpConfirm,
+    /// `cmd-p` (`ui::quick_prompt`).
+    QuickPrompt,
 }
 
 struct ActiveOverlay {
@@ -1953,6 +1955,9 @@ impl Render for Shell {
                     );
                 }),
             )
+            .on_action(cx.listener(|this, _: &km::ToggleQuickPrompt, window, cx| {
+                crate::ui::quick_prompt::toggle(this, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &km::Search, window, cx| {
                 this.open_search(window, cx);
             }))

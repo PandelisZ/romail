@@ -3,16 +3,23 @@
 //! engine is wired. Not a stub: documents, user ops, runs, the actions log
 //! and undo all work; the "agent" answers each run with fixed blocks
 //! synchronously (and can be told to fail or to hang until cancelled).
+//! It can also take scripted mail actions ([`Script::Act`]): applied
+//! through a mail service when one is set ([`FakeCanvas::set_mail_service`])
+//! and listed in an "actions taken" block, with undo, as the real engine
+//! does; and a [`Responder`] can pick the script from what was asked.
 
 use crate::actions::{ActionId, ActionRecord, StoredAction};
-use crate::blocks::{AgentState, Block, Span};
+use crate::blocks::{ActionEntry, AgentState, Block, MailRef, Span};
 use crate::doc::{
-    Author, BlockId, CanvasDoc, CanvasOp, DocId, DocKind, LocalDay, Position, apply_ops,
+    Author, BlockId, CanvasDoc, CanvasOp, DocId, DocKind, LocalDay, Origin, Position, apply_ops,
 };
 use crate::engine::{Canvas, CanvasEvent, DocSummary, RunId, RunInfo, RunKind, RunState};
 use crate::store::{CanvasStore, MemoryCanvasStore};
 use parking_lot::Mutex;
 use romail_core::canvas::{CanvasConfig, CanvasPrincipal, CanvasToolHost};
+use romail_core::ids::DraftId;
+use romail_core::mutation::MailAction;
+use romail_core::service::MailService;
 use romail_core::time::Timestamp;
 use romail_core::{Error, Result};
 use std::sync::Arc;
@@ -22,16 +29,34 @@ use std::sync::Arc;
 pub enum Script {
     /// Answer with these blocks and finish.
     Answer(Vec<Block>),
+    /// Answer with these blocks and take these mail actions (listed in an
+    /// "actions taken" block after the answer), then finish.
+    Act(Vec<Block>, Vec<ScriptedAction>),
     /// Fail with this message.
     Fail(String),
     /// Stay running until `cancel_run`.
     Hang,
 }
 
+/// A mail action the scripted agent takes: `apply` goes through the mail
+/// service (when one is set), `record` is what the actions log keeps
+/// (with its undo).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptedAction {
+    pub apply: Vec<MailAction>,
+    pub record: ActionRecord,
+}
+
+/// Picks the script for an ask from the user's words (`None`: the default
+/// script). Runs on the caller's thread inside `start_run`.
+pub type Responder = Arc<dyn Fn(&str) -> Option<Script> + Send + Sync>;
+
 pub struct FakeCanvas {
     store: MemoryCanvasStore,
     config: Mutex<CanvasConfig>,
     script: Mutex<Script>,
+    responder: Mutex<Option<Responder>>,
+    service: Mutex<Option<Arc<dyn MailService>>>,
     events: (
         async_channel::Sender<CanvasEvent>,
         async_channel::Receiver<CanvasEvent>,
@@ -53,13 +78,29 @@ impl FakeCanvas {
             script: Mutex::new(Script::Answer(vec![Block::Paragraph {
                 text: vec![Span::plain("Nothing needs you right now.")],
             }])),
+            responder: Mutex::new(None),
+            service: Mutex::new(None),
             events: async_channel::unbounded(),
             undone: Mutex::new(Vec::new()),
         }
     }
 
+    /// Answer every run with `script` from now on (a responder set
+    /// before is dropped: the script asked for wins).
     pub fn set_script(&self, script: Script) {
         *self.script.lock() = script;
+        *self.responder.lock() = None;
+    }
+
+    /// Choose the script of each ask from its prompt (the demo).
+    pub fn set_responder(&self, responder: Option<Responder>) {
+        *self.responder.lock() = responder;
+    }
+
+    /// Apply scripted actions, and their undo, through `service` (as the
+    /// real engine applies undo through `MailService`).
+    pub fn set_mail_service(&self, service: Arc<dyn MailService>) {
+        *self.service.lock() = Some(service);
     }
 
     /// Actions undone so far (tests).
@@ -77,6 +118,59 @@ impl FakeCanvas {
             action: id,
         });
         Ok(id)
+    }
+
+    /// Play the agent of a running ask (one started on [`Script::Hang`]):
+    /// put `text` as its answer under its status (replacing what it wrote
+    /// before), and finish the run when `done`. Tests stream an answer in
+    /// steps this way.
+    pub fn stream(&self, run: &RunId, text: &str, done: bool) -> Result<()> {
+        for summary in self.store.list_docs(usize::MAX)? {
+            for mut info in self.store.runs(&summary.id)? {
+                if &info.id != run || info.state != RunState::Running {
+                    continue;
+                }
+                let mut d = self.load(&summary.id)?;
+                let status = d
+                    .blocks
+                    .iter()
+                    .find_map(|n| match &n.block {
+                        Block::AgentStatus { run: r, .. } if r == run => Some(n.id.clone()),
+                        _ => None,
+                    })
+                    .ok_or_else(|| Error::not_found("the run's status"))?;
+                let paragraph = Block::Paragraph {
+                    text: vec![Span::plain(text)],
+                };
+                let written = d.blocks.iter().find_map(|n| {
+                    matches!(&n.origin, Origin::Agent { run: r } if r == run).then(|| n.id.clone())
+                });
+                let op = match written {
+                    Some(id) => CanvasOp::Replace {
+                        id,
+                        block: Box::new(paragraph),
+                    },
+                    None => CanvasOp::Insert {
+                        position: Position::After { id: status.clone() },
+                        blocks: vec![(None, paragraph)],
+                    },
+                };
+                self.apply(&mut d, &Author::Agent(run.clone()), &[op])?;
+                if done {
+                    self.set_status(&mut d, &status, run, AgentState::Done)?;
+                    info.state = RunState::Done;
+                    info.finished_at = Some(Timestamp::now());
+                    self.store.put_run(&info)?;
+                    self.emit(CanvasEvent::RunChanged {
+                        run: run.clone(),
+                        doc: summary.id.clone(),
+                        state: RunState::Done,
+                    });
+                }
+                return Ok(());
+            }
+        }
+        Err(Error::not_found(format!("running canvas run {}", run.0)))
     }
 
     fn emit(&self, event: CanvasEvent) {
@@ -124,6 +218,85 @@ impl FakeCanvas {
             }],
         )
         .map(|_| ())
+    }
+}
+
+impl FakeCanvas {
+    /// Take scripted actions for `run`: apply them, record them, and list
+    /// them in one "actions taken" block after `after` (as the engine
+    /// mirrors recorded actions).
+    fn act(
+        &self,
+        doc: &mut CanvasDoc,
+        run: &RunId,
+        after: BlockId,
+        actions: Vec<ScriptedAction>,
+    ) -> Result<()> {
+        let service = self.service.lock().clone();
+        let mut entries = Vec::new();
+        for action in actions {
+            let mut record = action.record;
+            if let Some(service) = &service {
+                for change in &action.apply {
+                    if let Err(error) = service.apply(change)
+                        && let ActionRecord::Mail(mail) = &mut record
+                    {
+                        mail.ok = false;
+                        mail.error = Some(error.to_string());
+                    }
+                }
+            }
+            let at = Timestamp::now();
+            let id = self.store.append_action(run, &doc.id, at, &record)?;
+            let (summary, threads, failed) = match &record {
+                ActionRecord::Mail(mail) => (
+                    mail.summary.clone(),
+                    mail.threads
+                        .iter()
+                        .map(|(account, thread)| MailRef {
+                            account: String::new(),
+                            account_id: Some(*account),
+                            thread: thread.clone(),
+                            message: None,
+                        })
+                        .collect(),
+                    !mail.ok,
+                ),
+                ActionRecord::Shell { command, .. } => {
+                    (format!("Ran `{command}`"), Vec::new(), false)
+                }
+                ActionRecord::File { summary, .. } => (summary.clone(), Vec::new(), false),
+            };
+            entries.push(ActionEntry {
+                id,
+                at,
+                summary,
+                kind: record.tag(),
+                threads,
+                undoable: record.undoable(),
+                undone: false,
+                failed,
+            });
+            self.emit(CanvasEvent::ActionRecorded {
+                doc: doc.id.clone(),
+                action: id,
+            });
+        }
+        self.apply(
+            doc,
+            &Author::Engine,
+            &[CanvasOp::Insert {
+                position: Position::After { id: after },
+                blocks: vec![(
+                    None,
+                    Block::ActionLog {
+                        run: run.clone(),
+                        entries,
+                    },
+                )],
+            }],
+        )?;
+        Ok(())
     }
 }
 
@@ -217,10 +390,19 @@ impl Canvas for FakeCanvas {
             model: Some("scripted".into()),
             error: None,
         };
-        let script = self.script.lock().clone();
+        let responder = self.responder.lock().clone();
+        let script = match (&info.kind, responder) {
+            (RunKind::Ask { prompt, .. }, Some(responder)) => responder(prompt),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.script.lock().clone());
+        let (script, actions) = match script {
+            Script::Act(blocks, actions) => (Script::Answer(blocks), actions),
+            other => (other, Vec::new()),
+        };
         match script {
             Script::Answer(blocks) => {
-                self.apply(
+                let ids = self.apply(
                     &mut d,
                     &Author::Agent(run.clone()),
                     &[CanvasOp::Insert {
@@ -228,6 +410,10 @@ impl Canvas for FakeCanvas {
                         blocks: blocks.into_iter().map(|b| (None, b)).collect(),
                     }],
                 )?;
+                if !actions.is_empty() {
+                    let after = ids.last().cloned().unwrap_or_else(|| status.clone());
+                    self.act(&mut d, &run, after, actions)?;
+                }
                 self.set_status(&mut d, &status, &run, AgentState::Done)?;
                 // As the real engine: an ask-in-place answer is not a new
                 // briefing, so "Briefing written at" keeps its time.
@@ -252,6 +438,7 @@ impl Canvas for FakeCanvas {
                 info.finished_at = Some(Timestamp::now());
             }
             Script::Hang => {}
+            Script::Act(..) => unreachable!("taken apart above"),
         }
         self.store.put_run(&info)?;
         self.emit(CanvasEvent::RunChanged {
@@ -299,8 +486,22 @@ impl Canvas for FakeCanvas {
             .store
             .action(action)?
             .ok_or_else(|| Error::not_found(format!("canvas action {}", action.0)))?;
+        if stored.undone_at.is_some() {
+            return Err(Error::invalid("this action was already undone"));
+        }
         if !stored.record.undoable() {
             return Err(Error::invalid("this action cannot be undone"));
+        }
+        let service = self.service.lock().clone();
+        if let (Some(service), ActionRecord::Mail(mail)) = (service, &stored.record) {
+            for undo in &mail.undo {
+                service.apply(undo)?;
+            }
+            if mail.undo.is_empty()
+                && let Some((account, draft)) = &mail.draft
+            {
+                service.discard_draft(*account, &DraftId::new(draft.clone()))?;
+            }
         }
         self.store.mark_undone(action, Timestamp::now())?;
         self.undone.lock().push(action);

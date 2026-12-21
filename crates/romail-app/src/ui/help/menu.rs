@@ -104,6 +104,7 @@ pub fn menu_bar() -> Vec<MenuSpec> {
             name: "View",
             entries: vec![
                 item!("Command Palette…", ToggleCommandPalette),
+                item!("Quick Prompt…", ToggleQuickPrompt),
                 item!("Show / Hide Sidebar", ToggleSidebar),
                 item!("Assistant", ToggleAiPanel),
                 Separator,

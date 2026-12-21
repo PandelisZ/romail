@@ -135,13 +135,20 @@ pub fn agent_ready(config: &AppConfig) -> bool {
     matches!(probe.status(), AgentAvailability::Ready { .. })
 }
 
-/// The scripted demo canvas, seeded from the demo mail cache. Blocking.
-pub fn scripted_demo(store: &dyn romail_core::store::MailStore) -> Arc<FakeCanvas> {
+/// The scripted demo canvas, seeded from the demo mail cache; its asks are
+/// answered from the demo mail and what it does goes through `service`.
+/// Blocking.
+pub fn scripted_demo(
+    store: Arc<dyn romail_core::store::MailStore>,
+    service: Option<Arc<dyn MailService>>,
+) -> Arc<FakeCanvas> {
     let fake = Arc::new(FakeCanvas::new());
     let day = crate::ui::canvas::model::today();
-    if let Err(error) = crate::ui::canvas::demo::seed(&fake, store, day) {
+    if let Err(error) = crate::ui::canvas::demo::seed(&fake, store.as_ref(), day) {
         tracing::warn!(%error, "canvas demo: seeding failed");
     }
+    // After seeding: its default scripts would drop the responder.
+    crate::ui::canvas::demo::script_asks(&fake, store, service);
     if let Err(error) = label_as_demo(&fake, day) {
         tracing::warn!(%error, "canvas demo: label not added");
     }
