@@ -898,7 +898,7 @@ impl SearchBar {
         let people = format::participants(
             &summary.participants,
             summary.message_count,
-            account.map(|a| a.email.as_str()),
+            Some(mailbox.me()),
         );
         let subject = if summary.subject.trim().is_empty() {
             "(no subject)".to_owned()
@@ -1046,7 +1046,7 @@ impl SearchBar {
                 let people = format::participants(
                     &summary.participants,
                     summary.message_count,
-                    account.map(|a| a.email.as_str()),
+                    Some(mailbox.me()),
                 );
                 let subject = if summary.subject.trim().is_empty() {
                     "(no subject)"

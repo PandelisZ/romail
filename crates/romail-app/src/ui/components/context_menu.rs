@@ -46,6 +46,8 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// One choosable row.
 pub struct MenuItem {
     label: SharedString,
+    detail: Option<SharedString>,
+    checked: bool,
     icon: Option<IconName>,
     keys: Option<SharedString>,
     action: Option<Box<dyn Action>>,
@@ -58,6 +60,8 @@ impl MenuItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            detail: None,
+            checked: false,
             icon: None,
             keys: None,
             action: None,
@@ -68,6 +72,17 @@ impl MenuItem {
     }
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// Secondary text after the label (an address), in the faint colour.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+    /// The current choice of a picker: drawn with a check mark (when it has
+    /// no icon of its own) and highlighted when the menu opens.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
         self
     }
     /// The shortcut, as keymap text (`"e"`, `"cmd-shift-l"`) or already in
@@ -95,6 +110,20 @@ impl MenuItem {
         self.disabled = disabled;
         self
     }
+}
+
+/// What VoiceOver reads for an item: the label, its detail, whether it is
+/// the current choice.
+fn spoken(item: &MenuItem) -> SharedString {
+    let mut out = item.label.to_string();
+    if let Some(detail) = &item.detail {
+        out.push_str(", ");
+        out.push_str(detail);
+    }
+    if item.checked {
+        out.push_str(", current");
+    }
+    out.into()
 }
 
 enum Entry {
@@ -151,6 +180,11 @@ impl ContextMenu {
                 started: false,
                 closed: false,
             })
+        });
+        menu.update(cx, |menu, _| {
+            menu.selected = menu.entries.iter().position(
+                |entry| matches!(entry, Entry::Item(item) if item.checked && !item.disabled),
+            );
         });
         let handle = menu.read(cx).focus_handle.clone();
         window.focus(&handle, cx);
@@ -307,7 +341,7 @@ impl Render for ContextMenu {
                     div()
                         .id(("context-menu-item", ix))
                         .role(Role::MenuItem)
-                        .aria_label(item.label.clone())
+                        .aria_label(spoken(item))
                         .aria_disabled(item.disabled)
                         .aria_position_in_set(ix + 1)
                         .aria_size_of_set(count)
@@ -342,9 +376,10 @@ impl Render for ContextMenu {
                                 .items_center()
                                 .justify_center()
                                 .size(px(16.))
-                                .when_some(item.icon, |el, icon| {
-                                    el.child(Icon::new(icon).size(px(14.)).color(fg))
-                                }),
+                                .when_some(
+                                    item.icon.or(item.checked.then_some(IconName::Check)),
+                                    |el, icon| el.child(Icon::new(icon).size(px(14.)).color(fg)),
+                                ),
                         )
                         .child(
                             div()
@@ -352,8 +387,18 @@ impl Render for ContextMenu {
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
-                                .truncate()
-                                .child(item.label.clone()),
+                                .gap(space::S1_5)
+                                .child(div().flex_none().child(item.label.clone()))
+                                .when_some(item.detail.clone(), |el, detail| {
+                                    el.child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(text::SM)
+                                            .text_color(theme.text_faint)
+                                            .child(detail),
+                                    )
+                                }),
                         )
                         .when_some(keys, |el, keys| {
                             el.child(
@@ -392,7 +437,7 @@ impl Render for ContextMenu {
             .flex_col()
             .p(space::S1)
             .min_w(px(200.))
-            .max_w(px(320.))
+            .max_w(px(420.))
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
             .occlude()

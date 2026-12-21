@@ -3314,3 +3314,45 @@ fn with_day_headers_off_there_are_no_day_actions(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui::test]
+fn an_alias_reads_me_in_the_list_and_the_mailbox(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    // A sender of the first row becomes one of the user's addresses (an
+    // identity of the first account).
+    let (account, sender, before) = shell.read_with(cx, |shell, cx| {
+        let list = shell.thread_list().read(cx);
+        let thread = list.row(0).expect("loaded");
+        let display = list.row_display(0).expect("prepared");
+        (
+            thread.key.account_id,
+            thread.participants.last().expect("a sender").clone(),
+            display.who.to_string(),
+        )
+    });
+    assert!(!before.split(", ").any(|who| who == "me"), "{before}");
+    let alias = romail_core::identity::Identity::manual(account, &sender.email, "Alias of mine");
+    MailService::save_identity(&provider, &alias).unwrap();
+    cx.run_until_parked();
+
+    shell.read_with(cx, |shell, cx| {
+        let mailbox = shell.mailbox().read(cx);
+        assert!(mailbox.is_me(&sender.email.to_uppercase()));
+        assert!(
+            mailbox
+                .identities_of(account)
+                .any(|i| i.email == alias.email)
+        );
+        let who = shell
+            .thread_list()
+            .read(cx)
+            .row_display(0)
+            .unwrap()
+            .who
+            .to_string();
+        assert!(
+            who == "me" || who.starts_with("me") || who.ends_with("me"),
+            "the alias reads \"me\": {who}"
+        );
+    });
+}

@@ -458,7 +458,7 @@ fn an_account_without_the_settings_scope_is_detected_and_can_be_reauthorised() {
     }
     assert!(app.outbox_empty());
     assert_eq!(
-        app.mock.request_count("/settings/"),
+        settings_calls(&app.mock),
         0,
         "the settings API is never called without the scope"
     );
@@ -538,20 +538,20 @@ fn a_grant_of_unknown_scope_is_recognised_by_the_servers_refusal() {
             .unwrap()
             .needs_reauthorization
     }));
-    assert!(app.mock.request_count("/settings/") >= 1);
+    assert!(settings_calls(&app.mock) >= 1);
     assert_eq!(app.service.sync_status(id).phase, SyncPhase::Idle);
     assert!(app.service.sync_status(id).error.is_none());
     assert!(app.events().iter().any(|e| matches!(
         e,
         ServiceEvent::CapabilitiesChanged { account_id } if *account_id == id
     )));
-    let refused = app.mock.request_count("/settings/");
+    let refused = settings_calls(&app.mock);
     assert!(matches!(
         app.service.refresh_mail_settings(id),
         Err(Error::MissingScope(_))
     ));
     assert_eq!(
-        app.mock.request_count("/settings/"),
+        settings_calls(&app.mock),
         refused,
         "once known, the server is not asked again"
     );
@@ -1646,7 +1646,7 @@ fn blocking_works_without_server_filters() {
     assert!(!outcome.server_filter);
     assert!(outcome.sender.filter_id.is_none());
     assert!(app.outbox_empty(), "no filter is queued");
-    assert_eq!(app.mock.request_count("/settings/"), 0);
+    assert_eq!(settings_calls(&app.mock), 0);
 
     app.events();
     let (blocked_mail, blocked_thread) = app.receive(IncomingMail::new(
@@ -1985,4 +1985,10 @@ fn the_service_backfills_in_the_background_and_follows_policy_and_activity() {
     }));
     assert_eq!(app.store.stats().unwrap().threads as usize, total + 2);
     assert!(new_mail(&app.events()).is_empty());
+}
+
+/// Requests to the settings that need `gmail.settings.basic` (filters and
+/// the vacation responder; `sendAs.list` only needs `gmail.modify`).
+fn settings_calls(mock: &MockGmail) -> usize {
+    mock.request_count("/settings/filters") + mock.request_count("/settings/vacation")
 }

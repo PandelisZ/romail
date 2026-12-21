@@ -186,6 +186,8 @@ pub struct SyncEngine {
     outbox_view: Mutex<Vec<(MutationId, bool)>>,
     /// Filters and vacation settings were downloaded once in this run.
     settings_loaded: std::sync::atomic::AtomicBool,
+    /// When the send-as addresses were last imported in this run.
+    identities_refreshed: Mutex<Option<Instant>>,
     /// The user's latest pause/resume of the backfill, re-asserted after
     /// each cycle in case a concurrent state write lost it.
     pause_wish: Mutex<Option<bool>>,
@@ -252,6 +254,7 @@ impl SyncEngine {
             filter_aliases: Mutex::new(HashMap::new()),
             outbox_view: Mutex::new(Vec::new()),
             settings_loaded: std::sync::atomic::AtomicBool::new(false),
+            identities_refreshed: Mutex::new(None),
             pause_wish: Mutex::new(None),
         }
     }
@@ -501,6 +504,7 @@ impl SyncEngine {
             self.drain(false)?;
         }
         self.load_settings_once();
+        self.refresh_identities_if_due();
         // Older mail, a few pages at a time, only once everything current
         // has been dealt with.
         outcome.backfill_pending = self.backfill_step()?;
@@ -1505,12 +1509,93 @@ impl SyncEngine {
         current
     }
 
-    fn sender_address(&self) -> Result<Address> {
+    /// The `From` a draft goes out with: its chosen identity
+    /// (`Draft::from`) when that is still one of the account's identities,
+    /// else the account's default identity. `strict` (sending) refuses a
+    /// chosen address the account can no longer send as instead of quietly
+    /// sending from another one; uploads to Drafts are not strict.
+    fn sender_for(&self, draft: &Draft, strict: bool) -> Result<(Address, Option<Address>)> {
         let account = self
             .store
             .get_account(self.account_id)?
             .ok_or_else(|| Error::not_found(format!("account {}", self.account_id)))?;
-        Ok(Address::new(account.display_name, account.email))
+        let identities = self
+            .store
+            .list_identities(AccountScope::One(self.account_id))
+            .unwrap_or_default();
+        if let Some(chosen) = &draft.from {
+            if let Some(identity) = identities
+                .iter()
+                .find(|i| i.email.eq_ignore_ascii_case(chosen.email.trim()))
+            {
+                let name = chosen
+                    .name
+                    .clone()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| identity.display_name(Some(&account)).to_owned());
+                return Ok((
+                    Address::new(name, identity.email.clone()),
+                    draft.reply_to.clone(),
+                ));
+            }
+            if strict {
+                return Err(Error::Invalid(format!(
+                    "{} is no longer an address {} can send as. Choose another From address.",
+                    chosen.email, account.email
+                )));
+            }
+            return Ok((chosen.clone(), draft.reply_to.clone()));
+        }
+        match identities.iter().find(|i| i.is_default) {
+            Some(identity) => Ok((
+                identity.from_address(Some(&account)),
+                draft
+                    .reply_to
+                    .clone()
+                    .or_else(|| identity.reply_to_address()),
+            )),
+            None => Ok((
+                Address::new(account.display_name, account.email),
+                draft.reply_to.clone(),
+            )),
+        }
+    }
+
+    /// Import the account's send-as addresses (Gmail API accounts): after
+    /// the first successful sync of a run, then every few hours. Accounts
+    /// without them (IMAP) are skipped silently.
+    fn refresh_identities_if_due(&self) {
+        const EVERY: Duration = Duration::from_secs(6 * 3600);
+        if self
+            .identities_refreshed
+            .lock()
+            .is_some_and(|at| at.elapsed() < EVERY)
+        {
+            return;
+        }
+        *self.identities_refreshed.lock() = Some(Instant::now());
+        match self.refresh_identities() {
+            Ok(_) => {}
+            Err(e) if e.is_unavailable() => {}
+            Err(e) => {
+                tracing::debug!(error = %e, "send-as addresses not refreshed");
+                // Try again in a later cycle.
+                *self.identities_refreshed.lock() = None;
+            }
+        }
+    }
+
+    /// `users.settings.sendAs.list` into the store. Returns whether
+    /// anything changed (and then publishes `AccountsChanged`).
+    pub fn refresh_identities(&self) -> Result<bool> {
+        let remote = self.backend.list_send_as()?;
+        let changed = self
+            .store
+            .replace_remote_identities(self.account_id, &remote)?;
+        if changed {
+            self.events.publish(ServiceEvent::AccountsChanged);
+        }
+        Ok(changed)
     }
 
     /// Upload the draft's current content (`drafts.create` for a local id,
@@ -1522,7 +1607,7 @@ impl SyncEngine {
         if draft.is_blank() {
             return Ok(());
         }
-        let from = self.sender_address()?;
+        let (from, reply_to) = self.sender_for(&draft, false)?;
         // Every upload of one draft carries the same `Message-ID`, stored
         // before the first request leaves: when the answer to an upload is
         // lost (dropped connection, the app quitting) the retry lets the
@@ -1555,6 +1640,7 @@ impl SyncEngine {
             if attachment_bytes > DRAFT_UPLOAD_ATTACHMENT_LIMIT {
                 upload.attachments.clear();
             }
+            upload.reply_to = reply_to.clone();
             let raw = match build_rfc822(&upload, &from) {
                 Ok(raw) => raw,
                 // Half-typed recipients, a vanished attachment: nothing to
@@ -1645,18 +1731,20 @@ impl SyncEngine {
     /// whether a message with that id exists and, if so, only finishes the
     /// bookkeeping.
     fn send_draft(&self, draft_id: &DraftId) -> Result<()> {
-        let from = self.sender_address()?;
         let mut tries = 0;
         let (draft, raw, already_sent) = loop {
             let Some(mut draft) = self.store.get_draft(self.account_id, draft_id)? else {
                 return Ok(()); // discarded
             };
+            let (from, reply_to) = self.sender_for(&draft, true)?;
             let attempted_before = draft.send_message_id.is_some();
             if !attempted_before {
                 draft.send_message_id = Some(new_message_id(&from));
             }
             // Refuse what cannot be sent before leaving any mark.
-            let raw = build_rfc822(&draft, &from)?;
+            let mut outgoing = draft.clone();
+            outgoing.reply_to = reply_to;
+            let raw = build_rfc822(&outgoing, &from)?;
             if attempted_before {
                 let found = match draft.send_message_id.as_deref() {
                     Some(id) => self.find_sent(id)?,

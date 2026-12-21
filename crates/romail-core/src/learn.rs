@@ -1340,6 +1340,7 @@ mod tests {
             attachments: Vec::new(),
             history_id: None,
             unsubscribe: None,
+            delivered_to: Vec::new(),
         };
         assert!(rule.matches(&m));
         m.subject = "Uber One: a new offer".into();

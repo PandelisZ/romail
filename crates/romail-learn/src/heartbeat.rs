@@ -293,6 +293,15 @@ impl Heartbeat {
             utc_offset_secs: opts.utc_offset_secs,
             ..Default::default()
         };
+        // Every address of the user (accounts and their aliases) is "me":
+        // never a sender to learn a pattern about.
+        for identity in self
+            .mail
+            .list_identities(romail_core::query::AccountScope::All)
+            .unwrap_or_default()
+        {
+            ctx.own.insert(identity.email.to_ascii_lowercase());
+        }
         for account in self.mail.list_accounts()? {
             ctx.own.insert(account.email.to_ascii_lowercase());
             for label in self.mail.list_labels(account.id)? {

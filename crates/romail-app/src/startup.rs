@@ -53,6 +53,7 @@ pub struct FirstAccounts {
     pub labels: HashMap<AccountId, Vec<Label>>,
     pub sync: HashMap<AccountId, SyncStatus>,
     pub shared: Vec<SharedLabel>,
+    pub identities: Vec<romail_core::identity::Identity>,
 }
 
 pub struct FirstPage {
@@ -103,11 +104,13 @@ pub fn prefetch(store: Arc<dyn MailStore>, service: Arc<dyn MailService>, rows: 
                     sync.insert(account.id, service.sync_status(account.id));
                 }
                 let shared = store.list_shared_labels().unwrap_or_default();
+                let identities = store.list_identities(AccountScope::All).unwrap_or_default();
                 Ok::<_, romail_core::Error>(FirstAccounts {
                     accounts,
                     labels,
                     sync,
                     shared,
+                    identities,
                 })
             })();
             // A failed read is simply not offered: the views read again and

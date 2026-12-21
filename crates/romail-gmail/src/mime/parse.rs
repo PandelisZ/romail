@@ -20,7 +20,7 @@ use romail_core::{
 use serde_json::Value;
 
 /// Headers Romail needs from a message; requested with `metadataHeaders`.
-pub const METADATA_HEADERS: [&str; 12] = [
+pub const METADATA_HEADERS: [&str; 15] = [
     "From",
     "To",
     "Cc",
@@ -33,6 +33,9 @@ pub const METADATA_HEADERS: [&str; 12] = [
     "References",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
+    "Delivered-To",
+    "X-Original-To",
+    "Envelope-To",
 ];
 
 /// The header-derived fields of a message.
@@ -53,6 +56,8 @@ pub struct HeaderFields {
     /// (`UnsubscribeInfo::parse`); `None` for ordinary mail. Parsing only:
     /// nothing is ever requested from these targets at sync time.
     pub unsubscribe: Option<UnsubscribeInfo>,
+    /// `Delivered-To` / `X-Original-To` / `Envelope-To` addresses.
+    pub delivered_to: Vec<String>,
 }
 
 fn bracket(id: &str) -> String {
@@ -137,11 +142,28 @@ fn fields_from_parsed(parsed: &mail_parser::Message<'_>) -> HeaderFields {
                 raw_header(parsed, "List-Unsubscribe-Post").as_deref(),
             )
         }),
+        delivered_to: envelope_recipients(parsed),
     }
 }
 
 /// A header's value as written (unfolded, not decoded): the unsubscribe
 /// headers are URI lists, which the structured parsers would mangle.
+/// Every envelope-recipient header (they repeat: one per hop).
+fn envelope_recipients(parsed: &mail_parser::Message<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    for header in parsed.headers() {
+        let name = header.name();
+        if romail_core::identity::ENVELOPE_HEADERS
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(name.as_str()))
+        {
+            let text = String::from_utf8_lossy(header.raw_value());
+            romail_core::identity::push_envelope_addresses(&text, &mut out);
+        }
+    }
+    out
+}
+
 fn raw_header(parsed: &mail_parser::Message<'_>, name: &str) -> Option<String> {
     let header = parsed.headers().get(name)?;
     let text = String::from_utf8_lossy(header.raw_value()).replace(['\r', '\n'], " ");
@@ -606,6 +628,7 @@ pub fn parse_gmail_message(
 
     let message = Message {
         unsubscribe: fields.unsubscribe,
+        delivered_to: fields.delivered_to,
         account_id,
         id: MessageId::new(id),
         thread_id: ThreadId::new(thread_id),

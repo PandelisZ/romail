@@ -17,7 +17,8 @@ use romail_core::unsubscribe::UnsubscribeInfo;
 
 /// The header fields the backend fetches for every message.
 pub const HEADER_FIELDS: &str = "FROM SENDER TO CC BCC REPLY-TO SUBJECT DATE MESSAGE-ID \
-                                 IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST";
+                                 IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST \
+                                 DELIVERED-TO X-ORIGINAL-TO ENVELOPE-TO";
 
 /// The fields that decide threading on servers without thread ids.
 pub const THREAD_FIELDS: &str = "MESSAGE-ID IN-REPLY-TO REFERENCES";
@@ -41,6 +42,8 @@ pub struct HeaderFields {
     pub references: Vec<String>,
     pub date: Option<Timestamp>,
     pub unsubscribe: Option<UnsubscribeInfo>,
+    /// `Delivered-To` / `X-Original-To` / `Envelope-To` addresses.
+    pub delivered_to: Vec<String>,
 }
 
 impl HeaderFields {
@@ -145,6 +148,19 @@ pub fn parse_headers(raw: &[u8]) -> HeaderFields {
         unsubscribe: raw_header("List-Unsubscribe").and_then(|list| {
             UnsubscribeInfo::parse(&list, raw_header("List-Unsubscribe-Post").as_deref())
         }),
+        delivered_to: {
+            let mut out = Vec::new();
+            for header in parsed.headers() {
+                if romail_core::identity::ENVELOPE_HEADERS
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(header.name().as_str()))
+                {
+                    let text = String::from_utf8_lossy(header.raw_value());
+                    romail_core::identity::push_envelope_addresses(&text, &mut out);
+                }
+            }
+            out
+        },
     }
 }
 

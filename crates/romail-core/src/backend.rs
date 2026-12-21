@@ -365,6 +365,14 @@ pub trait MailBackend: Send + Sync {
         Err(Error::unsupported("the vacation responder"))
     }
 
+    /// `users.settings.sendAs.list`: the addresses the account may send as
+    /// (the primary address included). Needs `gmail.modify` (or
+    /// `gmail.readonly` / `gmail.settings.basic`); `Error::Unsupported` on
+    /// IMAP.
+    fn list_send_as(&self) -> Result<Vec<crate::identity::RemoteIdentity>> {
+        Err(Error::unsupported("send-as addresses"))
+    }
+
     // ----- mailbox -----------------------------------------------------------
 
     /// `users.getProfile`.

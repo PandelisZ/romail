@@ -41,6 +41,7 @@ pub mod blob;
 mod codec;
 mod contacts;
 pub mod db;
+mod identities;
 mod learn;
 mod local;
 mod mail;

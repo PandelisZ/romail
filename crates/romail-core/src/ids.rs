@@ -10,7 +10,9 @@ use std::fmt;
 
 /// Local identifier of a signed-in account. Assigned by the store
 /// (`MailStore::insert_account`) as the SQLite rowid; never reused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct AccountId(pub i64);
 

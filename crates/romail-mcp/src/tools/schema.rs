@@ -90,7 +90,7 @@ fn defs() -> Vec<Def> {
         Def {
             name: names::LIST_ACCOUNTS,
             title: "List accounts",
-            description: "The mail accounts signed in to Romail: e-mail address, alias, colour, unread inbox count, sync state, how the account is connected (\"imap\" or \"gmail_api\") and which features that connection does not offer.",
+            description: "The mail accounts signed in to Romail: e-mail address, alias, colour, unread inbox count, sync state, how the account is connected (\"imap\" or \"gmail_api\"), which features that connection does not offer, and the identities (addresses, including aliases) the user sends as from it. Every identity is the user.",
             schema: object(json!({}), &[]),
         },
         Def {
@@ -356,6 +356,7 @@ fn defs() -> Vec<Def> {
             schema: object(
                 json!({
                     "account": account(),
+                    "from": { "type": "string", "description": "Send as this identity of the account (an address from list_accounts' identities). Default: the account's default identity." },
                     "to": recipients("To"),
                     "cc": recipients("Cc"),
                     "bcc": recipients("Bcc"),
@@ -369,7 +370,7 @@ fn defs() -> Vec<Def> {
         Def {
             name: names::REPLY,
             title: "Reply and send",
-            description: "Reply to a message and send it: recipients and subject are derived from the original, which is quoted below the reply. To prepare a reply without sending, use create_draft with reply_to_message_id.",
+            description: "Reply to a message and send it: recipients and subject are derived from the original, which is quoted below the reply. It is sent as the identity the original was addressed to, and reply_all leaves out every address of the user. To prepare a reply without sending, use create_draft with reply_to_message_id.",
             schema: object(
                 json!({
                     "account": account(),

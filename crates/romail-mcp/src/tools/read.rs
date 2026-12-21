@@ -55,6 +55,31 @@ pub(super) fn list_accounts(_ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 put(&mut m, "name", json!(a.display_name));
                 m.insert("color".into(), json!(a.tag_color()));
                 m.insert("signed_in".into(), json!(a.authenticated));
+                // Every address the user sends as from this account (the
+                // account's own first); all of them are "me".
+                let identities: Vec<Value> = ctx
+                    .store
+                    .list_identities(AccountScope::One(a.id))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| {
+                        let mut id = Map::new();
+                        id.insert("email".into(), json!(i.email));
+                        put(&mut id, "name", json!(i.display_name(Some(&a))));
+                        put(&mut id, "reply_to", json!(i.reply_to));
+                        id.insert("default".into(), json!(i.is_default));
+                        id.insert(
+                            "source".into(),
+                            json!(match i.source {
+                                romail_core::identity::IdentitySource::Primary => "account",
+                                romail_core::identity::IdentitySource::Gmail => "gmail",
+                                romail_core::identity::IdentitySource::Manual => "manual",
+                            }),
+                        );
+                        Value::Object(id)
+                    })
+                    .collect();
+                m.insert("identities".into(), Value::Array(identities));
                 // How the account is connected and what that rules out, so
                 // an agent does not try what cannot work. Never the server
                 // settings or any credential.

@@ -1815,6 +1815,7 @@ async fn connection_details_and_credentials_are_not_reachable() {
             "connection",
             "email",
             "id",
+            "identities",
             "inbox_unread",
             "name",
             "signed_in",

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -55,7 +55,24 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     sql(crate::schema::V9_LEARNING),
     // v10: contacts CRM (metadata, tags, aliases, hidden addresses).
     sql(crate::schema::V10_CRM),
+    // v11: sender identities, and the envelope recipients of a message.
+    Migration {
+        sql: crate::schema::V11_IDENTITIES,
+        then: Some(v11_delivered_to),
+    },
 ];
+
+/// The Rust half of v11: `messages.delivered_json`, unless a rewound test
+/// database already has it.
+fn v11_delivered_to(conn: &Connection) -> R<()> {
+    let has_column: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'delivered_json'")?
+        .exists([])?;
+    if !has_column {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN delivered_json TEXT;")?;
+    }
+    Ok(())
+}
 
 /// The Rust half of v5: recreate the full-text index with prefix indexes
 /// and refill it, after rewriting stored snippets that still start with or

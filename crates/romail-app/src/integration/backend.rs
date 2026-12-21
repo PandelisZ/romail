@@ -152,6 +152,14 @@ pub struct Demo {
 /// account" has something to add.
 pub const DEMO_SPARE_ACCOUNT: (&str, &str) = ("sam.rivera@example.com", "Sam Rivera");
 
+/// Extra addresses of the demo accounts: a Gmail alias of Personal, one of
+/// Work, and an address added by hand to the IMAP account.
+pub const DEMO_ALIASES: [&str; 3] = [
+    "alex@morgan.studio",
+    "sales@northwind.example",
+    "hello@sidequest.example",
+];
+
 impl Demo {
     /// Bind the server (fast). Mail is generated later, in [`Demo::seed`].
     pub fn start(threads: usize, code_after: Option<Duration>) -> Result<Demo> {
@@ -207,6 +215,37 @@ impl Demo {
                     threads,
                     ..SeedOptions::default()
                 },
+            );
+        }
+        // Gmail "Send mail as" addresses (imported on the first sync) and
+        // a mail to one of them, so a reply starts from the alias.
+        if let [personal, work, ..] = self.accounts.as_slice() {
+            self.mock.add_send_as(
+                &personal.email,
+                DEMO_ALIASES[0],
+                "Alex Morgan (Studio)",
+                "",
+                false,
+                false,
+            );
+            self.mock.add_send_as(
+                &work.email,
+                DEMO_ALIASES[1],
+                "Northwind Sales",
+                "team@northwind.example",
+                false,
+                false,
+            );
+            self.mock.deliver(
+                &personal.email,
+                IncomingMail::new(
+                    Address::new("Maya Okafor", "maya@okafor-design.example"),
+                    "Poster commission for the spring fair",
+                    "Hi Alex,\n\nwe loved the studio's work on the autumn programme. Would you \
+                     have time for a poster (A2, two colours) for the spring fair? The \
+                     deadline would be the end of March.\n\nBest,\nMaya\n",
+                )
+                .to(Address::new("Morgan Studio", DEMO_ALIASES[0])),
             );
         }
         self.mock.seed_account(
@@ -272,6 +311,13 @@ impl Demo {
         account.alias = Some(demo.alias.to_owned());
         account.color = Some(demo.color.to_owned());
         service.update_account(&account)?;
+        // An address added by hand, sent through the account's SMTP server.
+        let mut extra =
+            romail_core::identity::Identity::manual(account.id, DEMO_ALIASES[2], "Sidequest Games");
+        extra.reply_to = Some("support@sidequest.example".into());
+        if let Err(error) = service.save_identity(&extra) {
+            tracing::warn!(%error, "demo: could not add the IMAP identity");
+        }
         Ok(account)
     }
 

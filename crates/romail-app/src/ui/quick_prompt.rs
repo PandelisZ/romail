@@ -807,17 +807,13 @@ impl QuickPrompt {
                 .results
                 .get(ix)
                 .map(|summary| {
-                    let me = self
-                        .mailbox
-                        .read(cx)
-                        .account(summary.key.account_id)
-                        .map(|a| a.email.clone());
+                    let me = self.mailbox.read(cx).me().clone();
                     format!(
                         "{}, {}",
                         format::participants(
                             &summary.participants,
                             summary.message_count,
-                            me.as_deref()
+                            Some(&me)
                         ),
                         summary.subject
                     )
@@ -1518,9 +1514,7 @@ impl QuickPrompt {
                         Some(summary) => format::participants(
                             &summary.participants,
                             summary.message_count,
-                            mailbox
-                                .account(summary.key.account_id)
-                                .map(|a| a.email.as_str()),
+                            Some(mailbox.me()),
                         ),
                         None => found
                             .thread
@@ -1567,9 +1561,7 @@ impl QuickPrompt {
                     let people = format::participants(
                         &summary.participants,
                         summary.message_count,
-                        mailbox
-                            .account(summary.key.account_id)
-                            .map(|a| a.email.as_str()),
+                        Some(mailbox.me()),
                     );
                     let subject = if summary.subject.trim().is_empty() {
                         "(no subject)".to_owned()

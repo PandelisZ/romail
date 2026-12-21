@@ -714,7 +714,14 @@ impl Inner {
     pub(super) fn block_sender_op(&self, account: AccountId, email: &str) -> Result<BlockOutcome> {
         let record = self.account(account)?;
         let mut sender = BlockedSender::new(account, email, Timestamp::now())?;
-        if Address::new("", sender.email.as_str()).same_mailbox(&record.email) {
+        // Any address of the user (another account, an alias) counts.
+        let own = self
+            .store
+            .me()
+            .unwrap_or_else(|_| romail_core::identity::Me::single(&record.email));
+        if Address::new("", sender.email.as_str()).same_mailbox(&record.email)
+            || own.is_me(&sender.email)
+        {
             return Err(Error::Invalid("You cannot block your own address.".into()));
         }
         if let Some(existing) = self

@@ -16,11 +16,12 @@ use romail_app::ui::composer::{
 };
 use romail_app::ui::shell::{OverlayKind, Shell};
 use romail_app::ui::text_input::TextInput;
+use romail_core::identity::Identity;
 use romail_core::query::AccountScope;
 use romail_core::richtext::{BlockStyle, draft_html};
 use romail_core::service::MailService;
 use romail_core::store::MailStore;
-use romail_core::{Account, ComposeMode, Draft, ThreadSummary};
+use romail_core::{Account, Address, ComposeMode, Draft, ThreadSummary};
 use romail_core::{BodyBlock, Timestamp};
 use std::time::Duration;
 
@@ -301,7 +302,11 @@ fn the_from_account_can_be_switched_and_brings_its_signature(cx: &mut TestAppCon
             body.insert("Hello", cx);
         });
     });
+    // `cmd-shift-f` opens the From picker on the current address; the
+    // next one down is the other account's.
     keys(cx, "cmd-shift-f");
+    assert!(composer.read_with(cx, |c, _| c.from_menu().is_some()));
+    keys(cx, "down enter");
     let second = composer.read_with(cx, |c, _| c.from_account()).unwrap();
     assert_ne!(first, second);
     let draft = draft_of(&composer, cx);
@@ -310,7 +315,9 @@ fn the_from_account_can_be_switched_and_brings_its_signature(cx: &mut TestAppCon
     assert!(draft.body.ends_with("Second signature"), "{:?}", draft.body);
     assert!(!draft.body.contains("First signature"));
 
-    // A reply stays with the account that received the mail.
+    // A reply can move to another account too: it leaves the conversation
+    // of the old account but keeps the headers that thread it for the
+    // recipients.
     drop(composer);
     keys(cx, "escape");
     cx.run_until_parked();
@@ -321,11 +328,160 @@ fn the_from_account_can_be_switched_and_brings_its_signature(cx: &mut TestAppCon
         reply.read_with(cx, |c, _| c.from_account()),
         Some(thread.key.account_id)
     );
+    let before = draft_of(&reply, cx);
+    assert!(before.thread_id.is_some());
     keys(cx, "cmd-shift-f");
+    keys(cx, "down enter");
+    let moved = draft_of(&reply, cx);
+    assert_ne!(moved.account_id, thread.key.account_id);
+    assert_eq!(moved.thread_id, None);
+    assert_eq!(moved.in_reply_to, before.in_reply_to);
+    assert_eq!(moved.references, before.references);
+    assert_eq!(moved.to, before.to);
+    assert_eq!(moved.subject, before.subject);
+}
+
+/// The demo's first account with a second address ("Ada (Sales)") that has
+/// its own Reply-To and signature.
+fn add_sales_alias(
+    shell: &Entity<Shell>,
+    provider: &DemoProvider,
+    cx: &mut VisualTestContext,
+) -> Identity {
+    let first = accounts(shell, cx).remove(0);
+    let mut sales = Identity::manual(first.id, "sales@demo.example", "Ada (Sales)");
+    sales.reply_to = Some("team@demo.example".into());
+    sales.signature = Some("-- \nThe sales team".into());
+    MailService::save_identity(provider, &sales).unwrap();
+    cx.run_until_parked();
+    sales
+}
+
+#[gpui::test]
+fn the_from_picker_lists_every_identity_and_sends_as_the_chosen_one(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let all = accounts(&shell, cx);
+    let sales = add_sales_alias(&shell, &provider, cx);
+
+    keys(cx, "c");
+    let composer = composer(cx);
+    // New mail starts from the account's default identity.
+    let draft = draft_of(&composer, cx);
+    assert_eq!(draft.account_id, all[0].id);
     assert_eq!(
-        reply.read_with(cx, |c, _| c.from_account()),
-        Some(thread.key.account_id),
-        "a reply cannot change accounts"
+        composer
+            .read_with(cx, |c, cx| c.from_identity(cx))
+            .unwrap()
+            .email,
+        all[0].email
+    );
+
+    // The picker: every identity of every account, grouped by account, the
+    // current one highlighted.
+    keys(cx, "cmd-shift-f");
+    let menu = composer
+        .read_with(cx, |c, _| c.from_menu().cloned())
+        .expect("the picker is open");
+    let labels: Vec<String> = menu.read_with(cx, |m, _| {
+        m.labels().iter().map(ToString::to_string).collect()
+    });
+    assert_eq!(labels.len(), all.len() + 1, "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Ada (Sales)"), "{labels:?}");
+    let first_name = all[0].display_name.clone();
+    assert_eq!(
+        menu.read_with(cx, |m, _| m.selected_label().map(|l| l.to_string())),
+        Some(if first_name.is_empty() {
+            all[0].email.clone()
+        } else {
+            first_name
+        })
+    );
+
+    // Same account: only From, Reply-To and the signature change.
+    keys(cx, "down enter");
+    assert!(composer.read_with(cx, |c, _| c.from_menu().is_none()));
+    let draft = draft_of(&composer, cx);
+    assert_eq!(draft.account_id, all[0].id);
+    assert_eq!(draft.from.as_ref().unwrap().email, sales.email);
+    assert_eq!(
+        draft.from.as_ref().unwrap().name.as_deref(),
+        Some("Ada (Sales)")
+    );
+    assert_eq!(draft.reply_to.as_ref().unwrap().email, "team@demo.example");
+    assert!(draft.body.ends_with("The sales team"), "{:?}", draft.body);
+
+    // The draft remembers it: closed and opened again, it is still the alias.
+    type_text(cx, "kenji@studio.example");
+    keys(cx, "tab");
+    type_text(cx, "Price list");
+    drop(composer);
+    drop(menu);
+    keys(cx, "escape");
+    let saved = provider.list_drafts(AccountScope::All).unwrap().remove(0);
+    assert_eq!(saved.from.as_ref().unwrap().email, sales.email);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_composer(
+            ComposeIntent::Edit {
+                account: saved.account_id,
+                draft: saved.id.clone(),
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let composer = self::composer(cx);
+    assert_eq!(
+        composer
+            .read_with(cx, |c, cx| c.from_identity(cx))
+            .unwrap()
+            .email,
+        sales.email
+    );
+
+    // Sending uses that From and Reply-To.
+    keys(cx, "cmd-enter");
+    cx.run_until_parked();
+    let sent = provider
+        .list_threads(
+            &romail_core::query::ThreadQuery::new(
+                AccountScope::One(all[0].id),
+                romail_core::query::MailboxView::label(romail_core::model::system_labels::SENT),
+            ),
+            &romail_core::query::PageRequest::top(10),
+        )
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.subject == "Price list")
+        .expect("the message was sent");
+    let detail = provider.load_thread(&sent.key).unwrap();
+    let message = &detail.messages.last().unwrap().message;
+    assert_eq!(message.from.email, sales.email);
+    assert_eq!(message.reply_to, vec![Address::bare("team@demo.example")]);
+}
+
+#[gpui::test]
+fn picking_another_accounts_identity_moves_the_draft(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let all = accounts(&shell, cx);
+    let _sales = add_sales_alias(&shell, &provider, cx);
+    keys(cx, "c");
+    let composer = composer(cx);
+    type_text(cx, "kenji@studio.example");
+    keys(cx, "tab");
+    type_text(cx, "Moving");
+    // primary, Sales, then the second account.
+    keys(cx, "cmd-shift-f");
+    keys(cx, "down down enter");
+    let draft = draft_of(&composer, cx);
+    assert_eq!(draft.account_id, all[1].id);
+    assert_eq!(draft.from.as_ref().unwrap().email, all[1].email);
+    assert_eq!(draft.subject, "Moving");
+    let stored = provider.list_drafts(AccountScope::All).unwrap();
+    assert!(
+        stored.iter().all(|d| d.account_id == all[1].id),
+        "the draft left the first account's Drafts"
     );
 }
 

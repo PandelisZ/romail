@@ -47,6 +47,7 @@ pub mod deeplink;
 pub mod error;
 pub mod event;
 pub mod filters;
+pub mod identity;
 pub mod ids;
 pub mod keys;
 pub mod labels;

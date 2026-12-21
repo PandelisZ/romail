@@ -36,6 +36,19 @@ pub enum RowId {
     AccountColor(AccountId),
     AccountName(AccountId),
     AccountSignature(AccountId),
+    // ---- sender identities (an address of an account, by e-mail) ----
+    /// One address the account sends as (a disclosure).
+    Identity(AccountId, String),
+    IdentityName(AccountId, String),
+    IdentityReplyTo(AccountId, String),
+    IdentitySignature(AccountId, String),
+    /// New mail of the account starts from this address.
+    IdentityDefault(AccountId, String),
+    IdentityRemove(AccountId, String),
+    /// "Add an address": a manual identity.
+    IdentityAdd(AccountId),
+    /// Read "Send mail as" from Gmail again.
+    IdentityRefresh(AccountId),
     AccountNotify(AccountId),
     AccountReauth(AccountId),
     /// Re-authorise a Gmail API account for the settings scope.

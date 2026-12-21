@@ -12,6 +12,7 @@ use super::{
 use crate::redact::hide;
 use romail_core::account::Feature;
 use romail_core::backend::LabelSpec;
+use romail_core::identity::reply_identity;
 use romail_core::ids::{AccountId, LabelId, MessageId, SharedLabelId, ThreadKey};
 use romail_core::labels::{label_descendants, validate_label_name};
 use romail_core::model::{
@@ -20,6 +21,7 @@ use romail_core::model::{
 };
 use romail_core::mutation::{LabelDelta, MailAction};
 use romail_core::otp::OneTimeCode;
+use romail_core::query::AccountScope;
 use romail_core::service::ColorTarget;
 use romail_core::shared::{SharedLabel, SharedLabelSpec};
 use serde::Deserialize;
@@ -266,6 +268,8 @@ pub(super) fn update_draft(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
 
 pub(super) struct Outgoing<'a> {
     pub from: &'a Account,
+    /// The identity it is sent as, when known (an alias of `from`).
+    pub sender: Option<&'a Address>,
     pub to: &'a [Address],
     pub cc: &'a [Address],
     pub bcc: &'a [Address],
@@ -290,7 +294,15 @@ pub(super) fn send_confirmation(
         }
     );
     let mut details = vec![
-        detail("From", o.from.email.clone()),
+        detail(
+            "From",
+            match o.sender {
+                Some(sender) if !sender.email.eq_ignore_ascii_case(&o.from.email) => {
+                    format!("{} (sent through {})", sender.email, o.from.email)
+                }
+                _ => o.from.email.clone(),
+            },
+        ),
         detail("To", address_list(o.to)),
     ];
     if !o.cc.is_empty() {
@@ -441,6 +453,7 @@ pub(super) fn draft_confirmation(
     send_confirmation(
         &Outgoing {
             from: account,
+            sender: draft.from.as_ref(),
             to: &draft.to,
             cc: &draft.cc,
             bcc: &draft.bcc,
@@ -456,6 +469,9 @@ pub(super) fn draft_confirmation(
 #[serde(deny_unknown_fields)]
 struct SendMessageArgs {
     account: Option<String>,
+    /// One of the account's sender identities (see list_accounts).
+    #[serde(default)]
+    from: Option<String>,
     to: OneOrMany,
     #[serde(default)]
     cc: OneOrMany,
@@ -489,9 +505,27 @@ pub(super) fn send_message(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         return Err(ToolError::invalid("subject and body are both empty"));
     }
     let body = a.body;
+    let identity = match a.from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        None => None,
+        Some(wanted) => {
+            let identities = ctx.store.list_identities(AccountScope::One(account.id))?;
+            let found = identities
+                .into_iter()
+                .find(|i| i.email.eq_ignore_ascii_case(wanted))
+                .ok_or_else(|| {
+                    ToolError::invalid(format!(
+                        "\"{wanted}\" is not one of the addresses {} can send as (see list_accounts)",
+                        account.email
+                    ))
+                })?;
+            Some(found)
+        }
+    };
+    let sender = identity.as_ref().map(|i| i.from_address(Some(&account)));
     let confirm = send_confirmation(
         &Outgoing {
             from: &account,
+            sender: sender.as_ref(),
             to: &to,
             cc: &cc,
             bcc: &bcc,
@@ -507,6 +541,12 @@ pub(super) fn send_message(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
         confirm: Some(confirm),
         run: Box::new(move |ctx| {
             let mut draft = ctx.service.new_draft(account.id)?;
+            if let Some(identity) = &identity {
+                draft.set_identity(
+                    Some(identity.from_address(Some(&account))),
+                    identity.reply_to_address(),
+                );
+            }
             draft.body = with_signature(&body, &draft.body);
             draft.to = to;
             draft.cc = cc;
@@ -537,7 +577,23 @@ pub(super) fn reply(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
     }
     // Recipients and subject are computed here, shown to the user, and then
     // forced onto the outgoing draft: what is approved is what is sent.
-    let (to, cc) = reply_recipients(&original, &account.email, a.reply_all);
+    // Every one of the user's addresses is left out of reply-all, and the
+    // reply is sent as the identity the original was addressed to (as the
+    // app does); both are shown in the confirmation.
+    let me = ctx.store.me()?;
+    let (to, cc) = reply_recipients(&original, &me, a.reply_all);
+    let identities = ctx.store.list_identities(AccountScope::All)?;
+    let sender = reply_identity(&identities, account.id, &original).map(|identity| {
+        let owner = ctx.store.get_account(identity.account_id).ok().flatten();
+        (identity.account_id, identity.from_address(owner.as_ref()))
+    });
+    let sending_account = match &sender {
+        Some((id, _)) if *id != account.id => ctx
+            .store
+            .get_account(*id)?
+            .unwrap_or_else(|| account.clone()),
+        _ => account.clone(),
+    };
     require_recipients(&to, &cc, &[])?;
     let subject = single_line(
         "subject",
@@ -559,7 +615,8 @@ pub(super) fn reply(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
     };
     let confirm = send_confirmation(
         &Outgoing {
-            from: &account,
+            from: &sending_account,
+            sender: sender.as_ref().map(|(_, address)| address),
             to: &to,
             cc: &cc,
             bcc: &[],
@@ -593,12 +650,27 @@ pub(super) fn reply(ctx: &Ctx, args: Value) -> ToolResult<Plan> {
                 ComposeMode::Reply
             };
             let mut draft = ctx.service.new_reply(&key, &original.id, mode)?;
+            // What was approved is what is sent: the same account and From.
+            if draft.account_id != sending_account.id {
+                let _ = ctx.service.discard_draft(draft.account_id, &draft.id);
+                return Err(ToolError::invalid(
+                    "the sender identities changed while the reply was being approved; try again",
+                ));
+            }
+            if let Some((_, address)) = &sender
+                && draft
+                    .from
+                    .as_ref()
+                    .is_none_or(|from| !from.email.eq_ignore_ascii_case(&address.email))
+            {
+                draft.from = Some(address.clone());
+            }
             draft.body = with_signature(&body, &draft.body);
             draft.to = to;
             draft.cc = cc;
             draft.bcc = Vec::new();
             draft.subject = subject;
-            send_new(ctx, &account, draft)
+            send_new(ctx, &sending_account, draft)
         }),
     })
 }

@@ -62,6 +62,7 @@ use prefs::{Density, presets_with};
 use romail_core::ai::AiStatus;
 use romail_core::backend::LabelSpec;
 use romail_core::config::AppConfig;
+use romail_core::identity::Identity;
 use romail_core::mcp::{McpAuditEntry, McpServerStatus};
 use romail_core::notify::NotifyRule;
 use romail_core::query::{AccountScope, MailboxView, ThreadQuery};
@@ -832,6 +833,35 @@ impl Settings {
         }
     }
 
+    /// Change one of an account's own (manual) identities.
+    fn update_identity(
+        &mut self,
+        account: AccountId,
+        email: &str,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Identity),
+    ) {
+        let Some(mut identity) = self
+            .mailbox
+            .read(cx)
+            .identities_of(account)
+            .find(|i| i.email == email)
+            .cloned()
+        else {
+            return;
+        };
+        if !identity.is_editable() {
+            return;
+        }
+        let before = identity.clone();
+        change(&mut identity);
+        if identity != before {
+            self.call("save the address", cx, move |service| {
+                service.save_identity(&identity)
+            });
+        }
+    }
+
     /// The account whose labels the Labels page shows.
     pub fn labels_account(&self, cx: &App) -> Option<AccountId> {
         let mailbox = self.mailbox.read(cx);
@@ -912,6 +942,61 @@ impl Settings {
             }
             (R::AccountSignature(id), V::Text(signature)) => {
                 self.update_account(id, cx, |a| a.signature = signature.trim_end().to_owned());
+            }
+            // ---- sender identities ----
+            (R::IdentityAdd(id), V::Text(text)) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                let Some(address) = romail_core::Address::parse(text) else {
+                    toast::show(
+                        Toast::error(format!("\"{text}\" is not an e-mail address.")),
+                        cx,
+                    );
+                    return;
+                };
+                let name = address.name.clone().unwrap_or_default();
+                let identity = Identity::manual(id, &address.email, name.trim());
+                self.expanded
+                    .insert(R::Identity(id, identity.email.clone()));
+                self.call("add the address", cx, move |service| {
+                    service.save_identity(&identity)
+                });
+            }
+            (R::IdentityName(id, email), V::Text(name)) => {
+                self.update_identity(id, &email, cx, |i| i.name = name.trim().to_owned());
+            }
+            (R::IdentityReplyTo(id, email), V::Text(reply_to)) => {
+                self.update_identity(id, &email, cx, |i| {
+                    i.reply_to = Some(reply_to.trim().to_owned()).filter(|r| !r.is_empty());
+                });
+            }
+            (R::IdentitySignature(id, email), V::Text(signature)) => {
+                self.update_identity(id, &email, cx, |i| {
+                    i.signature =
+                        Some(signature.trim_end().to_owned()).filter(|s| !s.trim().is_empty());
+                });
+            }
+            (R::IdentityDefault(id, email), V::Press) => {
+                self.call("change the default address", cx, move |service| {
+                    service.set_default_identity(id, Some(&email))
+                });
+            }
+            (R::IdentityRemove(id, email), V::Press) => {
+                if self.confirmed(&R::IdentityRemove(id, email.clone()), cx) {
+                    self.expanded.remove(&R::Identity(id, email.clone()));
+                    self.cursor = None;
+                    self.call("remove the address", cx, move |service| {
+                        service.delete_identity(id, &email).map(|_| ())
+                    });
+                }
+            }
+            (R::IdentityRefresh(id), V::Press) => {
+                self.call("refresh the addresses from Gmail", cx, move |service| {
+                    service.refresh_identities(id)
+                });
+                toast::show(Toast::new("Reading \"Send mail as\" from Gmail…"), cx);
             }
             (R::AccountNotify(id), V::Index(i)) => {
                 if let Some(rule) = NotifyRule::ALL.get(i).copied() {

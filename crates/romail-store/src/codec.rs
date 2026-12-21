@@ -115,10 +115,10 @@ pub(crate) const SUMMARY_BY_KEY: &str = "SELECT account_id, id, subject, snippet
 pub(crate) const MESSAGE_COLS: &str = "m.rowid, m.account_id, m.id, m.thread_id, m.from_name, \
      m.from_email, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.subject, m.snippet, \
      m.date, m.label_ids, m.size_estimate, m.rfc822_message_id, m.in_reply_to, \
-     m.references_json, m.history_id, m.unsubscribe";
+     m.references_json, m.history_id, m.unsubscribe, m.delivered_json";
 
 /// Number of columns in [`MESSAGE_COLS`]; extra columns start at this index.
-pub(crate) const MESSAGE_COL_COUNT: usize = 20;
+pub(crate) const MESSAGE_COL_COUNT: usize = 21;
 
 /// Maps a [`MESSAGE_COLS`] row; attachments are loaded separately.
 pub(crate) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<(i64, Message)> {
@@ -148,6 +148,10 @@ pub(crate) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<(i64, Message)> {
         unsubscribe: r
             .get::<_, Option<String>>(19)?
             .and_then(|json| serde_json::from_str(&json).ok()),
+        delivered_to: r
+            .get::<_, Option<String>>(20)?
+            .map(|json| from_json(&json))
+            .unwrap_or_default(),
     };
     Ok((rowid, message))
 }

@@ -596,18 +596,14 @@ impl Reader {
     fn newest_correspondent(&self, cx: &App) -> Option<(AccountId, String, String)> {
         let thread = self.thread.as_ref()?;
         let account = thread.detail.summary.key.account_id;
-        let me = self
-            .mailbox
-            .read(cx)
-            .account(account)
-            .map(|account| account.email.clone());
+        let mailbox = self.mailbox.read(cx);
         thread
             .detail
             .messages
             .iter()
             .rev()
             .map(|entry| &entry.message.from)
-            .find(|from| !me.as_ref().is_some_and(|me| from.same_mailbox(me)))
+            .find(|from| !mailbox.is_me(&from.email))
             .filter(|from| !from.email.trim().is_empty())
             .map(|from| {
                 (
@@ -690,12 +686,7 @@ impl Reader {
         let thread = self.thread.as_ref()?;
         let entry = thread.detail.messages.get(self.message_cursor)?;
         let account = thread.detail.summary.key.account_id;
-        let me = self
-            .mailbox
-            .read(cx)
-            .account(account)
-            .map(|account| account.email.clone());
-        if me.is_some_and(|me| entry.message.from.same_mailbox(&me)) {
+        if self.mailbox.read(cx).is_me(&entry.message.from.email) {
             return None;
         }
         Some((

@@ -250,7 +250,7 @@ fn thread_item(
     let people = format::participants(
         &summary.participants,
         summary.message_count,
-        account.map(|a| a.email.as_str()),
+        Some(mailbox.me()),
     );
     let mut detail = format!("{people} · {}", format::list_date(summary.last_date, now));
     if mailbox.accounts().len() > 1

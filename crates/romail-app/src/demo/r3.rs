@@ -131,7 +131,13 @@ impl Data {
     }
 
     pub(super) fn contacts(&self, scope: AccountScope) -> Vec<Contact> {
-        let own: Vec<&str> = self.accounts.iter().map(|a| a.email.as_str()).collect();
+        // Every address of the user: the accounts and their identities.
+        let own: Vec<&str> = self
+            .accounts
+            .iter()
+            .map(|a| a.email.as_str())
+            .chain(self.identities.iter().map(|i| i.email.as_str()))
+            .collect();
         let mut by_email: HashMap<String, Contact> = HashMap::new();
         for thread in &self.threads {
             let account = thread.summary.key.account_id;

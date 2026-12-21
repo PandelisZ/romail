@@ -16,6 +16,7 @@ use romail_core::filters::{
     FilterAction, FilterCriteria, FilterSize, FilterSpec, RemoteFilter, SizeComparison,
     VacationSettings,
 };
+use romail_core::identity::RemoteIdentity;
 use romail_core::ids::FilterId;
 use romail_core::{Error, LabelId, Result, Timestamp};
 use serde_json::{Value, json};
@@ -218,7 +219,35 @@ pub(crate) fn vacation_body(settings: &VacationSettings) -> Value {
     body
 }
 
+/// Gmail's `SendAs` resource -> a [`RemoteIdentity`]. `None` without an
+/// address.
+pub(crate) fn send_as_from_json(json: &Value) -> Option<RemoteIdentity> {
+    let email = text(&json["sendAsEmail"])?;
+    Some(RemoteIdentity {
+        email: email.to_lowercase(),
+        name: text(&json["displayName"]).unwrap_or_default(),
+        reply_to: text(&json["replyToAddress"]),
+        is_primary: json["isPrimary"].as_bool().unwrap_or(false),
+        is_default: json["isDefault"].as_bool().unwrap_or(false),
+        // Only "pending" means Gmail would not send as it yet; the primary
+        // address and aliases of the account's own domain have no status.
+        verified: json["verificationStatus"].as_str() != Some("pending"),
+    })
+}
+
 impl GmailClient {
+    /// `users.settings.sendAs.list`. Unlike the other settings calls this
+    /// one only needs `gmail.modify` (or `gmail.readonly` /
+    /// `gmail.settings.basic`), which every Romail grant has had, so no
+    /// re-consent is ever needed for it.
+    pub(crate) fn send_as_list(&self) -> Result<Vec<RemoteIdentity>> {
+        let json = self.get("/settings/sendAs", 1)?;
+        Ok(json["sendAs"]
+            .as_array()
+            .map(|list| list.iter().filter_map(send_as_from_json).collect())
+            .unwrap_or_default())
+    }
+
     /// Whether the stored grant includes `gmail.settings.basic`.
     ///
     /// `false` when the token's scope string is known and lacks it, or when

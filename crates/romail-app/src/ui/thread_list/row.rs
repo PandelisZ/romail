@@ -7,6 +7,7 @@
 use crate::format;
 use crate::theme::hex_color;
 use gpui::{Hsla, SharedString};
+use romail_core::identity::Me;
 use romail_core::query::MailboxView;
 use romail_core::shared::SharedLabel;
 use romail_core::{Account, Address, Label, ThreadSummary, Timestamp};
@@ -164,13 +165,13 @@ pub fn strip_leading_subject<'a>(snippet: &'a str, subject: &str) -> &'a str {
 /// user.
 pub fn avatar_person<'a>(
     participants: &'a [Address],
-    me: Option<&str>,
+    me: Option<&Me>,
     recipient: Option<&'a Address>,
 ) -> Option<&'a Address> {
     participants
         .iter()
         .rev()
-        .find(|p| !me.is_some_and(|me| p.same_mailbox(me)))
+        .find(|p| !me.is_some_and(|me| me.is_me(&p.email)))
         .or(recipient)
         .or(participants.last())
 }
@@ -183,6 +184,9 @@ pub struct RowContext<'a> {
     pub show_account: bool,
     pub view: &'a MailboxView,
     pub shared: &'a [SharedLabel],
+    /// Every address of the user (shown as "me"); `None` = the row's
+    /// account address only.
+    pub me: Option<&'a Me>,
 }
 
 /// Collapse whitespace runs (snippets and subjects arrive with newlines and
@@ -313,7 +317,8 @@ impl RowDisplay {
         recipient: Option<&Address>,
         cx: &RowContext<'_>,
     ) -> Self {
-        let me = account.map(|a| a.email.as_str());
+        let own = account.map(|a| Me::single(&a.email));
+        let me = cx.me.or(own.as_ref());
         let who = format::participants(&thread.participants, 0, me);
         let (avatar_name, avatar_email) = match avatar_person(&thread.participants, me, recipient) {
             Some(person) => (
@@ -529,6 +534,7 @@ mod tests {
             show_account: false,
             view: &view,
             shared: &[],
+            me: None,
         };
         let row = RowDisplay::build(&thread(&["INBOX"]), None, None, &labels(), None, &cx);
         assert_eq!(row.who.as_ref(), "Maya, Ada");
@@ -589,6 +595,7 @@ mod tests {
             show_account: false,
             view: &view,
             shared: &[],
+            me: None,
         };
         let row = RowDisplay::build(
             &thread(&["INBOX", "L_a", "L_b", "L_c", "L_d", "L_gone"]),
@@ -628,6 +635,7 @@ mod tests {
             show_account: true,
             view: &view,
             shared: &shared,
+            me: None,
         };
         let account: Account = serde_json::from_value(serde_json::json!({
             "id": 1, "email": "ada@example.com", "display_name": "Ada",
@@ -662,6 +670,7 @@ mod tests {
             show_account: true,
             view: &view,
             shared: &shared,
+            me: None,
         };
         let row = RowDisplay::build(
             &thread(&["L_b", "L_c"]),
@@ -681,7 +690,8 @@ mod tests {
         let ada = Address::new("Ada", "ada@example.com");
         let priya = Address::new("Priya", "priya@example.com");
         let pick = |people: &[Address], me: Option<&str>, to: Option<&Address>| {
-            avatar_person(people, me, to).map(|a| a.email.clone())
+            let me = me.map(Me::single);
+            avatar_person(people, me.as_ref(), to).map(|a| a.email.clone())
         };
         // The newest other party (senders are oldest first).
         assert_eq!(
@@ -731,6 +741,7 @@ mod tests {
             show_account: false,
             view: &view,
             shared: &[],
+            me: None,
         };
         let row = RowDisplay::build(&thread(&["INBOX"]), None, None, &labels(), None, &cx);
         assert_eq!(row.avatar_name.as_ref(), "Ada");

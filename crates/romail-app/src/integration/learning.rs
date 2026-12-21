@@ -795,8 +795,12 @@ fn demo_activity(mail: &dyn MailStore, now: Timestamp) -> Vec<ActivityRecord> {
             None => by_sender.push((t.sender.clone(), vec![t])),
         }
     }
-    let own = account.email.to_ascii_lowercase();
-    by_sender.retain(|(s, _)| *s != own);
+    // None of the user's own addresses (aliases included) is a sender to
+    // learn about.
+    let own = mail
+        .me()
+        .unwrap_or_else(|_| romail_core::identity::Me::single(&account.email));
+    by_sender.retain(|(s, _)| !own.is_me(s));
     let newsletters: Vec<&(String, Vec<&Seen>)> = by_sender
         .iter()
         .filter(|(_, list)| list.iter().any(|t| t.newsletter))

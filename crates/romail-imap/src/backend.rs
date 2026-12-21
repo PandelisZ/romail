@@ -618,6 +618,7 @@ impl ImapBackend {
                         attachments,
                         history_id: None,
                         unsubscribe: fields.unsubscribe,
+                        delivered_to: fields.delivered_to,
                     },
                     structure: items.body_structure.clone(),
                     row,

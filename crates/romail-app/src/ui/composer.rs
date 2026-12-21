@@ -56,7 +56,9 @@ use crate::ui::components::scroll;
 use crate::ui::components::shortcut_hints::{self, Placement, ShortcutBadge};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::tooltip;
-use crate::ui::components::{Button, Chip, Icon, IconButton, IconName, KeyHint, ModalFrame};
+use crate::ui::components::{
+    Button, Chip, ContextMenu, Icon, IconButton, IconName, KeyHint, MenuItem, ModalFrame,
+};
 use crate::ui::text_input::rich::normalize_link;
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent, format_keys};
 use draft_ops::{
@@ -71,6 +73,7 @@ use gpui::{
 };
 use recipients::{RecipientEvent, RecipientField};
 use romail_core::ai::{AiEvent, AiOutput, AiRequest, AiTask, RewriteStyle};
+use romail_core::identity::Identity;
 use romail_core::query::AccountScope;
 use romail_core::quote::{QuoteBlock, split_quote};
 use romail_core::richtext::{BlockStyle, InlineStyle, RichText};
@@ -80,8 +83,8 @@ use romail_core::{
 };
 use schedule::{Picked, SendLaterPicker};
 use send::{
-    EditLink, EditQuotedText, KeepUnscheduled, NextFromAccount, PopOut, RemoveLastAttachment,
-    SendLater, TogglePlainText, ToggleQuotedText,
+    ChooseFrom, EditLink, EditQuotedText, KeepUnscheduled, PopOut, RemoveLastAttachment, SendLater,
+    TogglePlainText, ToggleQuotedText,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -410,6 +413,10 @@ pub struct Composer {
     show_cc: bool,
     sending: bool,
     switching_from: bool,
+    /// The From picker (`cmd-shift-f`), while it is open.
+    from_menu: Option<(Entity<ContextMenu>, Subscription)>,
+    /// Where the From row was drawn (the picker opens under it).
+    from_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
     rewriting: bool,
     /// The time a reopened scheduled message was due. While it is being
     /// edited it is off the schedule; closing puts it back.
@@ -565,6 +572,8 @@ impl Composer {
             show_cc: false,
             sending: false,
             switching_from: false,
+            from_menu: None,
+            from_bounds: Default::default(),
             rewriting: false,
             was_scheduled: None,
             send_later: None,
@@ -736,6 +745,28 @@ impl Composer {
     /// The account the message will be sent from.
     pub fn from_account(&self) -> Option<AccountId> {
         self.draft.as_ref().map(|draft| draft.account_id)
+    }
+
+    /// The identity the message is sent as: the draft's chosen From when it
+    /// is still one of its account's identities, else the account default.
+    pub fn from_identity(&self, cx: &App) -> Option<Identity> {
+        let draft = self.draft.as_ref()?;
+        let mailbox = self.mailbox.read(cx);
+        draft
+            .from
+            .as_ref()
+            .and_then(|from| {
+                mailbox
+                    .identities_of(draft.account_id)
+                    .find(|i| i.email.eq_ignore_ascii_case(from.email.trim()))
+            })
+            .or_else(|| mailbox.default_identity(draft.account_id))
+            .cloned()
+    }
+
+    /// The From picker, while it is open.
+    pub fn from_menu(&self) -> Option<&Entity<ContextMenu>> {
+        self.from_menu.as_ref().map(|(menu, _)| menu)
     }
 
     /// The draft with everything the fields hold that is usable: text that
@@ -1304,54 +1335,168 @@ impl Composer {
         cx.notify();
     }
 
-    /// `cmd-shift-f`: the next account in sidebar order.
-    fn next_from(&mut self, _: &NextFromAccount, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.from_account() else {
-            return;
-        };
-        let accounts: Vec<AccountId> = self
-            .mailbox
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|a| a.id)
-            .collect();
-        if accounts.len() < 2 {
-            return;
-        }
-        let at = accounts.iter().position(|id| *id == current).unwrap_or(0);
-        self.set_from(accounts[(at + 1) % accounts.len()], cx);
+    /// `cmd-shift-f` (or a click on the From row): the From picker, every
+    /// identity of every account, grouped by account, the current one
+    /// highlighted. `up`/`down`, `enter`, `escape`.
+    fn choose_from(&mut self, _: &ChooseFrom, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_from_menu(window, cx);
     }
 
-    /// Send from another account. The draft moves to that account's Drafts
-    /// and the signature is exchanged. Replies and forwards stay with the
-    /// account that holds the conversation.
+    pub fn open_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_none() || self.switching_from || self.sending {
+            return;
+        }
+        let current = self.from_identity(cx);
+        let mailbox = self.mailbox.read(cx);
+        let several = mailbox.accounts().len() > 1;
+        let groups: Vec<(String, Vec<(Identity, String)>)> = mailbox
+            .accounts()
+            .iter()
+            .map(|account| {
+                let items = mailbox
+                    .identities_of(account.id)
+                    .map(|identity| {
+                        let name = identity.display_name(Some(account)).to_owned();
+                        (identity.clone(), name)
+                    })
+                    .collect();
+                (account.tag().to_owned(), items)
+            })
+            .collect();
+        if groups.iter().map(|(_, items)| items.len()).sum::<usize>() < 2 {
+            toast::show(Toast::new("There is only one address to send from"), cx);
+            return;
+        }
+        let position = self
+            .from_bounds
+            .get()
+            .map(|b| point(b.left() + px(LABEL_WIDTH), b.bottom()))
+            .unwrap_or_default();
+        let entity = cx.entity().downgrade();
+        let menu = ContextMenu::build(position, window, cx, move |mut menu| {
+            for (ix, (tag, items)) in groups.into_iter().enumerate() {
+                if items.is_empty() {
+                    continue;
+                }
+                if ix > 0 {
+                    menu = menu.separator();
+                }
+                if several {
+                    menu = menu.header(tag);
+                }
+                for (identity, name) in items {
+                    let checked = current.as_ref().is_some_and(|c| {
+                        c.account_id == identity.account_id && c.email == identity.email
+                    });
+                    let label = if name.is_empty() {
+                        identity.email.clone()
+                    } else {
+                        name
+                    };
+                    let detail = if label == identity.email {
+                        None
+                    } else {
+                        Some(identity.email.clone())
+                    };
+                    let entity = entity.clone();
+                    let mut item = MenuItem::new(label)
+                        .checked(checked)
+                        .disabled(!identity.verified)
+                        .on_select(move |_, cx| {
+                            let identity = identity.clone();
+                            entity
+                                .update(cx, |this, cx| this.set_identity(identity, cx))
+                                .ok();
+                        });
+                    if let Some(detail) = detail {
+                        item = item.detail(detail);
+                    }
+                    menu = menu.item(item);
+                }
+            }
+            menu
+        });
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.from_menu = None;
+            cx.notify();
+        });
+        self.from_menu = Some((menu, subscription));
+        cx.notify();
+    }
+
+    /// Send from the default identity of another account (see
+    /// [`Composer::set_identity`]).
     pub fn set_from(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let Some(identity) = self.mailbox.read(cx).default_identity(account).cloned() else {
+            return;
+        };
+        self.set_identity(identity, cx);
+    }
+
+    /// Send as `identity`. Within the account only the From (and Reply-To)
+    /// change; another account's identity moves the draft to that
+    /// account's Drafts, replies and forwards too (they keep their
+    /// In-Reply-To and References, so the recipients' mail still threads
+    /// them; the conversation in the old account does not get the reply).
+    /// The signature is exchanged either way.
+    pub fn set_identity(&mut self, identity: Identity, cx: &mut Context<Self>) {
         let Some(mut old) = self.draft_lenient(cx) else {
             return;
         };
-        if old.account_id == account || self.switching_from || self.sending {
+        if self.switching_from || self.sending {
+            return;
+        }
+        let current = self.from_identity(cx);
+        if current
+            .as_ref()
+            .is_some_and(|c| c.account_id == identity.account_id && c.email == identity.email)
+            && old.from.is_some()
+        {
             return;
         }
         // The signature is exchanged in the editor's own text (which has no
         // list or quote markers), so the formatting around it survives.
         old.body = self.body.read(cx).text().to_owned();
-        if old.thread_id.is_some() {
-            toast::show(
-                Toast::new("A reply is sent from the account that received the conversation"),
-                cx,
-            );
+        let (old_signature, new_signature, from) = {
+            let mailbox = self.mailbox.read(cx);
+            let signature = |identity: Option<&Identity>, account: AccountId| {
+                let account_signature = mailbox
+                    .account(account)
+                    .map_or_else(String::new, |a| a.signature.clone());
+                match identity {
+                    Some(identity) => identity.signature_or(&account_signature).to_owned(),
+                    None => account_signature,
+                }
+            };
+            (
+                signature(current.as_ref(), old.account_id),
+                signature(Some(&identity), identity.account_id),
+                identity.from_address(mailbox.account(identity.account_id)),
+            )
+        };
+        let reply_to = identity.reply_to_address();
+        if identity.account_id == old.account_id {
+            let body = swap_signature(&old.body, &old_signature, &new_signature);
+            if let Some(draft) = self.draft.as_mut() {
+                draft.set_identity(Some(from), reply_to);
+            }
+            if body != old.body {
+                self.body.update(cx, |input, cx| {
+                    let caret = input.cursor().min(body.len());
+                    input.set_text(body.clone(), cx);
+                    let caret = if body.is_char_boundary(caret) {
+                        caret
+                    } else {
+                        0
+                    };
+                    input.set_selection(caret..caret, cx);
+                });
+            }
+            self.edited(cx);
+            cx.notify();
             return;
         }
-        let (old_signature, new_signature) = {
-            let mailbox = self.mailbox.read(cx);
-            let signature = |id| {
-                mailbox
-                    .account(id)
-                    .map_or_else(String::new, |a| a.signature.clone())
-            };
-            (signature(old.account_id), signature(account))
-        };
+        let account = identity.account_id;
         let was_pristine = self.is_disposable(&old);
         self.switching_from = true;
         self.autosave = Task::ready(());
@@ -1361,6 +1506,9 @@ impl Composer {
             let moved = cx
                 .background_spawn(async move {
                     let mut fresh = service.new_draft(account)?;
+                    fresh.mode = old.mode;
+                    fresh.in_reply_to = old.in_reply_to.clone();
+                    fresh.references = old.references.clone();
                     fresh.to = old.to.clone();
                     fresh.cc = old.cc.clone();
                     fresh.bcc = old.bcc.clone();
@@ -1368,6 +1516,7 @@ impl Composer {
                     fresh.attachments = old.attachments.clone();
                     fresh.quoted = old.quoted.clone();
                     fresh.body = swap_signature(&old.body, &old_signature, &new_signature);
+                    fresh.set_identity(Some(from), reply_to);
                     service.save_draft(&fresh)?;
                     if let Err(error) = service.discard_draft(old.account_id, &old.id) {
                         tracing::warn!(%error, "could not remove the draft from the old account");
@@ -2015,71 +2164,98 @@ impl Composer {
     }
 
     fn render_from(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let identity = self.from_identity(cx);
         let mailbox = self.mailbox.read(cx);
         let current = self.from_account();
-        let switchable = self
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.thread_id.is_none())
-            && mailbox.accounts().len() > 1;
+        let choices = mailbox
+            .identities()
+            .iter()
+            .filter(|i| mailbox.account(i.account_id).is_some())
+            .count();
+        let switchable = self.draft.is_some() && choices > 1;
         let selected = current.and_then(|id| mailbox.account(id));
-        let mut row = Self::header_row(theme).child(Self::header_label("From", theme));
-        if switchable {
-            let pills: Vec<AnyElement> = mailbox
-                .accounts()
-                .iter()
-                .map(|account| {
-                    let id = account.id;
-                    let color = theme.account_tag(account);
-                    let active = Some(id) == current;
+        let several_accounts = mailbox.accounts().len() > 1;
+        let (name, email) = match (&identity, selected) {
+            (Some(identity), account) => (
+                identity.display_name(account).to_owned(),
+                identity.email.clone(),
+            ),
+            (None, Some(account)) => (account.display_name.clone(), account.email.clone()),
+            (None, None) => (String::new(), String::new()),
+        };
+        let spoken = match (name.is_empty(), selected) {
+            (true, _) => email.clone(),
+            (false, Some(account)) if several_accounts => {
+                format!("{name}, {email}, {} account", account.tag())
+            }
+            (false, _) => format!("{name}, {email}"),
+        };
+        let bounds = self.from_bounds.clone();
+        let mut row = Self::header_row(theme)
+            .relative()
+            .child(
+                gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(Self::header_label("From", theme));
+        let mut value = div()
+            .id("composer-from")
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .items_center()
+            .gap(space::S1_5)
+            .h(px(22.))
+            .px(space::S1_5)
+            .rounded(radius::MD)
+            .when_some(selected, |el, account| {
+                el.child(
                     div()
-                        .id(("composer-from", id.0 as usize))
-                        .role(Role::RadioButton)
-                        .aria_label(format!("Send from {}", account.tag()))
-                        .aria_toggled(if active {
-                            gpui::Toggled::True
-                        } else {
-                            gpui::Toggled::False
-                        })
-                        .flex()
                         .flex_none()
-                        .items_center()
-                        .gap(space::S1_5)
-                        .h(px(22.))
-                        .px(space::S2)
-                        .rounded(radius::MD)
-                        .border_1()
-                        .border_color(if active { color } else { theme.border })
-                        .when(active, |el| el.bg(theme.surface_active))
-                        .text_color(if active { theme.text } else { theme.text_muted })
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.surface_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_from(id, cx)))
-                        .child(div().size(px(8.)).rounded(radius::FULL).bg(color))
-                        .child(account.tag().to_owned())
-                        .into_any_element()
-                })
-                .collect();
-            row = row.child(div().flex().flex_wrap().gap(space::S1).children(pills));
-        } else if let Some(account) = selected {
-            row = row
-                .child(
-                    div()
                         .size(px(8.))
                         .rounded(radius::FULL)
                         .bg(theme.account_tag(account)),
                 )
-                .child(div().flex_none().child(account.tag().to_owned()));
+            })
+            .when(!name.is_empty(), |el| {
+                el.child(div().flex_none().text_color(theme.text).child(name.clone()))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::SM)
+                    .text_color(theme.text_faint)
+                    .child(email.clone()),
+            )
+            .when(several_accounts, |el| {
+                el.when_some(selected, |el, account| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(text::XS)
+                            .text_color(theme.text_faint)
+                            .child(format!("via {}", account.tag())),
+                    )
+                })
+            });
+        if switchable {
+            value = value
+                .role(Role::Button)
+                .aria_label(format!("From: {spoken}. Choose the address to send from"))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.surface_hover))
+                .on_click(cx.listener(|this, _, window, cx| this.open_from_menu(window, cx)))
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                );
+        } else {
+            value = value.aria_label(format!("From: {spoken}"));
         }
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(text::SM)
-                .text_color(theme.text_faint)
-                .child(selected.map_or_else(String::new, |a| a.email.clone())),
-        );
+        row = row.child(value).child(div().flex_1());
         if self.switching_from {
             row = row.child(
                 div()
@@ -2088,7 +2264,7 @@ impl Composer {
                     .child("Switching…"),
             );
         } else if switchable {
-            row = row.child(KeyHint::keys(send::keys::NEXT_FROM).subtle());
+            row = row.child(KeyHint::keys(send::keys::CHOOSE_FROM).subtle());
         }
         row.into_any_element()
     }
@@ -2485,7 +2661,7 @@ impl Render for Composer {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::discard))
             .on_action(cx.listener(Self::toggle_cc))
-            .on_action(cx.listener(Self::next_from))
+            .on_action(cx.listener(Self::choose_from))
             .on_action(cx.listener(Self::pop_out))
             .on_action(cx.listener(Self::edit_quote))
             .on_action(cx.listener(Self::toggle_quote))
@@ -2541,7 +2717,10 @@ impl Render for Composer {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_tint))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_attachments(paths.paths().to_vec(), cx);
-            }));
+            }))
+            // The From picker floats above everything (also over a
+            // collapsed reply header).
+            .children(self.from_menu.as_ref().map(|(menu, _)| menu.clone()));
         match self.layout {
             ComposerLayout::Modal => root.child(
                 ModalFrame::new()

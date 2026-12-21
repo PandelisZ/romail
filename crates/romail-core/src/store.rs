@@ -39,6 +39,7 @@ use crate::contacts::{
 use crate::error::Error;
 use crate::error::Result;
 use crate::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
+use crate::identity::{Identity, Me, RemoteIdentity};
 use crate::ids::{
     AccountId, DraftId, FilterId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId,
     ThreadId, ThreadKey,
@@ -394,6 +395,72 @@ pub trait MailStore: Send + Sync + 'static {
     fn list_snoozes(&self, scope: AccountScope) -> Result<Vec<SnoozedThread>> {
         let _ = scope;
         Err(Error::unimplemented("MailStore::list_snoozes"))
+    }
+
+    // ----- sender identities (`crate::identity`) ------------------------------
+
+    /// Every account's identities in the scope, resolved
+    /// (`identity::resolve_identities`): per account (sidebar order) the
+    /// primary address first, then the stored ones, exactly one default.
+    /// The default implementation lists only the primary addresses.
+    fn list_identities(&self, scope: AccountScope) -> Result<Vec<Identity>> {
+        let mut out = Vec::new();
+        for account in self.list_accounts()? {
+            if scope.includes(account.id) {
+                let local = self
+                    .get_setting(&crate::identity::default_identity_key(account.id))
+                    .ok()
+                    .flatten();
+                out.extend(crate::identity::resolve_identities(
+                    &account,
+                    &[],
+                    local.as_deref(),
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Insert or replace a manual identity (keyed by account and address).
+    /// Imported (Gmail) identities cannot be overwritten this way.
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        let _ = identity;
+        Err(Error::unimplemented("MailStore::save_identity"))
+    }
+
+    /// Remove a manual identity. Returns whether one was removed.
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        let _ = (account, email);
+        Err(Error::unimplemented("MailStore::delete_identity"))
+    }
+
+    /// Make the account's imported identities equal to what the server
+    /// reported (manual ones are kept). Returns whether anything changed.
+    fn replace_remote_identities(
+        &self,
+        account: AccountId,
+        identities: &[RemoteIdentity],
+    ) -> Result<bool> {
+        let _ = (account, identities);
+        Err(Error::unimplemented("MailStore::replace_remote_identities"))
+    }
+
+    /// The user's choice of default identity for new mail of `account`
+    /// (`None` = the server's default, else the primary address).
+    fn set_default_identity(&self, account: AccountId, email: Option<&str>) -> Result<()> {
+        let key = crate::identity::default_identity_key(account);
+        match email {
+            Some(email) => self.set_setting(&key, &crate::contacts::normalize_email(email)),
+            None => self.delete_setting(&key),
+        }
+    }
+
+    /// Every address of the user (`identity::Me`), from the accounts and
+    /// their identities.
+    fn me(&self) -> Result<Me> {
+        let accounts = self.list_accounts()?;
+        let identities = self.list_identities(AccountScope::All)?;
+        Ok(Me::new(&accounts, &identities))
     }
 
     // ----- filters, vacation responder, blocked senders (`crate::filters`) ---
