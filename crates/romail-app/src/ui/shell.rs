@@ -122,6 +122,13 @@ pub const READER_MIN_WIDTH: f32 = 340.;
 /// Narrowest the canvas is shown beside other panes.
 pub const CANVAS_MIN_WIDTH: f32 = 420.;
 
+/// Room after Compose at the trailing end of the sidebar column's strip.
+const STRIP_TRAILING_PADDING: gpui::Pixels = space::S2;
+
+/// Over how many points the strip's Compose fades in once it is clear of
+/// the pinned sidebar button, while the column slides.
+const STRIP_CLEAR_RAMP: f32 = 16.;
+
 /// Widths of the fixed-size panes (the reader takes what is left).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneWidths {
@@ -1890,30 +1897,36 @@ impl Shell {
                 .child(statusbar)
                 .into_any_element();
         }
-        // While the column slides, the strip's buttons hand over with the
-        // leading pane's (`chrome::leading_controls`).
-        let strip_controls = crate::ui::chrome::handover_opacity(sidebar_progress);
+        // While the column slides, the strip's Compose hands over with the
+        // leading pane's (`chrome::leading_controls`), and stays unseen
+        // while it passes under the pinned sidebar button.
+        let strip_controls = sidebar_frame.map(|frame| {
+            let chrome = crate::ui::chrome::get(cx);
+            let width = self.sidebar_split.read(cx).size();
+            let compose_left = frame.content_offset(motion::slide::Side::Start, width) + width
+                - STRIP_TRAILING_PADDING
+                - theme.control_height;
+            let clear = (f32::from(compose_left)
+                - crate::ui::chrome::toggle_clearance(&chrome, cx))
+                / STRIP_CLEAR_RAMP;
+            crate::ui::chrome::handover_opacity(sidebar_progress).min(clear.clamp(0., 1.))
+        });
         let sidebar = div()
             .size_full()
             .flex()
             .flex_col()
             .child(
-                // Beside the traffic lights: Compose and the hide button at
-                // the trailing end; the rest drags the window.
+                // Beside the traffic lights and the pinned sidebar button
+                // (drawn over it by the shell): Compose at the trailing
+                // end; the rest drags the window.
                 crate::ui::chrome::header_row("sidebar-titlebar", cx)
                     .bg(theme.glass_sidebar)
                     .justify_end()
-                    .pr(space::S2)
+                    .pr(STRIP_TRAILING_PADDING)
                     .child(
                         crate::ui::chrome::controls()
-                            .gap(space::S0_5)
-                            .when(sidebar_frame.is_some(), |el| el.opacity(strip_controls))
-                            .child(crate::ui::chrome::compose_button("sidebar-compose"))
-                            .child(
-                                IconButton::new("sidebar-hide", IconName::Sidebar)
-                                    .tooltip("Hide sidebar", Some(&km::display_keys("cmd-ctrl-s")))
-                                    .action(Box::new(km::ToggleSidebar)),
-                            ),
+                            .when_some(strip_controls, |el, opacity| el.opacity(opacity))
+                            .child(crate::ui::chrome::compose_button("sidebar-compose")),
                     ),
             )
             .child(div().flex_1().min_h_0().child(self.sidebar_element()));
@@ -2090,6 +2103,12 @@ impl Render for Shell {
             space::S3
         };
         let body = self.render_body(&shown, window, cx);
+        // The show / hide sidebar button, pinned beside the traffic lights
+        // over whatever pane tops the window there (drawn after the panes,
+        // so it is above them).
+        let sidebar_toggle = self
+            .has_accounts(cx)
+            .then(|| crate::ui::chrome::sidebar_toggle(cx));
         shortcut_hints::set_covered(window, self.overlay.is_some(), cx);
         let overlay = self.overlay.as_ref().map(|overlay| {
             let shell = cx.weak_entity();
@@ -2440,7 +2459,14 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(sidebar_toggle),
+            )
             .child(self.announcer.clone())
             .children(overlay)
             // The contact sheet: above any overlay (it opens from the

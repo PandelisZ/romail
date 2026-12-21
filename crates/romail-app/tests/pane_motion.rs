@@ -107,7 +107,7 @@ fn the_sidebar_slides_out_and_in_and_settles(cx: &mut TestAppContext) {
     run_for(cx, 600);
     assert_eq!(width(cx, "sidebar-column"), 0., "settled out of the way");
     assert_eq!(bounds(cx, "list-header").unwrap().left(), px(0.));
-    assert!(bounds(cx, "chrome-sidebar-icon").is_some());
+    assert!(bounds(cx, "chrome-compose-icon").is_some());
 
     keys(cx, "cmd-ctrl-s");
     frame_after(cx, 0);
@@ -116,7 +116,7 @@ fn the_sidebar_slides_out_and_in_and_settles(cx: &mut TestAppContext) {
     assert!(mid > 0. && mid < full, "sliding back in: {mid}");
     run_for(cx, 600);
     assert_eq!(width(cx, "sidebar-column"), full);
-    assert!(bounds(cx, "chrome-sidebar-icon").is_none());
+    assert!(bounds(cx, "chrome-compose-icon").is_none());
     // At rest the slide asks for no more frames than before it.
     assert_eq!(frames_requested(cx), idle);
 }

@@ -2136,7 +2136,9 @@ calm content.
   on a calmer, nearly opaque content surface for legibility. Transparent
   titlebar and no title bar of our own: each pane's top row is the title
   bar where it lies (`ui/chrome.rs`), the sidebar's strip holding the
-  traffic lights, Compose and the sidebar button.
+  traffic lights and Compose. The sidebar button is pinned to the window
+  just right of the traffic lights (as in Mail and Notes), the same spot
+  whether the sidebar is shown, hidden or sliding.
 * **Tokens only.** Every colour, radius, shadow, blur tint and duration is a
   `Theme` token (`theme.rs`). No view may contain a colour literal
   (`rgb(..)`, `hsla(..)`, hex); the design owner adds a test in

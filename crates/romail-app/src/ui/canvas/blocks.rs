@@ -569,14 +569,24 @@ impl CanvasView {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(measure)
-            .children(crate::ui::chrome::leading_controls(
-                crate::ui::shell::Pane::Canvas,
-                space::S4,
-                cx,
-            ))
+            // The window controls' room, on the title bar's line (the
+            // pinned sidebar button's), not the taller header's centre.
+            .children(
+                crate::ui::chrome::leading_controls(crate::ui::shell::Pane::Canvas, space::S4, cx)
+                    .map(|leading| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .self_start()
+                            .mt(-space::S2)
+                            .h(theme.titlebar_height)
+                            .child(leading)
+                    }),
+            )
             .child(canvas_mark(px(30.), true, cx))
             .child(
                 div()
+                    .debug_selector(|| "canvas-title".to_owned())
                     .flex_1()
                     .min_w_0()
                     .flex()

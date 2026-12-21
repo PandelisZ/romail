@@ -14,19 +14,26 @@
 //!   zooms it (macOS; Windows keeps its system caption above the panes).
 //!   Controls in it sit in a [`controls`] group, so pressing one neither
 //!   drags nor zooms.
-//! * The sidebar column's strip carries the traffic lights, Compose and
-//!   the hide-sidebar button. Without that column (hidden sidebar, narrow
-//!   window) the leftmost pane on screen leaves room for the traffic lights
-//!   and shows those buttons instead: the shell says which pane that is
-//!   each frame ([`set`]) and the pane draws [`leading_controls`] first.
-//! * While the sidebar slides in or out the leading pane keeps its
-//!   controls, in a slot that narrows as the sidebar column widens
+//! * The show / hide sidebar button is pinned to the window, just right of
+//!   the traffic lights (Mail, Notes): the shell draws it over the panes
+//!   ([`sidebar_toggle`]), so it stays exactly where it is whether the
+//!   sidebar is shown, hidden or sliding, and two clicks in one place hide
+//!   and show it again. Nothing else in the top rows goes under it.
+//! * The sidebar column's strip carries the traffic lights, the pinned
+//!   button and Compose at its trailing end. Without that column (hidden
+//!   sidebar, narrow window) the leftmost pane on screen leaves room for the
+//!   traffic lights and the pinned button, and shows Compose after them:
+//!   the shell says which pane that is each frame ([`set`]) and the pane
+//!   draws [`leading_controls`] first.
+//! * While the sidebar slides in or out the leading pane keeps that room,
+//!   in a slot that narrows as the sidebar column widens
 //!   ([`WindowChrome::sidebar`]), so the pane's title glides instead of
-//!   jumping; the controls fade out as the sidebar strip's fade in (one set
-//!   at a time is clickable: the one that stays).
+//!   jumping; its Compose fades out as the strip's fades in (one at a time
+//!   is clickable: the one that stays), and the strip's stays unseen while
+//!   it passes under the pinned button.
 
 use crate::keymap as km;
-use crate::theme::{Theme, space};
+use crate::theme::Theme;
 use crate::ui::components::{IconButton, IconName};
 use crate::ui::shell::Pane;
 use gpui::{
@@ -39,6 +46,13 @@ use std::cell::Cell;
 /// Room the leading pane leaves for the traffic lights when no sidebar
 /// column carries them (see `app::TRAFFIC_LIGHTS`).
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = 92.;
+
+/// Where the pinned sidebar button starts without traffic lights (full
+/// screen, Windows): the panes' usual inset.
+const TOGGLE_INSET: f32 = 12.;
+
+/// The least room between the pinned sidebar button and what follows it.
+const TOGGLE_GAP: f32 = 4.;
 
 /// Where the window controls go this frame (set by the shell as it draws).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -167,45 +181,80 @@ pub fn compose_button(id: &'static str) -> IconButton {
         .action(Box::new(km::Compose))
 }
 
-/// The traffic lights' room, the show-sidebar button and Compose, when
-/// `pane` leads the window; `None` otherwise. Draw it first in the pane's
-/// top row. `collapse` is the room the row gives up besides this element
-/// when it goes (the row's gap after it, less any padding the row adds back
-/// without it), so that while the sidebar slides the row's content moves
-/// continuously all the way.
+/// The pinned sidebar button's left edge in the window: just right of the
+/// traffic lights, or at the usual inset where there are none (full
+/// screen, Windows). The same whether the sidebar is shown, hidden or
+/// sliding.
+pub fn toggle_left(chrome: &WindowChrome) -> f32 {
+    if chrome.lights {
+        TRAFFIC_LIGHTS_WIDTH - 12.
+    } else {
+        TOGGLE_INSET
+    }
+}
+
+/// How far from the window's left edge the top rows keep clear for the
+/// pinned sidebar button (and the traffic lights left of it).
+pub fn toggle_clearance(chrome: &WindowChrome, cx: &App) -> f32 {
+    toggle_left(chrome) + f32::from(Theme::get(cx).control_height) + TOGGLE_GAP
+}
+
+/// The show / hide sidebar button, pinned to the window just right of the
+/// traffic lights: the shell draws it over the panes' top rows, last, so
+/// it is the same button in the same spot in every state. Pressing it
+/// neither drags the window nor takes the keyboard from the pane that has
+/// it.
+pub fn sidebar_toggle(cx: &App) -> AnyElement {
+    let chrome = get(cx);
+    let theme = Theme::get(cx);
+    let hidden = crate::ui::sidebar::sidebar_hidden(cx);
+    div()
+        .absolute()
+        .left(px(toggle_left(&chrome)))
+        .top((theme.titlebar_height - theme.control_height) / 2.)
+        .debug_selector(|| "sidebar-toggle".to_owned())
+        .child(
+            controls().occlude().child(
+                IconButton::new("sidebar-toggle", IconName::Sidebar)
+                    .tooltip(
+                        if hidden {
+                            "Show sidebar"
+                        } else {
+                            "Hide sidebar"
+                        },
+                        Some(&km::display_keys("cmd-ctrl-s")),
+                    )
+                    .action(Box::new(km::ToggleSidebar)),
+            ),
+        )
+        .into_any_element()
+}
+
+/// The traffic lights' and the pinned sidebar button's room, then
+/// Compose, when `pane` leads the window; `None` otherwise. Draw it first
+/// in the pane's top row. `collapse` is the room the row gives up besides
+/// this element when it goes (the row's gap after it, less any padding the
+/// row adds back without it), so that while the sidebar slides the row's
+/// content moves continuously all the way.
 pub fn leading_controls(pane: Pane, collapse: Pixels, cx: &App) -> Option<AnyElement> {
     let chrome = get(cx);
     if chrome.leading != Some(pane) {
         return None;
     }
-    let hidden = crate::ui::sidebar::sidebar_hidden(cx);
     let full = full_leading_width(&chrome, cx);
+    let control = Theme::get(cx).control_height;
     let controls = div()
         .flex()
         .flex_none()
         .items_center()
         .h_full()
         .w(px(full))
-        .pl(px(if chrome.lights {
-            TRAFFIC_LIGHTS_WIDTH - 12.
-        } else {
-            0.
-        }))
+        .pl(px(leading_inset(&chrome)))
+        // Under the pinned sidebar button (`sidebar_toggle`), kept clear.
+        .child(div().flex_none().w(control).h(control))
         .child(
             controls()
-                .gap(space::S0_5)
-                .child(
-                    IconButton::new("chrome-sidebar", IconName::Sidebar)
-                        .tooltip(
-                            if hidden {
-                                "Show sidebar"
-                            } else {
-                                "Hide sidebar"
-                            },
-                            Some(&km::display_keys("cmd-ctrl-s")),
-                        )
-                        .action(Box::new(km::ToggleSidebar)),
-                )
+                .ml(px(TOGGLE_GAP))
                 .child(compose_button("chrome-compose")),
         );
     let presence = leading_presence(&chrome);
@@ -213,7 +262,7 @@ pub fn leading_controls(pane: Pane, collapse: Pixels, cx: &App) -> Option<AnyEle
         return Some(controls.into_any_element());
     }
     // The sidebar is sliding: a slot as wide as the room the column does
-    // not take yet, the controls clipped in it and fading.
+    // not take yet, Compose clipped in it and fading.
     Some(
         div()
             .relative()
@@ -224,7 +273,7 @@ pub fn leading_controls(pane: Pane, collapse: Pixels, cx: &App) -> Option<AnyEle
             .mr(-collapse * (1. - presence))
             .overflow_hidden()
             .child(controls.opacity(handover_opacity(presence)))
-            // On their way out: not to be clicked.
+            // On its way out: not to be clicked.
             .when(chrome.sidebar_target, |el| {
                 el.child(div().absolute().top_0().left_0().size_full().occlude())
             })
@@ -232,14 +281,16 @@ pub fn leading_controls(pane: Pane, collapse: Pixels, cx: &App) -> Option<AnyEle
     )
 }
 
+/// Room before the leading controls' slot for the pinned button: the
+/// rows that draw them pad their start by 12 pt, so this lines the slot's
+/// first control up with [`toggle_left`].
+fn leading_inset(chrome: &WindowChrome) -> f32 {
+    (toggle_left(chrome) - 12.).max(0.)
+}
+
 fn full_leading_width(chrome: &WindowChrome, cx: &App) -> f32 {
     let control = f32::from(Theme::get(cx).control_height);
-    let lights = if chrome.lights {
-        TRAFFIC_LIGHTS_WIDTH - 12.
-    } else {
-        0.
-    };
-    lights + 2. * control + 2. + 8.
+    leading_inset(chrome) + 2. * control + TOGGLE_GAP + 8.
 }
 
 /// How wide [`leading_controls`] are for `pane` (0 when it does not lead),
