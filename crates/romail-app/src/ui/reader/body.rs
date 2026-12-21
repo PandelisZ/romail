@@ -1965,7 +1965,9 @@ fn render_block(
             .bg(theme.surface_hover)
             .font_family(theme.font_mono.clone())
             .text_size(px((f32::from(theme.body_font_size) - 2.).max(11.)))
-            .line_height(px(((f32::from(theme.body_font_size) - 2.).max(11.) * 1.54).round()))
+            .line_height(px(
+                ((f32::from(theme.body_font_size) - 2.).max(11.) * 1.54).round()
+            ))
             .whitespace_nowrap()
             .child(a11y::text(("body-pre", id), text.clone()))
             .into_any_element(),
@@ -2017,9 +2019,7 @@ pub type ToggleQuotes = dyn Fn(&ClickEvent, &mut Window, &mut App);
 pub fn body_text_style(el: gpui::Div, theme: &Theme) -> gpui::Div {
     let size = theme.body_font_size;
     let line = px((f32::from(size) * 1.6).round());
-    el.text_size(size)
-        .line_height(line)
-        .text_color(theme.text)
+    el.text_size(size).line_height(line).text_color(theme.text)
 }
 
 /// Draw one row of a prepared body (see [`PreparedBody::rows`]): its space

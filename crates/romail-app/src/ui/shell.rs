@@ -61,9 +61,7 @@ use crate::ui::reader::Reader;
 use crate::ui::search::SearchBar;
 use crate::ui::settings::mcp_confirm::McpConfirm;
 use crate::ui::settings::rows::RowId as SettingsRow;
-use crate::ui::settings::{
-    Page as SettingsPage, Settings, cycle_color_theme, set_theme_mode,
-};
+use crate::ui::settings::{Page as SettingsPage, Settings, cycle_color_theme, set_theme_mode};
 use crate::ui::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::thread_list::reveal::RevealIn;
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};

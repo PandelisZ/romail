@@ -126,10 +126,18 @@ impl ThemeDraft {
     /// in place when `edit_existing` is true and `current` is custom.
     pub fn from_current(current: &Theme, edit_existing: bool) -> Self {
         let base_spec = current.spec.clone();
-        let light_built =
-            Theme::build_from_spec(base_spec.clone(), ThemeMode::Light, false, ThemeEnv::default());
-        let dark_built =
-            Theme::build_from_spec(base_spec.clone(), ThemeMode::Dark, true, ThemeEnv::default());
+        let light_built = Theme::build_from_spec(
+            base_spec.clone(),
+            ThemeMode::Light,
+            false,
+            ThemeEnv::default(),
+        );
+        let dark_built = Theme::build_from_spec(
+            base_spec.clone(),
+            ThemeMode::Dark,
+            true,
+            ThemeEnv::default(),
+        );
         let light = DraftColors::from_built(&light_built, &base_spec.light);
         let dark = DraftColors::from_built(&dark_built, &base_spec.dark);
 
@@ -204,8 +212,10 @@ impl ThemeDraft {
         let colors = self.colors_mut(window_dark);
         colors.background = hex.to_owned();
         if let Some(bg) = parse_hex(hex) {
-            colors.surface = hsla_to_hex(DraftColors::shifted(bg, if dark { 0.025 } else { -0.025 }));
-            colors.sidebar = hsla_to_hex(DraftColors::shifted(bg, if dark { 0.035 } else { -0.045 }));
+            colors.surface =
+                hsla_to_hex(DraftColors::shifted(bg, if dark { 0.025 } else { -0.025 }));
+            colors.sidebar =
+                hsla_to_hex(DraftColors::shifted(bg, if dark { 0.035 } else { -0.045 }));
         }
     }
 

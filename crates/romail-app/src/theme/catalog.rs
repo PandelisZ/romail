@@ -563,7 +563,10 @@ impl RawPalette {
             success: color("success", self.success)?,
             star: color("star", self.star)?,
             account_colors,
-            font_ui: self.font_ui.filter(|s| !s.trim().is_empty()).map(Into::into),
+            font_ui: self
+                .font_ui
+                .filter(|s| !s.trim().is_empty())
+                .map(Into::into),
             font_mono: self
                 .font_mono
                 .filter(|s| !s.trim().is_empty())
@@ -609,7 +612,9 @@ fn merge_palettes(base: &PaletteColors, overlay: PaletteColors) -> PaletteColors
         warning: overlay.warning.or(base.warning),
         success: overlay.success.or(base.success),
         star: overlay.star.or(base.star),
-        account_colors: overlay.account_colors.or_else(|| base.account_colors.clone()),
+        account_colors: overlay
+            .account_colors
+            .or_else(|| base.account_colors.clone()),
         font_ui: overlay.font_ui.or_else(|| base.font_ui.clone()),
         font_mono: overlay.font_mono.or_else(|| base.font_mono.clone()),
     }
@@ -825,12 +830,7 @@ pub fn ensure_themes_folder(themes_dir: &Path) -> std::io::Result<()> {
 pub fn hsla_to_hex(color: Hsla) -> String {
     let rgb = Rgba::from(color);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        byte(rgb.r),
-        byte(rgb.g),
-        byte(rgb.b)
-    )
+    format!("#{:02x}{:02x}{:02x}", byte(rgb.r), byte(rgb.g), byte(rgb.b))
 }
 
 /// Curated accent colour swatches offered in the in-app Theme Builder.

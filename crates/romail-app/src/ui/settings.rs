@@ -681,7 +681,12 @@ impl Settings {
         }
     }
 
-    fn open_font_picker(&mut self, target: FontTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_font_picker(
+        &mut self,
+        target: FontTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.font_picker.is_some() {
             return;
         }
@@ -1187,10 +1192,7 @@ impl Settings {
                         self.preview_theme_draft(cx);
                     }
                 } else {
-                    toast::show(
-                        Toast::error("Enter a hex colour such as #0a84ff"),
-                        cx,
-                    );
+                    toast::show(Toast::error("Enter a hex colour such as #0a84ff"), cx);
                 }
             }
             (R::DraftThemeBgSwatch, V::Index(i)) => {
@@ -1216,10 +1218,7 @@ impl Settings {
                         self.preview_theme_draft(cx);
                     }
                 } else {
-                    toast::show(
-                        Toast::error("Enter a hex colour such as #1c1916"),
-                        cx,
-                    );
+                    toast::show(Toast::error("Enter a hex colour such as #1c1916"), cx);
                 }
             }
             (R::DraftThemeSurfaceHex, V::Text(raw)) => {
@@ -1231,7 +1230,10 @@ impl Settings {
                         self.preview_theme_draft(cx);
                     }
                 } else {
-                    toast::show(Toast::error("Enter a hex colour or leave blank for auto"), cx);
+                    toast::show(
+                        Toast::error("Enter a hex colour or leave blank for auto"),
+                        cx,
+                    );
                 }
             }
             (R::DraftThemeSidebarHex, V::Text(raw)) => {
@@ -1243,7 +1245,10 @@ impl Settings {
                         self.preview_theme_draft(cx);
                     }
                 } else {
-                    toast::show(Toast::error("Enter a hex colour or leave blank for auto"), cx);
+                    toast::show(
+                        Toast::error("Enter a hex colour or leave blank for auto"),
+                        cx,
+                    );
                 }
             }
             (R::DraftThemeTextHex, V::Text(raw)) => {
@@ -1255,7 +1260,10 @@ impl Settings {
                         self.preview_theme_draft(cx);
                     }
                 } else {
-                    toast::show(Toast::error("Enter a hex colour or leave blank for auto"), cx);
+                    toast::show(
+                        Toast::error("Enter a hex colour or leave blank for auto"),
+                        cx,
+                    );
                 }
             }
             (R::DraftThemeFontUi, V::Press) => {
@@ -2294,11 +2302,7 @@ impl Settings {
                                 theme.control_fill
                             })
                             .text_size(text::SM)
-                            .text_color(if active {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
+                            .text_color(if active { theme.text } else { theme.text_muted })
                             .when(!active, |el| {
                                 el.hover(|style| style.bg(theme.surface_hover))
                             })

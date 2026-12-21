@@ -2305,9 +2305,7 @@ accent = "#f2845c"
 }
 
 #[gpui::test]
-fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(
-    cx: &mut TestAppContext,
-) {
+fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let provider = DemoProvider::with_size(20);
     let data_dir = dir.path().to_path_buf();
@@ -2349,7 +2347,10 @@ fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(
     keys(cx, "enter");
     assert!(dir.path().join("themes/espresso.toml").is_file());
     assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "espresso");
-    assert_eq!(cx.update(|_, cx| Theme::get(cx).name.to_string()), "Espresso");
+    assert_eq!(
+        cx.update(|_, cx| Theme::get(cx).name.to_string()),
+        "Espresso"
+    );
     assert_eq!(config(cx).ui.theme_name.as_deref(), Some("espresso"));
 
     // 2. Change global UI font, monospace font, and reading text size.
@@ -2357,7 +2358,10 @@ fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(
     keys(cx, "enter"); // opens FontPicker
     type_text(cx, "Georgia");
     keys(cx, "enter");
-    assert_eq!(cx.update(|_, cx| Theme::get(cx).font_ui.as_ref().to_owned()), "Georgia");
+    assert_eq!(
+        cx.update(|_, cx| Theme::get(cx).font_ui.as_ref().to_owned()),
+        "Georgia"
+    );
     assert_eq!(config(cx).ui.font_ui.as_deref(), Some("Georgia"));
 
     select(&settings, RowId::FontMono, cx);
@@ -2378,7 +2382,10 @@ fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(
     // Font overrides survive switching colour themes and modes.
     select(&settings, RowId::ColorTheme, cx);
     keys(cx, "left");
-    assert_eq!(cx.update(|_, cx| Theme::get(cx).font_ui.as_ref().to_owned()), "Georgia");
+    assert_eq!(
+        cx.update(|_, cx| Theme::get(cx).font_ui.as_ref().to_owned()),
+        "Georgia"
+    );
     assert_eq!(
         cx.update(|_, cx| Theme::get(cx).font_mono.as_ref().to_owned()),
         "JetBrains Mono"

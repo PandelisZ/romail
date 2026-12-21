@@ -662,7 +662,9 @@ impl Theme {
         let (mut text, mut text_muted, mut text_faint) = if dark {
             (
                 pal.text.map(|c| c.alpha(1.)).unwrap_or(grey(0.93, 1.)),
-                pal.text_muted.map(|c| c.alpha(1.)).unwrap_or(grey(0.70, 1.)),
+                pal.text_muted
+                    .map(|c| c.alpha(1.))
+                    .unwrap_or(grey(0.70, 1.)),
                 pal.text_faint
                     .map(|c| c.alpha(1.))
                     .unwrap_or(grey(0.585, 1.)),
@@ -670,7 +672,9 @@ impl Theme {
         } else {
             (
                 pal.text.map(|c| c.alpha(1.)).unwrap_or(grey(0.105, 1.)),
-                pal.text_muted.map(|c| c.alpha(1.)).unwrap_or(grey(0.33, 1.)),
+                pal.text_muted
+                    .map(|c| c.alpha(1.))
+                    .unwrap_or(grey(0.33, 1.)),
                 pal.text_faint
                     .map(|c| c.alpha(1.))
                     .unwrap_or(grey(0.435, 1.)),
@@ -1084,7 +1088,11 @@ impl Theme {
             .iter()
             .position(|t| t.id == current_id)
             .map_or(0, |i| (i + 1) % all.len());
-        let spec = Arc::new(all.into_iter().nth(next_index).unwrap_or_else(default_theme));
+        let spec = Arc::new(
+            all.into_iter()
+                .nth(next_index)
+                .unwrap_or_else(default_theme),
+        );
         Self::set_spec(spec.clone(), cx);
         spec
     }
@@ -1298,7 +1306,11 @@ impl Global for SystemFollower {}
 /// and install the matching theme. Call [`watch_system`] after the first frame
 /// to start observing live changes without paying for
 /// `NSDistributedNotificationCenter` IPC before the window paints.
-pub fn apply_system_snapshot(translucency: Option<bool>, high_contrast: Option<bool>, cx: &mut App) {
+pub fn apply_system_snapshot(
+    translucency: Option<bool>,
+    high_contrast: Option<bool>,
+    cx: &mut App,
+) {
     if cx.has_global::<SystemFollower>() {
         set_overrides(translucency, high_contrast, cx);
         return;
@@ -1985,12 +1997,8 @@ accent = "#48cae4"
         let ocean = load_theme_by_id("ocean", Some(dir.path())).unwrap();
         assert_eq!(ocean.forced_dark, None);
         let ocean = Arc::new(ocean);
-        let light = Theme::build_from_spec(
-            ocean.clone(),
-            ThemeMode::Light,
-            false,
-            ThemeEnv::default(),
-        );
+        let light =
+            Theme::build_from_spec(ocean.clone(), ThemeMode::Light, false, ThemeEnv::default());
         let dark = Theme::build_from_spec(ocean, ThemeMode::Dark, true, ThemeEnv::default());
         assert!(!light.dark && dark.dark);
         assert_ne!(light.background, dark.background);
@@ -2058,10 +2066,7 @@ accent = "#48cae4"
         assert_eq!(loaded.forced_dark, Some(true));
         assert_eq!(loaded.dark.font_ui.as_deref(), Some("Georgia"));
         assert_eq!(loaded.dark.font_mono.as_deref(), Some("JetBrains Mono"));
-        assert_eq!(
-            hsla_to_hex(loaded.dark.accent.unwrap()),
-            "#e07c54"
-        );
+        assert_eq!(hsla_to_hex(loaded.dark.accent.unwrap()), "#e07c54");
 
         // Built-in names cannot be overwritten or deleted.
         let mut bad = spec.clone();

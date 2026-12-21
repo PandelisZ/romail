@@ -206,11 +206,7 @@ impl FontPicker {
                 });
             }
         }
-        let rest: Vec<&String> = self
-            .installed
-            .iter()
-            .filter(|name| matches(name))
-            .collect();
+        let rest: Vec<&String> = self.installed.iter().filter(|name| matches(name)).collect();
         if !rest.is_empty() {
             lines.push(Line::Header("Installed on this Mac"));
             for name in rest {
@@ -239,11 +235,7 @@ impl FontPicker {
             });
         }
         self.lines = lines;
-        self.selected = self
-            .lines
-            .iter()
-            .position(Line::is_choosable)
-            .unwrap_or(0);
+        self.selected = self.lines.iter().position(Line::is_choosable).unwrap_or(0);
     }
 
     fn on_input_event(
@@ -392,18 +384,14 @@ impl Render for FontPicker {
                 .relative()
                 .h(height)
                 .child(
-                    uniform_list(
-                        "font-picker-list",
-                        count,
-                        move |range, _window, cx| {
-                            let theme = Theme::get(cx).clone();
-                            entity.update(cx, |this, cx| {
-                                range
-                                    .map(|ix| this.render_line(ix, &theme, cx))
-                                    .collect::<Vec<_>>()
-                            })
-                        },
-                    )
+                    uniform_list("font-picker-list", count, move |range, _window, cx| {
+                        let theme = Theme::get(cx).clone();
+                        entity.update(cx, |this, cx| {
+                            range
+                                .map(|ix| this.render_line(ix, &theme, cx))
+                                .collect::<Vec<_>>()
+                        })
+                    })
                     .size_full()
                     .track_scroll(&scroll),
                 )

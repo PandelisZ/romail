@@ -500,7 +500,9 @@ impl CommandPalette {
             });
         }
         items.push(PaletteItem {
-            target: PaletteTarget::SettingsStart(crate::ui::settings::rows::RowId::CreateCustomTheme),
+            target: PaletteTarget::SettingsStart(
+                crate::ui::settings::rows::RowId::CreateCustomTheme,
+            ),
             title: "Theme: Create custom theme…".to_owned(),
             detail: "Appearance · build your own theme with live preview".to_owned(),
             keys: String::new(),

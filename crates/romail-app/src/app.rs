@@ -236,7 +236,11 @@ impl LaunchOptions {
         Some(if self.demo { base.demo() } else { base })
     }
 
-    fn theme_mode(&self, saved: &UiState, config: Option<&romail_core::config::UiConfig>) -> ThemeMode {
+    fn theme_mode(
+        &self,
+        saved: &UiState,
+        config: Option<&romail_core::config::UiConfig>,
+    ) -> ThemeMode {
         match self.dark {
             Some(true) => ThemeMode::Dark,
             Some(false) => ThemeMode::Light,
@@ -413,11 +417,12 @@ pub fn run(options: LaunchOptions) {
                 // AppKit menu bar setup (20-30 ms), avatars DB, observers,
                 // Sparkle, learning, and background sync workers. Bounded so
                 // an occluded window still finishes initializing.
-                let fallback = cx
-                    .background_executor()
-                    .timer(Duration::from_millis(250));
-                futures::future::select(std::pin::pin!(first_frame.recv()), std::pin::pin!(fallback))
-                    .await;
+                let fallback = cx.background_executor().timer(Duration::from_millis(250));
+                futures::future::select(
+                    std::pin::pin!(first_frame.recv()),
+                    std::pin::pin!(fallback),
+                )
+                .await;
                 let starting = backend.clone();
                 let offline = options.offline;
                 let started = std::thread::Builder::new()
@@ -1147,10 +1152,21 @@ mod tests {
             theme_name: Some("nord".into()),
             ..UiState::default()
         };
-        assert_eq!(real.theme_mode(&saved, None), ThemeMode::Dark, "saved choice");
-        assert_eq!(real.theme_mode(&UiState::default(), None), ThemeMode::System);
+        assert_eq!(
+            real.theme_mode(&saved, None),
+            ThemeMode::Dark,
+            "saved choice"
+        );
+        assert_eq!(
+            real.theme_mode(&UiState::default(), None),
+            ThemeMode::System
+        );
         let forced = parse(&["--light", "--theme", "paper"]).unwrap();
-        assert_eq!(forced.theme_mode(&saved, None), ThemeMode::Light, "flag wins");
+        assert_eq!(
+            forced.theme_mode(&saved, None),
+            ThemeMode::Light,
+            "flag wins"
+        );
         assert_eq!(real.theme_name(&saved, None), "nord");
         assert_eq!(forced.theme_name(&saved, None), "paper", "flag wins");
         assert_eq!(real.theme_name(&UiState::default(), None), "default");
