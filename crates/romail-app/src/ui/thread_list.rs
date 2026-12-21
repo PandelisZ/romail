@@ -3034,6 +3034,7 @@ impl ThreadList {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(title.clone())
+                            .debug_selector(|| "list-title".to_owned())
                             .a11y_heading("list-title", 1, title),
                     )
                     .when_some(account, |el, (tag, color)| {

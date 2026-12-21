@@ -677,9 +677,9 @@ fn moving_an_account_changes_its_position(cx: &mut TestAppContext) {
     assert_eq!(dropped[2], after[0]);
 }
 
-/// The whole sidebar column hides from its own title strip and from its
-/// menu; the button the list's top row then shows (and `cmd-ctrl-s`)
-/// brings it back.
+/// The whole sidebar column hides from the button pinned beside the
+/// traffic lights and from its menu; the same button, in the same spot
+/// (and `cmd-ctrl-s`), brings it back.
 #[gpui::test]
 fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) {
     let (shell, sidebar, cx) = open(cx);
@@ -695,24 +695,26 @@ fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) 
 
     // The button beside the traffic lights.
     let at = cx
-        .debug_bounds("sidebar-hide-icon")
-        .expect("the hide button is drawn")
+        .debug_bounds("sidebar-toggle-icon")
+        .expect("the sidebar button is drawn")
         .center();
     cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
     assert!(hidden(cx));
     assert!(!shown(&shell, cx).contains(&Pane::Sidebar));
 
-    // Back with its twin in the list's top row, once the sidebar has slid
-    // out of its way.
+    // Back with the same button, where it was, once the sidebar has slid
+    // out of the way.
     settle_slide(cx);
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
-    let at = cx
-        .debug_bounds("chrome-sidebar-icon")
-        .expect("the show button is drawn")
-        .center();
+    assert_eq!(
+        cx.debug_bounds("sidebar-toggle-icon")
+            .expect("the sidebar button is drawn")
+            .center(),
+        at
+    );
     cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
     assert!(!hidden(cx));

@@ -1401,7 +1401,7 @@ fn the_sidebar_numbers_all_accounts_then_each_account(cx: &mut TestAppContext) {
         ("assistant", "reader-assistant", "cmd-j"),
         ("settings", "sidebar-settings", "cmd-,"),
         ("sync", "sidebar-status", "cmd-r"),
-        ("sidebar", "sidebar-hide", "cmd-ctrl-s"),
+        ("sidebar", "sidebar-toggle", "cmd-ctrl-s"),
     ] {
         if let Some(bounds) = badge_bounds(cx, id, keys) {
             badges.push((name, bounds));
@@ -1409,6 +1409,53 @@ fn the_sidebar_numbers_all_accounts_then_each_account(cx: &mut TestAppContext) {
     }
     assert!(badges.len() >= 5, "{badges:?}");
     assert_apart_and_inside(cx, &badges);
+}
+
+/// The pinned sidebar button's badge (`⌃⌘S`) shows under it, clear of
+/// the traffic lights and of Compose's badge, with the sidebar shown or
+/// hidden.
+#[gpui::test]
+fn the_sidebar_buttons_badge_keeps_clear_of_the_lights_and_compose(cx: &mut TestAppContext) {
+    let (_shell, _, cx) = open_shell(cx);
+    cx.update(|window, _| window.activate_window());
+    // The traffic lights: three 14 pt buttons 20 pt apart from (15, 15)
+    // (`app::TRAFFIC_LIGHTS`).
+    let (x, y) = romail_app::app::TRAFFIC_LIGHTS;
+    let lights = gpui::Bounds::new(
+        gpui::point(gpui::px(x), gpui::px(y)),
+        gpui::size(gpui::px(54.), gpui::px(14.)),
+    );
+    for (state, compose) in [("shown", "sidebar-compose"), ("hidden", "chrome-compose")] {
+        modifiers(cx, primary());
+        wait(
+            cx,
+            shortcut_hints::HOLD + std::time::Duration::from_millis(50),
+        );
+        settle(cx);
+        let toggle = cx.debug_bounds("sidebar-toggle-icon").expect("the button");
+        let badge = badge_bounds(cx, "sidebar-toggle", "cmd-ctrl-s")
+            .unwrap_or_else(|| panic!("{state}: the sidebar button's badge"));
+        let compose =
+            badge_bounds(cx, compose, "c").unwrap_or_else(|| panic!("{state}: Compose's badge"));
+        assert!(
+            !badge.intersects(&lights),
+            "{state}: {badge:?} over the lights"
+        );
+        assert!(
+            !badge.intersects(&compose),
+            "{state}: {badge:?} {compose:?}"
+        );
+        assert!(
+            badge.top() > toggle.center().y,
+            "{state}: {badge:?} under {toggle:?}"
+        );
+        modifiers(cx, gpui::Modifiers::default());
+        settle(cx);
+        if state == "shown" {
+            keys(cx, "cmd-ctrl-s");
+            settle_slide(cx);
+        }
+    }
 }
 
 /// The badges of the reader's whole toolbar, at a window `width` wide.

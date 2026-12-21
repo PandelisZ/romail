@@ -577,6 +577,7 @@ impl CanvasView {
             .child(canvas_mark(px(30.), true, cx))
             .child(
                 div()
+                    .debug_selector(|| "canvas-title".to_owned())
                     .flex_1()
                     .min_w_0()
                     .flex()

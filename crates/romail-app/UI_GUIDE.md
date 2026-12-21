@@ -676,11 +676,15 @@ clipped, so its text never re-wraps; only the flexible pane beside it
 (the reader, or the canvas) reflows. The edge carries the light: a
 Gaussian drop shadow clipped to the content side and a rim with a soft
 inner glow, both scaled by the edge's speed, plus one faint sweep across
-the arriving pane driven by its progress. The leading pane's traffic-light
-room and its sidebar and Compose buttons narrow and fade as the column
-widens while the strip's own buttons fade in (`chrome::leading_controls`,
-`handover_opacity`); only the set that stays takes clicks, and a pane on
-its way out takes none. `PaneSlide::follow` slides only a change made while
+the arriving pane driven by its progress. The sidebar button never
+moves: it is pinned to the window just right of the traffic lights
+(`chrome::sidebar_toggle`, drawn by the shell over the panes; at the panes'
+12 pt inset in full screen and on Windows), so two clicks in one spot hide
+and show the sidebar. The leading pane's room for the lights and that
+button, and its Compose, narrow and fade as the column widens while the
+strip's Compose fades in (`chrome::leading_controls`, `handover_opacity`),
+unseen while it passes under the pinned button; only the Compose that stays
+takes clicks, and a pane on its way out takes none. `PaneSlide::follow` slides only a change made while
 nothing else about the layout changed (the user's toggle, from any button,
 key or menu): the window opening, a restored layout, a live resize and a
 narrow window re-arranging itself snap. Reduce Motion: instant, with a

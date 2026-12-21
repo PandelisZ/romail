@@ -261,6 +261,13 @@ fn the_window_is_a_sidebar_a_list_and_a_reader(cx: &mut TestAppContext) {
     // The reader previews the cursor conversation without taking focus.
     let (reader, _) = tree.expect(Role::Document, &first.subject);
     assert_ne!(tree.focus, reader);
+
+    // The sidebar button is one button, named for what a click does now.
+    assert!(!tree.has(Role::Button, "Show sidebar"));
+    cx.simulate_keystrokes("cmd-ctrl-s");
+    let hidden = self::tree(cx);
+    assert!(hidden.has(Role::Button, "Show sidebar"));
+    assert!(!hidden.has(Role::Button, "Hide sidebar"));
 }
 
 /// A20: macOS reads `AXSelected` off a node only when it is item-like and
