@@ -62,6 +62,7 @@ use crate::ui::settings::mcp_confirm::McpConfirm;
 use crate::ui::settings::rows::RowId as SettingsRow;
 use crate::ui::settings::{Page as SettingsPage, Settings, set_theme_mode};
 use crate::ui::sidebar::{Sidebar, SidebarEvent};
+use crate::ui::thread_list::reveal::RevealIn;
 use crate::ui::thread_list::{ThreadList, ThreadListEvent};
 use gpui::{
     AnyElement, AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -920,8 +921,11 @@ impl Shell {
         );
     }
 
-    /// Show a thread in the reader (notification click, notch popup, deep
-    /// link), optionally starting a reply.
+    /// Show a thread in the reader from outside the list (notification
+    /// click, notch popup, deep link, the Canvas, Home, the palette),
+    /// optionally starting a reply. The list selects it and scrolls to it,
+    /// switching to a view that holds it if need be
+    /// ([`Self::reveal_conversation`]).
     pub fn open_thread(
         &mut self,
         key: romail_core::ThreadKey,
@@ -932,12 +936,7 @@ impl Shell {
         if self.overlay.is_some() && self.overlay() != Some(OverlayKind::McpConfirm) {
             self.close_overlay(window, cx);
         }
-        self.close_canvas(cx);
         self.mailbox.update(cx, |mailbox, cx| {
-            // The thread must be in the list's scope for the cursor to follow.
-            if !mailbox.scope().includes(key.account_id) {
-                mailbox.set_scope(AccountScope::All, cx);
-            }
             mailbox.set_open_thread(Some(key.clone()), cx);
             mailbox.dispatch_quiet(
                 MailAction::SetRead {
@@ -947,6 +946,7 @@ impl Shell {
                 cx,
             );
         });
+        self.reveal_conversation(key.clone(), RevealIn::AnyView, cx);
         if reply {
             self.open_composer(
                 ComposeIntent::Respond {
@@ -959,6 +959,22 @@ impl Shell {
         } else if self.overlay.is_none() {
             self.focus_pane(Pane::Reader, window, cx);
         }
+    }
+
+    /// Bring the conversation the reader shows into the list: the list and
+    /// the reader replace the Canvas, and the list selects `key` and
+    /// scrolls to it (see [`crate::ui::thread_list::reveal`]). The one way
+    /// for anything outside the list to put the list on a conversation;
+    /// [`Self::open_thread`] (and `command_palette::open_thread`) call it.
+    pub fn reveal_conversation(
+        &mut self,
+        key: romail_core::ThreadKey,
+        within: RevealIn,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_canvas(cx);
+        self.thread_list
+            .update(cx, |list, cx| list.reveal_conversation(key, within, cx));
     }
 
     /// Navigate to what a `romail://` link names. Links only navigate or
