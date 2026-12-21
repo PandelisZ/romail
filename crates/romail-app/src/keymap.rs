@@ -634,8 +634,20 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("enter", NAV, OpenSelected, "Open", Navigation),
         shortcut!(alias "o", NAV, OpenSelected, "Open", Navigation),
         shortcut!("u", NAV, BackToList, "Back to list", Navigation),
-        shortcut!("n", READER, NextMessage, "Next message", Navigation),
-        shortcut!("p", READER, PrevMessage, "Previous message", Navigation),
+        shortcut!(
+            "n",
+            READER,
+            NextMessage,
+            "Next message, then next conversation",
+            Navigation
+        ),
+        shortcut!(
+            "p",
+            READER,
+            PrevMessage,
+            "Previous message, then previous conversation",
+            Navigation
+        ),
         shortcut!("g i", NAV, GoToInbox, "Go to Inbox", Navigation),
         shortcut!("g s", NAV, GoToStarred, "Go to Starred", Navigation),
         shortcut!("g d", NAV, GoToDrafts, "Go to Drafts", Navigation),

@@ -1594,34 +1594,15 @@ impl Shell {
         }
     }
 
-    fn render_statusbar(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = Theme::get(cx).clone();
-        // A9: one status area. The sidebar's footer shows it; this bar
-        // repeats it only when the sidebar is not on screen (hidden, or a
-        // narrow window), and always tells assistive technology.
-        let line = self.sidebar.read(cx).status_line(cx);
-        let sidebar_shown =
-            self.has_accounts(cx) && self.panes_shown(window, cx).contains(&Pane::Sidebar);
-        let mailbox = self.mailbox.read(cx);
-        let summary = line.text.clone();
-        let dot = {
-            use crate::ui::sidebar::status::{StatusKind, Tone};
-            match (line.kind, line.tone) {
-                (StatusKind::NoAccounts, _) => theme.text_faint,
-                (_, Tone::Calm) => theme.success,
-                (_, Tone::Failure) => theme.danger,
-                (_, Tone::Attention | Tone::Busy) => theme.warning,
-                (_, Tone::Quiet) => theme.text_faint,
-            }
-        };
+    /// The status bar's key hints, `(keys, label)`, for the pane with the
+    /// keyboard. When a confirmation's line needs the room they give way
+    /// from the right, so put the most useful first.
+    pub fn key_hints(&self, window: &Window, cx: &App) -> &'static [(&'static str, &'static str)] {
+        let search = matches!(self.mailbox.read(cx).query().view, MailboxView::Search(_));
         let aux = crate::ui::thread_list::views::MailViews::try_global(cx)
             .and_then(|views| views.read(cx).kind());
         use crate::ui::thread_list::views::AuxKind;
-        let hints: &[(&str, &str)] = match self.focused_pane(window, cx) {
+        match self.focused_pane(window, cx) {
             _ if self.overlay.is_some() => &[("escape", "close")],
             // The Outbox, Scheduled and Contacts lists have their own keys.
             Some(Pane::ThreadList) if aux == Some(AuxKind::Outbox) => &[
@@ -1652,9 +1633,21 @@ impl Shell {
                 ("x", "select"),
                 ("?", "shortcuts"),
             ],
+            // In the reader `j` / `k` scroll; `n` / `p` go on through the
+            // messages and then the conversations (search results too),
+            // `u` goes back to the list. The first hints stay longest.
+            Some(Pane::Reader) if search => &[
+                ("n", "next"),
+                ("p", "previous"),
+                ("u", "results"),
+                ("r", "reply"),
+                ("e", "archive"),
+                ("?", "shortcuts"),
+            ],
             Some(Pane::Reader) => &[
-                ("u", "back"),
-                ("n", "next message"),
+                ("n", "next"),
+                ("p", "previous"),
+                ("u", "list"),
                 ("r", "reply"),
                 ("e", "archive"),
                 ("?", "shortcuts"),
@@ -1670,7 +1663,34 @@ impl Shell {
                 ("[", "previous day"),
             ],
             None => &[("cmd-k", "commands")],
+        }
+    }
+
+    fn render_statusbar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = Theme::get(cx).clone();
+        // A9: one status area. The sidebar's footer shows it; this bar
+        // repeats it only when the sidebar is not on screen (hidden, or a
+        // narrow window), and always tells assistive technology.
+        let line = self.sidebar.read(cx).status_line(cx);
+        let sidebar_shown =
+            self.has_accounts(cx) && self.panes_shown(window, cx).contains(&Pane::Sidebar);
+        let mailbox = self.mailbox.read(cx);
+        let summary = line.text.clone();
+        let dot = {
+            use crate::ui::sidebar::status::{StatusKind, Tone};
+            match (line.kind, line.tone) {
+                (StatusKind::NoAccounts, _) => theme.text_faint,
+                (_, Tone::Calm) => theme.success,
+                (_, Tone::Failure) => theme.danger,
+                (_, Tone::Attention | Tone::Busy) => theme.warning,
+                (_, Tone::Quiet) => theme.text_faint,
+            }
         };
+        let hints = self.key_hints(window, cx);
         let busy = mailbox.loading().actions > 0;
         let mail = !mailbox.accounts().is_empty();
         let spoken_status: SharedString = if busy {
@@ -1790,8 +1810,9 @@ impl Shell {
                     .h(theme.statusbar_height)
                     .gap(space::S3)
                     .overflow_hidden()
-                    .children(hints.iter().map(|(keys, label)| {
+                    .children(hints.iter().enumerate().map(|(ix, (keys, label))| {
                         div()
+                            .debug_selector(move || format!("statusbar-hint-{ix}"))
                             .flex()
                             .flex_none()
                             .h(theme.statusbar_height)

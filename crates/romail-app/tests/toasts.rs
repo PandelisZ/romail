@@ -232,3 +232,90 @@ fn a_long_line_is_cut_short_at_1000_wide(cx: &mut TestAppContext) {
 fn a_long_line_is_cut_short_in_the_narrowest_split(cx: &mut TestAppContext) {
     long_line_in(760., cx);
 }
+
+fn hints(
+    shell: &gpui::Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Vec<(&'static str, &'static str)> {
+    let shell = shell.clone();
+    cx.update(|window, cx| shell.read(cx).key_hints(window, cx).to_vec())
+}
+
+/// The reader's hints say what the keys do there: `n` / `p` go on through
+/// the mail (`j` / `k` scroll the conversation), `u` goes back to the list
+/// (or the search results).
+#[gpui::test]
+fn the_readers_hints_tell_the_truth(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx, 1440.);
+    keys(cx, "enter");
+    assert_eq!(
+        hints(&shell, cx),
+        [
+            ("n", "next"),
+            ("p", "previous"),
+            ("u", "list"),
+            ("r", "reply"),
+            ("e", "archive"),
+            ("?", "shortcuts"),
+        ]
+    );
+    // `n` really is the next conversation for a one-message thread, and
+    // `u` really is the list.
+    let open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell.mailbox().read(cx).open_thread().cloned()
+        })
+    };
+    let before = open(cx);
+    keys(cx, "n n n");
+    assert_ne!(open(cx), before, "n moved on");
+    let mut back = false;
+    for _ in 0..12 {
+        keys(cx, "p");
+        if open(cx) == before {
+            back = true;
+            break;
+        }
+    }
+    assert!(back, "p goes back the same way");
+    keys(cx, "u");
+    assert_eq!(
+        support::focused_pane(&shell, cx),
+        Some(romail_app::ui::shell::Pane::ThreadList)
+    );
+
+    // Over search results `u` goes back to them.
+    let mailbox = shell.read_with(cx, |shell, _| shell.mailbox().clone());
+    mailbox.update(cx, |mailbox, cx| mailbox.search("review", cx));
+    cx.run_until_parked();
+    keys(cx, "enter");
+    assert_eq!(hints(&shell, cx)[2], ("u", "results"));
+}
+
+/// When a confirmation needs the room, the hints give way from the right:
+/// the first ones stay longest.
+#[gpui::test]
+fn the_first_hints_stay_longest(cx: &mut TestAppContext) {
+    let (_shell, cx) = open(cx, 1000.);
+    keys(cx, "enter");
+    cx.update(|_, cx| {
+        toast::show(
+            Toast::new(
+                "Labelled “Receipts and invoices” (12 conversations), moved out of the Inbox",
+            ),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let hints = bounds(cx, "statusbar-hints");
+    let first = bounds(cx, "statusbar-hint-0");
+    assert!(
+        inside(first, hints),
+        "n next is shown: {first:?} in {hints:?}"
+    );
+    let last = cx.debug_bounds("statusbar-hint-5");
+    assert!(
+        last.is_none_or(|last| !inside(last, hints)),
+        "? shortcuts gave way: {last:?}"
+    );
+}
