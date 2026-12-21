@@ -92,7 +92,12 @@ pub fn build_sections() -> Vec<HelpSection> {
     for section in SECTIONS {
         // (row, action name) so aliases can find the row they duplicate.
         let mut rows: Vec<(HelpRow, &'static str)> = Vec::new();
-        for shortcut in shortcuts.iter().filter(|s| s.section == section) {
+        // Primaries first, so an alias bound before its primary (`cmd-0`
+        // before `cmd-1`) still joins its row.
+        let mut in_section: Vec<&keymap::EffectiveShortcut> =
+            shortcuts.iter().filter(|s| s.section == section).collect();
+        in_section.sort_by_key(|s| s.alias);
+        for shortcut in in_section {
             let name = shortcut.action;
             if shortcut.keys.is_empty() {
                 unbound.push(shortcut.title);
@@ -105,13 +110,20 @@ pub fn build_sections() -> Vec<HelpSection> {
                 Some((row, _)) => push_key(row, shortcut.display_keys()),
                 None if shortcut.alias => {
                     // An alias whose title matches nothing listed (the
-                    // per-account `cmd-2`…`cmd-9`) is covered by its
+                    // per-account `cmd-3`…`cmd-9`) is covered by its
                     // primary row's title and stays hidden.
                 }
                 None => rows.push((
                     HelpRow {
                         title: shortcut.title.to_owned(),
-                        keys: vec![shortcut.display_keys()],
+                        keys: vec![if name
+                            == gpui::Action::name(&keymap::SwitchAccount { index: 0 })
+                        {
+                            // One row for `cmd-2`…`cmd-9`.
+                            keymap::switch_account_range()
+                        } else {
+                            shortcut.display_keys()
+                        }],
                     },
                     name,
                 )),
@@ -480,8 +492,13 @@ mod tests {
                 .iter()
                 .find(|section| section.title == shortcut.section.title())
                 .unwrap_or_else(|| panic!("no section for {}", shortcut.title));
+            let keys = shortcut.display_keys();
             let listed = section.rows.iter().any(|row| {
-                row.title == shortcut.title && row.keys.contains(&shortcut.display_keys())
+                row.title == shortcut.title
+                    && row
+                        .keys
+                        .iter()
+                        .any(|k| *k == keys || k.starts_with(&format!("{keys}–")))
             });
             assert!(listed, "{} ({}) is missing", shortcut.title, shortcut.keys);
         }
@@ -492,10 +509,24 @@ mod tests {
         let sections = build_sections();
         assert_eq!(row(&sections, "Next").keys, vec!["j", "↓"]);
         assert_eq!(row(&sections, "Open").keys, vec!["↵", "o"]);
-        // `cmd-2`…`cmd-9` do not get rows of their own.
+        // `cmd-3`…`cmd-9` do not get rows of their own: the row reads
+        // `⌘2–⌘9`.
         assert_eq!(
-            row(&sections, "Switch to account 1–9").keys,
-            vec![if cfg!(windows) { "Ctrl+1" } else { "⌘1" }]
+            row(&sections, "Switch to account 1–8").keys,
+            vec![if cfg!(windows) {
+                "Ctrl+2–Ctrl+9"
+            } else {
+                "⌘2–⌘9"
+            }]
+        );
+        // `cmd-1` is "All accounts", first in the sidebar; `cmd-0` too.
+        assert_eq!(
+            row(&sections, "All accounts").keys,
+            if cfg!(windows) {
+                vec!["Ctrl+1", "Ctrl+0"]
+            } else {
+                vec!["⌘1", "⌘0"]
+            }
         );
         let titles: Vec<&str> = sections
             .iter()

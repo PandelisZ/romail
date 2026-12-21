@@ -625,10 +625,12 @@ impl Settings {
         if mailbox.accounts().len() > 1 {
             rows.push(
                 Row::button(RowId::AllAccounts, "Show all accounts together").help(format!(
-                    "{} shows the unified view; {}–{} switch to one account.",
-                    display_keys("cmd-0"),
-                    display_keys("cmd-1"),
-                    display_keys("cmd-9")
+                    "{} shows the unified view; {} switch to one account, in sidebar order.",
+                    crate::keymap::display_keys_for(gpui::Action::name(
+                        &crate::keymap::SwitchToAllAccounts
+                    ))
+                    .unwrap_or_else(|| display_keys("cmd-1")),
+                    crate::keymap::switch_account_range()
                 )),
             );
         }

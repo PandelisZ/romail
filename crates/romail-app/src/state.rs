@@ -269,6 +269,8 @@ enum UndoEntry {
     /// A18: "Block" on the contact card: the blocks it created and the
     /// conversations it moved to Trash.
     Block(ContactBlock),
+    /// "Block sender" (`B`) on several conversations at once: one step.
+    Blocks(Vec<ContactBlock>),
 }
 
 impl UndoEntry {
@@ -276,6 +278,7 @@ impl UndoEntry {
         match self {
             UndoEntry::Action(receipt, _) => receipt.description.clone(),
             UndoEntry::Block(block) => format!("Blocked {}", block.email),
+            UndoEntry::Blocks(blocks) => format!("Blocked {} senders", blocks.len()),
         }
     }
 }
@@ -745,7 +748,7 @@ impl Mailbox {
         self.set_query(ThreadQuery::new(scope, view), cx);
     }
 
-    /// `cmd-1`..`cmd-9`. Returns false when there is no such account.
+    /// `cmd-2`..`cmd-9` (account `index + 1`). Returns false when there is no such account.
     pub fn switch_account(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         match self.accounts.get(index).map(|a| a.id) {
             Some(id) => {
@@ -1023,6 +1026,15 @@ impl Mailbox {
         self.push_undo(UndoEntry::Block(block));
     }
 
+    /// "Block sender" (`B`): one Undo step for every sender it blocked.
+    pub fn push_blocks_undo(&mut self, mut blocks: Vec<ContactBlock>) {
+        match blocks.len() {
+            0 => {}
+            1 => self.push_block_undo(blocks.remove(0)),
+            _ => self.push_undo(UndoEntry::Blocks(blocks)),
+        }
+    }
+
     /// Undo the most recent action (`z`, `cmd-z`, the toast button).
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.undo_stack.pop() else {
@@ -1046,6 +1058,19 @@ impl Mailbox {
                     match &entry {
                         UndoEntry::Action(receipt, _) => service.undo(receipt),
                         UndoEntry::Block(block) => service.undo_block_contact(block),
+                        UndoEntry::Blocks(blocks) => {
+                            // Every one, even after a failure; the first
+                            // failure is reported.
+                            let results: Vec<_> = blocks
+                                .iter()
+                                .rev()
+                                .map(|block| service.undo_block_contact(block))
+                                .collect();
+                            results
+                                .into_iter()
+                                .collect::<Result<Vec<()>, _>>()
+                                .map(drop)
+                        }
                     }
                 })
                 .await;

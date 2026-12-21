@@ -1008,16 +1008,24 @@ impl Settings {
                 // One action can have the same key in two contexts (`down`
                 // in the lists and in the reader): shown once.
                 let mut all: Vec<String> = Vec::new();
-                for keys in effective
+                let mut of_action: Vec<&keymap::EffectiveShortcut> = effective
                     .iter()
                     .filter(|s| s.action == shortcut.action && !s.keys.is_empty())
-                    .map(|s| s.display_keys())
-                {
+                    .collect();
+                // The primary key first (`cmd-1`, then the alias `cmd-0`).
+                of_action.sort_by_key(|s| s.alias);
+                for keys in of_action.into_iter().map(|s| s.display_keys()) {
                     if !all.contains(&keys) {
                         all.push(keys);
                     }
                 }
-                let keys = all.join("  or  ");
+                let keys =
+                    if shortcut.action == gpui::Action::name(&keymap::SwitchAccount { index: 0 }) {
+                        // `cmd-2`…`cmd-9`, one per account: one range.
+                        keymap::switch_account_range()
+                    } else {
+                        all.join("  or  ")
+                    };
                 let customizable = defaults
                     .iter()
                     .any(|d| d.id() == shortcut.action && d.customizable());

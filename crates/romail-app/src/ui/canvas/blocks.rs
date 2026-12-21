@@ -442,7 +442,7 @@ impl CanvasView {
                 .hover(|el| el.bg(theme.surface_hover))
                 .cursor_pointer()
                 .tooltip(tooltip::text(label, Some(key)))
-                .child(ShortcutBadge::new(id, key, Placement::Below))
+                .child(ShortcutBadge::new(id, key, Placement::Below).icon_only())
                 .child(
                     Icon::new(IconName::ChevronRight)
                         .size(px(14.))

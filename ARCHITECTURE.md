@@ -1144,7 +1144,7 @@ and command palette). Gmail/Superhuman style.
 | `cmd-k` | command palette | anywhere |
 | `cmd-j` | AI panel | anywhere |
 | `cmd-shift-s`, `cmd-shift-r`, `cmd-shift-k` | AI: summarize, draft reply, search | anywhere |
-| `cmd-1` … `cmd-9`, `cmd-0` | switch account / all accounts | anywhere |
+| `cmd-1` (alias `cmd-0`), `cmd-2` … `cmd-9` | all accounts / switch to account 1 … 8 (sidebar order) | anywhere |
 | `cmd-r` | sync now | anywhere |
 | `cmd-,` | settings | anywhere |
 | `escape` | close overlay / back / clear selection | anywhere |

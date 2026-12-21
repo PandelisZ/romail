@@ -164,6 +164,7 @@ which also shows them. The essentials:
 | `c`, `r`, `a`, `f` | Compose, reply, reply all, forward |
 | `shift-r` | Reply inline, under the conversation |
 | `h`, `m` | Snooze, mute |
+| `shift-b` | Block the sender (their Inbox mail goes to Trash; `z` undoes it) |
 | `cmd-shift-enter` | Send later |
 | `g o`, `g c` | Outbox, contacts |
 | `g b` | The Canvas (today's briefing); `[` / `]` previous / next day, `i` ask here |
@@ -173,7 +174,9 @@ which also shows them. The essentials:
 | `/`, `cmd-k` | Search, command palette |
 | `cmd-p` | Quick prompt: search mail or ask the assistant |
 | `g i`, `g s`, `g d`, `g l` | Go to Inbox, Starred, Drafts, a label |
-| `cmd-1` … `cmd-9`, `cmd-0` | Switch to an account, all accounts |
+| `cmd-1` (or `cmd-0`) | All accounts |
+| `cmd-2` … `cmd-9` | Switch to account 1 … 8, in sidebar order |
+| hold `cmd` | Show the shortcuts of what is on screen (⌘ ones, and the letters of icon buttons) |
 | `tab` | Move between sidebar, list and reader |
 | `left` / `right` | Collapse / expand a nested label in the sidebar |
 | `cmd-j` | AI panel |

@@ -116,8 +116,12 @@ fn the_palette_lists_commands_with_keys_labels_accounts_and_recent_threads(
             .any(|(t, d, _)| t == "Finance" && d == "Label · Work"),
         "{rows:?}"
     );
-    // Accounts by alias, with their switch keys.
-    assert_eq!(find("Switch to Personal").2, "⌘2");
+    // Accounts by alias, with their switch keys: the second account is
+    // `cmd-3` (`cmd-1` is "All accounts", first in the sidebar).
+    assert_eq!(
+        find("Switch to Personal").2,
+        romail_app::keymap::display_keys("cmd-3")
+    );
     // Recent threads: nothing opened yet, so the newest inbox mail.
     assert!(
         rows.iter().any(|(t, _, _)| *t == newest.subject),
@@ -809,10 +813,13 @@ fn round_three_commands_are_listed_with_their_keys_and_run(cx: &mut TestAppConte
         "Retry all failed changes",
         "Change app password or server settings…",
         "Unsubscribe from this list…",
-        "Block this sender…",
     ] {
         assert_eq!(keys_of(title), "", "{title}");
     }
+    assert_eq!(
+        keys_of("Block sender"),
+        romail_app::keymap::display_keys("shift-b")
+    );
     // Quit is still there, after everything else was added.
     assert!(rows.iter().any(|(t, _, _)| t == "Quit Romail"));
 

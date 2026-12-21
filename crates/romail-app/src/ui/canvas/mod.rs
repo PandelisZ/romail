@@ -2116,8 +2116,13 @@ impl Render for CanvasView {
                 }
             }))
             .on_action(cx.listener(|this, _: &km::BlockSender, window, cx| {
-                if !this.selected_row_action(RowAction::Block, window, cx) {
-                    cx.propagate();
+                if this.selected_row_action(RowAction::Block, window, cx) {
+                    return;
+                }
+                // A conversation card: its sender, like `B` in the list.
+                match this.cursor_thread(cx) {
+                    Some(key) => crate::ui::block::block_senders_of(&this.mailbox, vec![key], cx),
+                    None => cx.propagate(),
                 }
             }));
         let root = thread_ops!(root, cx, [

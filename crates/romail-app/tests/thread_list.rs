@@ -181,7 +181,7 @@ fn rows_carry_precomputed_display_data(cx: &mut TestAppContext) {
     }
 
     // One account: the tag would repeat on every row, so it is left out.
-    keys(cx, "cmd-1");
+    keys(cx, "cmd-2");
     shell.read_with(cx, |shell, cx| {
         let list = shell.thread_list().read(cx);
         assert!(!list.is_empty());
@@ -429,7 +429,7 @@ fn l_opens_the_label_picker_and_applies_a_shared_label(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_label_picker_stays_open_with_cmd_enter_and_closes_with_escape(cx: &mut TestAppContext) {
     let (shell, provider, cx) = open_shell(cx);
-    keys(cx, "cmd-1");
+    keys(cx, "cmd-2");
     let account = AccountId(1);
     // Two rows checked: the picker acts on both.
     keys(cx, "x j x");
@@ -494,7 +494,7 @@ fn the_label_picker_stays_open_with_cmd_enter_and_closes_with_escape(cx: &mut Te
 #[gpui::test]
 fn v_moves_the_thread_out_of_the_inbox_into_a_label(cx: &mut TestAppContext) {
     let (shell, provider, cx) = open_shell(cx);
-    keys(cx, "cmd-1");
+    keys(cx, "cmd-2");
     let account = AccountId(1);
     let query = ThreadQuery::inbox(AccountScope::One(account));
     let before = provider.count_threads(&query).unwrap();
@@ -613,7 +613,7 @@ fn switching_mailboxes_restores_the_cursor_from_the_view_cache(cx: &mut TestAppC
     assert_eq!(cursor_thread(&shell, cx).key, starred.key);
 
     // Scope is part of the view: another account starts fresh.
-    keys(cx, "cmd-2");
+    keys(cx, "cmd-3");
     assert_eq!(selected(&shell, cx), 0);
 }
 
@@ -1631,7 +1631,7 @@ fn a_right_click_opens_the_row_menu_and_choosing_an_item_acts_on_that_row(cx: &m
         "Move to…",
         "Star",
         "Mute",
-        "Block Sender…",
+        "Block Sender",
         "Unsubscribe…",
         "Copy Link",
     ] {

@@ -1,5 +1,6 @@
-//! Hold ⌘ (Ctrl on Windows) for two seconds and every button on screen shows
-//! its shortcut in a small key badge.
+//! Hold ⌘ (Ctrl on Windows) for a moment and every control with a ⌘
+//! shortcut, and every icon-only control with any shortcut, shows it in a
+//! small key cap beside it.
 //!
 //! ```text
 //! // A window's root view, once:
@@ -11,37 +12,50 @@
 //! el.children(shortcut_hints::badge(id, keys, Placement::Below, window, cx))
 //! ```
 //!
-//! * ⌘ going down alone starts a single two-second timer (no frame loop:
-//!   idle CPU stays at zero). Any other key, any other modifier, releasing
-//!   ⌘, a mouse press or the window losing focus cancels it, or hides the
-//!   badges if they are up.
+//! * ⌘ going down alone starts a single 600 ms timer (no frame loop:
+//!   idle CPU stays at zero), so ⌘C and friends never flash them. Any other
+//!   key, any other modifier, releasing ⌘, a mouse press or the window
+//!   losing focus cancels it, or hides the badges if they are up.
+//! * On a control with a text label only chords with ⌘ get a badge
+//!   (holding ⌘ answers "what does ⌘ do here"); an icon-only control shows
+//!   its letter too (`E`, `⇧U`), since nothing else on screen tells it.
 //! * The hints never take input: nothing here stops propagation, so ⌘K
 //!   pressed while holding works exactly as before (and hides the badges).
 //! * Badges paint above everything in their layer, outside any clipping, and
-//!   take no part in layout: showing them moves nothing.
-//! * They fade and grow in over 120 ms and fade out on release, driven by
-//!   frames only while that lasts; under Reduce Motion they appear and go
-//!   at once.
+//!   take no part in layout: showing them moves nothing. Each sits at the
+//!   same spot of its control ([`Placement`]), inside the window and clear
+//!   of the badges placed before it; a control that is scrolled away,
+//!   folded or under a dialog has none.
+//! * They fade in and out over 100 ms, driven by frames only while that
+//!   lasts; under Reduce Motion they appear and go at once.
 
-use super::KeyHint;
 use super::motion::{self, Easing};
+use crate::theme::{Theme, radius, text};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Element, ElementId, Global, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Modifiers,
-    ModifiersChangedEvent, ParentElement, Pixels, RenderOnce, SharedString, Styled, Subscription,
-    Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AnyWindowHandle, App, AvailableSpace, Bounds, Element, ElementId, FontWeight,
+    Global, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    Modifiers, ModifiersChangedEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Size,
+    Styled, Subscription, Task, Window, div, point, px,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// How long ⌘ has to be held alone before the badges show.
-pub const HOLD: Duration = Duration::from_secs(2);
-/// The fade (and grow) in.
-const FADE_IN: Duration = Duration::from_millis(120);
-/// The fade out: a little quicker, the user has already moved on.
-const FADE_OUT: Duration = Duration::from_millis(90);
-/// How far a badge reaches over the edge of its control.
-const OVERLAP: Pixels = px(5.);
+pub const HOLD: Duration = Duration::from_millis(600);
+/// The fade in.
+const FADE_IN: Duration = Duration::from_millis(100);
+/// The fade out.
+const FADE_OUT: Duration = Duration::from_millis(100);
+/// Height of a key cap.
+const CHIP_HEIGHT: Pixels = px(18.);
+/// How far a badge under (or over) its control reaches over that edge.
+const OVERLAP: Pixels = px(4.);
+/// How far a badge on a row's trailing end stays from it.
+const INSET: Pixels = px(0.);
+/// The least room between two badges.
+const GAP: Pixels = px(3.);
+/// The least room between a badge and the window's edge.
+const EDGE: Pixels = px(4.);
 /// Paint priority of the badges: that of the modal layer, so a badge in the
 /// panes is drawn under an open dialog while one inside the dialog (drawn
 /// after it) is on top; toasts and menus (2) stay above.
@@ -58,6 +72,8 @@ pub enum Placement {
     /// of a row too tight for its badges side by side (the composer's
     /// formatting bar).
     Above,
+    /// Inside the control's trailing end, centred on its height (list rows).
+    Trailing,
 }
 
 /// The app-wide state: one window shows hints at a time (the one ⌘ is held
@@ -78,6 +94,9 @@ pub struct ShortcutHints {
     covered: Cell<Option<AnyWindowHandle>>,
     /// How many dialogs ([`scope`]) the element being laid out is inside.
     scope_depth: Cell<usize>,
+    /// Where each badge is (window, name, bounds), so the next one keeps
+    /// clear of it. Emptied whenever the badges show or go.
+    placed: RefCell<Vec<(AnyWindowHandle, SharedString, Bounds<Pixels>)>>,
     /// Sees every key press in every window, before anything handles it.
     _keys: Option<Subscription>,
 }
@@ -206,6 +225,7 @@ fn show(handle: AnyWindowHandle, cx: &mut App) {
         refresh(previous, cx);
     }
     let hints = cx.global_mut::<ShortcutHints>();
+    hints.placed.get_mut().clear();
     hints.window = Some(handle);
     hints.shown = true;
     hints.since = Some(now);
@@ -225,6 +245,7 @@ pub fn dismiss(cx: &mut App) {
     }
     hints.shown = false;
     hints.since = Some(now);
+    hints.placed.get_mut().clear();
     if let Some(window) = hints.window {
         // Deferred: this runs inside the window's own key or mouse dispatch.
         cx.defer(move |cx| refresh(window, cx));
@@ -237,10 +258,13 @@ fn refresh(window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// The badge for a control showing `keys` (display form: `⌘K`, `e`, `g i`),
-/// while the hints are up in `window`; `None` otherwise. Add it as a child
-/// of the control: it lays out over the control's own box (position
-/// absolute) and paints, unclipped, above the layer it is in. `id` names it
-/// for tests: `"{id}-shortcut {keys}"`.
+/// while the hints are up in `window`; `None` otherwise, and always `None`
+/// for a key without ⌘ (Ctrl on Windows) on a control whose label says what
+/// it does: there holding ⌘ shows what ⌘ does. (An icon-only control shows
+/// its letter too: [`icon_badge`].) Add it as a child of the control: it
+/// covers the control's own box (position absolute) and paints its chip,
+/// unclipped, above the layer it is in, kept inside the window and clear of
+/// the other badges. `id` names it for tests: `"{id}-shortcut {keys}"`.
 pub fn badge(
     id: &ElementId,
     keys: &str,
@@ -248,9 +272,35 @@ pub fn badge(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    if keys.is_empty() {
+    if !uses_primary(keys) {
         return None;
     }
+    any_badge(id, keys, placement, window, cx)
+}
+
+/// [`badge`] for a control with no text of its own (an icon, a glyph):
+/// every key shows, letters included (`E`, `⇧U`), since holding ⌘ is the
+/// only way to see them.
+pub fn icon_badge(
+    id: &ElementId,
+    keys: &str,
+    placement: Placement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    if keys.trim().is_empty() {
+        return None;
+    }
+    any_badge(id, keys, placement, window, cx)
+}
+
+fn any_badge(
+    id: &ElementId,
+    keys: &str,
+    placement: Placement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let hints = cx.try_global::<ShortcutHints>()?;
     let handle = window.window_handle();
     if hints.window != Some(handle)
@@ -273,41 +323,161 @@ pub fn badge(
     if !hints.shown && progress <= 0. {
         return None;
     }
-    // Grows to full size as it fades in (GPUI has no scale transform for
-    // boxes; the chip's box grows around text of a fixed size).
-    let height = px(17.) * motion::lerp(0.8, 1.0, progress);
-    let selector = {
-        let id = id.clone();
-        let keys = keys.to_owned();
-        move || format!("{id}-shortcut {keys}")
-    };
-    let chip = div()
-        .flex()
-        .flex_none()
-        .opacity(progress)
-        .debug_selector(selector)
-        .child(KeyHint::new(SharedString::from(keys.to_owned())).badge(height));
-    // A box over the control's own; the chip hangs off its lower edge.
-    let row = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .h(height)
-        .flex()
-        .items_center()
-        .map(|row| match placement {
-            Placement::Below => row.bottom(OVERLAP - height).justify_center(),
-            Placement::BelowTrailing => row.bottom(OVERLAP - height).justify_end(),
-            Placement::Above => row.top(OVERLAP - height).justify_center(),
-        })
-        .child(chip);
+    let selector: SharedString = format!("{id}-shortcut {keys}").into();
+    let chip = chip(keys, progress, selector.clone(), cx);
     Some(
         BadgeLayer {
-            child: Some(row.into_any_element()),
-            above: placement == Placement::Above,
+            child: Some(
+                Placed {
+                    frame: div().absolute().inset_0().into_any_element(),
+                    chip: Some(chip),
+                    placement,
+                    key: selector,
+                    window: handle,
+                }
+                .into_any_element(),
+            ),
         }
         .into_any_element(),
     )
+}
+
+/// Whether `keys` (display form) is a chord with ⌘ (Ctrl on Windows).
+fn uses_primary(keys: &str) -> bool {
+    let primary = if cfg!(windows) { "Ctrl+" } else { "⌘" };
+    !keys.is_empty() && keys.split(' ').any(|chord| chord.contains(primary))
+}
+
+/// The text of a badge: macOS writes the letter of a chord in capitals
+/// (`⌘K`, `⌃⌘S`), as the help overlay does.
+fn label(keys: &str) -> String {
+    keys.split(' ')
+        .filter(|chord| !chord.is_empty())
+        .map(crate::ui::help::shortcut_keys::capitalise_chord)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One key cap with the whole chord in it, like the keys in a macOS menu:
+/// the popover surface, a hairline border and a soft shadow so it reads over
+/// light, dark and glass alike, in the interface font (its ⌘⇧⌥⌃ glyphs).
+fn chip(keys: &str, opacity: f32, selector: SharedString, cx: &App) -> AnyElement {
+    let theme = Theme::get(cx);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(CHIP_HEIGHT)
+        .min_w(CHIP_HEIGHT)
+        .px(px(5.))
+        .rounded(radius::SM)
+        .bg(theme.panel_solid)
+        .border_1()
+        .border_color(theme.border_strong)
+        .shadow(theme.shadow_badge())
+        .font_family(theme.font_ui.clone())
+        .text_size(text::XS)
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text)
+        .whitespace_nowrap()
+        .opacity(opacity)
+        .debug_selector(move || selector.to_string())
+        .child(SharedString::from(label(keys)))
+        .into_any_element()
+}
+
+/// Where the chip of a control with `control` bounds and a chip of `size`
+/// goes, before it is kept inside the window and clear of the others.
+fn ideal(control: Bounds<Pixels>, size: Size<Pixels>, placement: Placement) -> Bounds<Pixels> {
+    let centre_x = control.center().x - size.width / 2.;
+    let below = control.bottom() - OVERLAP;
+    let origin = match placement {
+        Placement::Below => point(centre_x, below),
+        Placement::BelowTrailing => point(control.right() - size.width, below),
+        Placement::Above => point(centre_x, control.top() - size.height + OVERLAP),
+        Placement::Trailing => point(
+            control.right() - size.width - INSET,
+            control.center().y - size.height / 2.,
+        ),
+    };
+    Bounds { origin, size }
+}
+
+/// [`ideal`], on the other side of the control when that side would run
+/// past the window's edge (the settings button at the foot of the window).
+fn fitting(
+    control: Bounds<Pixels>,
+    size: Size<Pixels>,
+    placement: Placement,
+    area: Size<Pixels>,
+) -> Bounds<Pixels> {
+    let wanted = ideal(control, size, placement);
+    let flipped = match placement {
+        Placement::Below | Placement::BelowTrailing if wanted.bottom() > area.height - EDGE => {
+            // Beside the control where there is room (the settings button
+            // at the foot of the sidebar), so it covers nothing above.
+            let beside = Bounds {
+                origin: point(control.right() + GAP, control.center().y - size.height / 2.),
+                size,
+            };
+            if beside.right() <= area.width - EDGE {
+                return beside;
+            }
+            Placement::Above
+        }
+        Placement::Above if wanted.top() < EDGE => Placement::Below,
+        _ => return wanted,
+    };
+    let mut other = ideal(control, size, flipped);
+    if placement == Placement::BelowTrailing {
+        other.origin.x = wanted.origin.x;
+    }
+    other
+}
+
+/// `wanted` moved the least it takes to be inside `area` (inset by
+/// [`EDGE`]) and clear of every bounds in `taken` (by [`GAP`]).
+fn place(wanted: Bounds<Pixels>, taken: &[Bounds<Pixels>], area: Size<Pixels>) -> Bounds<Pixels> {
+    let size = wanted.size;
+    let clamp = |origin: Point<Pixels>| {
+        let max_x = (area.width - size.width - EDGE).max(EDGE);
+        let max_y = (area.height - size.height - EDGE).max(EDGE);
+        Bounds {
+            origin: point(origin.x.clamp(EDGE, max_x), origin.y.clamp(EDGE, max_y)),
+            size,
+        }
+    };
+    let free = |bounds: &Bounds<Pixels>| {
+        let grown = bounds.dilate(GAP / 2.);
+        !taken.iter().any(|t| t.dilate(GAP / 2.).intersects(&grown))
+    };
+    let first = clamp(wanted.origin);
+    if free(&first) {
+        return first;
+    }
+    // Beside, under or over a badge in the way, nearest first; sideways
+    // is preferred (a row of badges stays a row).
+    let distance = |bounds: &Bounds<Pixels>| {
+        let d = bounds.origin - wanted.origin;
+        f32::from(d.x).abs() + 1.5 * f32::from(d.y).abs()
+    };
+    let mut best: Option<Bounds<Pixels>> = None;
+    for t in taken {
+        for origin in [
+            point(t.right() + GAP, wanted.origin.y),
+            point(t.left() - GAP - size.width, wanted.origin.y),
+            point(wanted.origin.x, t.bottom() + GAP),
+            point(wanted.origin.x, t.top() - GAP - size.height),
+        ] {
+            let candidate = clamp(origin);
+            if free(&candidate) && best.is_none_or(|b| distance(&candidate) < distance(&b)) {
+                best = Some(candidate);
+            }
+        }
+    }
+    best.unwrap_or(first)
 }
 
 /// See [`scope`]. Controls render (`RenderOnce`, views) while their parent
@@ -383,6 +553,7 @@ pub struct ShortcutBadge {
     id: ElementId,
     keys: SharedString,
     placement: Placement,
+    icon_only: bool,
 }
 
 impl ShortcutBadge {
@@ -395,26 +566,33 @@ impl ShortcutBadge {
             id: id.into(),
             keys: keys.into(),
             placement,
+            icon_only: false,
         }
+    }
+
+    /// The control has no text of its own: letters show too
+    /// ([`icon_badge`]).
+    pub fn icon_only(mut self) -> Self {
+        self.icon_only = true;
+        self
     }
 }
 
 impl RenderOnce for ShortcutBadge {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let badge = if self.icon_only { icon_badge } else { badge };
         badge(&self.id, &self.keys, self.placement, window, cx)
             .unwrap_or_else(|| div().absolute().into_any_element())
     }
 }
 
-/// Lays its child out in place and paints it later, above the layer and
-/// outside any clipping, like [`gpui::deferred`]; unlike it, only when the
-/// control is on screen (its middle inside the area its ancestors clip to),
-/// so a button scrolled out of a list leaves no badge floating over the
-/// toolbar.
+/// Lays its child (a [`Placed`]) out in place and paints it later, above
+/// the layer and outside any clipping, like [`gpui::deferred`]; unlike it,
+/// only when the control is on screen (its middle inside the area its
+/// ancestors clip to, and it has a size), so a button scrolled out of a
+/// list or folded away leaves no badge floating over the toolbar.
 struct BadgeLayer {
     child: Option<AnyElement>,
-    /// The chip's row is over the control's upper edge, not its lower one.
-    above: bool,
 }
 
 impl Element for BadgeLayer {
@@ -449,15 +627,11 @@ impl Element for BadgeLayer {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        // `bounds` is the chip's row, over one edge of the control: a
-        // point just inside that edge stands for the control.
-        let y = if self.above {
-            bounds.bottom() + px(1.)
-        } else {
-            bounds.top() - px(1.)
-        };
-        let anchor = gpui::point(bounds.center().x, y);
-        if !window.content_mask().bounds.contains(&anchor) {
+        // `bounds` is the control's own box.
+        if bounds.size.width <= px(1.)
+            || bounds.size.height <= px(1.)
+            || !window.content_mask().bounds.contains(&bounds.center())
+        {
             return;
         }
         if let Some(child) = self.child.take() {
@@ -476,6 +650,91 @@ impl Element for BadgeLayer {
         _window: &mut Window,
         _cx: &mut App,
     ) {
+    }
+}
+
+/// A badge as it is drawn, after the panes: its `frame` covers the control
+/// (so its bounds are the control's), and its `chip` is laid out on its own
+/// and put where [`place`] says, among the badges placed before it.
+struct Placed {
+    frame: AnyElement,
+    chip: Option<AnyElement>,
+    placement: Placement,
+    /// The badge's name, so a badge drawn again replaces its own place.
+    key: SharedString,
+    window: AnyWindowHandle,
+}
+
+impl Element for Placed {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.frame.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.frame.prepaint(window, cx);
+        let Some(chip) = self.chip.as_mut() else {
+            return;
+        };
+        let size = chip.layout_as_root(AvailableSpace::min_size(), window, cx);
+        let area = window.viewport_size();
+        let wanted = fitting(bounds, size, self.placement, area);
+        let at = match cx.try_global::<ShortcutHints>() {
+            Some(hints) => {
+                let mut placed = hints.placed.borrow_mut();
+                placed.retain(|(window, key, _)| !(*window == self.window && *key == self.key));
+                let taken: Vec<Bounds<Pixels>> = placed
+                    .iter()
+                    .filter(|(window, _, _)| *window == self.window)
+                    .map(|(_, _, bounds)| *bounds)
+                    .collect();
+                let at = place(wanted, &taken, area);
+                placed.push((self.window, self.key.clone(), at));
+                at
+            }
+            None => wanted,
+        };
+        chip.prepaint_at(at.origin, window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.frame.paint(window, cx);
+        if let Some(chip) = self.chip.as_mut() {
+            chip.paint(window, cx);
+        }
     }
 }
 
@@ -503,6 +762,83 @@ mod tests {
             alt: true,
             ..primary
         }));
+    }
+
+    #[test]
+    fn only_chords_with_the_primary_modifier_get_a_badge() {
+        let primary = crate::keymap::display_keys("cmd-k");
+        assert!(uses_primary(&primary));
+        assert!(uses_primary(&crate::keymap::display_keys("cmd-shift-p")));
+        assert!(!uses_primary("e"));
+        assert!(!uses_primary("g i"));
+        assert!(!uses_primary(""));
+        if !cfg!(windows) {
+            assert_eq!(label("⌘j"), "⌘J");
+            assert_eq!(label("⌃⌘s"), "⌃⌘S");
+            assert_eq!(label("⌘,"), "⌘,");
+            assert_eq!(label("⌘1"), "⌘1");
+        }
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: gpui::size(px(w), px(h)),
+        }
+    }
+
+    #[test]
+    fn badges_sit_at_the_same_spot_of_their_control() {
+        let control = rect(100., 10., 28., 28.);
+        let chip = gpui::size(px(24.), CHIP_HEIGHT);
+        let below = ideal(control, chip, Placement::Below);
+        assert_eq!(below.center().x, control.center().x);
+        assert_eq!(below.top(), control.bottom() - OVERLAP);
+        let above = ideal(control, chip, Placement::Above);
+        assert_eq!(above.bottom(), control.top() + OVERLAP);
+        let row = rect(10., 100., 200., 28.);
+        let trailing = ideal(row, chip, Placement::Trailing);
+        assert_eq!(trailing.right(), row.right() - INSET);
+        assert_eq!(trailing.center().y, row.center().y);
+        // At the foot of the window a badge goes beside its control, or
+        // over it where there is no room beside.
+        let area = gpui::size(px(400.), px(300.));
+        let foot = rect(100., 270., 22., 22.);
+        let beside = fitting(foot, chip, Placement::Below, area);
+        assert_eq!(beside.left(), foot.right() + GAP);
+        assert_eq!(beside.center().y, foot.center().y);
+        let corner = rect(372., 270., 22., 22.);
+        let flipped = fitting(corner, chip, Placement::Below, area);
+        assert!(flipped.bottom() <= corner.top() + OVERLAP);
+    }
+
+    #[test]
+    fn a_badge_keeps_clear_of_the_others_and_inside_the_window() {
+        let area = gpui::size(px(400.), px(300.));
+        let size = gpui::size(px(30.), CHIP_HEIGHT);
+        let first = place(rect(100., 40., 30., 18.), &[], area);
+        assert_eq!(first, rect(100., 40., 30., 18.));
+        // Wanted where the first is: moved the least, beside it.
+        let second = place(rect(110., 40., 30., 18.), &[first], area);
+        assert!(!second.dilate(GAP / 2.).intersects(&first.dilate(GAP / 2.)));
+        assert_eq!(second.origin.y, px(40.));
+        assert_eq!(second.left(), first.right() + GAP);
+        // A third between them goes wherever is nearest and free.
+        let third = place(rect(105., 40., 30., 18.), &[first, second], area);
+        for other in [first, second] {
+            assert!(!third.intersects(&other));
+        }
+        // Past the right edge: pulled back in.
+        let edge = place(
+            Bounds {
+                origin: point(px(390.), px(-10.)),
+                size,
+            },
+            &[],
+            area,
+        );
+        assert_eq!(edge.right(), area.width - EDGE);
+        assert_eq!(edge.top(), EDGE);
     }
 
     #[test]

@@ -355,7 +355,8 @@ impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let badge = match &self.tooltip {
             Some((_, Some(keys))) if !self.disabled => {
-                shortcut_hints::badge(&self.id, keys, Placement::Below, window, cx)
+                // No text of its own: its letter shows too.
+                shortcut_hints::icon_badge(&self.id, keys, Placement::Below, window, cx)
             }
             _ => None,
         };

@@ -4463,11 +4463,9 @@ impl Render for Reader {
                         this.confirm_unsubscribe(window, cx);
                     }),
                 )
-                .on_action(
-                    cx.listener(|this, _: &crate::keymap::BlockSender, window, cx| {
-                        this.confirm_block_current(window, cx);
-                    }),
-                )
+                .on_action(cx.listener(|this, _: &crate::keymap::BlockSender, _, cx| {
+                    this.block_current(cx);
+                }))
                 .on_action(cx.listener(Self::select_next))
                 .on_action(cx.listener(Self::select_prev))
                 .on_action(cx.listener(Self::select_first))

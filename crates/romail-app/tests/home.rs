@@ -375,7 +375,7 @@ fn settings_hide_sections_and_home_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn holding_cmd_shows_the_shortcuts_of_homes_buttons(cx: &mut TestAppContext) {
+fn holding_cmd_shows_no_letter_shortcuts_on_homes_buttons(cx: &mut TestAppContext) {
     let ai = TestAi::new();
     let (_shell, _provider, cx) = open_home(&ai, cx);
     cx.update(|window, _| window.activate_window());
@@ -398,11 +398,16 @@ fn holding_cmd_shows_the_shortcuts_of_homes_buttons(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
+    // Their keys are letters, which do nothing with ⌘ held: no badges.
     for badge in [
         "home-open-canvas-shortcut g b",
         "home-needs-title-all-shortcut g b",
         "home-waiting-title-all-shortcut g w",
     ] {
-        assert!(cx.debug_bounds(badge).is_some(), "{badge} is shown");
+        assert!(cx.debug_bounds(badge).is_none(), "{badge} is not shown");
     }
+    assert!(
+        cx.update(|window, cx| romail_app::ui::components::shortcut_hints::visible(window, cx)),
+        "the hints are up"
+    );
 }

@@ -37,7 +37,7 @@ pub fn chord_display(chord: &str) -> String {
 
 /// `⌘⇧k` → `⌘⇧K`: the letter of a displayed chord with a modifier in
 /// capitals; anything else unchanged.
-fn capitalise_chord(shown: &str) -> String {
+pub(crate) fn capitalise_chord(shown: &str) -> String {
     const MODIFIERS: [char; 4] = ['⌃', '⌥', '⌘', '⇧'];
     let key = shown.trim_start_matches(MODIFIERS);
     let modifiers = &shown[..shown.len() - key.len()];
