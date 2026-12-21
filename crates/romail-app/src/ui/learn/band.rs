@@ -215,12 +215,13 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                     .on_click(move |_, _, cx| close_hub.update(cx, |h, cx| h.clear_note(cx)))
                     .into_any_element(),
             );
+            let (title, detail) = note.band_lines();
             rows.push(row(
                 &theme,
                 "learn-note",
                 IconName::Check,
-                note.line.clone(),
-                String::new(),
+                title,
+                detail,
                 buttons,
                 false,
             ));
@@ -375,10 +376,14 @@ fn row(
     focused: bool,
 ) -> AnyElement {
     let selector = id.to_owned();
+    let title_selector = format!("{id}-title");
     div()
         .id(gpui::SharedString::from(id.to_owned()))
         .debug_selector(move || selector.clone())
         .flex()
+        // When the canvas is too narrow for the text and the buttons on
+        // one line, the buttons go under the text.
+        .flex_wrap()
         .items_center()
         .gap(space::S3)
         .pt(space::S2)
@@ -406,15 +411,17 @@ fn row(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(TEXT_MIN))
                 .flex()
                 .flex_col()
                 .child(
                     div()
+                        .debug_selector(move || title_selector.clone())
                         .text_size(text::SM)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .truncate()
+                        // Up to two lines: a rule is read whole.
+                        .line_clamp(2)
                         .child(title),
                 )
                 .when(!reason.is_empty(), |el| {
@@ -430,6 +437,7 @@ fn row(
         .child(
             div()
                 .flex_none()
+                .ml_auto()
                 .flex()
                 .items_center()
                 .gap(space::S1)
@@ -437,6 +445,9 @@ fn row(
         )
         .into_any_element()
 }
+
+/// The narrowest the text of a row gets before its buttons wrap under it.
+const TEXT_MIN: f32 = 280.;
 
 /// Where the field and the notes start: under the row's text.
 const TEXT_INSET: f32 = 26. + 12.;

@@ -356,18 +356,16 @@ impl Settings {
                 fired(row)
             );
             if row.stats.paused {
-                help.push_str(" Paused: you kept undoing it.");
+                help.push_str(" Paused because you kept undoing it.");
             }
+            // The rule itself, in the normal text colour (a paused one says
+            // so on the right); what can be done with it sits under it.
             rows.push(
-                Row::danger(
-                    RowId::LearnRuleDelete(id),
-                    if confirming {
-                        "Press again to remove this rule".to_owned()
-                    } else {
-                        row.what.clone()
-                    },
+                Row::info(
+                    row.what.clone(),
+                    if row.stats.paused { "Paused" } else { "" },
                 )
-                .help(format!("{help} Press twice to remove.")),
+                .help(help),
             );
             if row.stats.paused {
                 rows.push(Row::button(RowId::LearnRuleResume(id), "Let it run again").indent(1));
@@ -388,6 +386,17 @@ impl Settings {
                         .help(why.clone()),
                 ),
             }
+            rows.push(
+                Row::danger(
+                    RowId::LearnRuleDelete(id),
+                    if confirming {
+                        "Press again to remove this rule"
+                    } else {
+                        "Remove"
+                    },
+                )
+                .indent(1),
+            );
         }
         if !snapshot.preferences.is_empty() {
             rows.push(Row::header("Don't suggest"));

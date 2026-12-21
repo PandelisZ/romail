@@ -252,6 +252,29 @@ impl FeedbackNote {
         }
     }
 
+    /// The note as the band shows it: the rule as its title, what was
+    /// done as the detail line under it ("From now on: X, and to the 15
+    /// conversations you already have" is "X" over "New rule · also done
+    /// to the 15 conversations you already have").
+    pub fn band_lines(&self) -> (String, String) {
+        let Some(rest) = self.line.strip_prefix("From now on: ") else {
+            return (self.line.clone(), String::new());
+        };
+        let (rule, existing) = match rest.split_once(", and to the ") {
+            Some((rule, already)) => (rule, format!(" · also done to the {already}")),
+            None => (rest, String::new()),
+        };
+        let mut chars = rule.chars();
+        let title = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        (
+            title,
+            format!("New rule: from now on, as mail arrives{existing}"),
+        )
+    }
+
     /// "Also apply to the 4 you already have".
     pub fn offer(&self) -> Option<String> {
         match self.existing {

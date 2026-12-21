@@ -2039,17 +2039,29 @@ fn the_learning_page_manages_rules_and_what_not_to_suggest(cx: &mut TestAppConte
     let rules = stack.learn.list_rules().unwrap();
     assert_eq!(rules.len(), 1);
     let id = rules[0].id;
-    let rule_row = row(&settings, &RowId::LearnRuleDelete(id), cx).expect("listed");
-    assert_eq!(
-        rule_row.label,
-        "Archiving mail from deals@shop.example as it arrives"
+    let rule_row = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, cx| {
+            s.rows(cx)
+                .into_iter()
+                .find(|r| r.label == "Archiving mail from deals@shop.example as it arrives")
+        })
+    };
+    let title = rule_row(cx).expect("listed");
+    assert!(
+        !title.is_selectable(),
+        "the rule's line is text, not a button"
     );
-    let help = rule_row.help.clone().unwrap_or_default();
+    assert!(matches!(&title.control, Control::Info(v) if v.is_empty()));
+    let help = title.help.clone().unwrap_or_default();
     assert!(
         help.starts_with("You asked: “always archive mail from deals@shop.example”."),
         "{help}"
     );
     assert!(help.contains("Hasn't fired yet"), "{help}");
+    let remove = row(&settings, &RowId::LearnRuleDelete(id), cx).expect("under it");
+    assert_eq!(remove.label, "Remove");
+    assert_eq!(remove.indent, 1);
+    assert!(matches!(remove.control, Control::Button { danger: true }));
     // The outcome is under the field, with Undo.
     let shown = settings.read_with(cx, |s, cx| {
         s.rows(cx).into_iter().any(|r| {
@@ -2075,10 +2087,13 @@ fn the_learning_page_manages_rules_and_what_not_to_suggest(cx: &mut TestAppConte
     let hub = cx.update(|_, cx| romail_app::ui::learn::hub(cx)).unwrap();
     hub.update(cx, |h, cx| h.refresh(cx));
     cx.run_until_parked();
-    let help = row(&settings, &RowId::LearnRuleDelete(id), cx)
-        .and_then(|r| r.help)
-        .unwrap_or_default();
-    assert!(help.contains("Paused: you kept undoing it."), "{help}");
+    let title = rule_row(cx).expect("still listed");
+    assert!(matches!(&title.control, Control::Info(v) if v == "Paused"));
+    let help = title.help.unwrap_or_default();
+    assert!(
+        help.contains("Paused because you kept undoing it."),
+        "{help}"
+    );
     select(&settings, RowId::LearnRuleResume(id), cx);
     keys(cx, "enter");
     assert!(!romail_learn::stats::is_paused(stack.learn.as_ref(), id));
@@ -2115,4 +2130,5 @@ fn the_learning_page_manages_rules_and_what_not_to_suggest(cx: &mut TestAppConte
     keys(cx, "enter");
     assert!(stack.learn.list_rules().unwrap().is_empty());
     assert!(row(&settings, &RowId::LearnRuleDelete(id), cx).is_none());
+    assert!(rule_row(cx).is_none());
 }

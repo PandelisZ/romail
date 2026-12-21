@@ -288,6 +288,41 @@ fn reasons_read_as_sentences_before_what_follows() {
     assert_eq!(sentence("Really?"), "Really?");
 }
 
+#[test]
+fn an_accepted_rule_reads_whole_in_the_band() {
+    let note = |line: &str| FeedbackNote {
+        id: "s".into(),
+        line: line.into(),
+        resolved: true,
+        undo: Some(Undo::Accept("s".into())),
+        existing: ExistingMail::Offer(15),
+    };
+    assert_eq!(
+        note("From now on: archiving mail from kenji@studio.example as it arrives").band_lines(),
+        (
+            "Archiving mail from kenji@studio.example as it arrives".to_owned(),
+            "New rule: from now on, as mail arrives".to_owned()
+        )
+    );
+    assert_eq!(
+        note(
+            "From now on: archiving mail from kenji@studio.example as it arrives, and to the 15 \
+             conversations you already have"
+        )
+        .band_lines(),
+        (
+            "Archiving mail from kenji@studio.example as it arrives".to_owned(),
+            "New rule: from now on, as mail arrives · also done to the 15 conversations you \
+             already have"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        note("Noted").band_lines(),
+        ("Noted".to_owned(), String::new())
+    );
+}
+
 // ---------------------------------------------------------------------------
 // "Tell Romail what you want instead" in the Canvas band
 // ---------------------------------------------------------------------------
