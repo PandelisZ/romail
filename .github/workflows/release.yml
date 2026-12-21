@@ -1,0 +1,140 @@
+# The only way to publish a Romail release, and the only workflow that uses
+# a Mac. Start it from the Actions tab or with:
+#
+#   gh workflow run release.yml -f version=0.2.6
+#
+# It runs the full test suite on macOS, then scripts/release.sh --publish:
+# version bump commit + tag, Developer ID build, notarization, Sparkle
+# signature, GitHub release, appcast commit.
+#
+# Repository secrets it needs:
+#   MACOS_CERT_P12_BASE64     Developer ID Application certificate + key,
+#                             exported as .p12, base64-encoded
+#   MACOS_CERT_PASSWORD       the .p12 password
+#   APPLE_ID                  Apple ID used for notarization
+#   APPLE_APP_PASSWORD        app-specific password for that Apple ID
+#   SPARKLE_ED_PRIVATE_KEY    Sparkle EdDSA private key
+#                             (vendor/sparkle/bin/generate_keys --account sh.roder.romail -x key.txt)
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish (x.y.z)
+        required: true
+        type: string
+
+permissions:
+  contents: write # version bump, tag, release, appcast commit
+  actions: write # dispatch the Website workflow after the appcast changes
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: test (macOS)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+          cache-on-failure: true
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # nextest (with retries for the wall-clock tests); appkit_main_thread
+      # has its own harness and needs the real main thread, so cargo test.
+      - name: Test
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          cargo nextest run --workspace --profile release
+          cargo test -p romail-platform --test appkit_main_thread
+          cargo test --workspace --doc
+      - name: Vendored Sparkle matches upstream
+        run: scripts/appcast/fetch-sparkle.sh --check
+
+  publish:
+    name: build, sign, notarize, publish
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run the Release workflow on main (got ${{ github.ref }})"
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # build number = commit count; release notes since the last tag
+      - name: Toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-release
+      - name: dmgbuild (installer window)
+        run: python3 -m pip install --user --break-system-packages dmgbuild && echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+      - name: Signing keychain
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD APPLE_ID APPLE_APP_PASSWORD SPARKLE_ED_PRIVATE_KEY; do
+            [[ -n "${!name}" ]] || { echo "::error::secret $name is not set"; exit 1; }
+          done
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046 # one keychain path per word
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          xcrun notarytool store-credentials romail-notary \
+            --apple-id "$APPLE_ID" --team-id 7UNZ734ZYN --password "$APPLE_APP_PASSWORD" \
+            --keychain "$KEYCHAIN"
+          umask 077
+          printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle-ed.key"
+          echo "NOTARY_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "SPARKLE_ED_KEY_FILE=$RUNNER_TEMP/sparkle-ed.key" >> "$GITHUB_ENV"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/release.sh "$VERSION" --publish --yes
+      # Pushes made with GITHUB_TOKEN do not trigger workflows, so the site
+      # (which serves appcast.xml) is rebuilt explicitly.
+      - name: Rebuild the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/sparkle-ed.key"
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true

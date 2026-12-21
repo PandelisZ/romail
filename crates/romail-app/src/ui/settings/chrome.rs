@@ -13,10 +13,12 @@ use super::rows::RowId;
 use super::{Page, StartAt};
 use crate::keymap::{
     BringAllToFront, CopyThreadLink, CustomizeShortcuts, CustomizeSidebar, EditConnection,
-    GoToContacts, GoToOutbox, GoToSnoozed, GoToWaiting, HideApp, HideOthers, MailToKeep,
-    MakeDefaultMailApp, ManageBlockedSenders, ManageFilters, Minimize, RetryAllFailed, ShowAbout,
-    ShowAll, ToggleBackfillPaused, ToggleOpenAtLogin, ToggleSidebar, VacationResponder, Zoom,
+    GoToContacts, GoToOutbox, GoToSnoozed, GoToWaiting, MailToKeep, MakeDefaultMailApp,
+    ManageBlockedSenders, ManageFilters, Minimize, RetryAllFailed, ShowAbout, ToggleBackfillPaused,
+    ToggleOpenAtLogin, ToggleSidebar, VacationResponder, Zoom,
 };
+#[cfg(target_os = "macos")]
+use crate::keymap::{HideApp, HideOthers, ShowAll};
 use crate::state::AppState;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::help::local::with_shell;
@@ -267,9 +269,13 @@ pub fn copy_thread_links(cx: &mut App) {
 
 pub fn install_global_actions(cx: &mut App) {
     // ---- A4: the Romail and Window menus ----
-    cx.on_action(|_: &HideApp, cx| cx.hide());
-    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    // App hiding is AppKit-only; elsewhere these menu actions do nothing.
+    #[cfg(target_os = "macos")]
+    {
+        cx.on_action(|_: &HideApp, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    }
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
     cx.on_action(|_: &Minimize, cx| in_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_window(cx, |window, _| window.zoom_window()));

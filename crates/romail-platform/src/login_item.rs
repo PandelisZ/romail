@@ -72,6 +72,7 @@ fn from_raw(raw: isize) -> LoginItemStatus {
 }
 
 /// Whether this process runs from an `.app` bundle with an identifier.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn in_app_bundle(bundle_path: Option<&str>, bundle_id: Option<&str>) -> bool {
     bundle_path.is_some_and(|p| p.trim_end_matches('/').ends_with(".app"))
         && bundle_id.is_some_and(|id| !id.trim().is_empty())

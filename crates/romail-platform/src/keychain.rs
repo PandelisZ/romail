@@ -12,6 +12,7 @@ use romail_core::mcp::SecretStore;
 /// [`SecretStore`] in the user's login Keychain.
 #[derive(Clone, Debug)]
 pub struct KeychainSecretStore {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     service: String,
 }
 
