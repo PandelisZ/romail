@@ -13,6 +13,7 @@
 //! | `composer`        | writing mail                           | composer       |
 //! | `contact_sheet`   | one person's CRM record (any pane)     | contacts       |
 //! | `command_palette` | `cmd-k`                                | palette        |
+//! | `quick_prompt`    | `cmd-p`: search or ask the assistant   | AI             |
 //! | `search`          | `/`                                    | search         |
 //! | `ai_panel`        | `cmd-j`                                | AI             |
 //! | `learn`           | activity log, heartbeat, suggestions   | AI             |
@@ -32,6 +33,7 @@ pub mod contact_sheet;
 pub mod help;
 pub mod learn;
 pub mod onboarding;
+pub mod quick_prompt;
 pub mod reader;
 pub mod search;
 pub mod settings;

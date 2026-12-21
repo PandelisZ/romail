@@ -26,6 +26,12 @@ actions!(
         AcceptSuggestion,
         /// `cmd-alt-r` in the composer: rewrite the selection with AI.
         RewriteSelection,
+        /// `enter` in the quick prompt: search, ask or open (`ui::quick_prompt`).
+        PromptSubmit,
+        /// `cmd-enter` in the quick prompt: show the results in the list.
+        PromptShowAll,
+        /// `cmd-.` in the quick prompt: stop the assistant.
+        PromptStop,
     ]
 );
 
@@ -34,6 +40,10 @@ pub mod context {
     pub const SEARCH_BAR: &str = "SearchBar";
     /// The composer wrapped with AI assistance (`ai_panel::compose`).
     pub const AI_ASSIST: &str = "AiAssist";
+    /// The quick prompt (`cmd-p`).
+    pub const QUICK_PROMPT: &str = "QuickPrompt";
+    /// The quick prompt's result rows, when they have the keyboard.
+    pub const QUICK_PROMPT_RESULTS: &str = "QuickPromptResults";
 }
 
 /// One overlay-local shortcut, for the help overlay.
@@ -49,6 +59,7 @@ pub const GROUP_SEARCH: &str = "In search";
 pub const GROUP_PALETTE: &str = "In the command palette";
 pub const GROUP_AI_PANEL: &str = "In the AI panel";
 pub const GROUP_AI_COMPOSER: &str = "AI in the composer";
+pub const GROUP_QUICK_PROMPT: &str = "In the quick prompt";
 
 /// Every overlay-local shortcut. Rows whose keys are handled by an existing
 /// global action in a narrower place (for example `escape`) are listed too,
@@ -93,6 +104,23 @@ pub fn local_shortcuts() -> Vec<LocalShortcut> {
             "Stop, or discard the suggestion",
             GROUP_AI_COMPOSER,
         ),
+        row(
+            "enter",
+            "Search, ask the assistant, or open the result",
+            GROUP_QUICK_PROMPT,
+        ),
+        row("shift-enter", "New line", GROUP_QUICK_PROMPT),
+        row("cmd-enter", "Show all in the list", GROUP_QUICK_PROMPT),
+        row(
+            "up",
+            "Earlier prompt (in an empty field)",
+            GROUP_QUICK_PROMPT,
+        ),
+        row("down", "To the results", GROUP_QUICK_PROMPT),
+        row("j", "Next result", GROUP_QUICK_PROMPT),
+        row("k", "Previous result", GROUP_QUICK_PROMPT),
+        row("cmd-.", "Stop the assistant", GROUP_QUICK_PROMPT),
+        row("escape", "Stop, or close", GROUP_QUICK_PROMPT),
     ]
 }
 
@@ -105,6 +133,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     let search_field = Some("SearchBar > TextInput");
     let ai_field = Some("AiPanel > TextInput");
     let assist = Some(context::AI_ASSIST);
+    let prompt_field = Some("QuickPrompt > TextInput");
+    let prompt = Some(context::QUICK_PROMPT);
+    let results = Some(context::QUICK_PROMPT_RESULTS);
     vec![
         KeyBinding::new("tab", CompleteToken, search_field),
         KeyBinding::new("cmd-enter", SearchServer, search_field),
@@ -113,6 +144,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-enter", OpenSelected, ai_field),
         KeyBinding::new("alt-enter", AcceptSuggestion, assist),
         KeyBinding::new("alt-cmd-r", RewriteSelection, assist),
+        KeyBinding::new("enter", PromptSubmit, prompt_field),
+        KeyBinding::new("cmd-enter", PromptShowAll, prompt),
+        KeyBinding::new("cmd-.", PromptStop, prompt),
+        KeyBinding::new("j", SelectNext, results),
+        KeyBinding::new("k", SelectPrev, results),
     ]
 }
 

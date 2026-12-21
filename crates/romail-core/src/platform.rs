@@ -314,7 +314,7 @@ pub struct PrintMessage {
     pub attachments: Vec<String>,
 }
 
-/// A conversation prepared for printing / "Save as PDF" (`cmd-p`). Built by
+/// A conversation prepared for printing / "Save as PDF" (`cmd-shift-p`). Built by
 /// the reader from the thread it shows (expanded messages only, or all).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintDocument {

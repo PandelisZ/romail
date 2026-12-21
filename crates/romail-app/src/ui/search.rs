@@ -218,6 +218,34 @@ pub fn restore_prior_view(cx: &mut App) -> bool {
     true
 }
 
+/// Show `query` in the thread list as a committed search: remembered in
+/// the history, noted for learning, and with the view it replaces kept for
+/// `escape` ([`restore_prior_view`]). Also the quick prompt's "Show all in
+/// list". An empty query goes back to the inbox.
+pub fn show_in_list(query: &str, cx: &mut App) {
+    let query = query.trim().to_owned();
+    let mailbox = AppState::mailbox(cx);
+    if !query.is_empty() {
+        crate::ui::learn::note_search(&query, cx);
+        let store = AppState::store(cx);
+        let remembered = query.clone();
+        cx.background_spawn(async move {
+            history::record(store.as_ref(), &remembered).ok();
+        })
+        .detach();
+        // Remember where the user was, unless that was itself a search.
+        let prior = {
+            let mailbox = mailbox.read(cx);
+            (!matches!(mailbox.query().view, MailboxView::Search(_)))
+                .then(|| (mailbox.query().clone(), mailbox.open_thread().cloned()))
+        };
+        if let Some(prior) = prior {
+            cx.set_global(PriorView(Some(prior)));
+        }
+    }
+    mailbox.update(cx, |mailbox, cx| mailbox.search(&query, cx));
+}
+
 /// Open the search bar in natural-language mode. The shell's `AiSearch`
 /// handler should call this.
 pub fn open_ai_search(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
@@ -778,27 +806,7 @@ impl SearchBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let query = query.trim().to_owned();
-        if !query.is_empty() {
-            crate::ui::learn::note_search(&query, cx);
-            let store = AppState::store(cx);
-            let remembered = query.clone();
-            cx.background_spawn(async move {
-                history::record(store.as_ref(), &remembered).ok();
-            })
-            .detach();
-            // Remember where the user was, unless that was itself a search.
-            let prior = {
-                let mailbox = self.mailbox.read(cx);
-                (!matches!(mailbox.query().view, MailboxView::Search(_)))
-                    .then(|| (mailbox.query().clone(), mailbox.open_thread().cloned()))
-            };
-            if let Some(prior) = prior {
-                cx.set_global(PriorView(Some(prior)));
-            }
-        }
-        self.mailbox
-            .update(cx, |mailbox, cx| mailbox.search(&query, cx));
+        show_in_list(query, cx);
         cx.emit(DismissEvent);
         match open {
             Some(key) => open_thread(&self.mailbox, key, window, cx),

@@ -2385,7 +2385,7 @@ impl Reader {
                     "reader-print",
                     IconName::File,
                     "Print or save as PDF",
-                    "cmd-p",
+                    "cmd-shift-p",
                     Box::new(crate::keymap::Print),
                 ),
                 false,

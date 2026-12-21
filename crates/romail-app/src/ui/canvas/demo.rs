@@ -14,11 +14,12 @@ use romail_canvas::blocks::{
     SenderEntry, Span, StatItem, ThreadSnapshot, TimelineItem, TimelineKind, Tone,
 };
 use romail_canvas::doc::{BlockId, Position};
-use romail_canvas::fake::{FakeCanvas, Script};
+use romail_canvas::fake::{FakeCanvas, Responder, Script, ScriptedAction};
 use romail_canvas::{Canvas, CanvasOp, LocalDay, RunId, RunKind};
 use romail_core::canvas::CanvasMailAction;
 use romail_core::mutation::MailAction;
-use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
+use romail_core::query::{AccountScope, MailboxView, PageRequest, ThreadQuery};
+use romail_core::service::MailService;
 use romail_core::store::MailStore;
 use romail_core::{Account, Result, ThreadSummary, Timestamp};
 use std::collections::BTreeMap;
@@ -554,6 +555,195 @@ pub fn ask_answer(threads: &[ThreadSummary], accounts: &[Account]) -> Vec<Block>
     blocks
 }
 
+/// Words that say nothing about which mail is meant.
+const DEMO_STOP_WORDS: &[&str] = &[
+    "the",
+    "and",
+    "for",
+    "from",
+    "about",
+    "all",
+    "any",
+    "everything",
+    "this",
+    "that",
+    "these",
+    "those",
+    "with",
+    "week",
+    "month",
+    "today",
+    "yesterday",
+    "last",
+    "emails",
+    "email",
+    "mail",
+    "messages",
+    "message",
+    "conversations",
+    "find",
+    "show",
+    "what",
+    "which",
+    "who",
+    "when",
+    "where",
+    "how",
+    "are",
+    "was",
+    "were",
+    "have",
+    "has",
+    "there",
+    "please",
+    "can",
+    "you",
+    "me",
+    "my",
+    "mine",
+    "need",
+    "needs",
+    "list",
+    "search",
+    "get",
+    "into",
+    "out",
+    "of",
+    "to",
+];
+
+/// How the scripted demo agent answers an ask: "archive …" or "trash …"
+/// finds the inbox conversations the other words name and does it, with
+/// undo; any other question lists the conversations its words find; when
+/// nothing matches, [`ask_answer`]. Nothing here is a model: it is the
+/// demo's stand-in, on the demo mailboxes only.
+pub fn responder(store: Arc<dyn MailStore>) -> Responder {
+    Arc::new(move |prompt: &str| demo_script(store.as_ref(), prompt))
+}
+
+fn demo_script(store: &dyn MailStore, prompt: &str) -> Option<Script> {
+    let accounts = store.list_accounts().ok()?;
+    let lower = prompt.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let trash = matches!(words.first(), Some(&("trash" | "delete")));
+    let act = trash || words.first() == Some(&"archive");
+    let terms: Vec<&str> = words
+        .iter()
+        .skip(usize::from(act))
+        .copied()
+        .filter(|w| w.len() > 2 && !DEMO_STOP_WORDS.contains(w))
+        .collect();
+    let mut found: Vec<ThreadSummary> = Vec::new();
+    for term in terms {
+        let query = ThreadQuery::new(AccountScope::All, MailboxView::Search(term.to_owned()));
+        let Ok(page) = store.list_threads(&query, &PageRequest::top(8)) else {
+            continue;
+        };
+        for thread in page.threads {
+            // Archive and Trash take what is in the inbox.
+            let eligible = !act
+                || thread
+                    .label_ids
+                    .iter()
+                    .any(|label| label.as_str() == romail_core::system_labels::INBOX);
+            if eligible && found.len() < 4 && !found.iter().any(|t| t.key == thread.key) {
+                found.push(thread);
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let count = found.len();
+    let noun = if count == 1 {
+        "conversation"
+    } else {
+        "conversations"
+    };
+    let embeds = found.iter().map(|thread| Block::ThreadEmbed {
+        thread: mail_ref(thread, &accounts),
+        snapshot: snapshot(thread),
+        note: Vec::new(),
+        actions: vec![EmbedAction::Open, EmbedAction::Reply],
+    });
+    if !act {
+        let mut blocks = vec![Block::Paragraph {
+            text: vec![
+                Span::plain("Found "),
+                bold(format!("{count} {noun}")),
+                Span::plain(" that match."),
+            ],
+        }];
+        blocks.extend(embeds);
+        return Some(Script::Answer(blocks));
+    }
+    let keys: Vec<_> = found.iter().map(|t| t.key.clone()).collect();
+    let (done, tool, apply, undo) = if trash {
+        (
+            "Moved to Trash",
+            "trash",
+            MailAction::Trash {
+                threads: keys.clone(),
+            },
+            MailAction::Untrash {
+                threads: keys.clone(),
+            },
+        )
+    } else {
+        (
+            "Archived",
+            "archive",
+            MailAction::Archive {
+                threads: keys.clone(),
+            },
+            MailAction::Unarchive {
+                threads: keys.clone(),
+            },
+        )
+    };
+    let summary = format!("{done} {count} {noun}");
+    let record = ActionRecord::Mail(CanvasMailAction {
+        tool: tool.into(),
+        account: found.first().map(|t| t.key.account_id),
+        summary: summary.clone(),
+        threads: keys
+            .iter()
+            .map(|k| (k.account_id, k.thread_id.clone()))
+            .collect(),
+        undo: vec![undo],
+        draft: None,
+        ok: true,
+        error: None,
+    });
+    let mut blocks = vec![Block::Paragraph {
+        text: vec![Span::plain(format!("{summary}."))],
+    }];
+    blocks.extend(embeds);
+    Some(Script::Act(
+        blocks,
+        vec![ScriptedAction {
+            apply: vec![apply],
+            record,
+        }],
+    ))
+}
+
+/// Make the scripted canvas answer asks from the demo mail ([`responder`])
+/// and apply what it does, and its undo, through `service`.
+pub fn script_asks(
+    fake: &FakeCanvas,
+    store: Arc<dyn MailStore>,
+    service: Option<Arc<dyn MailService>>,
+) {
+    fake.set_responder(Some(responder(store)));
+    if let Some(service) = service {
+        fake.set_mail_service(service);
+    }
+}
+
 /// A demo engine for `--demo`: install it, then seed today's briefing in
 /// the background from the app's (demo) store. Returns the engine so the
 /// caller can keep a handle for shutdown.
@@ -561,11 +751,14 @@ pub fn install_demo(cx: &mut gpui::App) -> Arc<FakeCanvas> {
     let fake = Arc::new(FakeCanvas::new());
     super::install(fake.clone(), cx);
     let store = crate::state::AppState::store(cx);
+    let service = crate::state::AppState::service(cx);
     let seeding = fake.clone();
     cx.background_spawn(async move {
         if let Err(error) = seed(&seeding, store.as_ref(), super::model::today()) {
             tracing::warn!(%error, "canvas demo: seeding failed");
         }
+        // After seeding: its default scripts would drop the responder.
+        script_asks(&seeding, store, Some(service));
     })
     .detach();
     fake
@@ -578,6 +771,11 @@ pub fn install_demo_blocking(cx: &mut gpui::App) -> Arc<FakeCanvas> {
     if let Err(error) = seed(&fake, store.as_ref(), super::model::today()) {
         tracing::warn!(%error, "canvas demo: seeding failed");
     }
+    script_asks(
+        &fake,
+        store.clone(),
+        Some(crate::state::AppState::service(cx)),
+    );
     super::install(fake.clone(), cx);
     fake
 }

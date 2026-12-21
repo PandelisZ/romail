@@ -130,6 +130,7 @@ pub fn build_sections() -> Vec<HelpSection> {
         local::GROUP_PALETTE,
         local::GROUP_AI_PANEL,
         local::GROUP_AI_COMPOSER,
+        local::GROUP_QUICK_PROMPT,
     ] {
         let rows: Vec<HelpRow> = local::local_shortcuts()
             .into_iter()
@@ -516,6 +517,7 @@ mod tests {
             local::GROUP_SEARCH,
             local::GROUP_AI_PANEL,
             local::GROUP_AI_COMPOSER,
+            local::GROUP_QUICK_PROMPT,
             "Text editing",
         ] {
             assert!(titles.contains(expected), "missing section {expected}");

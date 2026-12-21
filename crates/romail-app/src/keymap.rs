@@ -71,6 +71,9 @@ actions!(
         OpenSettings,
         ShowHelp,
         ToggleCommandPalette,
+        /// `cmd-p`: the quick prompt, a floating bar to search mail or ask
+        /// the assistant (`ui::quick_prompt`).
+        ToggleQuickPrompt,
         ToggleAiPanel,
         /// The Assistant panel's close button (audit A13); no key of its
         /// own (`cmd-j` closes the focused panel).
@@ -199,7 +202,7 @@ actions!(
         GoToContacts,
         /// `shift-r`: reply inline, under the message in the reader.
         ReplyInline,
-        /// `cmd-p`: print the conversation / save it as PDF.
+        /// `cmd-shift-p`: print the conversation / save it as PDF.
         Print,
         /// Unsubscribe from the open message's mailing list (asks first).
         Unsubscribe,
@@ -562,6 +565,7 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             "Command palette",
             Application
         ),
+        shortcut!("cmd-p", None, ToggleQuickPrompt, "Quick prompt", Ai),
         shortcut!("cmd-j", None, ToggleAiPanel, "AI panel", Ai),
         shortcut!("cmd-r", None, SyncNow, "Sync now", Application),
         shortcut!(
@@ -714,7 +718,7 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
             Actions
         ),
         shortcut!(
-            "cmd-p",
+            "cmd-shift-p",
             LIST_OR_READER,
             Print,
             "Print / save as PDF",
@@ -1399,6 +1403,7 @@ mod tests {
             ("c", "romail::Compose"),
             ("/", "romail::Search"),
             ("cmd-k", "romail::ToggleCommandPalette"),
+            ("cmd-p", "romail::ToggleQuickPrompt"),
             ("g i", "romail::GoToInbox"),
             ("g s", "romail::GoToStarred"),
             ("g d", "romail::GoToDrafts"),
@@ -1528,7 +1533,7 @@ mod tests {
             ("g o", GoToOutbox.name()),
             ("g c", GoToContacts.name()),
             ("shift-r", ReplyInline.name()),
-            ("cmd-p", Print.name()),
+            ("cmd-shift-p", Print.name()),
             ("cmd-shift-enter", SendLater.name()),
             ("cmd-b", FormatBold.name()),
             ("cmd-i", FormatItalic.name()),

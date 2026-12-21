@@ -34,6 +34,7 @@
 
 pub mod compose;
 pub mod context;
+pub mod handoff;
 pub mod markdown;
 pub mod run;
 pub mod stream;

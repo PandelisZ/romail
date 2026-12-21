@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `h` / `shift-h` | snooze… / bring back now |
 //! | `m` | mute / unmute |
-//! | `cmd-p` | print or save as PDF |
+//! | `cmd-shift-p` | print or save as PDF |
 //! | `b` | the sender of the current message: history, conversations, block |
 //! | `alt-r` | retry the change that failed |
 //!
@@ -46,7 +46,7 @@ use std::sync::Arc;
 struct GlobalPrinter(Arc<dyn Printer>);
 impl Global for GlobalPrinter {}
 
-/// Use `printer` for `cmd-p` (the app registers the AppKit one; tests a
+/// Use `printer` for `cmd-shift-p` (the app registers the AppKit one; tests a
 /// recorder). Without a call the AppKit printer is used.
 pub fn set_printer(cx: &mut App, printer: Arc<dyn Printer>) {
     cx.set_global(GlobalPrinter(printer));
@@ -109,7 +109,7 @@ pub fn build_print_document(
     }
 }
 
-/// `cmd-p`: print the conversation `key` (or save it as a PDF from the
+/// `cmd-shift-p`: print the conversation `key` (or save it as a PDF from the
 /// print panel). Works from the list as well as from the reader.
 pub fn print_thread(key: ThreadKey, cx: &mut App) {
     let service = AppState::service(cx);

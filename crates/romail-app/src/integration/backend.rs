@@ -797,7 +797,10 @@ impl Backend {
         let scripted = self.demo.is_some()
             && (self.demo_canvas == DemoCanvas::Scripted || !canvas_stack::agent_ready(&config));
         let handle = if scripted {
-            CanvasHandle::Scripted(canvas_stack::scripted_demo(self.store.as_ref()))
+            CanvasHandle::Scripted(canvas_stack::scripted_demo(
+                self.store.clone(),
+                Some(Arc::new(self.service.clone())),
+            ))
         } else {
             match canvas_stack::open_engine(
                 &config,
