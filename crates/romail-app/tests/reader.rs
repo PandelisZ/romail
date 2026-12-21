@@ -118,6 +118,10 @@ struct TestService {
     /// Give `html_thread` one unread message per entry (copies of its last
     /// one), each with its own HTML (over `html_body`).
     html_bodies: Option<Vec<Arc<String>>>,
+    /// Every conversation gets `html_body` (on its newest message).
+    html_everywhere: bool,
+    /// Every `load_thread`, in order.
+    loads: Mutex<Vec<ThreadKey>>,
     /// Give `html_thread` this many unread messages (copies of its last
     /// one), each with `html_body`: a long conversation.
     thread_messages: Option<usize>,
@@ -149,6 +153,8 @@ impl TestService {
             html_body: None,
             html_thread: Mutex::new(None),
             html_bodies: None,
+            html_everywhere: false,
+            loads: Mutex::new(Vec::new()),
             thread_messages: None,
             render_time: Mutex::new(None),
             display_body: None,
@@ -194,6 +200,7 @@ impl MailService for TestService {
         if self.fail_loads.load(Ordering::SeqCst) {
             return Err(Error::Config("the network is unreachable".into()));
         }
+        self.loads.lock().unwrap().push(key.clone());
         let mut detail = self.inner.load_thread(key)?;
         if let Some(parts) = &self.corpus_parts {
             for entry in &mut detail.messages {
@@ -221,7 +228,7 @@ impl MailService for TestService {
             }
         }
         if let Some(html) = &self.html_body
-            && self.html_thread.lock().unwrap().as_ref() == Some(key)
+            && (self.html_everywhere || self.html_thread.lock().unwrap().as_ref() == Some(key))
             && let Some(last) = detail.messages.last_mut()
         {
             last.body = Some(MessageBody {
@@ -4119,6 +4126,8 @@ const TINY_PNG: &[u8] = &[
 #[derive(Default)]
 struct FakeRemote {
     asked: Mutex<Vec<String>>,
+    /// Asked for ahead of time (`fetch_background`: warming).
+    early: Mutex<Vec<String>>,
 }
 
 impl RemoteFetch for FakeRemote {
@@ -4131,11 +4140,23 @@ impl RemoteFetch for FakeRemote {
         reply.try_send(Ok(TINY_PNG.to_vec())).ok();
         receiver
     }
+
+    fn fetch_background(
+        &self,
+        url: &str,
+    ) -> romail_core::async_channel::Receiver<romail_core::Result<Vec<u8>>> {
+        self.early.lock().unwrap().push(url.to_owned());
+        self.fetch(url)
+    }
 }
 
 impl FakeRemote {
     fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
+    }
+
+    fn early(&self) -> Vec<String> {
+        self.early.lock().unwrap().clone()
     }
 }
 
@@ -5336,4 +5357,683 @@ fn mail_nested_too_deep_is_readable_until_the_designed_switch_asks_for_it(cx: &m
         cx.update(|_, cx| romail_app::persist::get(cx).slow_layouts)
             .is_empty()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Warming: the conversations next to the open one are made ready to show
+// ---------------------------------------------------------------------------
+
+use romail_app::ui::reader::warm::{SETTLE, WARM_AHEAD};
+
+/// A newsletter: two images the mail sizes (fetched ahead of time when
+/// remote images are on); a tracking pixel, an image of no size and two
+/// sized ones that are not seen (never fetched ahead); and a `data:` image.
+fn warm_html() -> String {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(TINY_PNG);
+    format!(
+        "<!doctype html><html><body><h1>Weekly news</h1><p>Read all about it.</p>\
+         <img src=\"{HERO}\" width=\"300\" height=\"150\" alt=\"Hero\">\
+         <img src=\"{WIDE}\" width=\"400\" alt=\"Wide\">\
+         <img src=\"{PIXEL}\" width=\"1\" height=\"1\">\
+         <img src=\"{BARE}\">\
+         <img src=\"{HIDDEN}\" width=\"300\" height=\"150\" style=\"display:none\">\
+         <div style=\"width:0;height:0;overflow:hidden\"><img src=\"{TUCKED}\" width=\"300\" height=\"150\"></div>\
+         <img src=\"data:image/png;base64,{data}\" width=\"8\" height=\"4\">\
+         <p><a href=\"https://shop.example/\">Shop</a></p></body></html>"
+    )
+}
+
+const HERO: &str = "https://cdn.example/hero.png";
+const WIDE: &str = "https://cdn.example/wide.png";
+const PIXEL: &str = "https://tracker.example/open.gif";
+const BARE: &str = "https://tracker.example/bare.gif";
+/// Sized, but hidden.
+const HIDDEN: &str = "https://tracker.example/hidden.gif";
+/// Sized, inside a box of no size.
+const TUCKED: &str = "https://tracker.example/tucked.gif";
+
+/// HTML mail in every conversation, shown as designed (dark appearance:
+/// darkened), the keyboard in the list on its first row.
+fn open_warming(
+    configure: impl FnOnce(&mut TestService),
+    cx: &mut TestAppContext,
+) -> (
+    Fixture,
+    Arc<FakeRemote>,
+    Vec<ThreadKey>,
+    &mut VisualTestContext,
+) {
+    open_warming_saved(configure, None, cx)
+}
+
+/// [`open_warming`], with `saved` as the `ui-state.json` read at launch.
+fn open_warming_saved(
+    configure: impl FnOnce(&mut TestService),
+    saved: Option<romail_app::persist::UiState>,
+    cx: &mut TestAppContext,
+) -> (
+    Fixture,
+    Arc<FakeRemote>,
+    Vec<ThreadKey>,
+    &mut VisualTestContext,
+) {
+    let html = Arc::new(warm_html());
+    let (fixture, cx) = open_with_saved(
+        |service| {
+            service.html_body = Some(html.clone());
+            service.html_everywhere = true;
+            configure(service);
+        },
+        saved,
+        // Warming never waits for the layout engine (another layout holding
+        // it means "not now"), so no other test may lay out meanwhile.
+        true,
+        cx,
+    );
+    let remote = Arc::new(FakeRemote::default());
+    cx.update(|_, cx| install_remote(remote.clone(), cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    set_reading(cx, |reading| {
+        *reading = romail_core::config::ReadingConfig::default()
+    });
+    let inbox: Vec<ThreadKey> = inbox_details(&fixture.provider)
+        .iter()
+        .map(|detail| detail.summary.key.clone())
+        .collect();
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(open_key(&fixture.reader, cx).as_ref(), Some(&inbox[0]));
+    (fixture, remote, inbox, cx)
+}
+
+/// The cursor rests: warming runs to the end.
+fn settle(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(SETTLE + Duration::from_millis(10));
+    cx.run_until_parked();
+}
+
+fn open_key(reader: &Entity<Reader>, cx: &mut VisualTestContext) -> Option<ThreadKey> {
+    reader.read_with(cx, |reader, _| {
+        reader
+            .thread()
+            .map(|thread| thread.detail.summary.key.clone())
+    })
+}
+
+/// Press `key` and draw the frame it causes, and nothing else: no
+/// background work runs (`keys` would run everything to the end).
+fn press_only(cx: &mut VisualTestContext, key: &'static str) {
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+    });
+}
+
+/// The index of the newest message of conversation `key`.
+fn last_of(fixture: &Fixture, key: &ThreadKey) -> usize {
+    fixture.provider.load_thread(key).unwrap().messages.len() - 1
+}
+
+fn loads_of(service: &TestService, key: &ThreadKey) -> usize {
+    service
+        .loads
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|loaded| *loaded == key)
+        .count()
+}
+
+fn image_rect(layout: &romail_html::Layout, wanted: &str) -> Option<romail_html::Rect> {
+    layout.items.iter().find_map(|item| match item {
+        romail_html::Item::Image { src, rect, .. } if src == wanted => Some(*rect),
+        _ => None,
+    })
+}
+
+/// The next conversations down the list (and the one just left) are made
+/// ready while the cursor rests; moving to one shows it finished in the
+/// very next frame: loaded, laid out with its images' sizes, images
+/// decoded, darkened, drawn at its height. Nothing is loaded again.
+#[gpui::test]
+fn moving_to_a_warmed_conversation_shows_it_finished_in_the_first_frame(cx: &mut TestAppContext) {
+    let (fixture, remote, inbox, cx) = open_warming(|_| {}, cx);
+    let reader = fixture.reader.clone();
+    keys(cx, "j");
+    assert_eq!(open_key(&reader, cx).as_ref(), Some(&inbox[1]));
+    // Nothing is warmed while the cursor moves.
+    assert!(remote.early().is_empty());
+    settle(cx);
+
+    // The next ten down the list, and the one just left.
+    let warmed = reader.read_with(cx, |reader, _| reader.warmed());
+    assert_eq!(warmed.len(), WARM_AHEAD + 1, "{warmed:?}");
+    assert_eq!(warmed[0], inbox[2]);
+    assert!(warmed.contains(&inbox[0]));
+    assert!(warmed.contains(&inbox[11]));
+    assert!(!warmed.contains(&inbox[12]));
+    assert!(!reader.read_with(cx, |reader, _| reader.is_warming()));
+    // Ahead of time only the images the mail sizes: never the pixel, nor
+    // the image of no size, and each conversation loaded once.
+    let early = remote.early();
+    assert!(early.iter().any(|url| url == HERO), "{early:?}");
+    assert!(early.iter().any(|url| url == WIDE), "{early:?}");
+    assert!(
+        !early
+            .iter()
+            .any(|url| [PIXEL, BARE, HIDDEN, TUCKED].contains(&url.as_str())),
+        "{early:?}"
+    );
+    assert_eq!(loads_of(&fixture.service, &inbox[2]), 1);
+    let last = last_of(&fixture, &inbox[2]);
+    let (warm_layout, warm_dark) = reader.read_with(cx, |reader, _| {
+        let (layout, dark) = reader
+            .warmed_layout(&inbox[2], last)
+            .expect("its page is warmed");
+        (layout, dark)
+    });
+    let warm_dark = warm_dark.expect("darkened ahead of time");
+
+    // `j`: the first frame is the finished one.
+    let asked_before = remote.asked().len();
+    press_only(cx, "j");
+    let (shown, loading, layout, images, painted) = reader.read_with(cx, |reader, _| {
+        (
+            reader
+                .thread()
+                .map(|thread| thread.detail.summary.key.clone()),
+            reader.is_loading(),
+            reader.designed_layout(last),
+            reader.designed_images(last),
+            reader.designed_painted(last),
+        )
+    });
+    assert_eq!(shown.as_ref(), Some(&inbox[2]));
+    assert!(!loading, "no loading state");
+    let layout = layout.expect("laid out in the first frame");
+    // The warmed page itself, laid out with the images' sizes: `wide.png`
+    // (400 wide, no height) has its bitmap's 2:1 shape.
+    assert!(Arc::ptr_eq(&layout, &warm_layout));
+    let wide = image_rect(&layout, WIDE).expect("wide.png is drawn");
+    assert_eq!((wide.width, wide.height), (400., 200.));
+    for src in [HERO, WIDE] {
+        assert!(
+            matches!(images.get(src), Some(ImageState::Ready(_))),
+            "{src}: {images:?}"
+        );
+    }
+    assert!(
+        images
+            .iter()
+            .any(|(src, state)| src.starts_with("data:") && matches!(state, ImageState::Ready(_))),
+        "{images:?}"
+    );
+    // Darkened ahead of time, not in this frame.
+    let (painted, _) = painted.expect("painted");
+    assert!(Arc::ptr_eq(&painted, &warm_dark));
+    // Drawn as tall as its layout: no placeholder.
+    let page = cx
+        .debug_bounds("message-designed")
+        .expect("drawn in the first frame");
+    assert!(
+        (f32::from(page.size.height) - layout.height).abs() <= 1.,
+        "{page:?} vs {}",
+        layout.height
+    );
+    assert!((f32::from(page.size.width) - layout.width).abs() <= 0.5);
+    assert_eq!(loads_of(&fixture.service, &inbox[2]), 1, "not loaded again");
+    assert_eq!(reader.read_with(cx, |reader, _| reader.warm_hits()), 1);
+
+    // Opened: what was left for opening (the pixel, the image of no size)
+    // loads now, as on any open.
+    cx.run_until_parked();
+    let asked = remote.asked();
+    assert!(
+        asked[asked_before..].iter().any(|url| url == PIXEL),
+        "{asked:?}"
+    );
+    assert!(
+        asked[asked_before..].iter().any(|url| url == BARE),
+        "{asked:?}"
+    );
+
+    // Back up: the one just left was kept, and is instant too.
+    press_only(cx, "k");
+    assert_eq!(open_key(&reader, cx).as_ref(), Some(&inbox[1]));
+    assert!(!reader.read_with(cx, |reader, _| reader.is_loading()));
+    let back = last_of(&fixture, &inbox[1]);
+    assert!(reader.read_with(cx, |reader, _| reader.designed_layout(back).is_some()));
+    assert_eq!(reader.read_with(cx, |reader, _| reader.warm_hits()), 2);
+}
+
+/// With "Load remote images" off nothing remote is fetched ahead of time
+/// (nor on opening); the message's own `data:` image is still ready.
+#[gpui::test]
+fn nothing_remote_is_fetched_ahead_when_remote_images_are_off(cx: &mut TestAppContext) {
+    let (fixture, remote, inbox, cx) = open_warming(|_| {}, cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.load_remote_images = false);
+    // (The first conversation was shown with remote images on.)
+    let asked = remote.asked().len();
+    keys(cx, "j");
+    settle(cx);
+    assert!(reader.read_with(cx, |reader, _| reader.warmed().contains(&inbox[2])));
+    assert!(remote.early().is_empty(), "{:?}", remote.early());
+    assert_eq!(remote.asked().len(), asked, "{:?}", remote.asked());
+
+    press_only(cx, "j");
+    let last = last_of(&fixture, &inbox[2]);
+    let images = reader.read_with(cx, |reader, _| reader.designed_images(last));
+    assert!(
+        images
+            .iter()
+            .any(|(src, state)| src.starts_with("data:") && matches!(state, ImageState::Ready(_))),
+        "{images:?}"
+    );
+    for src in [HERO, WIDE, PIXEL, BARE] {
+        assert!(
+            matches!(images.get(src), Some(ImageState::Blocked)),
+            "{src}: {images:?}"
+        );
+    }
+    cx.run_until_parked();
+    assert_eq!(remote.asked().len(), asked, "{:?}", remote.asked());
+
+    // Turned back on: what was warmed under the old setting is not used.
+    set_reading(cx, |reading| reading.load_remote_images = true);
+    let hits = reader.read_with(cx, |reader, _| reader.warm_hits());
+    keys(cx, "j");
+    assert_eq!(reader.read_with(cx, |reader, _| reader.warm_hits()), hits);
+}
+
+/// Warming marks nothing read and logs nothing as seen: only what the
+/// reader shows counts.
+#[gpui::test]
+fn warming_marks_nothing_read_and_logs_no_views(cx: &mut TestAppContext) {
+    use romail_app::integration::learning::LearningStack;
+    use romail_core::learn::{ActivityFilter, ActivityKind, LearningStore as _};
+
+    let (fixture, _remote, inbox, cx) = open_warming(|_| {}, cx);
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = romail_core::config::AppConfig {
+        paths: romail_core::config::Paths::at(dir.path()),
+        ..Default::default()
+    };
+    config.learning.record = true;
+    let learn = Arc::new(romail_learn::memstore::MemoryLearningStore::new());
+    let stack = Arc::new(LearningStack::new(
+        learn.clone(),
+        fixture.provider.store(),
+        fixture.provider.service(),
+        None,
+        Arc::new(parking_lot::RwLock::new(config)),
+        None,
+        Arc::new(|| false),
+    ));
+    cx.update(|_, cx| {
+        romail_app::ui::learn::install(
+            romail_app::ui::learn::LearnDeps {
+                stack: stack.clone(),
+                notify: Arc::new(|_| false),
+                clock: Arc::new(romail_core::Timestamp::now),
+                launch_delay: Duration::from_secs(3600),
+            },
+            cx,
+        );
+    });
+    // In front, as when the user reads (seeing counts only then).
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let unread_before: Vec<bool> = inbox
+        .iter()
+        .map(|key| summary_unread(&fixture.provider, key))
+        .collect();
+    assert!(
+        unread_before[2..12].iter().any(|unread| *unread),
+        "the warmed conversations include unread ones"
+    );
+
+    keys(cx, "j");
+    // Long enough on it to count as seen once left.
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(cx);
+    let warmed = fixture.reader.read_with(cx, |reader, _| reader.warmed());
+    assert!(warmed.len() >= WARM_AHEAD, "{warmed:?}");
+    for (index, key) in inbox.iter().enumerate().skip(2).take(WARM_AHEAD) {
+        assert!(warmed.contains(key));
+        assert_eq!(
+            summary_unread(&fixture.provider, key),
+            unread_before[index],
+            "warming {index} changed whether it is read"
+        );
+    }
+    // Leave inbox[1] for inbox[2]: inbox[1] was seen.
+    keys(cx, "j");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    stack.recorder.flush();
+    let seen: Vec<romail_core::ThreadId> = learn
+        .list_activity(&ActivityFilter {
+            kind: Some(ActivityKind::Seen),
+            limit: 1000,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| record.thread)
+        .collect();
+    assert!(
+        seen.contains(&inbox[1].thread_id),
+        "what was shown counts: {seen:?}"
+    );
+    for key in &inbox[3..12] {
+        assert!(
+            !seen.contains(&key.thread_id),
+            "a warmed conversation was logged as seen: {seen:?}"
+        );
+        assert_eq!(
+            summary_unread(&fixture.provider, key),
+            unread_before[inbox.iter().position(|k| k == key).unwrap()]
+        );
+    }
+}
+
+/// Warmed conversations stay within their budget: the farthest go first,
+/// and only conversations near the cursor are kept.
+#[gpui::test]
+fn warmed_conversations_stay_within_their_budget(cx: &mut TestAppContext) {
+    let (fixture, _remote, inbox, cx) = open_warming(|_| {}, cx);
+    let reader = fixture.reader.clone();
+    keys(cx, "j");
+    settle(cx);
+    let (all, count) =
+        reader.read_with(cx, |reader, _| (reader.warm_bytes(), reader.warmed().len()));
+    assert!(all > 0 && count == WARM_AHEAD + 1);
+    let budget = all * 4 / count;
+    reader.update(cx, |reader, _| reader.set_warm_budget(budget));
+    let nearest = |cx: &mut VisualTestContext| {
+        let upcoming = fixture
+            .shell
+            .read_with(cx, |shell, cx| shell.mailbox().read(cx).upcoming().to_vec());
+        let warmed = reader.read_with(cx, |reader, _| reader.warmed());
+        assert_eq!(warmed[..], upcoming[..warmed.len()], "the nearest are kept");
+        warmed
+    };
+    assert!(reader.read_with(cx, |reader, _| reader.warm_bytes()) <= budget);
+    let kept = nearest(cx);
+    assert!(kept.len() < count && kept.len() >= 2, "{kept:?}");
+
+    // On down the list: still within it, the nearest kept, nothing far
+    // behind.
+    for _ in 0..3 {
+        keys(cx, "j");
+        settle(cx);
+        assert!(reader.read_with(cx, |reader, _| reader.warm_bytes()) <= budget);
+        nearest(cx);
+    }
+    let kept = nearest(cx);
+    assert_eq!(open_key(&reader, cx).as_ref(), Some(&inbox[4]));
+    assert!(!kept.contains(&inbox[0]) && !kept.contains(&inbox[1]));
+    // Room for nothing: nothing is kept.
+    reader.update(cx, |reader, _| reader.set_warm_budget(0));
+    keys(cx, "j");
+    settle(cx);
+    assert!(reader.read_with(cx, |reader, _| reader.warmed().is_empty()));
+    assert_eq!(reader.read_with(cx, |reader, _| reader.warm_bytes()), 0);
+}
+
+/// A new pane width lays the open conversation out again first and the
+/// warmed ones once the pane has settled; moving then still shows a page
+/// laid out at the width it is drawn at.
+#[gpui::test]
+fn warmed_pages_follow_the_pane_width(cx: &mut TestAppContext) {
+    let (fixture, _remote, inbox, cx) = open_warming(|_| {}, cx);
+    let reader = fixture.reader.clone();
+    keys(cx, "j");
+    settle(cx);
+    let last = last_of(&fixture, &inbox[2]);
+    let before = reader
+        .read_with(cx, |reader, _| reader.warmed_layout(&inbox[2], last))
+        .unwrap()
+        .0
+        .width;
+    cx.simulate_resize(size(px(1500.), px(800.)));
+    settle(cx);
+    let after = reader
+        .read_with(cx, |reader, _| reader.warmed_layout(&inbox[2], last))
+        .unwrap()
+        .0
+        .width;
+    assert!(after > before + 100., "{before} -> {after}");
+    press_only(cx, "j");
+    let layout = reader
+        .read_with(cx, |reader, _| reader.designed_layout(last))
+        .expect("laid out in the first frame");
+    let page = cx.debug_bounds("message-designed").expect("drawn");
+    assert!(
+        (f32::from(page.size.width) - layout.width).abs() <= 0.5,
+        "laid out at {} for a page {} wide",
+        layout.width,
+        page.size.width
+    );
+}
+
+/// Key press to the finished reader (laid out, images decoded) for a
+/// warmed conversation and a cold one, corpus mail shown as designed in
+/// every conversation, text measured by CoreText. Remote images come from
+/// memory, so "cold" leaves out the network entirely. Prints its numbers:
+///
+/// ```text
+/// cargo test -p romail-app --release --test reader warm_switch_time -- --nocapture --ignored
+/// ```
+#[test]
+#[ignore = "a measurement; run by hand"]
+fn warm_switch_time_of_designed_mail() {
+    fn run(cx: &mut TestAppContext, name: &'static str) {
+        let (parsed, _) = corpus(name);
+        let dir = temp_dir("warm-switch");
+        let (fixture, cx) = open_with(
+            |service| {
+                service.corpus_body = Some(parsed.body.clone());
+                service.corpus_parts = Some(parsed.attachments.clone());
+                service.attachments_dir = Some(dir.clone());
+            },
+            cx,
+        );
+        let remote = Arc::new(FakeRemote::default());
+        cx.update(|_, cx| install_remote(remote.clone(), cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        set_reading(cx, |reading| {
+            *reading = romail_core::config::ReadingConfig::default()
+        });
+        fixture.shell.update_in(cx, |shell, window, cx| {
+            shell.focus_pane(Pane::ThreadList, window, cx)
+        });
+        cx.run_until_parked();
+        let reader = fixture.reader.clone();
+        // Laid out, nothing loading (images left for opening aside: the
+        // ones warming never fetches early).
+        let finished = |cx: &mut VisualTestContext| {
+            reader.read_with(cx, |reader, _| {
+                let Some(thread) = reader.thread() else {
+                    return (false, 0);
+                };
+                let last = thread.messages.len() - 1;
+                let laid = reader.designed_layout(last).is_some();
+                let loading = reader
+                    .designed_images(last)
+                    .values()
+                    .filter(|state| matches!(state, ImageState::Loading))
+                    .count();
+                (laid && !reader.is_loading(), loading)
+            })
+        };
+        let median = |times: &mut Vec<Duration>| {
+            times.sort();
+            ms(times[times.len() / 2])
+        };
+        // Cold: nothing warmed; the key press, then everything it starts.
+        reader.update(cx, |reader, _| reader.set_warm_budget(0));
+        keys(cx, "j");
+        let mut cold = Vec::new();
+        let mut cold_first = 0;
+        for _ in 0..8 {
+            let started = Instant::now();
+            press_only(cx, "j");
+            if !finished(cx).0 {
+                cold_first += 1;
+            }
+            cx.run_until_parked();
+            cold.push(started.elapsed());
+            assert!(finished(cx).0, "{name}: cold");
+        }
+        // Warm: the cursor rests between presses (as when reading).
+        reader.update(cx, |reader, _| {
+            reader.set_warm_budget(romail_app::ui::reader::warm::BUDGET_BYTES)
+        });
+        keys(cx, "j");
+        settle(cx);
+        let mut warm = Vec::new();
+        let mut left = 0;
+        for _ in 0..8 {
+            let started = Instant::now();
+            press_only(cx, "j");
+            warm.push(started.elapsed());
+            let (done, loading) = finished(cx);
+            assert!(done, "{name}: warm, first frame");
+            left = left.max(loading);
+            cx.run_until_parked();
+            settle(cx);
+        }
+        let hits = reader.read_with(cx, |reader, _| reader.warm_hits());
+        eprintln!(
+            "{name}: key to finished frame, cold {:.1} ms (unfinished first frames {cold_first}/8), \
+             warm {:.1} ms (finished in the first frame, {hits} hits, at most {left} images \
+             left for opening), median of 8",
+            median(&mut cold),
+            median(&mut warm),
+        );
+    }
+    with_real_text_system("warm_switch_marketing", |cx| {
+        run(cx, "10-marketing-heavy-tables-html.eml")
+    });
+    with_real_text_system("warm_switch_newsletter", |cx| {
+        run(cx, "01-newsletter-substack.eml")
+    });
+    with_real_text_system("warm_switch_cid", |cx| {
+        run(cx, "17b-inline-cid-images-html-only.eml")
+    });
+}
+
+/// In the readable view too: a warmed conversation's inline (`cid:`)
+/// pictures are decoded ahead of time and drawn in the first frame.
+#[gpui::test]
+fn the_readable_views_inline_pictures_are_warmed_too(cx: &mut TestAppContext) {
+    let (parsed, _) = corpus("17b-inline-cid-images-html-only.eml");
+    let dir = temp_dir("warm-inline-images");
+    let (fixture, cx) = open_with(
+        |service| {
+            service.corpus_body = Some(parsed.body.clone());
+            service.corpus_parts = Some(parsed.attachments.clone());
+            service.attachments_dir = Some(dir.clone());
+        },
+        cx,
+    );
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx)
+    });
+    cx.run_until_parked();
+    let inbox: Vec<ThreadKey> = inbox_details(&fixture.provider)
+        .iter()
+        .map(|detail| detail.summary.key.clone())
+        .collect();
+    keys(cx, "j");
+    settle(cx);
+    let fetched = fixture.service.fetched.lock().unwrap().len();
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.warmed().contains(&inbox[2]))
+    );
+
+    press_only(cx, "j");
+    let newest = fixture
+        .provider
+        .load_thread(&inbox[2])
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .message
+        .id
+        .clone();
+    let counts = fixture.reader.read_with(cx, |reader, _| {
+        assert!(!reader.is_loading());
+        assert!(!reader.shows_designed(last_of(&fixture, &inbox[2])));
+        reader
+            .inline_pictures(&newest)
+            .map(|p| (p.ready_count(), p.failed_count(), p.pending_count()))
+    });
+    assert_eq!(counts, Some((3, 0, 0)), "decoded before the key press");
+    assert!(cx.debug_bounds("body-picture").is_some(), "drawn");
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.service.fetched.lock().unwrap().len(),
+        fetched,
+        "nothing fetched again"
+    );
+}
+
+#[gpui::test]
+fn a_message_known_to_be_too_slow_is_not_warmed(cx: &mut TestAppContext) {
+    // The newest message of the second conversation down the list was too
+    // slow to lay out in an earlier session.
+    let provider = DemoProvider::with_size(60);
+    let slow_thread = inbox_details(&provider)[2].summary.key.clone();
+    let newest = provider
+        .load_thread(&slow_thread)
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .message
+        .clone();
+    let saved = romail_app::persist::UiState {
+        slow_layouts: vec![format!("{}/{}", newest.account_id, newest.id)],
+        ..Default::default()
+    };
+    let (fixture, _remote, inbox, cx) = open_warming_saved(|_| {}, Some(saved), cx);
+    assert_eq!(inbox[2], slow_thread);
+    let reader = fixture.reader.clone();
+    keys(cx, "j");
+    settle(cx);
+    let (warmed, slow, next) = reader.read_with(cx, |reader, _| {
+        (
+            reader.warmed(),
+            reader
+                .warmed_layout(&inbox[2], last_of(&fixture, &inbox[2]))
+                .is_some(),
+            reader
+                .warmed_layout(&inbox[3], last_of(&fixture, &inbox[3]))
+                .is_some(),
+        )
+    });
+    // The conversation is warmed (its body is ready), but not that
+    // message's page: no layout is spent on it.
+    assert!(warmed.contains(&inbox[2]), "{warmed:?}");
+    assert!(!slow, "a page too slow to lay out is not laid out ahead");
+    assert!(next, "the others are");
+
+    press_only(cx, "j");
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.is_loading());
+        let last = last_of(&fixture, &inbox[2]);
+        assert!(!reader.shows_designed(last));
+        assert!(reader.designed_too_slow(last));
+        assert!(reader.designed_layout(last).is_none());
+    });
 }

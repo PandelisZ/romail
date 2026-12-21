@@ -355,6 +355,9 @@ pub struct ThreadList {
     /// Pages whose last read failed (not retried until asked).
     failed: HashSet<usize>,
     selected: usize,
+    /// The way the cursor last moved: 1 down the list, -1 up. The reader
+    /// warms more conversations that way ([`Mailbox::upcoming`]).
+    travel: isize,
     /// The thread the cursor was last seen on; the cursor follows it when
     /// rows shift underneath.
     cursor_key: Option<ThreadKey>,
@@ -464,6 +467,7 @@ impl ThreadList {
             in_flight: HashSet::new(),
             failed: HashSet::new(),
             selected: 0,
+            travel: 1,
             cursor_key: None,
             wanted: HashSet::new(),
             detached: false,
@@ -1367,12 +1371,39 @@ impl ThreadList {
         }
         self.cursor_key = key.clone();
         let keep_open = self.detached;
+        let upcoming = self.upcoming();
         self.mailbox.update(cx, |mailbox, cx| {
             mailbox.set_cursor(key.clone(), cx);
             if !(keep_open && mailbox.open_thread().is_some()) {
+                // Before the reader is told: it keeps what it warmed for
+                // these (and for the cursor row) and drops the rest.
+                mailbox.set_upcoming(upcoming, cx);
                 mailbox.set_open_thread(key, cx);
             }
         });
+    }
+
+    /// The loaded conversations around the cursor, nearest first: the next
+    /// [`WARM_AHEAD`] the way the cursor last moved and
+    /// [`WARM_BEHIND`] the other way ([`Mailbox::upcoming`]).
+    fn upcoming(&self) -> Vec<ThreadKey> {
+        use crate::ui::reader::warm::{WARM_AHEAD, WARM_BEHIND};
+        let at = self.selected as isize;
+        let way = if self.travel < 0 { -1 } else { 1 };
+        // Next, the one just left (likely wanted back soon), then on the
+        // way the cursor moves, then further back.
+        let mut ahead = (1..=WARM_AHEAD as isize).map(|n| at + n * way);
+        let mut behind = (1..=WARM_BEHIND as isize).map(|n| at - n * way);
+        let mut steps: Vec<isize> = Vec::with_capacity(WARM_AHEAD + WARM_BEHIND);
+        steps.extend(ahead.next());
+        steps.extend(behind.next());
+        steps.extend(ahead);
+        steps.extend(behind);
+        steps
+            .into_iter()
+            .filter(|ix| *ix >= 0 && (*ix as usize) < self.total)
+            .filter_map(|ix| self.row(ix as usize).map(|thread| thread.key.clone()))
+            .collect()
     }
 
     /// Something other than the cursor changed what the reader shows: put
@@ -1402,8 +1433,11 @@ impl ThreadList {
                 self.range = None;
                 self.selected = index;
                 self.cursor_key = Some(open.clone());
-                self.mailbox
-                    .update(cx, |mailbox, cx| mailbox.set_cursor(Some(open), cx));
+                let upcoming = self.upcoming();
+                self.mailbox.update(cx, |mailbox, cx| {
+                    mailbox.set_cursor(Some(open), cx);
+                    mailbox.set_upcoming(upcoming, cx);
+                });
                 self.reveal = Some(index);
                 cx.emit(ThreadListEvent::CursorMoved(index));
             }
@@ -1425,6 +1459,7 @@ impl ThreadList {
         self.detached = false;
         self.idle_loads.clear();
         if index != self.selected {
+            self.travel = if index > self.selected { 1 } else { -1 };
             let entered = self.entered_section(self.selected, index, cx);
             self.selected = index;
             cx.emit(ThreadListEvent::CursorMoved(index));
