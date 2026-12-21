@@ -88,13 +88,18 @@ fn undo_works_from_the_line_by_click_and_by_z(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx, 1440.);
     let total = list_len(&shell, cx);
 
-    // By click.
+    // By click: the conversation comes back and the reader shows it.
+    let archived = support::cursor_thread(&shell, cx).key;
     keys(cx, "e");
     assert_eq!(list_len(&shell, cx), total - 1);
     let undo = bounds(cx, "toast-action");
     cx.simulate_click(undo.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(list_len(&shell, cx), total, "undone by the link");
+    let open = shell.read_with(cx, |shell, cx| {
+        shell.mailbox().read(cx).open_thread().cloned()
+    });
+    assert_eq!(open, Some(archived), "reopened");
     assert_eq!(toasts(&shell, cx), ["Undone: Archived"]);
 
     // By key.

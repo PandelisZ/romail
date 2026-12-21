@@ -321,6 +321,17 @@ impl Shell {
                     }
                 },
             ),
+            // An undo brought an archived (trashed, moved…) conversation
+            // back: put the user back on it.
+            cx.subscribe_in(
+                &mailbox,
+                window,
+                |this, _, event: &crate::state::MailboxEvent, window, cx| {
+                    if let crate::state::MailboxEvent::Restored(restored) = event {
+                        this.reopen_restored(restored, window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &sidebar,
                 window,
@@ -968,6 +979,45 @@ impl Shell {
                 cx,
             );
         } else if self.overlay.is_none() {
+            self.focus_pane(Pane::Reader, window, cx);
+        }
+    }
+
+    /// After an undo brought conversations back ("Archived", `z`): the one
+    /// that was under the cursor opens in the reader and the list selects
+    /// it and scrolls to it ([`Self::reveal_conversation`]); a multi-selection
+    /// is checked again. A search keeps its results; elsewhere the list
+    /// switches views only if the conversation is not in this one. On the
+    /// Canvas, its card simply comes back and the Canvas stays.
+    pub fn reopen_restored(
+        &mut self,
+        restored: &crate::state::Restored,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_open && self.panes_shown(window, cx).contains(&Pane::Canvas) {
+            return;
+        }
+        let key = restored.first.clone();
+        let search = matches!(self.mailbox.read(cx).query().view, MailboxView::Search(_));
+        self.mailbox.update(cx, |mailbox, cx| {
+            if !restored.selection.is_empty() {
+                mailbox.set_selection(restored.selection.clone(), cx);
+            }
+            mailbox.set_open_thread(Some(key.clone()), cx);
+        });
+        let within = if search {
+            RevealIn::CurrentView
+        } else {
+            RevealIn::AnyView
+        };
+        self.reveal_conversation(key, within, cx);
+        // The list or the reader keeps the keyboard (where the user was);
+        // from anywhere else, the reader takes it.
+        if !matches!(
+            self.focused_pane(window, cx),
+            Some(Pane::ThreadList | Pane::Reader)
+        ) {
             self.focus_pane(Pane::Reader, window, cx);
         }
     }
