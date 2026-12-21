@@ -122,8 +122,11 @@ notarization check (offline Keychain lookup of `romail-notary`), zip
 (`ditto`) and signed DMG (`hdiutil`), EdDSA signature (throwaway key in a
 dry run) verified with `sign_update --verify`, release notes with SHA-256
 sums, `appcast.xml` with the new item, and the publish commands it would
-run. `--publish` runs only in the Release workflow
-(`.github/workflows/release.yml`; it refuses outside GitHub Actions) and
+run. `--publish` runs in the Release workflow
+(`.github/workflows/release.yml`), or on a Mac that holds the signing
+certificate, the `romail-notary` profile and the Sparkle key in its login
+Keychain with `--publish --local` (an explicit opt-in; nothing secret leaves
+the machine). Elsewhere it refuses. It also
 refuses unless the tree is clean on `main`, asks for the version as confirmation (or `--yes`), bumps and tags,
 notarizes + staples when the profile exists, signs with the real key,
 pushes, creates the GitHub release with the zip and DMG, and only then

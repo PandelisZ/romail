@@ -1,9 +1,14 @@
 #!/bin/bash
 # Build, sign and package a RumoMail release; optionally publish it.
 #
-#   scripts/release.sh <version> [--build <n>] [--dry-run | --publish [--yes]]
+#   scripts/release.sh <version> [--build <n>] [--dry-run | --publish [--yes] [--local]]
 #                      [--skip-build] [--sign <identity>] [--team-id <TEAMID>]
 #                      [--notes <file>] [--keychain-key] [--out <dir>]
+#
+# Publishing normally runs in the Release workflow (GitHub Actions). --local
+# publishes from this Mac instead, signing with the Developer ID certificate,
+# the "romail-notary" profile and the Sparkle key in the login Keychain
+# (none of which leave the machine). It is an explicit opt-in.
 #
 # DRY RUN IS THE DEFAULT. A dry run does every local step and nothing that
 # leaves the machine or changes the repository:
@@ -60,6 +65,7 @@ VERSION=""
 BUILD=""
 MODE="dry-run"
 YES=0
+LOCAL=0
 SKIP_BUILD=0
 SIGN=""
 TEAM_ID="7UNZ734ZYN"
@@ -74,6 +80,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run) MODE="dry-run"; shift ;;
         --publish) MODE="publish"; shift ;;
         --yes) YES=1; shift ;;
+        --local) LOCAL=1; shift ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --sign) SIGN="$2"; shift 2 ;;
         --team-id) TEAM_ID="$2"; shift 2 ;;
@@ -121,8 +128,8 @@ step "1. preconditions"
 DIRTY="$(git -C "$ROOT" status --porcelain)"
 BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 if [[ "$MODE" == "publish" ]]; then
-    [[ "${GITHUB_ACTIONS:-}" == "true" ]] \
-        || die "releases are published by the Release workflow only: gh workflow run release.yml -f version=$VERSION"
+    [[ "${GITHUB_ACTIONS:-}" == "true" || "$LOCAL" == 1 ]] \
+        || die "releases are published by the Release workflow (gh workflow run release.yml -f version=$VERSION), or from this Mac with --local"
     [[ -z "$DIRTY" ]] || die "the working tree is not clean"
     [[ "$BRANCH" == "main" || "$BRANCH" == release/* ]] || die "publish from main or a release/* branch (on $BRANCH)"
     git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG exists"
