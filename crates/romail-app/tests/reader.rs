@@ -4575,12 +4575,12 @@ fn printing_a_darkened_message_uses_its_original_colours(cx: &mut TestAppContext
     set_reading(cx, |reading| reading.full_html = true);
     redraw(cx);
     assert!(reader.read_with(cx, |reader, _| reader.designed_darkened(last)));
-    keys(cx, "cmd-p");
+    keys(cx, "cmd-shift-p");
     // The same conversation printed from light mode, with nothing darkened.
     cx.update(|_, cx| romail_app::theme::Theme::set_mode(romail_app::theme::ThemeMode::Light, cx));
     redraw(cx);
     assert!(!reader.read_with(cx, |reader, _| reader.designed_darkened(last)));
-    keys(cx, "cmd-p");
+    keys(cx, "cmd-shift-p");
     let printed = printer.printed.lock().unwrap().clone();
     assert_eq!(printed.len(), 2);
     // The print-out is built from the message itself, never from the
