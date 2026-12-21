@@ -6,6 +6,42 @@
     <description>Updates for Romail</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.5</title>
+      <pubDate>Mon, 21 Dec 2026 13:04:06 GMT</pubDate>
+      <sparkle:version>145</sparkle:version>
+      <sparkle:shortVersionString>0.2.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.2.5&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Release 0.2.5&lt;/li&gt;
+&lt;li&gt;Warming yields the layout engine and finds slow mail ahead of time&lt;/li&gt;
+&lt;li&gt;Merge fixes: Blocks undo doesn&amp;#x27;t reopen; Settings › Accounts shows the new account keys&lt;/li&gt;
+&lt;li&gt;Hold-cmd: letters back on icon-only buttons, 600 ms hold, gear badge beside it&lt;/li&gt;
+&lt;li&gt;Warming: use every address of mine (aliases) and drop warmed pages when they change&lt;/li&gt;
+&lt;li&gt;Warm the conversations next to the cursor so moving there is instant&lt;/li&gt;
+&lt;li&gt;Sender identities: From picker, aliases count as me, Settings › Accounts&lt;/li&gt;
+&lt;li&gt;Block sender gets a key: shift-b, no question, z undoes it&lt;/li&gt;
+&lt;li&gt;Gmail-style j/k in the reader; Canvas e test&lt;/li&gt;
+&lt;li&gt;Cmd-1 for All accounts, account keys in sidebar order, calmer hold-cmd badges&lt;/li&gt;
+&lt;li&gt;Stop a mail with deeply nested tables from hanging layout&lt;/li&gt;
+&lt;li&gt;Reader key hints say what the keys do&lt;/li&gt;
+&lt;li&gt;Sender identities: model, store v11, Gmail send-as import, From and Reply-To on send&lt;/li&gt;
+&lt;li&gt;Undo puts the user back on what it restored&lt;/li&gt;
+&lt;li&gt;Move action confirmations into the status bar; errors float calmly&lt;/li&gt;
+&lt;li&gt;Vendor litehtml-sys 0.2.5 unmodified (crates.io source)&lt;/li&gt;
+&lt;li&gt;Run the website build and deploy on BoxDuty runners (#1)&lt;/li&gt;
+&lt;li&gt;Appcast: Romail 0.2.4&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.2.5.dmg, open it and drag Romail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;5ca271d33a9279cbb4f5d46b32d2ab6e5e9b163cb48a6d6129773f170c85df78  Romail-0.2.5.zip&lt;/p&gt;
+&lt;p&gt;def31c5e92b6901d1100ee41ff5f300ef4edae8b936971cd3c3e72d035763a3f  Romail-0.2.5.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.2.5</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.2.5/Romail-0.2.5.zip" length="28277589" type="application/octet-stream" sparkle:edSignature="ZeJ4UF0LJCgOCNzDDS+KLRuh3CXUu8N5F16s5BYxLBEi0PCKDYiHR8XbY2t8Z+DO4ddl6rTS8m3cFEmOF9V0AQ==" />
+    </item>
+    <item>
       <title>Version 0.2.4</title>
       <pubDate>Mon, 21 Dec 2026 11:11:55 GMT</pubDate>
       <sparkle:version>122</sparkle:version>
