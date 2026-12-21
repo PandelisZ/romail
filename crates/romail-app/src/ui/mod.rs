@@ -23,6 +23,7 @@
 pub mod a11y;
 pub mod accounts;
 pub mod ai_panel;
+pub mod block;
 pub mod canvas;
 pub mod chrome;
 pub mod command_palette;

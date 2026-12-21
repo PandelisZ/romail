@@ -1534,3 +1534,68 @@ fn under_a_dialog_only_the_dialogs_buttons_show_their_keys(cx: &mut TestAppConte
         "the toolbar under the dialog does not"
     );
 }
+
+// ---- block sender ----
+
+fn blocked_senders(provider: &DemoProvider) -> Vec<String> {
+    provider
+        .list_blocked_senders(AccountScope::All)
+        .unwrap()
+        .into_iter()
+        .map(|sender| sender.email)
+        .collect()
+}
+
+#[gpui::test]
+fn shift_b_blocks_the_sender_from_the_list_or_the_reader_and_z_undoes_it(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    assert!(blocked_senders(&provider).is_empty());
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+    let thread = cursor_thread(&shell, cx);
+    let me = provider
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|account| account.id == thread.key.account_id)
+        .unwrap()
+        .email
+        .to_lowercase();
+    let sender = thread
+        .participants
+        .iter()
+        .rev()
+        .map(|p| p.email.to_lowercase())
+        .find(|email| *email != me)
+        .expect("someone wrote");
+    let inbox = list_len(&shell, cx);
+
+    // In the list: no question, the cursor conversation's sender.
+    keys(cx, "shift-b");
+    assert_eq!(overlay(&shell, cx), None, "nothing to answer");
+    assert_eq!(blocked_senders(&provider), vec![sender.clone()]);
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.starts_with("Blocked")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+    assert!(
+        list_len(&shell, cx) < inbox,
+        "their Inbox conversations went to Trash"
+    );
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+
+    // `z` undoes both.
+    keys(cx, "z");
+    assert!(blocked_senders(&provider).is_empty(), "unblocked");
+    assert_eq!(list_len(&shell, cx), inbox, "and back in the Inbox");
+
+    // In the reader: the sender of the message it shows.
+    keys(cx, "enter");
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::Reader));
+    keys(cx, "shift-b");
+    assert_eq!(blocked_senders(&provider).len(), 1);
+    keys(cx, "z");
+    assert!(blocked_senders(&provider).is_empty());
+}

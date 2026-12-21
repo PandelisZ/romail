@@ -2286,10 +2286,11 @@ impl Render for Shell {
                     reader.confirm_unsubscribe(window, cx);
                 });
             }))
-            .on_action(cx.listener(|this, _: &km::BlockSender, window, cx| {
-                this.reader_dialog(window, cx, |reader, window, cx| {
-                    reader.confirm_block_current(window, cx);
-                });
+            // `B` from the list: the sender of each checked conversation,
+            // else of the one under the cursor; `z` undoes it.
+            .on_action(cx.listener(|this, _: &km::BlockSender, _, cx| {
+                let targets = this.mailbox.read(cx).action_targets();
+                crate::ui::block::block_senders_of(&this.mailbox, targets, cx);
             }))
             .on_action(cx.listener(|this, _: &km::ToggleVip, _, cx| {
                 this.toggle_vip(cx);

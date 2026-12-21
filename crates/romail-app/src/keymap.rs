@@ -738,6 +738,14 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("h", LIST_OR_READER, Snooze, "Snooze…", Actions),
         shortcut!("shift-h", LIST_OR_READER, Unsnooze, "Unsnooze", Actions),
         shortcut!("m", LIST_OR_READER, ToggleMute, "Mute / unmute", Actions),
+        // No question asked: `z` undoes it.
+        shortcut!(
+            "shift-b",
+            LIST_OR_READER,
+            BlockSender,
+            "Block sender",
+            Actions
+        ),
         shortcut!(
             "=",
             LIST_OR_READER,
@@ -901,7 +909,6 @@ pub fn palette_commands() -> Vec<Shortcut> {
             "Unsubscribe from this list…",
             Actions
         ),
-        shortcut!("", None, BlockSender, "Block this sender…", Actions),
         shortcut!(
             "",
             None,
@@ -1606,6 +1613,7 @@ mod tests {
             ("shift-r", ReplyInline.name()),
             ("cmd-shift-p", Print.name()),
             ("cmd-shift-enter", SendLater.name()),
+            ("shift-b", BlockSender.name()),
             ("cmd-b", FormatBold.name()),
             ("cmd-i", FormatItalic.name()),
             ("cmd-u", FormatUnderline.name()),

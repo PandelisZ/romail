@@ -813,10 +813,13 @@ fn round_three_commands_are_listed_with_their_keys_and_run(cx: &mut TestAppConte
         "Retry all failed changes",
         "Change app password or server settings…",
         "Unsubscribe from this list…",
-        "Block this sender…",
     ] {
         assert_eq!(keys_of(title), "", "{title}");
     }
+    assert_eq!(
+        keys_of("Block sender"),
+        romail_app::keymap::display_keys("shift-b")
+    );
     // Quit is still there, after everything else was added.
     assert!(rows.iter().any(|(t, _, _)| t == "Quit Romail"));
 

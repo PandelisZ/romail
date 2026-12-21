@@ -155,11 +155,7 @@ pub enum Choice {
     Unsubscribe {
         message: MessageId,
     },
-    /// Ask before blocking.
-    AskBlock {
-        account: AccountId,
-        email: String,
-    },
+    /// Block now; `z` undoes it.
     Block {
         account: AccountId,
         email: String,
@@ -418,12 +414,6 @@ impl Reader {
         match choice {
             Choice::Cancel => {}
             Choice::Unsubscribe { message } => self.unsubscribe_now(message, cx),
-            Choice::AskBlock { account, email } => {
-                // The dialog that was answered closes first.
-                cx.defer_in(window, move |this, window, cx| {
-                    this.confirm_block(account, email, window, cx);
-                });
-            }
             Choice::Block { account, email } => self.block_now(account, email, cx),
             Choice::Unblock { account, email } => self.unblock_now(account, email, cx),
             Choice::ShowConversations { email } => {
@@ -550,12 +540,11 @@ impl Reader {
 
     // ---- block ----
 
-    /// Ask whether to block the sender of the current message; when that
-    /// one is the user's own (the reply at the end of a conversation), the
-    /// newest correspondent of the conversation. Says so when there is
-    /// nobody to block. Public for the shell, like
-    /// [`Reader::confirm_unsubscribe`].
-    pub fn confirm_block_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `B`: block the sender of the current message; when that one is the
+    /// user's own (the reply at the end of a conversation), the newest
+    /// correspondent of the conversation. No question: `z` undoes it
+    /// ([`crate::ui::block`]). Says so when there is nobody to block.
+    pub fn block_current(&mut self, cx: &mut Context<Self>) {
         if self.thread.is_none() {
             toast::show(Toast::new(self.nothing_open()), cx);
             return;
@@ -563,14 +552,22 @@ impl Reader {
         let sender = self
             .current_sender(cx)
             .or_else(|| self.newest_correspondent(cx));
-        let Some((account, email, _)) = sender else {
+        let Some((account, email, who)) = sender else {
             toast::show(
                 Toast::new("Every message here is yours: there is nobody to block"),
                 cx,
             );
             return;
         };
-        self.confirm_block(account, email, window, cx);
+        crate::ui::block::block_senders(
+            &self.mailbox,
+            vec![crate::ui::block::Sender {
+                email,
+                who,
+                accounts: vec![account],
+            }],
+            cx,
+        );
     }
 
     /// A18: whom "VIP" applies to from the reader: the sender of the
@@ -618,49 +615,16 @@ impl Reader {
             })
     }
 
-    fn confirm_block(
-        &mut self,
-        account: AccountId,
-        email: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let rows = vec![
-            (
-                PickerItem::new("Block sender", "New mail from this address skips the Inbox")
-                    .icon(IconName::Spam),
-                Choice::Block {
-                    account,
-                    email: email.clone(),
-                },
-            ),
-            (
-                PickerItem::new("Cancel", "Nothing changes").icon(IconName::Close),
-                Choice::Cancel,
-            ),
-        ];
-        self.open_choice(format!("Block {email}?"), rows, "confirm", window, cx);
-    }
-
     fn block_now(&mut self, account: AccountId, email: String, cx: &mut Context<Self>) {
-        let service = self.service.clone();
-        cx.spawn(async move |_, cx| {
-            let address = email.clone();
-            let result = cx
-                .background_spawn(async move { service.block_sender(account, &address) })
-                .await;
-            cx.update(|cx| {
-                let toast = match result {
-                    Ok(outcome) if outcome.server_filter => {
-                        Toast::new(format!("Blocked {email} (a Gmail filter was added)"))
-                    }
-                    Ok(_) => Toast::new(format!("Blocked {email} on this Mac")),
-                    Err(error) => Toast::error(format!("Could not block {email}: {error}")),
-                };
-                toast::show(toast, cx);
-            });
-        })
-        .detach();
+        crate::ui::block::block_senders(
+            &self.mailbox,
+            vec![crate::ui::block::Sender {
+                who: email.clone(),
+                email,
+                accounts: vec![account],
+            }],
+            cx,
+        );
     }
 
     fn unblock_now(&mut self, account: AccountId, email: String, cx: &mut Context<Self>) {
@@ -997,8 +961,9 @@ pub fn sender_card(
         )
     } else {
         (
-            PickerItem::new("Block sender…", "Asks first").icon(IconName::Spam),
-            Choice::AskBlock {
+            PickerItem::new("Block sender", "Inbox mail to Trash · z undoes it")
+                .icon(IconName::Spam),
+            Choice::Block {
                 account,
                 email: email.to_owned(),
             },

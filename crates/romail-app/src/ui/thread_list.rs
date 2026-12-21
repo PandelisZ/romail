@@ -1744,7 +1744,7 @@ impl ThreadList {
                 Box::new(crate::keymap::ContactDetails),
             ),
             item(
-                "Block Sender…",
+                "Block Sender",
                 IconName::Spam,
                 Box::new(crate::keymap::BlockSender),
             ),

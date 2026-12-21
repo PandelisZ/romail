@@ -130,7 +130,7 @@ pub fn menu_bar() -> Vec<MenuSpec> {
                 item!("Move to…", MoveTo),
                 Separator,
                 item!("Mute", ToggleMute),
-                item!("Block Sender…", BlockSender),
+                item!("Block Sender", BlockSender),
                 item!("Unsubscribe…", Unsubscribe),
                 Separator,
                 item!("Copy Link to Conversation", CopyThreadLink),

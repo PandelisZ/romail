@@ -1631,7 +1631,7 @@ fn a_right_click_opens_the_row_menu_and_choosing_an_item_acts_on_that_row(cx: &m
         "Move to…",
         "Star",
         "Mute",
-        "Block Sender…",
+        "Block Sender",
         "Unsubscribe…",
         "Copy Link",
     ] {

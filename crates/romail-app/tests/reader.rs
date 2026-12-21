@@ -1676,7 +1676,7 @@ fn a_mailto_unsubscribe_is_explained_as_an_email(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
+fn b_shows_the_sender_and_blocking_asks_nothing(cx: &mut TestAppContext) {
     let (fixture, cx) = open_with(|_| {}, cx);
     let me: Vec<String> = fixture
         .provider
@@ -1753,53 +1753,46 @@ fn b_shows_the_sender_and_blocking_asks_first(cx: &mut TestAppContext) {
             Choice::CopyAddress {
                 email: sender.clone()
             },
-            Choice::AskBlock {
-                account: key.account_id,
-                email: sender.clone()
-            },
-        ]
-    );
-    // "Block sender…" only asks.
-    type_text(cx, "block");
-    keys(cx, "enter");
-    assert!(blocked(&fixture.provider).is_empty(), "not blocked yet");
-    let choices = fixture.reader.read_with(cx, |reader, _| {
-        reader
-            .choice_picker()
-            .expect("the confirmation opened")
-            .1
-            .to_vec()
-    });
-    assert_eq!(
-        choices,
-        vec![
             Choice::Block {
                 account: key.account_id,
                 email: sender.clone()
             },
-            Choice::Cancel
         ]
     );
-    keys(cx, "escape");
-    assert!(
-        blocked(&fixture.provider).is_empty(),
-        "escape blocks nobody"
-    );
-
-    // The palette's "Block sender" goes straight to the confirmation.
-    cx.dispatch_action(romail_app::keymap::BlockSender);
-    cx.run_until_parked();
+    // "Block sender" on the card blocks at once; `z` undoes it.
+    type_text(cx, "block");
     keys(cx, "enter");
     assert_eq!(blocked(&fixture.provider), vec![sender.clone()]);
     assert!(
         toasts(&fixture.shell, cx)
             .iter()
-            .any(|toast| toast.contains("Blocked") && toast.contains("on this Mac")),
+            .any(|toast| toast.starts_with("Blocked")),
         "{:?}",
         toasts(&fixture.shell, cx)
     );
+    fixture.shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::ThreadList, window, cx)
+    });
+    keys(cx, "z");
+    assert!(blocked(&fixture.provider).is_empty(), "z unblocks");
 
-    // The card now offers to unblock.
+    // The palette's "Block sender" (`B`) in the reader: no question either.
+    read_thread(&fixture, &key, cx);
+    keys(cx, "shift-g");
+    cx.dispatch_action(romail_app::keymap::BlockSender);
+    cx.run_until_parked();
+    assert!(
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.choice_picker().is_none()),
+        "nothing to answer"
+    );
+    assert_eq!(blocked(&fixture.provider), vec![sender.clone()]);
+
+    // The card now offers to unblock (the conversation went to Trash, and
+    // the reader on to the next one: back to it).
+    read_thread(&fixture, &key, cx);
+    keys(cx, "shift-g");
     keys(cx, "b");
     let choices = fixture.reader.read_with(cx, |reader, _| {
         reader.choice_picker().expect("the sender card").1.to_vec()
@@ -1923,20 +1916,16 @@ fn block_and_unsubscribe_also_run_from_the_list(cx: &mut TestAppContext) {
     assert!(fixture.provider.unsubscribe_calls().is_empty());
     assert_eq!(focused_pane(&fixture.shell, cx), Some(Pane::ThreadList));
 
-    // Block: the same, and enter blocks.
+    // Block (`B`): no question; the sender of the conversation under the
+    // cursor is blocked and the keyboard stays in the list.
     cx.dispatch_action(romail_app::keymap::BlockSender);
     cx.run_until_parked();
-    let choices = fixture.reader.read_with(cx, |reader, _| {
-        reader
-            .choice_picker()
-            .map(|(_, choices)| choices.to_vec())
-            .unwrap_or_default()
-    });
     assert!(
-        matches!(choices.first(), Some(Choice::Block { .. })),
-        "{choices:?}"
+        fixture
+            .reader
+            .read_with(cx, |reader, _| reader.choice_picker().is_none()),
+        "nothing to answer"
     );
-    keys(cx, "enter");
     assert_eq!(
         fixture
             .provider

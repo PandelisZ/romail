@@ -164,6 +164,7 @@ which also shows them. The essentials:
 | `c`, `r`, `a`, `f` | Compose, reply, reply all, forward |
 | `shift-r` | Reply inline, under the conversation |
 | `h`, `m` | Snooze, mute |
+| `shift-b` | Block the sender (their Inbox mail goes to Trash; `z` undoes it) |
 | `cmd-shift-enter` | Send later |
 | `g o`, `g c` | Outbox, contacts |
 | `g b` | The Canvas (today's briefing); `[` / `]` previous / next day, `i` ask here |
