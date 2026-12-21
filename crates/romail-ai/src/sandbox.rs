@@ -12,10 +12,13 @@
 //!    `[tools].allowlist` names one tool that does not exist, with web search
 //!    off, desktop automation off and no extensions. The model's request then
 //!    contains no tool definitions at all.
-//! 2. **Plan mode.** `--mode plan`, `RODER_POLICY_MODE=plan` and
-//!    `[policy_modes].default = "plan"`: writes and process execution are
-//!    blocked by Roder's policy engine even if a tool were offered. The
-//!    user's own config is never used, so a "bypass" default cannot leak in.
+//! 2. **Nothing approved.** `--mode default`, `RODER_POLICY_MODE=default`
+//!    and `[policy_modes].default = "default"`, with every auto-approve list
+//!    empty: any tool call would need an approval, which the tripwire below
+//!    answers by killing the run. The user's own config is never used, so a
+//!    "bypass" default cannot leak in. (Earlier Roder versions had a stricter
+//!    "plan" mode; 0.7.45 removed it and refuses to start when asked for it,
+//!    so [`POLICY_MODE`] is the strictest mode every version has.)
 //! 3. **Empty working directory**, path scope limited to it, a scrubbed
 //!    environment (no inherited `RODER_*` switches), and a private `TMPDIR`.
 //! 4. **Tripwire** (in the engine): if the event stream ever shows tool
@@ -38,6 +41,10 @@ use std::path::{Path, PathBuf};
 /// The single entry of the tool allow-list. No Roder tool has this name, so
 /// the list filters every tool out. (An empty list might mean "no filter".)
 pub const NO_TOOLS_SENTINEL: &str = "romail_no_tools";
+
+/// The Roder policy mode the sandbox runs in: the strictest one every Roder
+/// version accepts (`plan` is gone from 0.7.45).
+pub const POLICY_MODE: &str = "default";
 
 /// Top-level keys copied from the user's Roder config: which model to talk
 /// to and how to reach it. Everything else (policy, tools, extensions, MCP
@@ -138,14 +145,13 @@ pub fn hardened_config(user_config: Option<&str>) -> String {
 
     let mut auto_approve = toml::Table::new();
     // (`accept_edits` is an alias of `accept_all`; naming both is an error.)
-    for mode in ["default", "plan", "accept_all", "bypass"] {
+    // Only modes every Roder version knows: 0.7.45 has no `plan`.
+    for mode in ["default", "accept_all", "bypass"] {
         auto_approve.insert(mode.into(), toml::Value::Array(Vec::new()));
     }
     let mut policy = toml::Table::new();
-    policy.insert("default".into(), "plan".into());
+    policy.insert("default".into(), POLICY_MODE.into());
     policy.insert("warn_on_bypass".into(), true.into());
-    policy.insert("plan_blocks_network".into(), true.into());
-    policy.insert("exit_plan_requires_summary".into(), true.into());
     policy.insert("auto_approve".into(), toml::Value::Table(auto_approve));
     out.insert("policy_modes".into(), toml::Value::Table(policy));
 
@@ -200,7 +206,7 @@ pub fn child_env(
     set("TMPDIR", tmp_dir.as_os_str());
     set("RODER_CONFIG_DIR", config_dir.as_os_str());
     set("RODER_DATA_DIR", user_data_dir.as_os_str());
-    set("RODER_POLICY_MODE", OsStr::new("plan"));
+    set("RODER_POLICY_MODE", OsStr::new(POLICY_MODE));
     set("RODER_TOOLS_PATH_SCOPE", OsStr::new("workspace"));
     set("RODER_WEB_SEARCH_MODE", OsStr::new("off"));
     set("RODER_COMMANDS_DISABLED", OsStr::new("1"));
@@ -222,7 +228,7 @@ pub fn exec_args(model: Option<&str>) -> Vec<OsString> {
         "--ephemeral",
         "--skip-git-repo-check",
         "--mode",
-        "plan",
+        POLICY_MODE,
     ]
     .into_iter()
     .map(OsString::from)
@@ -466,13 +472,11 @@ mode = "live"
             Some("sk-or-test")
         );
 
-        // Policy is plan mode with nothing auto-approved.
-        assert_eq!(t["policy_modes"]["default"].as_str(), Some("plan"));
+        // Policy is the default mode with nothing auto-approved, and only
+        // modes every Roder version accepts (0.7.45 refuses `plan`).
+        assert_eq!(t["policy_modes"]["default"].as_str(), Some("default"));
         assert_eq!(t["policy_modes"]["warn_on_bypass"].as_bool(), Some(true));
-        assert_eq!(
-            t["policy_modes"]["plan_blocks_network"].as_bool(),
-            Some(true)
-        );
+        assert!(!toml::to_string(&t).unwrap().contains("plan"));
         for (mode, list) in t["policy_modes"]["auto_approve"].as_table().unwrap() {
             assert_eq!(list.as_array().map(Vec::len), Some(0), "{mode}");
         }
@@ -506,7 +510,7 @@ mode = "live"
     fn hardened_config_without_or_with_broken_user_config() {
         for input in [None, Some("this is = not [valid toml")] {
             let t: toml::Table = hardened_config(input).parse().unwrap();
-            assert_eq!(t["policy_modes"]["default"].as_str(), Some("plan"));
+            assert_eq!(t["policy_modes"]["default"].as_str(), Some("default"));
             assert_eq!(t["tools"]["allowlist"][0].as_str(), Some(NO_TOOLS_SENTINEL));
             assert!(t.get("model").is_none());
         }
@@ -543,7 +547,7 @@ mode = "live"
                 .map(|(_, v)| v.to_string_lossy().into_owned())
                 .collect()
         };
-        assert_eq!(get("RODER_POLICY_MODE"), ["plan"]);
+        assert_eq!(get("RODER_POLICY_MODE"), ["default"]);
         assert_eq!(get("RODER_CONFIG_DIR"), ["/sandbox/config"]);
         assert_eq!(get("RODER_DATA_DIR"), ["/Users/me/.roder"]);
         assert_eq!(get("RODER_TOOLS_PATH_SCOPE"), ["workspace"]);
@@ -580,7 +584,7 @@ mode = "live"
                 "--ephemeral",
                 "--skip-git-repo-check",
                 "--mode",
-                "plan",
+                "default",
                 "-"
             ]
         );

@@ -298,7 +298,8 @@ fn roder_is_invoked_sandboxed() {
     let fake = Fake::new(&answer("ok"));
     fake.engine().start(summarize()).unwrap().wait().unwrap();
 
-    // Arguments: plan mode, JSON, prompt on stdin. Never bypass.
+    // Arguments: the default mode (nothing approved), JSON, prompt on
+    // stdin. Never bypass, and never `plan`, which Roder 0.7.45 refuses.
     let args: Vec<String> = fake.read("args.txt").lines().map(String::from).collect();
     assert_eq!(
         args,
@@ -308,7 +309,7 @@ fn roder_is_invoked_sandboxed() {
             "--ephemeral",
             "--skip-git-repo-check",
             "--mode",
-            "plan",
+            "default",
             "-"
         ]
     );
@@ -322,7 +323,7 @@ fn roder_is_invoked_sandboxed() {
     // Environment: scrubbed, with the hardening switches set.
     let env = fake.read("env.txt");
     let has = |line: &str| env.lines().any(|l| l == line);
-    assert!(has("RODER_POLICY_MODE=plan"), "{env}");
+    assert!(has("RODER_POLICY_MODE=default"), "{env}");
     assert!(has("RODER_TOOLS_PATH_SCOPE=workspace"));
     assert!(has("RODER_WEB_SEARCH_MODE=off"));
     assert!(has("PATH=/usr/bin:/bin:/usr/sbin:/sbin"));
@@ -342,7 +343,7 @@ fn roder_is_invoked_sandboxed() {
 
     // Config: generated, not the user's (which says bypass).
     let config: toml::Table = fake.read("config.toml").parse().unwrap();
-    assert_eq!(config["policy_modes"]["default"].as_str(), Some("plan"));
+    assert_eq!(config["policy_modes"]["default"].as_str(), Some("default"));
     assert_eq!(
         config["tools"]["allowlist"][0].as_str(),
         Some("romail_no_tools")

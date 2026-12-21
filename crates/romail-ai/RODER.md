@@ -121,14 +121,11 @@ user's config; nothing else is):
 process_extensions = []
 
 [policy_modes]
-default = "plan"
+default = "default"             # Roder 0.7.45 has no "plan" mode (below)
 warn_on_bypass = true
-plan_blocks_network = true
-exit_plan_requires_summary = true
 
 [policy_modes.auto_approve]     # all empty
 default = []
-plan = []
 accept_all = []                 # do NOT also write accept_edits: it is an
 bypass = []                     # alias and Roder fails with "duplicate field"
 
@@ -152,8 +149,13 @@ Layers, each verified separately against the real binary:
    `web.run, functions.echo, multi_tool_use.parallel`: the provider-side web
    tool is separate and needs `[web_search] mode = "off"` /
    `RODER_WEB_SEARCH_MODE=off`.
-2. **Plan mode three times**: `--mode plan`, `RODER_POLICY_MODE=plan`,
-   `[policy_modes].default = "plan"`. The bypass warning disappears.
+2. **Nothing approved, three times**: `--mode default`,
+   `RODER_POLICY_MODE=default`, `[policy_modes].default = "default"`, with
+   every auto-approve list empty, so any tool call would need an approval
+   (and the tripwire kills the run on the first approval request). The
+   bypass warning disappears. Until Romail 0.2.5 this was `plan` mode;
+   Roder 0.7.45 removed `plan` (it accepts `default`, `accept_all` and
+   `bypass`) and refused every request with "unsupported policy mode".
 3. **Empty working directory** (0700, under the temp dir), `tools.path_scope
    = "workspace"`, private `TMPDIR`, environment built from scratch: `HOME`,
    a fixed `PATH`, locale, proxy variables and `*_API_KEY` only. No parent

@@ -186,7 +186,8 @@ pub fn generated_config(user_config: Option<&str>, web_search: bool, mail_tools:
     out.insert("process_extensions".into(), toml::Value::Array(Vec::new()));
     let mut auto_approve = toml::Table::new();
     // (`accept_edits` is an alias of `accept_all`; naming both is an error.)
-    for mode in ["default", "plan", "accept_all", "bypass"] {
+    // Only modes every Roder version knows: 0.7.45 has no `plan`.
+    for mode in ["default", "accept_all", "bypass"] {
         auto_approve.insert(mode.into(), toml::Value::Array(Vec::new()));
     }
     let mut policy = toml::Table::new();

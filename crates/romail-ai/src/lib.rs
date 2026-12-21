@@ -37,7 +37,7 @@
 //! * [`models`]   the providers and models Roder offers (app-server lists,
 //!   `models-cache.json`, sign-in file names)
 //! * [`sandbox`]  the isolation every run gets: private config with no
-//!   tools, plan mode, empty working directory, scrubbed environment
+//!   tools, nothing approved, empty working directory, scrubbed environment
 //! * [`process`]  child process with line streaming, kill-on-cancel, timeout
 //! * [`protocol`] parsing Roder's JSONL event stream
 //! * [`prompt`]   prompts with delimited untrusted-data blocks, tone presets
@@ -48,7 +48,7 @@
 //!
 //! Mail text is hostile input. It only ever appears between per-request
 //! nonce markers with an instruction not to obey it; the model is offered no
-//! tools at all and runs in plan mode in an empty directory; any sign of
+//! tools at all, approves nothing, and runs in an empty directory; any sign of
 //! tool use in the event stream kills the process and fails the request;
 //! and the answer is treated as untrusted text (validated JSON, a re-parsed
 //! search query, or text for the user to read and edit).
