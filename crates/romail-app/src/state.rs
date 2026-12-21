@@ -1051,7 +1051,7 @@ impl Mailbox {
             let description = entry.description();
             let restored = match &entry {
                 UndoEntry::Action(_, restored) => restored.clone(),
-                UndoEntry::Block(_) => None,
+                UndoEntry::Block(_) | UndoEntry::Blocks(_) => None,
             };
             let result = cx
                 .background_spawn(async move {

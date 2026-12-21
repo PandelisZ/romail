@@ -513,11 +513,10 @@ impl Settings {
             let id = account.id;
             let open = self.expanded.contains(&RowId::Account(id));
             let status = sync_text(account, mailbox.sync_status(id));
-            let key = if index < 9 {
-                format!("  {}", display_keys(&format!("cmd-{}", index + 1)))
-            } else {
-                String::new()
-            };
+            // The sidebar's order: cmd-1 is All accounts, cmd-2 the first.
+            let key = crate::keymap::switch_account_keys(index)
+                .map(|keys| format!("  {keys}"))
+                .unwrap_or_default();
             let detail = if account.alias.is_some() {
                 format!("{} · {status}{key}", account.email)
             } else {
