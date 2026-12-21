@@ -681,6 +681,9 @@ pub struct Backend {
     /// Hands the opened canvas to the UI (one message).
     canvas_ready: CanvasReady,
     scanner: Arc<dyn rumomail_core::otp::OneTimeCodeScanner>,
+    /// The token and secret stores, for [`Backend::read_secrets_once`]
+    /// (`None` in the demo, which never reaches the Keychain).
+    secret_stores: Option<(Arc<dyn TokenStore>, Arc<dyn SecretStore>)>,
     started: AtomicBool,
     ready: AtomicBool,
 }
@@ -741,6 +744,10 @@ impl Backend {
                 });
         }
         let store_dyn: Arc<dyn MailStore> = store.clone();
+        // The same store instances the engine uses: a refusal remembered
+        // while reading them up front applies to the engine's reads too.
+        let secret_stores =
+            (demo.is_none() && !config.demo).then(|| (parts.tokens.clone(), parts.secrets.clone()));
         let service = GmailService::new(store_dyn, config.clone(), parts.tokens);
         // IMAP + SMTP accounts (the default connection kind) run on the same
         // engine through this provider; XOAUTH2 accounts borrow the Gmail
@@ -792,6 +799,7 @@ impl Backend {
             canvas: parking_lot::Mutex::new(None),
             canvas_ready: async_channel::bounded(1),
             scanner,
+            secret_stores,
             started: AtomicBool::new(false),
             ready: AtomicBool::new(false),
         })
@@ -820,6 +828,7 @@ impl Backend {
         }
         self.learning.reload_rules();
         rumomail_platform::otp::Extractor::warm();
+        self.read_secrets_once();
         self.pipeline
             .spawn()
             .map_err(|e| Error::Internal(format!("cannot start the platform thread: {e}")))?;
@@ -840,10 +849,74 @@ impl Backend {
             demo.run_extras();
         } else {
             self.open_canvas();
+            // After the update from Romail 0.2.x: MCP clients that start
+            // Romail's bridge, and the default mail app. Once; file and
+            // Launch Services work, so on its own thread.
+            let _ = std::thread::Builder::new()
+                .name("rumomail-migrate".into())
+                .spawn(|| {
+                    rumomail_platform::migrate::update_agent_configs_once(
+                        rumomail_core::platform::BUNDLE_ID,
+                    );
+                    rumomail_platform::migrate::restore_default_mail_app();
+                });
         }
         self.ready.store(true, Ordering::SeqCst);
         self.pipeline.request_notification_permission();
         Ok(())
+    }
+
+    /// Read every secret this launch will need (each account's sign-in or
+    /// app password, the MCP token) once, one after another, before the
+    /// sync workers start.
+    ///
+    /// After the update from Romail 0.2.x the secrets are still Romail's
+    /// Keychain items, and macOS asks once per item whether RumoMail may
+    /// use them (see `rumomail_core::keychain`). Reading them here puts
+    /// those questions together, right at launch, instead of at random
+    /// moments of the first sync; each answer is final for the launch (an
+    /// allowed item is copied to RumoMail's own, a refused one is reported
+    /// on its account as "enter it again"). Once copied, this is a few
+    /// Keychain reads without any question.
+    fn read_secrets_once(&self) {
+        let Some((tokens, secrets)) = &self.secret_stores else {
+            return;
+        };
+        let accounts = match self.store.list_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::warn!(%error, "keychain: could not list the accounts");
+                return;
+            }
+        };
+        let mut read = 0usize;
+        let mut refused = 0usize;
+        let mut note = |result: Result<bool>| match result {
+            Ok(_) => read += 1,
+            Err(error) if error.needs_reauth() => refused += 1,
+            Err(error) => tracing::warn!(%error, "keychain: a secret could not be read"),
+        };
+        for account in &accounts {
+            use rumomail_core::account::AuthMethod;
+            let password = account
+                .connection
+                .settings()
+                .is_some_and(|settings| settings.auth == AuthMethod::Password);
+            if password {
+                let name = rumomail_core::account::password_secret_name(&account.email);
+                note(secrets.get(&name).map(|v| v.is_some()));
+            } else {
+                note(tokens.load(&account.email).map(|v| v.is_some()));
+            }
+        }
+        if self.config().mcp.enabled {
+            note(
+                secrets
+                    .get(rumomail_core::mcp::MCP_TOKEN_SECRET)
+                    .map(|v| v.is_some()),
+            );
+        }
+        tracing::info!(read, refused, "keychain: secrets read at launch");
     }
 
     fn wait_settled(&self, limit: Duration) {

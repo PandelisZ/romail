@@ -50,6 +50,18 @@ pub fn current_default() -> Option<DefaultMailApp> {
     })
 }
 
+/// The bundle identifier Launch Services has recorded for `mailto:`, even
+/// when no installed app has it any more (`None` off macOS or when none is
+/// recorded).
+pub fn default_handler_bundle_id() -> Option<String> {
+    imp::default_handler_bundle_id()
+}
+
+/// Whether an app with bundle identifier `id` is installed.
+pub fn bundle_installed(id: &str) -> bool {
+    imp::bundle_installed(id)
+}
+
 /// Whether RumoMail is the system's `mailto:` handler.
 pub fn is_default() -> bool {
     current_default().is_some_and(|app| app.is_rumomail)
@@ -84,6 +96,30 @@ mod imp {
         let url = mailto_url()?;
         let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
         app.path().map(|p| p.to_string())
+    }
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSCopyDefaultHandlerForURLScheme(
+            scheme: *const objc2_core_foundation::CFString,
+        ) -> *mut objc2_core_foundation::CFString;
+    }
+
+    pub fn default_handler_bundle_id() -> Option<String> {
+        let scheme = objc2_core_foundation::CFString::from_str("mailto");
+        // SAFETY: a valid CFString in; the result follows the Copy rule
+        // (owned, possibly null), so it is taken over with `from_raw`.
+        let raw = unsafe { LSCopyDefaultHandlerForURLScheme(&*scheme) };
+        let id = std::ptr::NonNull::new(raw)?;
+        // SAFETY: `id` is an owned, non-null CFString (Copy rule).
+        let id = unsafe { objc2_core_foundation::CFRetained::from_raw(id) };
+        Some(id.to_string())
+    }
+
+    pub fn bundle_installed(id: &str) -> bool {
+        NSWorkspace::sharedWorkspace()
+            .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
+            .is_some()
     }
 
     pub fn own_bundle_path() -> Option<String> {
@@ -121,6 +157,12 @@ mod imp {
 
     pub fn default_handler_path() -> Option<String> {
         None
+    }
+    pub fn default_handler_bundle_id() -> Option<String> {
+        None
+    }
+    pub fn bundle_installed(_: &str) -> bool {
+        false
     }
     pub fn own_bundle_path() -> Option<String> {
         None

@@ -19,7 +19,10 @@
 //!     Updates…" window (`check_now`), to be clicked through by a person or
 //!     a UI driver.
 //!   * `report`: log the running version and quit (the version the update
-//!     installs).
+//!     installs). Like the app, a bundle running as `Romail.app` first
+//!     renames itself to `RumoMail.app` and relaunches from there
+//!     ([`crate::migrate`]), so `scripts/appcast/verify-rename-update.sh`
+//!     can follow the update from Romail 0.2.x all the way.
 //!
 //! Log lines are `event key=value…`; the script greps them.
 
@@ -87,9 +90,13 @@ pub fn run() {
         .and_then(|t| t.parse().ok())
         .unwrap_or(90u64);
     log.line(&format!(
-        "launched version={version} build={build} mode={mode} pid={} bundle={}",
+        "launched version={version} build={build} mode={mode} pid={} bundle={} id={}",
         std::process::id(),
-        NSBundle::mainBundle().bundlePath()
+        NSBundle::mainBundle().bundlePath(),
+        NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+            .unwrap_or_default()
     ));
 
     let Some(mtm) = objc2::MainThreadMarker::new() else {
@@ -104,6 +111,25 @@ pub fn run() {
     });
 
     if mode == "report" {
+        // What `rumomail_platform::migrate::rename_running_bundle` does in
+        // the app, step by step so the log shows each.
+        let bundle = std::path::PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
+        match crate::migrate::rename_bundle(&bundle) {
+            crate::migrate::BundleRename::NotNeeded => {}
+            crate::migrate::BundleRename::Kept { reason } => {
+                log.line(&format!("rename-kept reason={reason}"));
+            }
+            crate::migrate::BundleRename::Renamed { from, to } => {
+                let relaunch = crate::migrate::relaunch_after_exit(&to);
+                log.line(&format!(
+                    "renamed from={} to={} relaunch_ok={}",
+                    from.display(),
+                    to.display(),
+                    relaunch.is_ok()
+                ));
+                std::process::exit(0);
+            }
+        }
         quit(&log, 0);
         app.run();
         return;

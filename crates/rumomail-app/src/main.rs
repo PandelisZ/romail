@@ -29,6 +29,12 @@ fn main() {
         println!("{}", rumomail_app::app::USAGE);
         return;
     }
+    // The update from Romail 0.2.x installs RumoMail as Romail.app: rename
+    // it to RumoMail.app and relaunch from there, before anything opens
+    // (rumomail_platform::migrate). The demo never moves the bundle.
+    if !options.demo && rumomail_platform::migrate::rename_running_bundle() {
+        return;
+    }
     if options.screenshot.is_some() && !rumomail_app::app::SCREENSHOT_SUPPORTED {
         eprintln!(
             "rumomail: --screenshot needs a build with `--features screenshot`.\n\

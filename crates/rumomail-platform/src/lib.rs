@@ -33,6 +33,7 @@
 //! | [`effects`]       | no    | **(Round 4)** Metal / vibrancy effects behind GPUI (owner motion) |
 //! | [`login_item`]    | no    | **(Round 4, A2)** open at login, `SMAppService` (owner engine-items) |
 //! | [`mail_handler`]  | no    | **(Round 4, A3)** default `mailto:` handler (owner app-items) |
+//! | [`migrate`]       | mostly| the update from Romail 0.2.x: bundle rename + relaunch, preferences, MCP client paths |
 //!
 //! Signing, entitlements and what `scripts/bundle.sh` must do: see
 //! `PLATFORM.md` next to this crate's manifest.
@@ -73,6 +74,7 @@ pub mod login_item;
 pub mod mail_handler;
 #[cfg(target_os = "macos")]
 mod main_thread;
+pub mod migrate;
 pub mod notch;
 pub mod notifications;
 pub mod otp;

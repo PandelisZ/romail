@@ -19,6 +19,9 @@ async-channel.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Checking an MCP client configuration still parses before rewriting it
+# (`migrate`).
+toml.workspace = true
 # One-time-code extractor.
 regex.workspace = true
 thiserror.workspace = true

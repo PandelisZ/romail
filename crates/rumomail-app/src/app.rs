@@ -322,6 +322,11 @@ fn open_backend_with(
 /// Start the GPUI application and block until it quits.
 pub fn run(options: LaunchOptions) {
     init_logging();
+    // Romail 0.2.x's preferences (Sparkle's schedule, ...), once, before
+    // Sparkle starts. Not in the demo.
+    if !options.demo {
+        rumomail_platform::migrate::migrate_app_at_launch();
+    }
     if let Some(quit) = options.startup_trace {
         crate::startup::enable(quit);
     }

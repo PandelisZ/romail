@@ -15,12 +15,13 @@
 #      Sparkle embedded and signed inside out, SUFeedURL + SUPublicEDKey
 #   3. notarization: only reports whether the notarytool profile
 #      "romail-notary" exists (offline Keychain lookup); nothing is submitted
-#   4. RumoMail-<version>.zip (ditto, for Sparkle) and RumoMail-<version>.dmg
-#      (hdiutil, signed)
+#   4. RumoMail-<version>.zip (ditto, for Sparkle; the app inside is named
+#      Romail.app so Romail 0.2.x finds it, see step 5) and
+#      RumoMail-<version>.dmg (hdiutil, signed)
 #   5. EdDSA signature of the zip with sign_update. A dry run signs with a
 #      throwaway key so the login Keychain is not touched (and no Keychain
 #      prompt appears); --keychain-key uses the real key (account
-#      com.rumomail.app) instead. Either way the signature is checked with
+#      sh.roder.romail, kept from Romail 0.2.x) instead. Either way the signature is checked with
 #      sign_update --verify.
 #   7. release notes (git log since the last tag, or --notes) with install
 #      instructions and SHA-256 sums
@@ -203,7 +204,23 @@ spctl -a -vv -t exec "$APP" 2>&1 | sed 's/^/    spctl: /' || true
 # ---- 5. archives -------------------------------------------------------------------
 step "5. zip and DMG"
 rm -f "$OUT/$ZIP" "$OUT/$DMG"
-(cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent RumoMail.app "$ZIP")
+# The Sparkle archive holds the app under its OLD name, Romail.app. Sparkle
+# finds the update inside an archive by the installed bundle's file name
+# (or CFBundleName) + .app, or else by its bundle identifier, and the
+# rename changed both: an archive with RumoMail.app inside is "not found"
+# by every Romail 0.2.x. With Romail.app inside, 0.2.x finds it by name and
+# RumoMail (installed as RumoMail.app) by bundle identifier; Sparkle always
+# installs in place of the running bundle, and RumoMail renames a
+# Romail.app to RumoMail.app on its first launch
+# (rumomail_platform::migrate). Renaming the folder does not touch the code
+# signature or the stapled ticket. Verified end to end by
+# scripts/appcast/verify-rename-update.sh. The DMG (for people) holds
+# RumoMail.app.
+ZIP_STAGE="$(mktemp -d)"
+ditto "$APP" "$ZIP_STAGE/Romail.app"
+codesign --verify --strict "$ZIP_STAGE/Romail.app"
+(cd "$ZIP_STAGE" && ditto -c -k --sequesterRsrc --keepParent Romail.app "$OUT/$ZIP")
+rm -rf "$ZIP_STAGE"
 DMG_SRC="$(mktemp -d)"
 trap 'rm -rf "$DMG_SRC" "${THROWAWAY:-}"' EXIT
 # The installer window (background art, icon layout) comes from dmgbuild
