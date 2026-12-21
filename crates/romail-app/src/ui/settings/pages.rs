@@ -268,6 +268,20 @@ impl Settings {
                  where a message was opened. Off blocks every remote load.",
             ),
         );
+        rows.push(
+            Row::toggle(
+                RowId::DarkenEmails,
+                "Darken emails in dark mode",
+                config.reading.darken_emails,
+            )
+            .help(
+                "In dark mode, mail shown as designed gets dark colours so it does not \
+                 glare at night: light backgrounds turn dark and dark text light, while \
+                 brand colours stay recognisable and pictures are never inverted. Light \
+                 mode is unchanged. The sun and moon button in the reader keeps a \
+                 sender's mail in its original colours.",
+            ),
+        );
         // A18 / avatars: where sender pictures come from.
         rows.push(Row::header("Sender pictures"));
         rows.push(

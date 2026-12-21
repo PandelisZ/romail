@@ -226,7 +226,12 @@ every start, separately from your real cache.
 - By default HTML mail is shown as its sender designed it (Settings >
   Reading > "Show emails as designed (full HTML)"): laid out with litehtml
   (an HTML/CSS layout engine, built in; no browser engine) and drawn on a
-  white page. Nothing in the message runs, no style sheet or font is
+  white page. In dark mode, "Darken emails in dark mode" (on by default)
+  repaints light mail in dark colours, keeping brand colours and readable
+  contrast; images are never inverted and mail that is already dark is
+  left alone. The toolbar's sun/moon button (or Shift-D) shows a sender's
+  original colours and remembers that per sender; printing always uses the
+  original colours. Nothing in the message runs, no style sheet or font is
   fetched, links open in your browser on a click, and inline images come
   from the message. "Load remote images" (on by default) lets that view
   fetch the sender's images over HTTPS without cookies, which tells the

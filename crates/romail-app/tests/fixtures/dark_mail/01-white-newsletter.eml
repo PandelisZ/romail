@@ -1,0 +1,23 @@
+From: The Weekly Loom <hello@loom.example>
+To: Alex Morgan <alex.morgan@example.com>
+Subject: This week: slow software, fast thinking
+Date: Sat, 19 Dec 2026 21:40:00 +0000
+Message-ID: <01-white-newsletter@dark.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body style="margin:0;background:#f4f4f4;font-family:Georgia,serif">
+<table width="100%" bgcolor="#f4f4f4" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 0">
+<table width="600" bgcolor="#ffffff" cellpadding="0" cellspacing="0" style="border:1px solid #e5e5e5">
+<tr><td style="padding:32px 40px 8px"><span style="font:bold 13px Helvetica,Arial,sans-serif;letter-spacing:2px;color:#999999">THE WEEKLY LOOM &middot; ISSUE 112</span></td></tr>
+<tr><td style="padding:8px 40px"><h1 style="font-size:30px;line-height:36px;color:#111111;margin:0">Slow software, fast thinking</h1></td></tr>
+<tr><td style="padding:8px 40px;font-size:17px;line-height:27px;color:#333333">
+<p>Good evening. This week we look at tools that get out of your way, why the best interfaces feel <em>quiet</em>, and a short essay on reading at night.</p>
+<p>Our lead piece, <a href="https://loom.example/quiet" style="color:#1a73e8">The case for quiet interfaces</a>, argues that the screens we use after dark should behave differently from the ones we use at noon.</p>
+<blockquote style="margin:16px 0;padding:8px 16px;border-left:4px solid #e2b33c;background:#fdf8ea;color:#5c4a12">&ldquo;A good tool disappears; a great one lets you forget the time.&rdquo;</blockquote>
+<h2 style="font:bold 20px Helvetica,Arial,sans-serif;color:#222222;margin:24px 0 8px">Also this week</h2>
+<ul style="color:#333333"><li><a href="https://loom.example/a" style="color:#c2185b">Notes on typography for dark rooms</a></li><li><a href="https://loom.example/b" style="color:#2e7d32">A field guide to calm notifications</a></li><li>Reader mail: <span style="color:#666666">your letters about last week&rsquo;s issue</span></li></ul>
+<hr style="border:0;border-top:1px solid #dddddd;margin:24px 0">
+<p style="font-size:13px;line-height:20px;color:#999999;font-family:Helvetica,Arial,sans-serif">You are receiving this because you subscribed at loom.example. <a href="https://loom.example/unsub" style="color:#999999">Unsubscribe</a>.</p>
+</td></tr></table></td></tr></table></body></html>

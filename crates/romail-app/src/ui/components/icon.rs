@@ -81,6 +81,10 @@ pub enum IconName {
     Text,
     /// The assistant panel's show / hide button (a panel at the right).
     AssistantPanel,
+    /// A mail in its original (light) colours (the reader's dark-mode button).
+    Sun,
+    /// A mail darkened for dark mode (the reader's dark-mode button).
+    Moon,
 }
 
 impl IconName {
@@ -145,10 +149,12 @@ impl IconName {
             IconName::Layout => "Designed layout",
             IconName::Text => "Text",
             IconName::AssistantPanel => "Assistant panel",
+            IconName::Sun => "Original colours",
+            IconName::Moon => "Darkened",
         }
     }
 
-    pub const ALL: [IconName; 59] = [
+    pub const ALL: [IconName; 61] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -208,6 +214,8 @@ impl IconName {
         IconName::Layout,
         IconName::Text,
         IconName::AssistantPanel,
+        IconName::Sun,
+        IconName::Moon,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -273,6 +281,8 @@ impl IconName {
             IconName::Layout => "icons/layout.svg",
             IconName::Text => "icons/text.svg",
             IconName::AssistantPanel => "icons/assistant-panel.svg",
+            IconName::Sun => "icons/sun.svg",
+            IconName::Moon => "icons/moon.svg",
         }
     }
 
@@ -431,6 +441,10 @@ impl IconName {
             IconName::AssistantPanel => {
                 r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="M8.5 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/>"#
             }
+            IconName::Sun => {
+                r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"#
+            }
+            IconName::Moon => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
         }
     }
 
@@ -612,6 +626,8 @@ mod tests {
                 Layout => 56,
                 Text => 57,
                 AssistantPanel => 58,
+                Sun => 59,
+                Moon => 60,
             }
         }
         for (ix, name) in IconName::ALL.into_iter().enumerate() {

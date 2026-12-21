@@ -186,6 +186,8 @@ pub enum RowId {
     /// Full HTML ("Show emails as designed") and its remote images.
     FullHtml,
     LoadRemoteImages,
+    /// "Darken emails in dark mode".
+    DarkenEmails,
     // ---- general: start-up, updates, sender pictures (round 4) ----
     OpenAtLogin,
     UpdatesAutoCheck,
