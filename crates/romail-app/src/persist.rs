@@ -45,6 +45,10 @@ pub struct UiState {
     /// in dark mode: the reader's "Show original colours", remembered per
     /// sender like a site in Dark Reader.
     pub original_colors: BTreeSet<String>,
+    /// Messages (`account/message`) whose designed layout was too slow:
+    /// shown readable from the start, until "Show designed anyway". Oldest
+    /// first, a few hundred at most.
+    pub slow_layouts: Vec<String>,
 }
 
 impl UiState {
@@ -156,6 +160,7 @@ mod tests {
             ai_panel_open: true,
             theme: Some("dark".into()),
             original_colors: ["news@brand.example".to_owned()].into(),
+            slow_layouts: vec!["1/18c2f0a1".to_owned()],
             ..UiState::default()
         };
         state.save(&path).unwrap();

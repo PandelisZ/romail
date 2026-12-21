@@ -239,6 +239,9 @@ every start, separately from your real cache.
   Turning full HTML off, or the toolbar's Designed / Readable switch, shows the
   readable view instead: the HTML converted to styled text, which never
   loads remote content (inline images are listed as attachments).
+  A mail whose layout would take too long (deeply nested tables) is shown
+  as text with a note instead, and remembered; "Show designed anyway" on
+  the note, or the Designed switch, tries it again.
 - Gmail API accounts have no push: new mail is found by polling Gmail's
   history, quickly while you use the app and rarely when it sits idle or
   the Mac runs on battery. IMAP accounts get new mail through IDLE.

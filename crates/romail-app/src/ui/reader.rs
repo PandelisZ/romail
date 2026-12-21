@@ -3689,6 +3689,7 @@ impl Reader {
             .child(header)
             .children(details)
             .children(blocked)
+            .children(self.render_slow_note(thread, index, cx))
             .children(mostly_images)
             .children(no_body)
             .into_any_element()
