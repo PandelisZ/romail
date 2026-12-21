@@ -35,7 +35,9 @@ pub fn prepare(html: &str) -> Prepared {
     // are drawn, when they are drawn): charset decoding, legacy attributes
     // to CSS, then the sanitiser.
     let decoded = litehtml::html::decode_html(html.as_bytes());
-    let sanitized = litehtml::html::sanitize_html(&litehtml::html::preprocess_attrs(&decoded));
+    // Our copy of litehtml's sanitiser: litehtml 0.2.6's panics on some
+    // non-ASCII text (`sanitize`).
+    let sanitized = crate::sanitize::sanitize_html(&litehtml::html::preprocess_attrs(&decoded));
     // litehtml would give a row of one-word cells' spare width to its last
     // cell (`cells`).
     let sanitized = crate::cells::spread_cells(&sanitized);

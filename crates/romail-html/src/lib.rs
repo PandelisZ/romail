@@ -28,6 +28,7 @@ mod cells;
 mod container;
 pub mod dark;
 mod prepare;
+mod sanitize;
 
 pub use container::{FontKey, FontSpec, Measure, Metrics};
 pub use dark::{Darkened, Palette as DarkPalette, darken};

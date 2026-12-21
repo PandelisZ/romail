@@ -177,9 +177,11 @@ pub fn prelay(mut thread: LoadedThread, prelay: Option<&Prelay>) -> LoadedThread
                 .filter(|html| html.len() <= PRELAY_MAX_BYTES);
             let html = html.filter(|_| open)?;
             let started = Instant::now();
-            let prepared = Arc::new(romail_html::prepare(html));
-            let layout =
-                romail_html::layout(&prepared, prelay.width, &prelay.measure, &|_| None).ok()?;
+            let prepared = Arc::new(guarded(|| romail_html::prepare(html))?);
+            let layout = guarded(|| {
+                romail_html::layout(&prepared, prelay.width, &prelay.measure, &|_| None)
+            })?
+            .ok()?;
             Some(Arc::new(Prelaid {
                 prepared,
                 layout: Arc::new(layout),
@@ -189,6 +191,14 @@ pub fn prelay(mut thread: LoadedThread, prelay: Option<&Prelay>) -> LoadedThread
         })
         .collect();
     thread
+}
+
+/// `work`'s result, or `None` if it panicked. Mail HTML is untrusted
+/// input to third-party parsers; a panic in a background task (or a
+/// render) aborts the whole app, so each step is caught and the message
+/// falls back to readable (or to its own colours).
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
 /// A layout with its colours remapped for a dark page.
@@ -624,7 +634,9 @@ impl Reader {
         let message = id.clone();
         let task = cx.spawn(async move |this, cx| {
             let prepared = cx
-                .background_spawn(async move { Arc::new(romail_html::prepare(&html)) })
+                .background_spawn(
+                    async move { guarded(|| romail_html::prepare(&html)).map(Arc::new) },
+                )
                 .await;
             this.update(cx, |this, cx| {
                 let Some(doc) = this.designed.docs.get_mut(&message) else {
@@ -633,6 +645,15 @@ impl Reader {
                 if doc.id != doc_id {
                     return;
                 }
+                let Some(prepared) = prepared else {
+                    tracing::warn!(
+                        "a message shown as designed could not be prepared; shown readable"
+                    );
+                    this.designed.docs.remove(&message);
+                    this.designed.failed.insert(message.clone());
+                    cx.notify();
+                    return;
+                };
                 doc.prepared = Some(prepared);
                 this.lay_out_designed(&message, cx);
             })
@@ -723,7 +744,14 @@ impl Reader {
         doc.job = Some(cx.spawn(async move |this, cx| {
             let laid = cx
                 .background_spawn(async move {
-                    romail_html::layout(&prepared, width, &measure, &|src| sizes.get(src).copied())
+                    guarded(|| {
+                        romail_html::layout(&prepared, width, &measure, &|src| {
+                            sizes.get(src).copied()
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        Err(romail_html::Error::Document("the layout panicked".into()))
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -952,12 +980,17 @@ impl Reader {
                     Arc::ptr_eq(&dark.source, &shown) && dark.palette == palette
                 });
                 if !fresh {
-                    let darkened = romail_html::darken(&shown, &palette);
+                    // A panic here would take the app down: the mail keeps
+                    // its own colours instead.
+                    let (layout, page) = match guarded(|| romail_html::darken(&shown, &palette)) {
+                        Some(darkened) => (Arc::new(darkened.layout), darkened.page),
+                        None => (shown.clone(), romail_html::dark::CANVAS),
+                    };
                     doc.dark = Some(DarkLayout {
                         source: shown,
                         palette,
-                        layout: Arc::new(darkened.layout),
-                        page: darkened.page,
+                        layout,
+                        page,
                     });
                 }
                 if let Some(dark) = &doc.dark {
