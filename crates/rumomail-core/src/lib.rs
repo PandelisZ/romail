@@ -49,6 +49,7 @@ pub mod event;
 pub mod filters;
 pub mod identity;
 pub mod ids;
+pub mod keychain;
 pub mod keys;
 pub mod labels;
 pub mod learn;

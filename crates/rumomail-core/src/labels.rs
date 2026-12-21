@@ -46,6 +46,15 @@ pub enum ReservedLabel {
     Muted,
 }
 
+/// Parent of the reserved labels on the mail server (`Romail/Snoozed`,
+/// `Romail/Muted`).
+///
+/// **Stored-data identifier, kept from Romail 0.2.x:** these labels exist
+/// on users' Gmail and IMAP accounts and carry their snoozes and mutes;
+/// they are found again by name. Renaming them would orphan that state, so
+/// they keep the old product name.
+pub const RESERVED_LABEL_ROOT: &str = "Romail";
+
 impl ReservedLabel {
     pub const ALL: [ReservedLabel; 2] = [ReservedLabel::Snoozed, ReservedLabel::Muted];
 
@@ -73,10 +82,10 @@ impl ReservedLabel {
             .find(|r| label_names_match(r.name(), name))
     }
 
-    /// Whether `name` is a reserved label or the `RumoMail` parent that only
+    /// Whether `name` is a reserved label or the `Romail` parent that only
     /// exists to group them.
     pub fn is_reserved_name(name: &str) -> bool {
-        Self::from_name(name).is_some() || label_names_match(name, "RumoMail")
+        Self::from_name(name).is_some() || label_names_match(name, RESERVED_LABEL_ROOT)
     }
 
     /// The spec the label is created with: hidden from Gmail's label list,
@@ -100,7 +109,7 @@ impl ReservedLabel {
 /// **(A12)** Whether `label` may be offered to the user or an agent as a
 /// label to apply, move to or list: not a system label (`INBOX`, `STARRED`,
 /// …) and not one of RumoMail's reserved labels (`Romail/Snoozed`,
-/// `Romail/Muted`, their `RumoMail` parent), which only RumoMail's own snooze
+/// `Romail/Muted`, their `Romail` parent), which only RumoMail's own snooze
 /// and mute set. The Snoozed and Muted views keep their own entries.
 pub fn is_user_label(label: &Label) -> bool {
     !label.is_system() && !ReservedLabel::is_reserved_name(&label.name)
@@ -605,11 +614,13 @@ mod tests {
             system("STARRED"),
             label("Label_1", "Projects/Atlas"),
             label("Label_2", "Romail/Snoozed"),
-            label("Label_3", "rumomail/muted"),
-            label("Label_4", "RumoMail"),
-            label("Label_5", "RumoMaile"),
+            label("Label_3", "romail/muted"),
+            label("Label_4", "Romail"),
+            label("Label_5", "Romaile"),
+            // The new product name is not reserved.
+            label("Label_6", "RumoMail"),
         ];
         let names: Vec<&str> = user_labels(&all).map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["Projects/Atlas", "RumoMaile"]);
+        assert_eq!(names, ["Projects/Atlas", "Romaile", "RumoMail"]);
     }
 }

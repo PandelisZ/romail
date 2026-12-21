@@ -1767,10 +1767,7 @@ fn all_accounts_groups_labels_under_their_account_with_unique_names(cx: &mut Tes
         );
     }
     // Reserved labels are never listed (A12).
-    assert!(
-        !names.iter().any(|n| n.starts_with("RumoMail")),
-        "{names:#?}"
-    );
+    assert!(!names.iter().any(|n| n.starts_with("Romail")), "{names:#?}");
 
     // Collapsing a group hides its labels; the sub-header says so.
     let first = groups[0].clone();
@@ -1881,10 +1878,10 @@ fn reserved_labels_are_never_offered_in_pickers_or_the_palette(cx: &mut TestAppC
     );
     let reserved_title = |title: &str| {
         let lower = title.to_lowercase();
-        lower == "rumomail"
-            || lower.starts_with("rumomail/")
-            || lower.contains("rumomail/snoozed")
-            || lower.contains("rumomail/muted")
+        lower == "romail"
+            || lower.starts_with("romail/")
+            || lower.contains("romail/snoozed")
+            || lower.contains("romail/muted")
             || lower == "snoozed"
             || lower == "muted"
     };

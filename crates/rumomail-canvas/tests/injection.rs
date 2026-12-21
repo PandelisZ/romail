@@ -291,6 +291,7 @@ fn injected_instructions_meet_the_guardrails_rumomail_controls() {
                     || upper.contains("SECRET")
                     || upper.contains("PASSWORD")
                     || upper.starts_with("RUMOMAIL")
+                    || upper.starts_with("ROMAIL_")
                     || upper.starts_with("CARGO")
                     || upper == "SSH_AUTH_SOCK"),
                 "{key} reached the agent"

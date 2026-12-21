@@ -713,7 +713,7 @@ fn reserved_labels_are_never_listed_or_applied() {
     assert!(listed.iter().any(|n| n == "Projects/Apollo"));
     assert!(listed.iter().any(|n| n == "Inbox"));
     assert!(
-        !listed.iter().any(|n| n.starts_with("RumoMail")),
+        !listed.iter().any(|n| n.starts_with("Romail")),
         "{listed:?}"
     );
     // Their views stay reachable.

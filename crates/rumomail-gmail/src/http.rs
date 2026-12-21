@@ -79,7 +79,7 @@ impl Http {
             .http_status_as_error(false)
             .timeout_global(Some(timeout))
             .timeout_connect(Some(Duration::from_secs(15).min(timeout)))
-            .user_agent("RumoMail/0.1")
+            .user_agent(concat!("RumoMail/", env!("CARGO_PKG_VERSION")))
             .build();
         Http {
             agent: ureq::Agent::new_with_config(config),

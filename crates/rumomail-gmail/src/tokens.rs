@@ -5,7 +5,8 @@
 
 use parking_lot::Mutex;
 use rumomail_core::backend::{OAuthTokens, TokenStore};
-use rumomail_core::config::{KEYCHAIN_SERVICE, Paths};
+use rumomail_core::config::{KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, Paths};
+use rumomail_core::keychain::LayeredKeychain;
 use rumomail_core::{Error, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -127,10 +128,52 @@ impl TokenStore for FileTokenStore {
 // ---------------------------------------------------------------------------
 
 /// Tokens as generic-password items in the user's login Keychain: service
-/// [`KEYCHAIN_SERVICE`], account = lower-case e-mail, secret = JSON.
+/// [`KEYCHAIN_SERVICE`], account = lower-case e-mail, secret = JSON. A
+/// sign-in Romail 0.2.x saved under [`LEGACY_KEYCHAIN_SERVICE`] is read
+/// once and copied ([`rumomail_core::keychain::LayeredKeychain`]).
 pub struct KeychainTokenStore {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    service: String,
+    keychain: LayeredKeychain<SystemKeychain>,
+}
+
+/// The login Keychain through Security.framework.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemKeychain;
+
+#[cfg(target_os = "macos")]
+impl rumomail_core::keychain::RawKeychain for SystemKeychain {
+    fn read(&self, service: &str, account: &str) -> rumomail_core::keychain::RawRead {
+        use rumomail_core::keychain::RawRead;
+        match security_framework::passwords::get_generic_password(service, account) {
+            Ok(bytes) => RawRead::Found(bytes),
+            Err(e) => RawRead::from_status(e.code()),
+        }
+    }
+    fn write(&self, service: &str, account: &str, value: &[u8]) -> std::result::Result<(), i32> {
+        security_framework::passwords::set_generic_password(service, account, value)
+            .map_err(|e| e.code())
+    }
+    fn delete(&self, service: &str, account: &str) -> std::result::Result<(), i32> {
+        match security_framework::passwords::delete_generic_password(service, account) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == rumomail_core::keychain::ERR_SEC_ITEM_NOT_FOUND => Ok(()),
+            Err(e) => Err(e.code()),
+        }
+    }
+}
+
+/// No Keychain off macOS (`errSecUnimplemented`).
+#[cfg(not(target_os = "macos"))]
+impl rumomail_core::keychain::RawKeychain for SystemKeychain {
+    fn read(&self, _: &str, _: &str) -> rumomail_core::keychain::RawRead {
+        rumomail_core::keychain::RawRead::Failed(-4)
+    }
+    fn write(&self, _: &str, _: &str, _: &[u8]) -> std::result::Result<(), i32> {
+        Err(-4)
+    }
+    fn delete(&self, _: &str, _: &str) -> std::result::Result<(), i32> {
+        Err(-4)
+    }
 }
 
 impl Default for KeychainTokenStore {
@@ -140,14 +183,21 @@ impl Default for KeychainTokenStore {
 }
 
 impl KeychainTokenStore {
+    /// The user's own sign-ins: [`KEYCHAIN_SERVICE`], falling back to
+    /// [`LEGACY_KEYCHAIN_SERVICE`].
     pub fn new() -> Self {
-        Self::with_service(KEYCHAIN_SERVICE)
+        Self::with_services(KEYCHAIN_SERVICE, Some(LEGACY_KEYCHAIN_SERVICE.to_owned()))
     }
 
-    /// A different service name (tests use a throw-away one).
+    /// A different service name only (tests use a throw-away one).
     pub fn with_service(service: impl Into<String>) -> Self {
+        Self::with_services(service, None)
+    }
+
+    /// `service`, falling back once per sign-in to `legacy`.
+    pub fn with_services(service: impl Into<String>, legacy: Option<String>) -> Self {
         Self {
-            service: service.into(),
+            keychain: LayeredKeychain::new(SystemKeychain, service, legacy),
         }
     }
 
@@ -171,18 +221,6 @@ impl KeychainTokenStore {
 #[cfg(target_os = "macos")]
 mod keychain_impl {
     use super::*;
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
-
-    /// `errSecItemNotFound`.
-    const NOT_FOUND: i32 = -25300;
-
-    fn keychain_error(action: &str, e: security_framework::base::Error) -> Error {
-        // The message comes from Security.framework and describes the status
-        // code only; it never contains the secret.
-        Error::Io(format!("Keychain {action} failed: {e}"))
-    }
 
     impl TokenStore for KeychainTokenStore {
         fn holds_user_secrets(&self) -> bool {
@@ -190,27 +228,21 @@ mod keychain_impl {
         }
 
         fn load(&self, email: &str) -> Result<Option<OAuthTokens>> {
-            match get_generic_password(&self.service, &token_key(email)) {
-                Ok(bytes) => serde_json::from_slice(&bytes)
+            match self.keychain.read(&token_key(email), "the sign-in")? {
+                Some(bytes) => serde_json::from_slice(&bytes)
                     .map(Some)
                     .map_err(|_| Error::Invalid("Keychain item is not valid token data".into())),
-                Err(e) if e.code() == NOT_FOUND => Ok(None),
-                Err(e) => Err(keychain_error("read", e)),
+                None => Ok(None),
             }
         }
 
         fn save(&self, email: &str, tokens: &OAuthTokens) -> Result<()> {
             let bytes = serde_json::to_vec(tokens).map_err(Error::internal)?;
-            set_generic_password(&self.service, &token_key(email), &bytes)
-                .map_err(|e| keychain_error("write", e))
+            self.keychain.write(&token_key(email), &bytes)
         }
 
         fn delete(&self, email: &str) -> Result<()> {
-            match delete_generic_password(&self.service, &token_key(email)) {
-                Ok(()) => Ok(()),
-                Err(e) if e.code() == NOT_FOUND => Ok(()),
-                Err(e) => Err(keychain_error("delete", e)),
-            }
+            self.keychain.delete(&token_key(email))
         }
     }
 }
@@ -293,7 +325,10 @@ impl TokenStore for FallbackTokenStore {
 /// existing sign-ins.
 pub fn default_token_store(paths: &Paths) -> Arc<dyn TokenStore> {
     Arc::new(FallbackTokenStore::new(
-        Arc::new(KeychainTokenStore::with_service(paths.keychain_service())),
+        Arc::new(KeychainTokenStore::with_services(
+            paths.keychain_service(),
+            Some(paths.legacy_keychain_service()),
+        )),
         Arc::new(FileTokenStore::new(paths.tokens_file())),
     ))
 }

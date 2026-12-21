@@ -999,7 +999,7 @@ fn the_palette_shows_a_context_chip_and_ranks_thread_commands_first(cx: &mut Tes
     assert!(
         !found
             .iter()
-            .any(|t| t.contains("Snoozed") && t.starts_with("RumoMail") || t.starts_with("Romail/")),
+            .any(|t| t.contains("Snoozed") && t.starts_with("Romail") || t.starts_with("Romail/")),
         "{found:?}"
     );
     keys(cx, "escape");

@@ -26,9 +26,9 @@ use serde::{Deserialize, Serialize};
 pub const BUNDLE_ID: &str = "com.rumomail.app";
 /// The bundle identifier of Romail 0.2.x, before the rename to RumoMail.
 /// Read only to migrate what macOS keeps per bundle identifier (the
-/// preferences domain, see `rumomail_platform::migrate`). Not the Keychain
-/// service any more: that is [`crate::config::KEYCHAIN_SERVICE`], which
-/// keeps this value as a stored-data identifier.
+/// preferences domain, see `rumomail_platform::migrate`) and the Keychain
+/// items it stored ([`crate::config::LEGACY_KEYCHAIN_SERVICE`], the same
+/// string, kept as a stored-data identifier).
 pub const LEGACY_BUNDLE_ID: &str = "sh.roder.romail";
 /// Bundle identifier of the WidgetKit extension embedded in `RumoMail.app`.
 pub const WIDGET_BUNDLE_ID: &str = "com.rumomail.app.widget";
@@ -669,7 +669,7 @@ mod tests {
         assert!(WIDGET_BUNDLE_ID.starts_with(BUNDLE_ID));
         // The Keychain service kept the 0.2.x bundle identifier when the
         // app was renamed (existing items stay findable).
-        assert_eq!(LEGACY_BUNDLE_ID, crate::config::KEYCHAIN_SERVICE);
+        assert_eq!(LEGACY_BUNDLE_ID, crate::config::LEGACY_KEYCHAIN_SERVICE);
         assert_ne!(BUNDLE_ID, LEGACY_BUNDLE_ID);
         assert!(NotchConfig::default().enabled);
     }

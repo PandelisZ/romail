@@ -1,7 +1,9 @@
 //! Account and agent credentials in the current user's Windows Credential Manager.
 
 use rumomail_core::backend::{OAuthTokens, TokenStore};
-use rumomail_core::config::KEYCHAIN_SERVICE;
+// The prefix Romail 0.2.x wrote its credentials under; kept (Windows has no
+// per-app access lists, so nothing needs copying as on macOS).
+use rumomail_core::config::LEGACY_KEYCHAIN_SERVICE as KEYCHAIN_SERVICE;
 use rumomail_core::mcp::SecretStore;
 use rumomail_core::{Error, Result};
 use std::io;

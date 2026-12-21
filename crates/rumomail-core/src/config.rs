@@ -138,17 +138,21 @@ pub const GMAIL_SETTINGS_SCOPE: &str = "https://www.googleapis.com/auth/gmail.se
 /// account is connected as IMAP **with OAuth** (`account::AuthMethod::XOAuth2`);
 /// never needed for app passwords.
 pub const GMAIL_IMAP_SCOPE: &str = "https://mail.google.com/";
-/// Keychain service name of the stored secrets (OAuth tokens, app
+/// Keychain service of the secrets RumoMail stores (OAuth tokens, app
 /// passwords, the MCP token): generic-password items in the user's login
-/// Keychain, account = the secret's name.
-///
-/// **Stored-data identifier, kept from Romail 0.2.x** (the bundle
-/// identifier back then). The user chose to keep their data where it is:
-/// renaming the service would make every existing sign-in invisible. The
-/// rename changes the app's code signature (bundle identifier), so macOS
-/// asks once per item whether RumoMail may use it; see
+/// Keychain (file-based, no access group), account = the secret's name.
+pub const KEYCHAIN_SERVICE: &str = "com.rumomail.app";
+
+/// Keychain service Romail 0.2.x stored the same secrets under (its bundle
+/// identifier). **Stored-data identifier, kept:** the items stay where they
+/// are and are read when [`KEYCHAIN_SERVICE`] has no item of that name yet;
+/// the value read is then copied to [`KEYCHAIN_SERVICE`]. The copy is an
+/// item RumoMail created, so macOS never asks about it again, and the
+/// question about the old item (its access list trusts Romail's signature,
+/// not RumoMail's) comes up at most once per item. The Windows credential
+/// store keeps this name as its prefix (no access lists there). See
 /// `docs/RENAME.md`.
-pub const KEYCHAIN_SERVICE: &str = "sh.roder.romail";
+pub const LEGACY_KEYCHAIN_SERVICE: &str = "sh.roder.romail";
 
 /// Name of the data folder under `~/Library/Application Support`.
 ///
@@ -296,16 +300,27 @@ impl Paths {
     /// The Keychain service for secrets of this data directory (account
     /// app passwords, OAuth tokens, the MCP token).
     ///
-    /// The user's own data directory keeps [`KEYCHAIN_SERVICE`], so
-    /// existing items are found as before. Any other directory gets a
-    /// service of its own (`sh.roder.romail.dir-<hash>`). Keychain items
-    /// trust RumoMail's code signature, not its arguments: without this, a
-    /// signed RumoMail started with `--data-dir` pointing at a folder someone
-    /// else prepared (accounts and servers of their choosing) would read
-    /// the user's real passwords and tokens without any prompt.
+    /// The user's own data directory gets [`KEYCHAIN_SERVICE`]. Any other
+    /// directory gets a service of its own (`com.rumomail.app.dir-<hash>`).
+    /// Keychain items trust RumoMail's code signature, not its arguments:
+    /// without this, a signed RumoMail started with `--data-dir` pointing
+    /// at a folder someone else prepared (accounts and servers of their
+    /// choosing) would read the user's real passwords and tokens without
+    /// any prompt.
     pub fn keychain_service(&self) -> String {
+        self.service_under(KEYCHAIN_SERVICE)
+    }
+
+    /// The same, under [`LEGACY_KEYCHAIN_SERVICE`]: where Romail 0.2.x kept
+    /// this directory's secrets (`sh.roder.romail` for the user's own
+    /// directory, `sh.roder.romail.dir-<hash>` for any other).
+    pub fn legacy_keychain_service(&self) -> String {
+        self.service_under(LEGACY_KEYCHAIN_SERVICE)
+    }
+
+    fn service_under(&self, base: &str) -> String {
         if self.is_user_data_dir() {
-            return KEYCHAIN_SERVICE.to_owned();
+            return base.to_owned();
         }
         let resolved = self
             .data_dir
@@ -317,7 +332,7 @@ impl Paths {
             hash ^= u64::from(*byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        format!("{KEYCHAIN_SERVICE}.dir-{hash:016x}")
+        format!("{base}.dir-{hash:016x}")
     }
 }
 
@@ -1032,7 +1047,16 @@ mod tests {
         let b = tempfile::tempdir().unwrap();
         let service_a = Paths::at(a.path()).keychain_service();
         assert_ne!(service_a, KEYCHAIN_SERVICE);
-        assert!(service_a.starts_with("sh.roder.romail.dir-"));
+        assert!(service_a.starts_with("com.rumomail.app.dir-"));
+        // Romail 0.2.x named the same directory's items with the same hash.
+        assert_eq!(
+            Paths::at(a.path()).legacy_keychain_service(),
+            service_a.replace(KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE)
+        );
+        assert_eq!(
+            Paths::at(&user).legacy_keychain_service(),
+            "sh.roder.romail"
+        );
         assert_eq!(service_a, Paths::at(a.path()).keychain_service(), "stable");
         assert_ne!(service_a, Paths::at(b.path()).keychain_service());
         assert!(!Paths::at(a.path()).is_user_data_dir());
