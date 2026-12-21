@@ -3990,6 +3990,9 @@ impl Reader {
                 .upgrade()
                 .is_some_and(|reader| reader.read(cx).focus_handle.is_focused(window))
         };
+        // `j` / `k` are the next / previous conversation in the reader;
+        // over Home they move through its rows, like the arrows.
+        let (h9, h10, n9, n10) = (h1.clone(), h1.clone(), nav.clone(), nav.clone());
         let (n1, n2, n3, n4, n5, n6, n7, n8) = (
             nav.clone(),
             nav.clone(),
@@ -4000,7 +4003,19 @@ impl Reader {
             nav.clone(),
             nav,
         );
-        pane.capture_action(move |_: &SelectNext, window, cx| {
+        pane.capture_action(move |_: &crate::keymap::NextConversation, window, cx| {
+            if n9(window, cx) {
+                step(1, &h9, cx);
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &crate::keymap::PrevConversation, window, cx| {
+            if n10(window, cx) {
+                step(-1, &h10, cx);
+                cx.stop_propagation();
+            }
+        })
+        .capture_action(move |_: &SelectNext, window, cx| {
             if n1(window, cx) {
                 step(1, &h1, cx);
                 cx.stop_propagation();

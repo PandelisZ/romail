@@ -1037,6 +1037,39 @@ fn the_shell_shows_the_canvas_from_the_sidebar_and_keys_and_leaves_it_for_mail(
         "errors clear the ask bar: layer {layer:?}, ask bar {ask:?}"
     );
 
+    // `e` on a conversation card archives it and the bar says so, with
+    // Undo; on any other block it says to move to a card.
+    let view = shell.read_with(cx, |shell, _| shell.canvas().cloned().unwrap());
+    let line = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .toasts()
+                .read(cx)
+                .line_message()
+                .map(|m| m.to_string())
+        })
+    };
+    let not_a_card = view.read_with(cx, |v, _| {
+        v.doc()
+            .unwrap()
+            .blocks
+            .iter()
+            .position(|n| !matches!(n.block.kind(), "thread_embed" | "todo" | "sender_stack"))
+            .expect("a block that is not a card")
+    });
+    set_cursor(&view, cx, not_a_card);
+    keys(cx, "e");
+    assert_eq!(
+        line(cx).as_deref(),
+        Some("Move to a conversation card first")
+    );
+    let embed = index_of(&view, cx, "thread_embed");
+    set_cursor(&view, cx, embed);
+    keys(cx, "e");
+    let said = line(cx).unwrap_or_default();
+    assert!(said.starts_with("Archived"), "{said:?}");
+    assert!(cx.debug_bounds("toast-action").is_some(), "with Undo");
+
     // A mailbox key gives the window back to the mail.
     keys(cx, "g i");
     let (open, panes) = shell.update_in(cx, |shell, window, cx| {

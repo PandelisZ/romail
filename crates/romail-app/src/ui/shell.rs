@@ -1633,20 +1633,20 @@ impl Shell {
                 ("x", "select"),
                 ("?", "shortcuts"),
             ],
-            // In the reader `j` / `k` scroll; `n` / `p` go on through the
-            // messages and then the conversations (search results too),
-            // `u` goes back to the list. The first hints stay longest.
+            // In the reader `j` / `k` go to the next / previous
+            // conversation and `u` back to the list (over search results,
+            // to them). The first hints stay longest.
             Some(Pane::Reader) if search => &[
-                ("n", "next"),
-                ("p", "previous"),
+                ("j", "next"),
+                ("k", "previous"),
                 ("u", "results"),
                 ("r", "reply"),
                 ("e", "archive"),
                 ("?", "shortcuts"),
             ],
             Some(Pane::Reader) => &[
-                ("n", "next"),
-                ("p", "previous"),
+                ("j", "next"),
+                ("k", "previous"),
                 ("u", "list"),
                 ("r", "reply"),
                 ("e", "archive"),

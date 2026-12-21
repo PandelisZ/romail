@@ -241,9 +241,9 @@ fn hints(
     cx.update(|window, cx| shell.read(cx).key_hints(window, cx).to_vec())
 }
 
-/// The reader's hints say what the keys do there: `n` / `p` go on through
-/// the mail (`j` / `k` scroll the conversation), `u` goes back to the list
-/// (or the search results).
+/// The reader's hints say what the keys do there: `j` / `k` go to the
+/// next / previous conversation, `u` back to the list (or the search
+/// results).
 #[gpui::test]
 fn the_readers_hints_tell_the_truth(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx, 1440.);
@@ -251,33 +251,24 @@ fn the_readers_hints_tell_the_truth(cx: &mut TestAppContext) {
     assert_eq!(
         hints(&shell, cx),
         [
-            ("n", "next"),
-            ("p", "previous"),
+            ("j", "next"),
+            ("k", "previous"),
             ("u", "list"),
             ("r", "reply"),
             ("e", "archive"),
             ("?", "shortcuts"),
         ]
     );
-    // `n` really is the next conversation for a one-message thread, and
-    // `u` really is the list.
     let open = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |shell, cx| {
             shell.mailbox().read(cx).open_thread().cloned()
         })
     };
-    let before = open(cx);
-    keys(cx, "n n n");
-    assert_ne!(open(cx), before, "n moved on");
-    let mut back = false;
-    for _ in 0..12 {
-        keys(cx, "p");
-        if open(cx) == before {
-            back = true;
-            break;
-        }
-    }
-    assert!(back, "p goes back the same way");
+    let first = open(cx);
+    keys(cx, "j");
+    assert_ne!(open(cx), first, "j is the next conversation");
+    keys(cx, "k");
+    assert_eq!(open(cx), first, "k the previous one");
     keys(cx, "u");
     assert_eq!(
         support::focused_pane(&shell, cx),
@@ -311,7 +302,7 @@ fn the_first_hints_stay_longest(cx: &mut TestAppContext) {
     let first = bounds(cx, "statusbar-hint-0");
     assert!(
         inside(first, hints),
-        "n next is shown: {first:?} in {hints:?}"
+        "j next is shown: {first:?} in {hints:?}"
     );
     let last = cx.debug_bounds("statusbar-hint-5");
     assert!(
