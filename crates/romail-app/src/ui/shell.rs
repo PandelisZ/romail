@@ -10,10 +10,10 @@
 //! | + labels  |                      |                      |          |
 //! | status  ⚙ |                      |                      |          |
 //! +-----------+----------------------+----------------------+----------+
-//! |           | status bar: pending keys                    key hints  |
+//! |           | status bar: ✓ Archived  Undo z · pending keys key hints|
 //! +--------------------------------------------------------------------+
 //!   overlay layer (palette, search, composer, settings, help, sign-in)
-//!   toast stack · perf overlay
+//!   floating toasts (errors, bottom left) · perf overlay
 //! ```
 //!
 //! There is no title bar of its own: each pane's top row is the title bar
@@ -1628,8 +1628,17 @@ impl Shell {
         } else {
             summary.clone().into()
         };
+        // The line of a confirmation, unless a dialog covers the bar (then
+        // it floats with the errors).
+        let line = if self.toasts.read(cx).bar_present() {
+            toast::bar_line(&self.toasts, window, cx)
+        } else {
+            None
+        };
+        let line_shown = line.is_some();
         div()
             .id("statusbar")
+            .debug_selector(|| "statusbar".to_owned())
             .role(Role::Status)
             .aria_label(spoken_status)
             .h(theme.statusbar_height)
@@ -1647,11 +1656,16 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(space::S1_5)
-                    // Without the sidebar's footer, its status (a click
-                    // syncs) and Settings are here.
+                    // The line of a confirmation can shrink (its message
+                    // is cut short) once the hints have given way.
+                    .when_else(
+                        line.is_some(),
+                        |el| el.min_w_0().flex_shrink_1(),
+                        |el| el.flex_none(),
+                    )
+                    // Without the sidebar's footer, Settings is here.
                     .when(!sidebar_shown, |el| {
                         el.child(
                             IconButton::new("statusbar-settings", IconName::Settings)
@@ -1659,7 +1673,14 @@ impl Shell {
                                 .tooltip("Settings", Some(&km::display_keys("cmd-,")))
                                 .action(Box::new(km::OpenSettings)),
                         )
-                        .child(
+                    })
+                    // A confirmation ("Archived · Undo z") takes the left
+                    // of the bar while it is up.
+                    .children(line)
+                    // Otherwise, without the sidebar's footer, its status
+                    // (a click syncs) is here.
+                    .when(!sidebar_shown && !line_shown, |el| {
+                        el.child(
                             div()
                                 .id("statusbar-sync")
                                 .flex()
@@ -1685,7 +1706,7 @@ impl Shell {
                                 .child(summary),
                         )
                     })
-                    .when(busy, |el| {
+                    .when(busy && !line_shown, |el| {
                         el.child(if sidebar_shown {
                             "Saving…"
                         } else {
@@ -1704,17 +1725,26 @@ impl Shell {
                         .child("…"),
                 )
             })
+            // The key hints: whole ones only (those that do not fit wrap
+            // onto a hidden second row), and they give way first to a
+            // confirmation's line.
             .child(
                 div()
+                    .id("statusbar-hints")
+                    .debug_selector(|| "statusbar-hints".to_owned())
                     .flex()
+                    .flex_wrap()
+                    .justify_end()
                     .min_w_0()
-                    .items_center()
+                    .flex_shrink(1000.)
+                    .h(theme.statusbar_height)
                     .gap(space::S3)
                     .overflow_hidden()
                     .children(hints.iter().map(|(keys, label)| {
                         div()
                             .flex()
                             .flex_none()
+                            .h(theme.statusbar_height)
                             .items_center()
                             .gap(space::S1)
                             .child(KeyHint::keys(keys).subtle())
@@ -1967,6 +1997,19 @@ impl Render for Shell {
             Vec::new()
         };
         self.update_motion(&shown, window, cx);
+        // The status bar shows the line of a confirmation unless a dialog's
+        // scrim covers it; then the line floats with the errors.
+        let sheet = crate::ui::contact_sheet::layer(window, cx);
+        let bar_present = self.overlay.is_none() && sheet.is_none();
+        self.toasts
+            .update(cx, |toasts, _| toasts.set_bar_present(bar_present));
+        // Floating toasts sit at the bottom left of the content, clear of
+        // the sidebar column.
+        let toast_left = if shown.contains(&Pane::Sidebar) {
+            self.sidebar_split.read(cx).size() + space::S3
+        } else {
+            space::S3
+        };
         let body = self.render_body(&shown, window, cx);
         shortcut_hints::set_covered(window, self.overlay.is_some(), cx);
         let overlay = self.overlay.as_ref().map(|overlay| {
@@ -2319,19 +2362,18 @@ impl Render for Shell {
             .children(overlay)
             // The contact sheet: above any overlay (it opens from the
             // composer's To field), below the toasts.
-            .children(crate::ui::contact_sheet::layer(window, cx))
-            // Toasts float above everything, centred over the status bar;
-            // over the Canvas they sit above its floating ask bar.
+            .children(sheet)
+            // Floating toasts (errors; a confirmation while a dialog covers
+            // the status bar) above everything, at the bottom left of the
+            // content just above the status bar; over the Canvas, above its
+            // floating ask bar.
             .child(
                 deferred(
                     div()
                         .absolute()
-                        .left_0()
-                        .right_0()
+                        .left(toast_left)
                         .bottom(theme.statusbar_height + toast_lift)
                         .debug_selector(|| "toast-layer".to_owned())
-                        .flex()
-                        .justify_center()
                         .child(self.toasts.clone()),
                 )
                 .priority(2),
