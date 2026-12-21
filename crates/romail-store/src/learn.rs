@@ -7,8 +7,8 @@ use romail_core::error::{Error, Result};
 use romail_core::ids::{AccountId, LabelId, MessageId, ThreadId, ThreadKey};
 use romail_core::learn::{
     ActivityFilter, ActivityKind, ActivityRecord, ActivitySource, HeartbeatRun, LearnedRule,
-    LearningStore, RUN_HISTORY_KEEP, RuleOrigin, Suggestion, SuggestionKind, SuggestionOrigin,
-    SuggestionState,
+    LearningStore, RUN_HISTORY_KEEP, RuleConditions, RuleMatch, RuleOrigin, Suggestion,
+    SuggestionKind, SuggestionOrigin, SuggestionState,
 };
 use romail_core::time::Timestamp;
 use rusqlite::{Connection, Row, params};
@@ -202,6 +202,36 @@ fn json_err(e: serde_json::Error) -> Error {
     Error::Storage(format!("learned rule: {e}"))
 }
 
+/// The `matcher` column. A rule without conditions is stored exactly as
+/// before narrowing existed (`{"match":"sender","value":"a@b.c"}`); a
+/// narrowed one as `{"match":"narrowed","value":{"base":…,"conditions":…}}`,
+/// which an older build cannot read and therefore leaves alone (rather
+/// than applying it to every message from the sender).
+fn matcher_json(matcher: &RuleMatch, conditions: &RuleConditions) -> Result<String> {
+    if conditions.is_empty() {
+        return serde_json::to_string(matcher).map_err(json_err);
+    }
+    serde_json::to_string(&serde_json::json!({
+        "match": "narrowed",
+        "value": { "base": matcher, "conditions": conditions },
+    }))
+    .map_err(json_err)
+}
+
+fn matcher_from_json(text: &str) -> Option<(RuleMatch, RuleConditions)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("match").and_then(|m| m.as_str()) == Some("narrowed") {
+        let inner = value.get("value")?;
+        let base = serde_json::from_value(inner.get("base")?.clone()).ok()?;
+        let conditions = serde_json::from_value(inner.get("conditions")?.clone()).ok()?;
+        return Some((base, conditions));
+    }
+    Some((
+        serde_json::from_value(value).ok()?,
+        RuleConditions::default(),
+    ))
+}
+
 /// id, account, matcher, action, origin, suggestion, created_at.
 type RuleRow = (i64, i64, String, String, String, Option<String>, i64);
 
@@ -314,16 +344,16 @@ impl LearningStore for SqliteStore {
         let mut out = Vec::new();
         for (id, account, matcher, action, origin, suggestion, created_at) in rows {
             // A rule this build cannot read is left alone, not misapplied.
-            let (Ok(matcher), Ok(action)) = (
-                serde_json::from_str(&matcher),
-                serde_json::from_str(&action),
-            ) else {
+            let (Some((matcher, conditions)), Ok(action)) =
+                (matcher_from_json(&matcher), serde_json::from_str(&action))
+            else {
                 continue;
             };
             out.push(LearnedRule {
                 id,
                 account: AccountId(account),
                 matcher,
+                conditions,
                 action,
                 origin: if origin == "auto" {
                     RuleOrigin::Auto
@@ -339,7 +369,7 @@ impl LearningStore for SqliteStore {
 
     fn add_rule(&self, rule: &LearnedRule) -> Result<i64> {
         rule.validate()?;
-        let matcher = serde_json::to_string(&rule.matcher).map_err(json_err)?;
+        let matcher = matcher_json(&rule.matcher, &rule.conditions)?;
         let action = serde_json::to_string(&rule.action).map_err(json_err)?;
         self.write(|c| {
             c.prepare_cached(
@@ -412,7 +442,6 @@ impl LearningStore for SqliteStore {
 mod tests {
     use super::*;
     use romail_core::filters::FilterAction;
-    use romail_core::learn::RuleMatch;
     use romail_core::model::NewAccount;
     use romail_core::store::MailStore;
 
@@ -552,6 +581,7 @@ mod tests {
             id: 0,
             account: a,
             matcher: RuleMatch::Sender("x@y.z".into()),
+            conditions: RuleConditions::default(),
             action: FilterAction {
                 add_label_ids: vec![LabelId::new("Label_1")],
                 ..Default::default()
@@ -576,6 +606,53 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[test]
+    fn rules_written_before_narrowing_still_load_and_narrowed_ones_round_trip() {
+        let (s, a) = store_with_account();
+        // Rows exactly as the previous build wrote them.
+        s.write(|c| {
+            c.execute(
+                "INSERT INTO learn_rules (account_id, matcher, action, origin, suggestion, created_at)
+                 VALUES (?1, '{\"match\":\"domain\",\"value\":\"ci.dev\"}',
+                         '{\"remove_label_ids\":[\"INBOX\"]}', 'accepted', 'skip_inbox:1:ci.dev', 7)",
+                [a.0],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let old = s.list_rules().unwrap();
+        assert_eq!(old.len(), 1, "{old:?}");
+        assert_eq!(old[0].matcher, RuleMatch::Domain("ci.dev".into()));
+        assert!(old[0].conditions.is_empty());
+        assert_eq!(old[0].action.remove_label_ids, vec![LabelId::new("INBOX")]);
+
+        // A plain rule is still written in the old shape.
+        let mut rule = old[0].clone();
+        rule.id = 0;
+        let plain = matcher_json(&rule.matcher, &rule.conditions).unwrap();
+        assert_eq!(plain, r#"{"match":"domain","value":"ci.dev"}"#);
+
+        // A narrowed one round-trips, and an older build (which reads the
+        // column as a bare RuleMatch) refuses it instead of misapplying it.
+        rule.matcher = RuleMatch::Domain("uber.com".into());
+        rule.conditions = RuleConditions {
+            subject_any: vec!["receipt".into()],
+            to: Some("me+rides@example.com".into()),
+        };
+        let id = s.add_rule(&rule).unwrap();
+        let back = s.list_rules().unwrap();
+        let narrowed = back.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(narrowed.conditions, rule.conditions);
+        assert_eq!(narrowed.matcher, rule.matcher);
+        let stored = matcher_json(&rule.matcher, &rule.conditions).unwrap();
+        assert!(
+            serde_json::from_str::<RuleMatch>(&stored).is_err(),
+            "{stored}"
+        );
+        // Unreadable rows are skipped, not misread.
+        assert!(matcher_from_json(r#"{"match":"subject","value":"x"}"#).is_none());
     }
 
     #[test]

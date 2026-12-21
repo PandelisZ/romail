@@ -15,6 +15,7 @@
 //!   outbox, undo bookkeeping, events) and is recorded in the activity log
 //!   with source `Automation`.
 
+use crate::stats;
 use romail_core::cancel::CancelToken;
 use romail_core::error::{Error, Result};
 use romail_core::filters::FilterAction;
@@ -88,12 +89,15 @@ pub fn rule_for(s: &Suggestion, origin: RuleOrigin, now: Timestamp) -> Option<Le
             remove_label_ids: vec![label(system_labels::UNREAD)],
             ..Default::default()
         },
-        SuggestionKind::Unsubscribe | SuggestionKind::Vip => return None,
+        SuggestionKind::Unsubscribe | SuggestionKind::Vip | SuggestionKind::StopRule => {
+            return None;
+        }
     };
     Some(LearnedRule {
         id: 0,
         account,
         matcher,
+        conditions: Default::default(),
         action,
         origin,
         suggestion: Some(s.id.clone()),
@@ -107,6 +111,8 @@ pub enum Accepted {
     Rule(LearnedRule),
     Vip,
     Unsubscribed(UnsubscribeOutcome),
+    /// "Stop this rule?" accepted: the rule is gone.
+    RuleStopped(Option<LearnedRule>),
 }
 
 /// Accept a suggestion (the user pressed Accept). Blocking.
@@ -136,6 +142,16 @@ pub fn accept(
             service.set_vip(&suggestion.target, true)?;
             Accepted::Vip
         }
+        SuggestionKind::StopRule => {
+            let rule = suggestion
+                .stopped_rule()
+                .and_then(|id| learn.list_rules().ok()?.into_iter().find(|r| r.id == id));
+            if let Some(rule) = &rule {
+                learn.delete_rule(rule.id)?;
+                stats::forget(learn, rule.id)?;
+            }
+            Accepted::RuleStopped(rule)
+        }
         _ => {
             let mut rule = rule_for(suggestion, RuleOrigin::Accepted, now)
                 .ok_or_else(|| Error::Invalid("This suggestion cannot become a rule.".into()))?;
@@ -150,8 +166,12 @@ pub fn accept(
     Ok(outcome)
 }
 
-/// Dismiss (not suggested again for 90 days).
+/// Dismiss (not suggested again for 90 days). Dismissing "stop this
+/// rule?" keeps the rule: it runs again.
 pub fn dismiss(learn: &dyn LearningStore, suggestion: &Suggestion, now: Timestamp) -> Result<()> {
+    if let Some(rule) = suggestion.stopped_rule() {
+        stats::set_paused(learn, rule, false)?;
+    }
     learn.upsert_suggestion(&crate::suggest::dismissed(suggestion.clone(), now))
 }
 
@@ -178,22 +198,25 @@ pub(crate) fn remove_rules_of(
     for rule in learn.list_rules()? {
         if rule.suggestion.as_deref() == Some(suggestion.id.as_str()) {
             learn.delete_rule(rule.id)?;
+            stats::forget(learn, rule.id)?;
             removed.push(rule);
         }
     }
     Ok(removed)
 }
 
-/// Remove the rules made from `suggestion` and take their labels off the
-/// conversations they labelled (as the activity log recorded it). Returns
-/// how many conversations were changed.
+/// Remove the rules made from `suggestion`, put back what applying them to
+/// existing mail changed (`crate::existing`), and take their labels off
+/// the conversations they labelled since (as the activity log recorded
+/// it). Returns how many conversations were changed.
 pub fn remove_rules_and_labels(
     service: &(impl Actions + ?Sized),
     learn: &dyn LearningStore,
     suggestion: &Suggestion,
 ) -> Result<usize> {
     let rules = remove_rules_of(learn, suggestion)?;
-    let mut changed = 0;
+    let done_before = crate::existing::changed_threads(learn, &suggestion.id);
+    let mut changed = crate::existing::undo(service, learn, &suggestion.id)?;
     for rule in &rules {
         for label in &rule.action.add_label_ids {
             let rows = learn.list_activity(&ActivityFilter {
@@ -208,8 +231,11 @@ pub fn remove_rules_and_labels(
                 .filter(|r| r.value.as_deref() == Some(label.as_str()))
                 .filter(|r| r.sender.as_deref().is_some_and(|s| rule.matcher.matches(s)))
                 .filter_map(|r| r.thread_key())
-                .filter(|k| k.account_id == rule.account)
+                .filter(|k| k.account_id == rule.account && !done_before.contains(k))
                 .collect();
+            threads.sort_by(|a, b| {
+                (a.account_id.0, a.thread_id.as_str()).cmp(&(b.account_id.0, b.thread_id.as_str()))
+            });
             threads.dedup();
             if threads.is_empty() {
                 continue;
@@ -259,7 +285,7 @@ pub fn stop_automation(
 pub fn delta_for(rules: &[LearnedRule], message: &Message) -> Option<LabelDelta> {
     let mut delta = LabelDelta::default();
     for rule in rules {
-        if rule.account != message.account_id || !rule.matcher.matches(&message.from.email) {
+        if !rule.matches(message) {
             continue;
         }
         for id in &rule.action.add_label_ids {
@@ -276,22 +302,35 @@ pub fn delta_for(rules: &[LearnedRule], message: &Message) -> Option<LabelDelta>
     (!delta.add.is_empty() || !delta.remove.is_empty()).then_some(delta)
 }
 
-/// Apply the learned rules to messages that just arrived. Returns the
-/// threads that left the Inbox (not to be announced). Blocking.
+/// What [`apply_rules`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RulesApplied {
+    /// Conversations that left the Inbox (not to be announced).
+    pub quiet: Vec<ThreadKey>,
+    /// One rule id per message it changed (`crate::stats::record_hits`).
+    pub fired: Vec<i64>,
+}
+
+/// Apply the learned rules to messages that just arrived. Blocking.
 pub fn apply_rules(
     service: &(impl Actions + ?Sized),
     rules: &[LearnedRule],
     sink: Option<&dyn ActivitySink>,
     messages: &[Message],
-) -> Vec<ThreadKey> {
-    let mut quiet = Vec::new();
+) -> RulesApplied {
+    let mut out = RulesApplied::default();
     if rules.is_empty() {
-        return quiet;
+        return out;
     }
     for message in messages {
         let Some(delta) = delta_for(rules, message) else {
             continue;
         };
+        let fired: Vec<i64> = rules
+            .iter()
+            .filter(|r| r.matches(message))
+            .map(|r| r.id)
+            .collect();
         let key = ThreadKey::new(message.account_id, message.thread_id.clone());
         let leaves_inbox = delta
             .remove
@@ -309,13 +348,14 @@ pub fn apply_rules(
                     }
                 }
                 if leaves_inbox {
-                    quiet.push(key);
+                    out.quiet.push(key);
                 }
+                out.fired.extend(fired);
             }
             Err(error) => tracing::warn!(%error, "a learned rule could not be applied"),
         }
     }
-    quiet
+    out
 }
 
 #[cfg(test)]
@@ -541,7 +581,7 @@ mod tests {
 
         let fake = FakeActions::default();
         let notes = Notes::default();
-        let quiet = apply_rules(
+        let done = apply_rules(
             &fake,
             &rules,
             Some(&notes),
@@ -552,7 +592,8 @@ mod tests {
             ],
         );
         assert_eq!(fake.applied.lock().len(), 2);
-        assert_eq!(quiet.len(), 1, "only the skip-inbox mail stays quiet");
+        assert_eq!(done.quiet.len(), 1, "only the skip-inbox mail stays quiet");
+        assert_eq!(done.fired.len(), 2, "one firing per message changed");
         let notes = notes.0.lock();
         assert!(notes.iter().all(|n| n.source == ActivitySource::Automation));
         assert!(notes.iter().any(|n| n.kind == ActivityKind::Labeled));

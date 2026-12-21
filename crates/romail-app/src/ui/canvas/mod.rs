@@ -1306,12 +1306,68 @@ impl CanvasView {
         } else {
             self.selection = None;
         }
+        if let Some(band) = self.band(cx) {
+            band.update(cx, |b, cx| b.band_leave(cx));
+        }
         self.cursor = to;
         self.list.scroll_to_reveal_item(to);
         cx.notify();
     }
 
+    /// The suggestions band when it is on screen (today's briefing).
+    pub(super) fn band(&self, cx: &App) -> Option<Entity<crate::ui::learn::LearnHub>> {
+        let enabled = hub(cx).is_none_or(|h| h.read(cx).enabled());
+        (enabled && self.target == Target::Day(self.today))
+            .then(|| crate::ui::learn::hub(cx))
+            .flatten()
+    }
+
+    /// `j`/`k` in the suggestions band above the blocks: `k` from the first
+    /// block goes into it, `j` off its last suggestion comes back.
+    fn step_band(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(band) = self.band(cx) else {
+            return false;
+        };
+        if band.read(cx).band_cursor.is_some() {
+            band.update(cx, |b, cx| b.band_step(delta, cx));
+            cx.notify();
+            return true;
+        }
+        let at_top = self.cursor == 0 && self.sub_cursor == 0 && self.selection.is_none();
+        if delta < 0 && at_top && band.update(cx, |b, cx| b.band_enter(cx)) {
+            self.list.scroll_to_reveal_item(0);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// `enter`/`a`, `d`, `t` and `escape` while the keyboard is in the
+    /// band; false (the key goes on) otherwise.
+    fn band_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::ui::learn::BandKey;
+        let Some(band) = self.band(cx).filter(|b| b.read(cx).band_cursor.is_some()) else {
+            return false;
+        };
+        let key = match key {
+            "enter" | "a" => BandKey::Accept,
+            "d" => BandKey::Dismiss,
+            "t" => BandKey::Tell,
+            "escape" => {
+                band.update(cx, |b, cx| b.band_leave(cx));
+                cx.notify();
+                return true;
+            }
+            _ => return false,
+        };
+        band.update(cx, |b, cx| b.band_key(key, window, cx))
+    }
+
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        // The suggestions band above the blocks.
+        if self.step_band(delta, cx) {
+            return;
+        }
         // Inside a sender group, j/k walk its rows first.
         if self.step_sender(delta, cx) {
             return;
@@ -1845,6 +1901,8 @@ impl CanvasView {
         let m = ks.modifiers;
         let key = ks.key.as_str();
         let handled = match (m.platform, m.shift, m.alt, m.control, key) {
+            // Unbound in Canvas, so it arrives as a key (see band_key).
+            (false, false, false, false, "d") if self.band_key(key, window, cx) => true,
             (true, false, false, false, "c") => {
                 self.copy(false, cx);
                 true
@@ -1991,12 +2049,23 @@ impl Render for CanvasView {
             .on_action(cx.listener(|this, _: &km::PageUp, _, cx| {
                 this.move_cursor(this.cursor.saturating_sub(PAGE_BLOCKS), false, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &km::CanvasActivate, window, cx| this.activate(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &km::OpenSelected, window, cx| this.activate(window, cx)),
-            )
+            // While the keyboard is in the suggestions band, `enter`, `a`,
+            // `t` and `escape` are the band's (bound keys arrive as actions).
+            .on_action(cx.listener(|this, _: &km::CanvasActivate, window, cx| {
+                if !this.band_key("enter", window, cx) {
+                    this.activate(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &km::OpenSelected, window, cx| {
+                if !this.band_key("enter", window, cx) {
+                    this.activate(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &km::ReplyAll, window, cx| {
+                if !this.band_key("a", window, cx) {
+                    this.thread_command(Box::new(km::ReplyAll), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &km::CanvasAsk, _, cx| this.ask_here(cx)))
             .on_action(cx.listener(|this, _: &km::CanvasInsertBlock, window, cx| {
                 this.open_menu(menu::MenuMode::Insert, window, cx)
@@ -2017,10 +2086,18 @@ impl Render for CanvasView {
             .on_action(cx.listener(|this, _: &km::CanvasStop, _, cx| this.stop(cx)))
             .on_action(cx.listener(|this, _: &km::CanvasPrevDay, _, cx| this.step_day(-1, cx)))
             .on_action(cx.listener(|this, _: &km::CanvasNextDay, _, cx| this.step_day(1, cx)))
-            .on_action(cx.listener(|this, _: &km::CanvasToday, _, cx| this.show_today(cx)))
+            .on_action(cx.listener(|this, _: &km::CanvasToday, window, cx| {
+                if !this.band_key("t", window, cx) {
+                    this.show_today(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &km::CanvasRegenerate, _, cx| this.regenerate(cx)))
             .on_action(cx.listener(|this, _: &km::CanvasNewPage, _, cx| this.new_page(cx)))
-            .on_action(cx.listener(|this, _: &km::Cancel, window, cx| this.cancel(window, cx)))
+            .on_action(cx.listener(|this, _: &km::Cancel, window, cx| {
+                if !this.band_key("escape", window, cx) {
+                    this.cancel(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &km::Undo, _, cx| {
                 if !this.undo_edit(cx) {
                     cx.propagate();
@@ -2056,7 +2133,7 @@ impl Render for CanvasView {
             root,
             cx,
             [
-                Reply, ReplyAll, Forward, ApplyLabel, MoveTo, Unsnooze, ToggleMute, Print,
+                Reply, Forward, ApplyLabel, MoveTo, Unsnooze, ToggleMute, Print,
             ]
         );
         root.children(self.render_menu(window, cx))

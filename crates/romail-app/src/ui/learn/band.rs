@@ -7,7 +7,7 @@
 //! there is nothing to say. Accept acts at once (no confirmation dialog);
 //! every change it makes can be undone.
 
-use super::{FeedbackNote, LearnHub};
+use super::{FREE_ID, FeedbackNote, LearnHub};
 use crate::keymap as km;
 use crate::theme::{Theme, radius, space, text};
 use crate::ui::components::{Button, Icon, IconButton, IconName};
@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use romail_core::learn::{Suggestion, SuggestionKind, SuggestionOrigin};
+use romail_core::learn::{LearnedRule, Suggestion, SuggestionKind, SuggestionOrigin};
 use romail_learn::feedback::{self, Undo};
 
 /// Suggestions shown at once; the rest wait in Settings › Learning.
@@ -30,6 +30,7 @@ fn icon(kind: SuggestionKind) -> IconName {
         SuggestionKind::SkipInbox => IconName::Inbox,
         SuggestionKind::Vip => IconName::Star,
         SuggestionKind::MarkRead => IconName::MailOpen,
+        SuggestionKind::StopRule => IconName::Undo,
     }
 }
 
@@ -61,14 +62,26 @@ pub fn title(s: &Suggestion) -> String {
         SuggestionKind::SkipInbox => format!("Keep mail from {who} out of the Inbox"),
         SuggestionKind::Vip => format!("Make {who} a VIP"),
         SuggestionKind::MarkRead => format!("Mark mail from {who} as read"),
+        SuggestionKind::StopRule => {
+            format!("Stop {}?", s.label_name.as_deref().unwrap_or("this rule"))
+        }
     }
 }
 
 /// "Learned: labelling mail from X as Y"; for what the user typed, "Done:
-/// labelling mail from X as Y".
-pub fn learned(s: &Suggestion) -> String {
+/// labelling mail from X as Y and marking it read" (from its rule).
+pub fn learned(s: &Suggestion, rules: &[LearnedRule]) -> String {
     if s.origin == SuggestionOrigin::User {
-        return feedback::done_line(s.kind, s, s.label_name.as_deref());
+        return match rules
+            .iter()
+            .find(|r| r.suggestion.as_deref() == Some(s.id.as_str()))
+        {
+            Some(rule) => format!(
+                "Done: {}",
+                feedback::rule_phrase(rule, s.label_name.as_deref())
+            ),
+            None => feedback::done_line(s.kind, s, s.label_name.as_deref()),
+        };
     }
     let who = if s.target.contains('@') {
         s.target.clone()
@@ -100,23 +113,27 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
     let state = hub.read(cx);
     let open = &state.snapshot.open;
     let automated = &state.snapshot.automated;
+    let rules = &state.snapshot.rules;
     let note = state.note.as_ref();
-    if open.is_empty() && automated.is_empty() && note.is_none() {
+    let free_open = state.reply_for() == Some(FREE_ID);
+    if open.is_empty() && automated.is_empty() && note.is_none() && !free_open {
         return None;
     }
     let theme = Theme::get(cx).clone();
-    let collapsed = state.collapsed;
+    let collapsed = state.collapsed && !free_open;
     let count = open.len() + automated.len();
+    let focused = state.band_cursor.filter(|_| !collapsed);
+    let items = state.band_items();
 
     let header = {
-        let hub = hub.clone();
+        let fold = hub.clone();
         div()
             .id("learn-band-header")
             .flex()
             .items_center()
             .gap(space::S2)
             .cursor_pointer()
-            .on_click(move |_, _, cx| hub.update(cx, |h, cx| h.toggle_collapsed(cx)))
+            .on_click(move |_, _, cx| fold.update(cx, |h, cx| h.toggle_collapsed(cx)))
             .child(
                 Icon::new(IconName::Sparkles)
                     .size(px(14.))
@@ -136,6 +153,18 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                     .child(format!("from what you do · {count}")),
             )
             .child(div().flex_1())
+            .child({
+                let hub = hub.clone();
+                Button::new("learn-new-rule", "Tell Romail…")
+                    .small()
+                    .ghost()
+                    .selected(free_open)
+                    .tooltip("Tell Romail a rule in your own words", None)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        hub.update(cx, |h, cx| h.open_reply(FREE_ID, window, cx));
+                    })
+            })
             .child(
                 Icon::new(if collapsed {
                     IconName::ChevronRight
@@ -149,9 +178,28 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
 
     let mut rows: Vec<AnyElement> = Vec::new();
     if !collapsed {
+        // The free "Tell Romail" field, and what Romail asks back.
+        if let Some(reply) = state.reply.as_ref().filter(|r| r.id == FREE_ID) {
+            rows.push(reply_field(hub, &theme, reply, state.is_thinking(FREE_ID)));
+        }
+        if let Some(note) = note.filter(|n| n.id == FREE_ID && !n.resolved) {
+            rows.push(note_line(&theme, note));
+        }
         if let Some(note) = note.filter(|n| standalone(n)) {
-            let (undo_hub, close_hub) = (hub.clone(), hub.clone());
+            let (undo_hub, close_hub, apply_hub) = (hub.clone(), hub.clone(), hub.clone());
             let mut buttons = Vec::new();
+            if let Some(offer) = note.offer() {
+                let busy = note.rule_source().is_some_and(|id| state.is_pending(id));
+                buttons.push(
+                    Button::new("learn-note-existing", offer)
+                        .small()
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            apply_hub.update(cx, |h, cx| h.apply_existing(cx))
+                        })
+                        .into_any_element(),
+                );
+            }
             if note.undo.is_some() {
                 buttons.push(
                     Button::new("learn-note-undo", "Undo")
@@ -167,42 +215,63 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                     .on_click(move |_, _, cx| close_hub.update(cx, |h, cx| h.clear_note(cx)))
                     .into_any_element(),
             );
+            let (title, detail) = note.band_lines();
             rows.push(row(
                 &theme,
                 "learn-note",
                 IconName::Check,
-                note.line.clone(),
-                String::new(),
+                title,
+                detail,
                 buttons,
+                false,
             ));
         }
         for s in automated.iter().take(2) {
             let busy = state.is_pending(&s.id);
-            let (undo_hub, stop_hub) = (hub.clone(), hub.clone());
+            let (undo_hub, stop_hub, apply_hub) = (hub.clone(), hub.clone(), hub.clone());
             let (undo_id, stop_id) = (s.id.clone(), s.id.clone());
+            // What the user just typed: its own line says what it did to
+            // the mail they already have, or offers to.
+            let typed = note.filter(|n| n.undo == Some(Undo::Revision(s.id.clone())));
+            let mut buttons = Vec::new();
+            if let Some(offer) = typed.and_then(FeedbackNote::offer) {
+                buttons.push(
+                    Button::new("learn-note-existing", offer)
+                        .small()
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            apply_hub.update(cx, |h, cx| h.apply_existing(cx))
+                        })
+                        .into_any_element(),
+                );
+            }
             rows.push(row(
                 &theme,
                 &format!("learn-auto-{}", s.id),
                 IconName::Check,
-                learned(s),
+                typed.map_or_else(|| learned(s, rules), |n| n.line.clone()),
                 announcement_reason(s),
-                vec![
-                    Button::new(format!("learn-undo-{}", s.id), "Undo")
-                        .small()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            undo_hub.update(cx, |h, cx| h.undo(&undo_id, cx));
-                        })
-                        .into_any_element(),
-                    Button::new(format!("learn-stop-{}", s.id), "Stop doing this")
-                        .small()
-                        .ghost()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            stop_hub.update(cx, |h, cx| h.stop(&stop_id, cx));
-                        })
-                        .into_any_element(),
-                ],
+                buttons
+                    .into_iter()
+                    .chain([
+                        Button::new(format!("learn-undo-{}", s.id), "Undo")
+                            .small()
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                undo_hub.update(cx, |h, cx| h.undo(&undo_id, cx));
+                            })
+                            .into_any_element(),
+                        Button::new(format!("learn-stop-{}", s.id), "Stop doing this")
+                            .small()
+                            .ghost()
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                stop_hub.update(cx, |h, cx| h.stop(&stop_id, cx));
+                            })
+                            .into_any_element(),
+                    ])
+                    .collect(),
+                false,
             ));
         }
         for s in open.iter().take(SHOWN) {
@@ -210,6 +279,7 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
             let (accept_hub, dismiss_hub, tell_hub) = (hub.clone(), hub.clone(), hub.clone());
             let (accept_id, dismiss_id, tell_id) = (s.id.clone(), s.id.clone(), s.id.clone());
             let replying = state.reply_for() == Some(s.id.as_str());
+            let at = items.iter().position(|i| *i == s.id);
             rows.push(row(
                 &theme,
                 &format!("learn-open-{}", s.id),
@@ -244,6 +314,7 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
                         })
                         .into_any_element(),
                 ],
+                at.is_some() && at == focused,
             ));
             if let Some(reply) = state.reply.as_ref().filter(|r| r.id == s.id) {
                 rows.push(reply_field(hub, &theme, reply, state.is_thinking(&s.id)));
@@ -294,6 +365,7 @@ pub fn render(hub: &Entity<LearnHub>, cx: &App) -> Option<AnyElement> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row(
     theme: &Theme,
     id: &str,
@@ -301,15 +373,30 @@ fn row(
     title: String,
     reason: String,
     buttons: Vec<AnyElement>,
+    focused: bool,
 ) -> AnyElement {
+    let selector = id.to_owned();
+    let title_selector = format!("{id}-title");
     div()
         .id(gpui::SharedString::from(id.to_owned()))
+        .debug_selector(move || selector.clone())
         .flex()
+        // When the canvas is too narrow for the text and the buttons on
+        // one line, the buttons go under the text.
+        .flex_wrap()
         .items_center()
         .gap(space::S3)
         .pt(space::S2)
         .border_t_1()
         .border_color(theme.border_subtle)
+        // The keyboard is on it (`j`/`k` from Canvas).
+        .when(focused, |el| {
+            el.rounded(radius::CONTROL)
+                .bg(theme.surface_hover)
+                .border_color(theme.accent.opacity(0.5))
+                .px(space::S2)
+                .mx(-space::S2)
+        })
         .child(
             div()
                 .flex_none()
@@ -324,15 +411,17 @@ fn row(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(TEXT_MIN))
                 .flex()
                 .flex_col()
                 .child(
                     div()
+                        .debug_selector(move || title_selector.clone())
                         .text_size(text::SM)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .truncate()
+                        // Up to two lines: a rule is read whole.
+                        .line_clamp(2)
                         .child(title),
                 )
                 .when(!reason.is_empty(), |el| {
@@ -348,6 +437,7 @@ fn row(
         .child(
             div()
                 .flex_none()
+                .ml_auto()
                 .flex()
                 .items_center()
                 .gap(space::S1)
@@ -355,6 +445,9 @@ fn row(
         )
         .into_any_element()
 }
+
+/// The narrowest the text of a row gets before its buttons wrap under it.
+const TEXT_MIN: f32 = 280.;
 
 /// Where the field and the notes start: under the row's text.
 const TEXT_INSET: f32 = 26. + 12.;

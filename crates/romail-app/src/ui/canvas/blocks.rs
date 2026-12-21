@@ -1200,7 +1200,12 @@ impl CanvasView {
         let theme = Theme::get(cx).clone();
         let nav_focused = self.focus.contains_focused(window, cx);
         let in_selection = self.selection.is_some() && self.selected_range().contains(&ix);
-        let is_cursor = ix == self.cursor && self.editing.is_none();
+        // The keyboard may be up in the suggestions band instead.
+        let in_band = ix == self.cursor
+            && self
+                .band(cx)
+                .is_some_and(|b| b.read(cx).band_cursor.is_some());
+        let is_cursor = ix == self.cursor && self.editing.is_none() && !in_band;
         let editing_here = self.editing.as_ref().is_some_and(|e| e.id == node.id);
         let arrived = self.arrived.get(&node.id).copied();
 

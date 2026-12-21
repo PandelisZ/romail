@@ -288,6 +288,41 @@ fn reasons_read_as_sentences_before_what_follows() {
     assert_eq!(sentence("Really?"), "Really?");
 }
 
+#[test]
+fn an_accepted_rule_reads_whole_in_the_band() {
+    let note = |line: &str| FeedbackNote {
+        id: "s".into(),
+        line: line.into(),
+        resolved: true,
+        undo: Some(Undo::Accept("s".into())),
+        existing: ExistingMail::Offer(15),
+    };
+    assert_eq!(
+        note("From now on: archiving mail from kenji@studio.example as it arrives").band_lines(),
+        (
+            "Archiving mail from kenji@studio.example as it arrives".to_owned(),
+            "New rule: from now on, as mail arrives".to_owned()
+        )
+    );
+    assert_eq!(
+        note(
+            "From now on: archiving mail from kenji@studio.example as it arrives, and to the 15 \
+             conversations you already have"
+        )
+        .band_lines(),
+        (
+            "Archiving mail from kenji@studio.example as it arrives".to_owned(),
+            "New rule: from now on, as mail arrives · also done to the 15 conversations you \
+             already have"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        note("Noted").band_lines(),
+        ("Noted".to_owned(), String::new())
+    );
+}
+
 // ---------------------------------------------------------------------------
 // "Tell Romail what you want instead" in the Canvas band
 // ---------------------------------------------------------------------------
@@ -476,7 +511,10 @@ mod tell {
             .find(|s| s.origin == SuggestionOrigin::User)
             .expect("announced like an automation")
             .clone();
-        assert_eq!(band::learned(&revised), note.line);
+        assert_eq!(
+            band::learned(&revised, &rig.stack.learn.list_rules().unwrap()),
+            note.line
+        );
         let rules = rig.stack.learn.list_rules().unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].origin, RuleOrigin::Accepted);
@@ -545,5 +583,57 @@ mod tell {
         rig.hub.read_with(cx, |h, _| {
             assert!(h.snapshot.open.iter().any(|s| s.id == ci.id));
         });
+    }
+
+    /// "Tell Romail…" in the band's header: a rule in the user's own
+    /// words; without a sender Romail asks which, and the answer completes
+    /// the instruction.
+    #[gpui::test]
+    fn tell_romail_in_the_header_asks_for_the_sender_then_makes_the_rule(cx: &mut TestAppContext) {
+        let (rig, _waymo, _ci, cx) = band_rig(cx);
+        click(cx, "learn-new-rule-label".to_owned());
+        assert_eq!(
+            rig.hub
+                .read_with(cx, |h, _| h.reply_for().map(str::to_owned)),
+            Some(FREE_ID.to_owned())
+        );
+        assert!(reply_focused(&rig, cx), "the keyboard is in the field");
+        cx.simulate_input("always label them Rides and mark them read");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let note = rig.hub.read_with(cx, |h, _| h.note.clone()).unwrap();
+        assert_eq!(note.line, romail_learn::feedback::ASK_SENDER);
+        assert!(!note.resolved);
+        assert!(
+            rig.hub.read_with(cx, |h, _| h.reply_for() == Some(FREE_ID)),
+            "the field stays open for the answer"
+        );
+        assert!(rig.stack.learn.list_rules().unwrap().is_empty());
+
+        cx.simulate_input("uber.com");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let note = rig.hub.read_with(cx, |h, _| h.note.clone()).unwrap();
+        assert_eq!(
+            note.line,
+            "Done: labelling mail from anyone at uber.com as Rides and marking it read"
+        );
+        assert!(rig.hub.read_with(cx, |h, _| h.reply.is_none()), "closed");
+        let rules = rig.stack.learn.list_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            rules[0].matcher,
+            romail_core::learn::RuleMatch::Domain("uber.com".into())
+        );
+        assert_eq!(
+            rules[0].action.remove_label_ids,
+            vec![romail_core::LabelId::new("UNREAD")]
+        );
+        // Announced in the band with Undo, like a typed revision.
+        let Some(Undo::Revision(id)) = note.undo.clone() else {
+            panic!("undoable");
+        };
+        click(cx, format!("learn-undo-{id}-label"));
+        assert!(rig.stack.learn.list_rules().unwrap().is_empty());
     }
 }

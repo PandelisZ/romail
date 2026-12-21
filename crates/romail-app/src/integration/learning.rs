@@ -26,14 +26,17 @@ use romail_core::learn::{
 };
 use romail_core::model::{LabelKind, Message};
 use romail_core::otp::OneTimeCodeScanner;
+use romail_core::query::MailboxView;
 use romail_core::query::{AccountScope, PageRequest, ThreadQuery};
 use romail_core::service::MailService;
 use romail_core::store::MailStore;
 use romail_core::time::Timestamp;
-use romail_learn::feedback::{self, Applied, Decision};
+use romail_learn::existing::{self, EXISTING_DAYS, EXISTING_MAX};
+use romail_learn::feedback::{self, Applied, Decision, Preference};
 use romail_learn::heartbeat::{BeatOptions, BeatOutcome, Heartbeat, STATE_CHECKPOINT};
 use romail_learn::rules::{self, Accepted};
 use romail_learn::schedule::{self, Moment};
+use romail_learn::stats::{self, RuleStats};
 use romail_learn::{ActivityRecorder, Memory, RecorderDeps, suggest};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -44,13 +47,61 @@ pub const ANNOUNCE_DAYS: u64 = 7;
 /// Run history rows shown in Settings.
 pub const RUNS_SHOWN: u32 = 20;
 
-/// What the UI shows: open suggestions, recent automations, recent runs.
+/// What the UI shows: open suggestions, recent automations, recent runs,
+/// the rules with where they came from, and the "don't suggest" list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LearnSnapshot {
     pub open: Vec<Suggestion>,
     pub automated: Vec<Suggestion>,
     pub runs: Vec<HeartbeatRun>,
     pub rules: Vec<LearnedRule>,
+    /// The rules as Settings lists them.
+    pub rule_rows: Vec<RuleRow>,
+    /// What the user said not to suggest.
+    pub preferences: Vec<Preference>,
+}
+
+/// A rule as Settings › Learning lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleRow {
+    pub rule: LearnedRule,
+    /// "Labelling mail from X as Rides and marking it read".
+    pub what: String,
+    /// "You asked: “…”", "You accepted a suggestion", "Learned".
+    pub origin: String,
+    pub stats: RuleStats,
+    /// Whether it can also be saved as a Gmail filter.
+    pub gmail: GmailFilter,
+}
+
+/// "Also save as a Gmail filter" for a rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GmailFilter {
+    Available,
+    /// Already saved (the filter's id).
+    Saved(String),
+    /// Why it cannot be.
+    Unavailable(String),
+}
+
+/// What a typed instruction did, beyond its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExistingMail {
+    /// Nothing to apply to mail the user already has.
+    #[default]
+    None,
+    /// This many conversations would match: offer it.
+    Offer(usize),
+    /// Applied to this many.
+    Applied(usize),
+}
+
+/// What [`LearningStack::tell`] did.
+#[derive(Clone, Debug)]
+pub struct Told {
+    pub decision: Option<Decision>,
+    pub applied: Applied,
+    pub existing: ExistingMail,
 }
 
 pub struct LearningStack {
@@ -65,8 +116,10 @@ pub struct LearningStack {
     ai: Option<Arc<dyn AiEngine>>,
     /// Whether Roder is busy with something the user asked for.
     busy: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// The learned rules, for the pipeline (reloaded after every change).
+    /// The learned rules (reloaded after every change).
     rules: RwLock<Vec<LearnedRule>>,
+    /// The ones the pipeline applies (not paused).
+    active: RwLock<Vec<LearnedRule>>,
     /// One beat at a time.
     beating: Mutex<()>,
     /// Signalled after a beat changed what is shown (the UI listens; at
@@ -98,6 +151,7 @@ impl LearningStack {
             record,
         );
         let rules = learn.list_rules().unwrap_or_default();
+        let active = stats::active(learn.as_ref(), &rules);
         Self {
             learn,
             mail,
@@ -108,6 +162,7 @@ impl LearningStack {
             ai,
             busy,
             rules: RwLock::new(rules),
+            active: RwLock::new(active),
             beating: Mutex::new(()),
             changed: async_channel::bounded(1),
         }
@@ -180,19 +235,71 @@ impl LearningStack {
         Ok(outcome)
     }
 
-    fn reload_rules(&self) {
+    /// Read the rules again (after a change made elsewhere).
+    pub fn reload_rules(&self) {
         if let Ok(rules) = self.learn.list_rules() {
+            *self.active.write() = stats::active(self.learn.as_ref(), &rules);
             *self.rules.write() = rules;
         }
     }
 
     pub fn snapshot(&self, now: Timestamp) -> LearnSnapshot {
         let all = self.learn.list_suggestions().unwrap_or_default();
+        let rules = self.rules.read().clone();
+        let mut capabilities = std::collections::HashMap::new();
+        let rule_rows = rules
+            .iter()
+            .map(|rule| {
+                let caps = *capabilities
+                    .entry(rule.account)
+                    .or_insert_with(|| self.service.account_capabilities(rule.account).ok());
+                self.rule_row(rule, &all, caps.as_ref())
+            })
+            .collect();
         LearnSnapshot {
             open: suggest::open_for_display(&all),
             automated: suggest::recent_automations(&all, now, ANNOUNCE_DAYS),
             runs: self.learn.list_runs(RUNS_SHOWN).unwrap_or_default(),
-            rules: self.rules.read().clone(),
+            rules,
+            rule_rows,
+            preferences: feedback::preferences(self.learn.as_ref()),
+        }
+    }
+
+    fn rule_row(
+        &self,
+        rule: &LearnedRule,
+        all: &[Suggestion],
+        caps: Option<&romail_core::account::Capabilities>,
+    ) -> RuleRow {
+        let from = rule
+            .suggestion
+            .as_deref()
+            .and_then(|id| all.iter().find(|s| s.id == id));
+        let label = rule
+            .action
+            .add_label_ids
+            .first()
+            .and_then(|id| label_name(self.mail.as_ref(), rule.account, id));
+        let mut what = feedback::rule_phrase(rule, label.as_deref());
+        if let Some(first) = what.get(..1) {
+            what = format!("{}{}", first.to_uppercase(), &what[1..]);
+        }
+        let origin = match (from, rule.origin) {
+            (Some(s), _) if s.origin == SuggestionOrigin::User => s.reason.clone(),
+            (_, romail_core::learn::RuleOrigin::Accepted) => "You accepted a suggestion".into(),
+            (_, romail_core::learn::RuleOrigin::Auto) => "Learned from what you do".into(),
+        };
+        let gmail = match stats::gmail_filter(self.learn.as_ref(), rule.id) {
+            Some(id) => GmailFilter::Saved(id),
+            None => gmail_availability(caps),
+        };
+        RuleRow {
+            rule: rule.clone(),
+            what,
+            origin,
+            stats: stats::stats(self.learn.as_ref(), rule.id),
+            gmail,
         }
     }
 
@@ -204,8 +311,13 @@ impl LearningStack {
             .ok_or_else(|| romail_core::Error::NotFound("that suggestion is gone".into()))
     }
 
-    /// Accept (the user pressed Accept).
-    pub fn accept(&self, id: &str, source: ActivitySource) -> Result<(Suggestion, Accepted)> {
+    /// Accept (the user pressed Accept). For a new rule, also how many
+    /// conversations the user already has it would apply to (offered).
+    pub fn accept(
+        &self,
+        id: &str,
+        source: ActivitySource,
+    ) -> Result<(Suggestion, Accepted, ExistingMail)> {
         let suggestion = self.find(id)?;
         let sink = self.sink();
         let accepted = rules::accept(
@@ -217,7 +329,83 @@ impl LearningStack {
             Timestamp::now(),
         )?;
         self.reload_rules();
-        Ok((suggestion, accepted))
+        let existing = match &accepted {
+            Accepted::Rule(rule) => self.offer_existing(rule),
+            _ => ExistingMail::None,
+        };
+        Ok((suggestion, accepted, existing))
+    }
+
+    /// How many conversations the user already has `rule` would change.
+    fn offer_existing(&self, rule: &LearnedRule) -> ExistingMail {
+        match existing::plan(rule, &self.existing_candidates(rule)).len() {
+            0 => ExistingMail::None,
+            n => ExistingMail::Offer(n),
+        }
+    }
+
+    /// The conversations of the last [`EXISTING_DAYS`] days from the
+    /// rule's sender (the Inbox only, for a rule without a label).
+    fn existing_candidates(&self, rule: &LearnedRule) -> Vec<existing::Candidate> {
+        let since = Timestamp::now().minus(Duration::from_secs(EXISTING_DAYS * 24 * 3600));
+        let mut query = format!("from:{} newer_than:{EXISTING_DAYS}d", rule.matcher.target());
+        if rule.action.add_label_ids.is_empty() {
+            query.push_str(" in:inbox");
+        }
+        let page = match self.mail.list_threads(
+            &ThreadQuery::new(AccountScope::One(rule.account), MailboxView::Search(query)),
+            &PageRequest::top(EXISTING_MAX as u32),
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                tracing::warn!(%error, "learning: could not look up existing mail");
+                return Vec::new();
+            }
+        };
+        page.threads
+            .iter()
+            .filter_map(|summary| {
+                let detail = self.mail.get_thread(&summary.key).ok()??;
+                Some(existing::Candidate {
+                    key: summary.key.clone(),
+                    labels: summary.label_ids.clone(),
+                    messages: detail
+                        .messages
+                        .into_iter()
+                        .map(|m| m.message)
+                        .filter(|m| m.date >= since)
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// "Also apply to the N you already have": the rule made from
+    /// suggestion `id` (accepted or typed), applied once; undone with it.
+    pub fn apply_existing(&self, id: &str) -> Result<usize> {
+        let rules: Vec<LearnedRule> = self
+            .rules
+            .read()
+            .iter()
+            .filter(|r| r.suggestion.as_deref() == Some(id))
+            .cloned()
+            .collect();
+        if rules.is_empty() {
+            return Err(romail_core::Error::NotFound("that rule is gone".into()));
+        }
+        let sink = self.sink();
+        let mut changed = 0;
+        for rule in &rules {
+            let changes = existing::plan(rule, &self.existing_candidates(rule));
+            changed += existing::apply(
+                self.service.as_ref(),
+                self.learn.as_ref(),
+                Some(sink.as_ref()),
+                id,
+                &changes,
+            )?;
+        }
+        Ok(changed)
     }
 
     pub fn dismiss(&self, id: &str) -> Result<()> {
@@ -243,18 +431,39 @@ impl LearningStack {
     /// open suggestion (Roder when it is available, else the parser) and do
     /// what they say (`romail_learn::feedback`). Blocking: Roder may take
     /// up to [`feedback::RODER_TIMEOUT`].
-    pub fn tell(
-        &self,
-        id: &str,
-        instruction: &str,
-        source: ActivitySource,
-    ) -> Result<(Suggestion, Decision, Applied)> {
+    pub fn tell(&self, id: &str, instruction: &str, source: ActivitySource) -> Result<Told> {
         let suggestion = self.find(id)?;
         if suggestion.state != SuggestionState::Open {
             return Err(romail_core::Error::Invalid(
                 "that suggestion was already answered".into(),
             ));
         }
+        self.tell_about(&suggestion, instruction, source)
+    }
+
+    /// "Tell Romail" not tied to a suggestion ("always label mail from
+    /// uber.com as Rides"): the sender comes from the words; without one,
+    /// Romail asks back ([`feedback::ASK_SENDER`]).
+    pub fn tell_free(&self, instruction: &str, source: ActivitySource) -> Result<Told> {
+        let known = self.known_domains();
+        let Some(target) = feedback::find_target(instruction, &known) else {
+            return Ok(Told {
+                decision: None,
+                applied: Applied::ask_sender(),
+                existing: ExistingMail::None,
+            });
+        };
+        let account = self.account_for(&target)?;
+        let subject = feedback::free_subject(account, &target, Timestamp::now());
+        self.tell_about(&subject, instruction, source)
+    }
+
+    fn tell_about(
+        &self,
+        suggestion: &Suggestion,
+        instruction: &str,
+        source: ActivitySource,
+    ) -> Result<Told> {
         let labels = self.user_labels(suggestion.account);
         let ai = self
             .ai
@@ -262,28 +471,103 @@ impl LearningStack {
             .filter(|ai| matches!(ai.status(), AiStatus::Available { .. }));
         let decision = feedback::decide(
             ai.as_deref(),
-            &suggestion,
+            suggestion,
             &labels,
             instruction,
             feedback::RODER_TIMEOUT,
         );
         let sink = self.sink();
-        let applied = feedback::Apply {
+        let mut applied = feedback::Apply {
             service: self.service.as_ref(),
             learn: self.learn.as_ref(),
+            labels: &labels,
             memory: Some(&self.memory),
             sink: Some(sink.as_ref()),
             record: self.config.read().learning.record,
             source,
             now: Timestamp::now(),
         }
-        .apply(&suggestion, instruction, &decision)?;
+        .apply(suggestion, instruction, &decision)?;
         self.reload_rules();
-        Ok((suggestion, decision, applied))
+        // "label these…": the mail the user already has too; otherwise
+        // offered in one tap.
+        let mut existing_mail = ExistingMail::None;
+        if let (Some(rule), Some(feedback::Undo::Revision(id))) = (&applied.rule, &applied.undo) {
+            let changes = existing::plan(rule, &self.existing_candidates(rule));
+            if applied.existing && !changes.is_empty() {
+                let n = existing::apply(
+                    self.service.as_ref(),
+                    self.learn.as_ref(),
+                    Some(sink.as_ref()),
+                    id,
+                    &changes,
+                )?;
+                existing_mail = ExistingMail::Applied(n);
+                applied.line = format!(
+                    "{}, and to the {} you already have",
+                    applied.line,
+                    plural(n)
+                );
+            } else if !changes.is_empty() {
+                existing_mail = ExistingMail::Offer(changes.len());
+            }
+        }
+        Ok(Told {
+            decision: Some(decision),
+            applied,
+            existing: existing_mail,
+        })
     }
 
-    /// Undo a "keep" (the preference goes, the suggestion is back).
+    /// Sender domains seen in the activity log (to read "substack" as
+    /// `substack.com`).
+    fn known_domains(&self) -> Vec<String> {
+        let mut domains: Vec<String> = self
+            .learn
+            .list_activity(&ActivityFilter {
+                limit: 5_000,
+                ..Default::default()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.domain)
+            .collect();
+        domains.sort();
+        domains.dedup();
+        domains
+    }
+
+    /// The account a free instruction is about: the one mail from `target`
+    /// was last recorded in, else the first.
+    fn account_for(&self, target: &str) -> Result<AccountId> {
+        let accounts = self.mail.list_accounts()?;
+        if accounts.len() > 1
+            && let Some(account) = self
+                .learn
+                .list_activity(&ActivityFilter {
+                    sender: Some(target.to_owned()),
+                    limit: 1,
+                    ..Default::default()
+                })
+                .ok()
+                .and_then(|rows| rows.first()?.account)
+                .filter(|a| accounts.iter().any(|x| x.id == *a))
+        {
+            return Ok(account);
+        }
+        accounts
+            .first()
+            .map(|a| a.id)
+            .ok_or_else(|| romail_core::Error::Invalid("there is no account yet".into()))
+    }
+
+    /// Undo a "keep" (the preference goes, the suggestion is back; a free
+    /// instruction's preference just goes).
     pub fn undo_keep(&self, id: &str) -> Result<()> {
+        if id.starts_with(feedback::FREE_PREFIX) {
+            feedback::remove_preference(self.learn.as_ref(), Some(&self.memory), id)?;
+            return Ok(());
+        }
         let suggestion = self.find(id)?;
         feedback::undo_preference(
             self.learn.as_ref(),
@@ -291,6 +575,54 @@ impl LearningStack {
             &suggestion,
             Timestamp::now(),
         )
+    }
+
+    /// Take back a "don't suggest" (Settings): its USER.md line and its
+    /// suppression go, so the heartbeat may suggest it again.
+    pub fn remove_preference(&self, suggestion: &str) -> Result<()> {
+        feedback::remove_preference(self.learn.as_ref(), Some(&self.memory), suggestion)?;
+        if let Ok(s) = self.find(suggestion)
+            && s.state == SuggestionState::Dismissed
+        {
+            self.learn.delete_suggestion(&s.id)?;
+        }
+        Ok(())
+    }
+
+    /// Let a paused rule run again (Settings): its "stop this rule?" is
+    /// dismissed.
+    pub fn resume_rule(&self, id: i64) -> Result<()> {
+        let question = self
+            .learn
+            .list_suggestions()?
+            .into_iter()
+            .find(|s| s.stopped_rule() == Some(id) && s.state == SuggestionState::Open);
+        match question {
+            Some(s) => rules::dismiss(self.learn.as_ref(), &s, Timestamp::now())?,
+            None => stats::set_paused(self.learn.as_ref(), id, false)?,
+        }
+        self.reload_rules();
+        Ok(())
+    }
+
+    /// "Also save as a Gmail filter": the rule as a server filter on its
+    /// Gmail account (only when the user asks; never automatic).
+    pub fn save_gmail_filter(&self, id: i64) -> Result<()> {
+        let rule = self
+            .rules
+            .read()
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| romail_core::Error::NotFound("that rule is gone".into()))?;
+        let caps = self.service.account_capabilities(rule.account).ok();
+        if let GmailFilter::Unavailable(why) = gmail_availability(caps.as_ref()) {
+            return Err(romail_core::Error::Invalid(why));
+        }
+        let spec = gmail_filter_spec(&rule);
+        spec.validate()?;
+        let filter = self.service.create_filter(rule.account, &spec)?;
+        stats::set_gmail_filter(self.learn.as_ref(), id, filter.id.as_str())
     }
 
     /// "Undo" on an automation or on a rule the user typed; returns the
@@ -333,9 +665,16 @@ impl LearningStack {
         Ok(())
     }
 
-    /// Remove a learned rule (Settings).
+    /// Remove a learned rule (Settings). A "stop this rule?" about it
+    /// goes too.
     pub fn delete_rule(&self, id: i64) -> Result<()> {
         self.learn.delete_rule(id)?;
+        stats::forget(self.learn.as_ref(), id)?;
+        for s in self.learn.list_suggestions()? {
+            if s.stopped_rule() == Some(id) && s.state == SuggestionState::Open {
+                self.learn.delete_suggestion(&s.id)?;
+            }
+        }
         self.reload_rules();
         Ok(())
     }
@@ -343,14 +682,16 @@ impl LearningStack {
     /// Apply the learned rules to mail that just arrived (pipeline thread).
     /// Returns the conversations that left the Inbox (not announced).
     pub fn on_new_mail(&self, messages: &[Message]) -> HashSet<ThreadKey> {
-        let rules = self.rules.read().clone();
+        let rules = self.active.read().clone();
         if rules.is_empty() {
             return HashSet::new();
         }
         let sink = self.sink();
-        rules::apply_rules(self.service.as_ref(), &rules, Some(sink.as_ref()), messages)
-            .into_iter()
-            .collect()
+        let done = rules::apply_rules(self.service.as_ref(), &rules, Some(sink.as_ref()), messages);
+        if let Err(error) = stats::record_hits(self.learn.as_ref(), &done.fired, Timestamp::now()) {
+            tracing::debug!(%error, "learning: could not count rule hits");
+        }
+        done.quiet.into_iter().collect()
     }
 
     /// "Clear activity history": the log and the checkpoint (memory files
@@ -691,7 +1032,73 @@ pub fn label_name(mail: &dyn MailStore, account: AccountId, id: &LabelId) -> Opt
         .map(|l| l.name)
 }
 
+/// "1 conversation", "3 conversations".
+pub fn plural(n: usize) -> String {
+    if n == 1 {
+        "1 conversation".to_owned()
+    } else {
+        format!("{n} conversations")
+    }
+}
+
+/// Whether a rule can also be a Gmail filter, and if not, why.
+pub fn gmail_availability(caps: Option<&romail_core::account::Capabilities>) -> GmailFilter {
+    use romail_core::account::{Availability, Feature};
+    match caps.map(|c| c.availability(Feature::ServerFilters)) {
+        Some(Availability::Available) => GmailFilter::Available,
+        Some(Availability::NeedsReauthorization) => GmailFilter::Unavailable(
+            "Romail needs permission to manage Gmail filters: re-authorise the account in \
+             Settings › Accounts."
+                .into(),
+        ),
+        _ => GmailFilter::Unavailable(
+            "Only accounts connected with \"Sign in with Google\" have Gmail filters; this \
+             rule works while Romail runs."
+                .into(),
+        ),
+    }
+}
+
+/// The Gmail filter that does what `rule` does: from its sender, the
+/// subject words as `subject:(a OR b)`, the alias as `to:`.
+pub fn gmail_filter_spec(rule: &LearnedRule) -> romail_core::filters::FilterSpec {
+    use romail_core::filters::{FilterCriteria, FilterSpec};
+    let words = &rule.conditions.subject_any;
+    let quoted = |w: &String| {
+        if w.contains(' ') {
+            format!("\"{w}\"")
+        } else {
+            w.clone()
+        }
+    };
+    let (subject, query) = match words.len() {
+        0 => (None, None),
+        1 => (Some(quoted(&words[0])), None),
+        _ => (
+            None,
+            Some(format!(
+                "subject:({})",
+                words.iter().map(quoted).collect::<Vec<_>>().join(" OR ")
+            )),
+        ),
+    };
+    FilterSpec {
+        criteria: FilterCriteria {
+            from: Some(rule.matcher.target().to_owned()),
+            to: rule.conditions.to.clone(),
+            subject,
+            query,
+            ..Default::default()
+        },
+        action: rule.action.clone(),
+    }
+}
+
 /// Whether a suggestion is still waiting for the user.
 pub fn is_open(s: &Suggestion) -> bool {
     s.state == SuggestionState::Open
 }
+
+#[cfg(test)]
+#[path = "learning_tests.rs"]
+mod tests;

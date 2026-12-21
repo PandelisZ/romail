@@ -103,7 +103,8 @@ pub fn reconcile(
             continue;
         }
         let stale = match old.origin {
-            SuggestionOrigin::Patterns => true,
+            // "Stop this rule?" waits for an answer (its rule is paused).
+            SuggestionOrigin::Patterns => old.kind != SuggestionKind::StopRule,
             SuggestionOrigin::Ai => now.since(old.updated_at) >= ai_expiry,
             // What the user typed is theirs to remove.
             SuggestionOrigin::User => false,

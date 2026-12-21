@@ -538,6 +538,13 @@ pub enum SuggestionKind {
     /// New mail from the sender is marked read (stays in the Inbox). Only
     /// from a typed instruction ("Tell Romail"); never detected.
     MarkRead,
+    /// A learned rule the user keeps reversing (moves its mail back to the
+    /// Inbox, takes its label off, marks it unread): Accept removes the
+    /// rule. Raised by the heartbeat, which pauses the rule until the user
+    /// answers. `target` is the rule's sender or domain, `label_name` the
+    /// rule's own words ("archiving mail from X as it arrives") and the
+    /// id ends in `:rule<id>` ([`Suggestion::stopped_rule`]).
+    StopRule,
 }
 
 impl SuggestionKind {
@@ -549,6 +556,7 @@ impl SuggestionKind {
             SuggestionKind::SkipInbox => "skip_inbox",
             SuggestionKind::Vip => "vip",
             SuggestionKind::MarkRead => "mark_read",
+            SuggestionKind::StopRule => "stop_rule",
         }
     }
 
@@ -560,6 +568,7 @@ impl SuggestionKind {
             SuggestionKind::SkipInbox,
             SuggestionKind::Vip,
             SuggestionKind::MarkRead,
+            SuggestionKind::StopRule,
         ]
         .into_iter()
         .find(|k| k.as_str() == name)
@@ -574,6 +583,7 @@ impl SuggestionKind {
             SuggestionKind::SkipInbox => "Skip the Inbox",
             SuggestionKind::Vip => "Make VIP",
             SuggestionKind::MarkRead => "Mark read",
+            SuggestionKind::StopRule => "Stop the rule",
         }
     }
 }
@@ -687,6 +697,14 @@ impl Suggestion {
         }
     }
 
+    /// The rule a [`SuggestionKind::StopRule`] is about.
+    pub fn stopped_rule(&self) -> Option<i64> {
+        if self.kind != SuggestionKind::StopRule {
+            return None;
+        }
+        self.id.rsplit_once(":rule")?.1.parse().ok()
+    }
+
     /// Whether this suggestion may be made again at `now`.
     pub fn may_resurface(&self, now: Timestamp) -> bool {
         match self.state {
@@ -726,6 +744,120 @@ impl RuleMatch {
             RuleMatch::Domain(domain) => format!("anyone at {domain}"),
         }
     }
+
+    /// The address or domain, as stored.
+    pub fn target(&self) -> &str {
+        match self {
+            RuleMatch::Sender(t) | RuleMatch::Domain(t) => t,
+        }
+    }
+}
+
+/// Most subject words a narrowed rule keeps.
+pub const RULE_SUBJECT_WORDS_MAX: usize = 5;
+/// Longest subject word (characters).
+pub const RULE_SUBJECT_WORD_MAX_CHARS: usize = 40;
+
+/// What narrows a learned rule beyond its sender or domain ("only the
+/// receipts ones", "only when the subject says invoice", "only mail sent
+/// to my alias"). Empty: every message from the sender. Checked on the
+/// message as it arrives (subject, To and Cc are all there).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RuleConditions {
+    /// The subject contains any of these (lower case, compared
+    /// case-insensitively as substrings, so "receipt" covers "Receipts").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subject_any: Vec<String>,
+    /// Sent to this address (To or Cc; lower case), for aliases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+impl RuleConditions {
+    pub fn is_empty(&self) -> bool {
+        self.subject_any.is_empty() && self.to.is_none()
+    }
+
+    /// Lower-cased, trimmed, deduplicated, capped. `Err` when a word or the
+    /// address is unusable.
+    pub fn normalized(&self) -> Result<RuleConditions> {
+        let mut words: Vec<String> = Vec::new();
+        for w in &self.subject_any {
+            let w = w.trim().to_lowercase();
+            if w.is_empty()
+                || w.chars().count() > RULE_SUBJECT_WORD_MAX_CHARS
+                || w.chars().any(char::is_control)
+            {
+                return Err(Error::Invalid("not a usable subject word".into()));
+            }
+            if !words.contains(&w) {
+                words.push(w);
+            }
+        }
+        if words.len() > RULE_SUBJECT_WORDS_MAX {
+            return Err(Error::Invalid("too many subject words".into()));
+        }
+        let to = match &self.to {
+            None => None,
+            Some(to) => {
+                let to = to.trim().to_ascii_lowercase();
+                let ok = to.split_once('@').is_some_and(|(l, d)| {
+                    !l.is_empty() && d.contains('.') && !to.contains(char::is_whitespace)
+                });
+                if !ok {
+                    return Err(Error::Invalid("not an email address".into()));
+                }
+                Some(to)
+            }
+        };
+        Ok(RuleConditions {
+            subject_any: words,
+            to,
+        })
+    }
+
+    /// Whether a message with this subject, sent to these addresses, passes.
+    pub fn matches(&self, subject: &str, recipients: &[&str]) -> bool {
+        let subject_ok = self.subject_any.is_empty() || {
+            let subject = subject.to_lowercase();
+            self.subject_any
+                .iter()
+                .any(|w| subject.contains(w.as_str()))
+        };
+        let to_ok = self
+            .to
+            .as_deref()
+            .is_none_or(|to| recipients.iter().any(|r| r.trim().eq_ignore_ascii_case(to)));
+        subject_ok && to_ok
+    }
+
+    /// " whose subject mentions receipt or invoice", " sent to me@alias.com"
+    /// (empty when there is nothing to add).
+    pub fn describe(&self) -> String {
+        let mut out = String::new();
+        if !self.subject_any.is_empty() {
+            out.push_str(" whose subject mentions ");
+            out.push_str(&or_list(&self.subject_any));
+        }
+        if let Some(to) = &self.to {
+            out.push_str(if out.is_empty() {
+                " sent to "
+            } else {
+                " and sent to "
+            });
+            out.push_str(to);
+        }
+        out
+    }
+}
+
+/// "a", "a or b", "a, b or c".
+fn or_list(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -747,6 +879,10 @@ pub struct LearnedRule {
     pub id: i64,
     pub account: AccountId,
     pub matcher: RuleMatch,
+    /// What narrows it beyond the sender (empty for every rule written
+    /// before narrowing existed).
+    #[serde(default)]
+    pub conditions: RuleConditions,
     pub action: FilterAction,
     pub origin: RuleOrigin,
     /// The suggestion it came from.
@@ -755,6 +891,30 @@ pub struct LearnedRule {
 }
 
 impl LearnedRule {
+    /// Whether the rule applies to `message` (its account, sender and
+    /// conditions).
+    pub fn matches(&self, message: &crate::model::Message) -> bool {
+        if message.account_id != self.account || !self.matcher.matches(&message.from.email) {
+            return false;
+        }
+        if self.conditions.is_empty() {
+            return true;
+        }
+        let recipients: Vec<&str> = message
+            .to
+            .iter()
+            .chain(&message.cc)
+            .map(|a| a.email.as_str())
+            .collect();
+        self.conditions.matches(&message.subject, &recipients)
+    }
+
+    /// "noreply@waymo.com", "anyone at uber.com whose subject mentions
+    /// receipt".
+    pub fn describe_who(&self) -> String {
+        format!("{}{}", self.matcher.describe(), self.conditions.describe())
+    }
+
     /// Learned rules only file mail: never forward, never trash.
     pub fn validate(&self) -> Result<()> {
         if self.action.forward.is_some() {
@@ -762,6 +922,11 @@ impl LearnedRule {
         }
         if self.action.is_empty() {
             return Err(Error::Invalid("a learned rule needs an action".into()));
+        }
+        if self.conditions.normalized().ok().as_ref() != Some(&self.conditions) {
+            return Err(Error::Invalid(
+                "a learned rule's conditions are not usable".into(),
+            ));
         }
         if self
             .action
@@ -1073,6 +1238,7 @@ mod tests {
             id: 0,
             account: AccountId(1),
             matcher: domain,
+            conditions: RuleConditions::default(),
             action: FilterAction {
                 add_label_ids: vec![LabelId::new("Label_1")],
                 ..Default::default()
@@ -1087,6 +1253,97 @@ mod tests {
         rule.action.forward = None;
         rule.action.add_label_ids = vec![LabelId::new("TRASH")];
         assert!(rule.validate().is_err());
+        rule.action.add_label_ids = vec![LabelId::new("Label_1")];
+        rule.conditions.subject_any = vec!["Receipt".into()];
+        assert!(rule.validate().is_err(), "conditions are stored normalized");
+        rule.conditions.subject_any = vec!["receipt".into()];
+        assert!(rule.validate().is_ok());
+    }
+
+    #[test]
+    fn conditions_narrow_a_rule_and_read_naturally() {
+        let c = RuleConditions {
+            subject_any: vec![" Receipt ".into(), "INVOICE".into(), "receipt".into()],
+            to: Some(" Me+Rides@Example.com ".into()),
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(c.subject_any, vec!["receipt", "invoice"]);
+        assert_eq!(c.to.as_deref(), Some("me+rides@example.com"));
+        assert!(c.matches("Your Receipts for May", &["me+rides@example.com"]));
+        assert!(!c.matches("Your Receipts for May", &["me@example.com"]));
+        assert!(!c.matches("Trip summary", &["ME+rides@example.com"]));
+        assert_eq!(
+            c.describe(),
+            " whose subject mentions receipt or invoice and sent to me+rides@example.com"
+        );
+        let three = RuleConditions {
+            subject_any: vec!["a".into(), "b".into(), "c".into()],
+            to: None,
+        };
+        assert_eq!(three.describe(), " whose subject mentions a, b or c");
+        assert!(RuleConditions::default().matches("anything", &[]));
+        assert!(
+            RuleConditions {
+                subject_any: vec!["x".repeat(41)],
+                to: None
+            }
+            .normalized()
+            .is_err()
+        );
+        assert!(
+            RuleConditions {
+                subject_any: Vec::new(),
+                to: Some("not an address".into())
+            }
+            .normalized()
+            .is_err()
+        );
+        // On a message: account, sender, subject and recipients.
+        let rule = LearnedRule {
+            id: 0,
+            account: AccountId(1),
+            matcher: RuleMatch::Domain("uber.com".into()),
+            conditions: RuleConditions {
+                subject_any: vec!["receipt".into()],
+                to: None,
+            },
+            action: FilterAction {
+                add_label_ids: vec![LabelId::new("Label_1")],
+                ..Default::default()
+            },
+            origin: RuleOrigin::Accepted,
+            suggestion: None,
+            created_at: Timestamp(0),
+        };
+        assert_eq!(
+            rule.describe_who(),
+            "anyone at uber.com whose subject mentions receipt"
+        );
+        let mut m = crate::model::Message {
+            account_id: AccountId(1),
+            id: MessageId::new("m1"),
+            thread_id: ThreadId::new("t1"),
+            from: crate::model::Address::new("Uber", "noreply@uber.com"),
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            reply_to: Vec::new(),
+            subject: "Your Tuesday trip receipt".into(),
+            snippet: String::new(),
+            date: Timestamp(0),
+            label_ids: Vec::new(),
+            size_estimate: 0,
+            rfc822_message_id: None,
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            history_id: None,
+            unsubscribe: None,
+        };
+        assert!(rule.matches(&m));
+        m.subject = "Uber One: a new offer".into();
+        assert!(!rule.matches(&m));
     }
 
     #[test]

@@ -18,12 +18,14 @@
 
 use crate::ai::{self, DigestInput, Known, SenderLine};
 use crate::feedback;
+use crate::fights;
 use crate::ignored;
 use crate::memory::{self, Memory};
 use crate::patterns::{self, Candidate, Context};
 use crate::recorder::ActivityRecorder;
 use crate::rules;
 use crate::schedule::at_offset;
+use crate::stats;
 use crate::suggest;
 use chrono::{Duration as ChronoDuration, NaiveDate};
 use romail_core::ai::{AiEngine, AiOutput, AiRequest, AiTask};
@@ -163,6 +165,14 @@ impl Heartbeat {
         if !outcome.automated.is_empty() {
             notes.push(format!("{} automated", outcome.automated.len()));
         }
+        // Rules the user keeps reversing: ask, and pause them meanwhile.
+        let asked = self.ask_about_fights(&rows, &ctx, &prefs, now)?;
+        if asked > 0 {
+            outcome.changed = true;
+            notes.push(format!(
+                "{asked} rule(s) paused: the user keeps undoing them"
+            ));
+        }
 
         // 3. Roder.
         let mut ai_ran = false;
@@ -212,6 +222,69 @@ impl Heartbeat {
         let id = self.learn.append_run(&run)?;
         outcome.run = HeartbeatRun { id, ..run };
         Ok(outcome)
+    }
+
+    /// Raise "stop this rule?" for each rule the user keeps reversing
+    /// (`crate::fights`), unless already asked, dismissed lately, or the
+    /// user said not to; pause the rule until they answer. Returns how
+    /// many were raised.
+    fn ask_about_fights(
+        &self,
+        rows: &[ActivityRecord],
+        ctx: &Context,
+        prefs: &[feedback::Preference],
+        now: Timestamp,
+    ) -> Result<usize> {
+        let rules = stats::active(self.learn.as_ref(), &self.learn.list_rules()?);
+        let fights = fights::detect(&rules, rows, now);
+        if fights.is_empty() {
+            return Ok(0);
+        }
+        let existing = self.learn.list_suggestions()?;
+        let mut raised = 0;
+        for fight in fights {
+            let Some(rule) = rules.iter().find(|r| r.id == fight.rule) else {
+                continue;
+            };
+            let id = fights::suggestion_id(rule);
+            if existing
+                .iter()
+                .any(|s| s.id == id && (s.state == SuggestionState::Open || !s.may_resurface(now)))
+                || feedback::suppresses(
+                    prefs,
+                    SuggestionKind::StopRule,
+                    Some(rule.account),
+                    rule.matcher.target(),
+                )
+            {
+                continue;
+            }
+            let label = rule
+                .action
+                .add_label_ids
+                .first()
+                .and_then(|l| ctx.labels.get(&(rule.account, l.clone())))
+                .map(String::as_str);
+            self.learn.upsert_suggestion(&Suggestion {
+                id,
+                kind: SuggestionKind::StopRule,
+                account: Some(rule.account),
+                target: rule.matcher.target().to_owned(),
+                label: None,
+                label_name: Some(feedback::rule_phrase(rule, label)),
+                reason: fight.reason(),
+                confidence: 0.95,
+                evidence: fight.count as u32,
+                state: SuggestionState::Open,
+                origin: SuggestionOrigin::Patterns,
+                created_at: now,
+                updated_at: now,
+                example: None,
+            })?;
+            stats::set_paused(self.learn.as_ref(), rule.id, true)?;
+            raised += 1;
+        }
+        Ok(raised)
     }
 
     fn context(&self, opts: &BeatOptions) -> Result<Context> {
@@ -952,6 +1025,7 @@ mod tests {
             feedback::Outcome::Keep { everything: false }
         );
         feedback::Apply {
+            labels: &[],
             service: &fake,
             learn: s.learn.as_ref(),
             memory: Some(&s.hb.memory),
@@ -1024,5 +1098,96 @@ mod tests {
             "{}",
             out.run.summary
         );
+    }
+
+    #[test]
+    fn a_rule_the_user_keeps_reversing_is_paused_and_questioned_once() {
+        let s = setup();
+        let rule = romail_core::learn::LearnedRule {
+            id: 0,
+            account: s.account,
+            matcher: romail_core::learn::RuleMatch::Sender("deals@shop.com".into()),
+            conditions: Default::default(),
+            action: romail_core::filters::FilterAction {
+                remove_label_ids: vec![LabelId::new("INBOX"), LabelId::new("UNREAD")],
+                ..Default::default()
+            },
+            origin: romail_core::learn::RuleOrigin::Accepted,
+            suggestion: Some("auto_archive:1:deals@shop.com".into()),
+            created_at: Timestamp(now().0 - 20 * DAY_MS),
+        };
+        let id = s.learn.add_rule(&rule).unwrap();
+        let mut rows = Vec::new();
+        for (i, t) in ["a", "b", "c"].iter().enumerate() {
+            let mut done = row(
+                &s,
+                9 - i as i64,
+                t,
+                "deals@shop.com",
+                ActivityKind::Archived,
+            );
+            done.source = ActivitySource::Automation;
+            let mut back = row(
+                &s,
+                8 - i as i64,
+                t,
+                "deals@shop.com",
+                ActivityKind::Restored,
+            );
+            back.value = Some("inbox".into());
+            rows.push(done);
+            rows.push(back);
+        }
+        s.learn.append_activity(&rows).unwrap();
+        let out = s.hb.beat(&opts(false, None)).unwrap();
+        assert!(out.run.summary.contains("paused"), "{}", out.run.summary);
+        let stop = s
+            .learn
+            .list_suggestions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == SuggestionKind::StopRule)
+            .expect("asked");
+        assert_eq!(stop.stopped_rule(), Some(id));
+        assert_eq!(stop.state, SuggestionState::Open);
+        assert_eq!(
+            stop.reason,
+            "You moved 3 back to the Inbox in the last two weeks"
+        );
+        assert_eq!(
+            stop.label_name.as_deref(),
+            Some("archiving mail from deals@shop.com as it arrives")
+        );
+        assert!(stats::is_paused(s.learn.as_ref(), id));
+        // The next beat neither removes the question nor asks again.
+        s.hb.beat(&opts(false, None)).unwrap();
+        let asks: Vec<_> = s
+            .learn
+            .list_suggestions()
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.kind == SuggestionKind::StopRule)
+            .collect();
+        assert_eq!(asks.len(), 1);
+        // Dismiss: the rule runs again, and is not questioned for a while.
+        rules::dismiss(s.learn.as_ref(), &asks[0], now()).unwrap();
+        assert!(!stats::is_paused(s.learn.as_ref(), id));
+        s.hb.beat(&opts(false, None)).unwrap();
+        assert!(!stats::is_paused(s.learn.as_ref(), id));
+        // Accept on a fresh question: the rule is gone.
+        let mut again = asks[0].clone();
+        again.state = SuggestionState::Open;
+        let fake = crate::testutil::FakeActions::default();
+        let accepted = rules::accept(
+            &fake,
+            s.learn.as_ref(),
+            None,
+            &again,
+            ActivitySource::Mouse,
+            now(),
+        )
+        .unwrap();
+        assert!(matches!(accepted, rules::Accepted::RuleStopped(Some(_))));
+        assert!(s.learn.list_rules().unwrap().is_empty());
     }
 }

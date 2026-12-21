@@ -399,6 +399,9 @@ pub fn directive_for(c: &Candidate) -> (String, String) {
         SuggestionKind::Vip => {
             "important: the user reads closely and replies; put it first.".to_owned()
         }
+        SuggestionKind::StopRule => {
+            "the user keeps undoing what its rule does; leave it in view.".to_owned()
+        }
     };
     (c.target.clone(), text)
 }

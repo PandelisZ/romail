@@ -5,15 +5,17 @@
 
 use super::Settings;
 use super::rows::{Row, RowId, TextKind, Value};
+use crate::integration::learning::{GmailFilter, RuleRow};
 use crate::state::AppState;
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::learn::band;
+use crate::ui::learn::{FREE_ID, FeedbackNote};
 use gpui::{App, AppContext as _, Context};
 use romail_core::learn::{
-    ActivityFilter, ActivityKind, ActivityRecord, ActivitySource, HeartbeatRun, RuleOrigin,
-    SuggestionKind,
+    ActivityFilter, ActivityKind, ActivityRecord, ActivitySource, HeartbeatRun,
 };
 use romail_core::time::Timestamp;
+use romail_learn::feedback::{Preference, Undo};
 use romail_learn::memory;
 
 /// Activity rows shown.
@@ -97,6 +99,64 @@ fn run_line(run: &HeartbeatRun) -> (String, String) {
     (label, run.summary.clone())
 }
 
+/// "Fired 12 times · last Today 09:14", "Hasn't fired yet".
+fn fired(row: &RuleRow) -> String {
+    match (row.stats.hits, row.stats.last) {
+        (0, _) => "Hasn't fired yet".to_owned(),
+        (1, Some(last)) => format!("Fired once · {}", when(last)),
+        (n, Some(last)) => format!("Fired {n} times · last {}", when(last)),
+        (n, None) => format!("Fired {n} times"),
+    }
+}
+
+/// "Don't suggest unsubscribing from X" for a preference.
+fn preference_line(p: &Preference) -> String {
+    let who = if p.target.contains('@') {
+        p.target.clone()
+    } else {
+        format!("anyone at {}", p.target)
+    };
+    let what: Vec<&str> = p
+        .kinds
+        .iter()
+        .map(|k| match k {
+            romail_core::learn::SuggestionKind::Unsubscribe => "unsubscribing",
+            romail_core::learn::SuggestionKind::AutoLabel => "labels",
+            romail_core::learn::SuggestionKind::AutoArchive => "archiving",
+            romail_core::learn::SuggestionKind::SkipInbox => "skipping the Inbox",
+            romail_core::learn::SuggestionKind::MarkRead => "marking read",
+            romail_core::learn::SuggestionKind::Vip => "VIP",
+            romail_core::learn::SuggestionKind::StopRule => "stopping rules",
+        })
+        .collect();
+    if what.is_empty() {
+        format!("Don't suggest anything about {who}")
+    } else {
+        format!("Don't suggest {} for {who}", what.join(" or "))
+    }
+}
+
+/// "You said “keep them” (19 Dec)." from a preference's USER.md line.
+fn said(line: &str) -> String {
+    match line
+        .split_once('“')
+        .and_then(|(_, rest)| rest.split_once('”'))
+    {
+        Some((words, _)) => format!("You said “{words}”."),
+        None => String::new(),
+    }
+}
+
+/// The note's buttons: the offer and Undo.
+fn note_buttons(rows: &mut Vec<Row>, note: &FeedbackNote, indent: u8) {
+    if let Some(offer) = note.offer() {
+        rows.push(Row::button(RowId::LearnExisting, offer).indent(indent));
+    }
+    if note.undo.is_some() {
+        rows.push(Row::button(RowId::LearnNoteUndo, "Undo").indent(indent));
+    }
+}
+
 fn activity_line(r: &ActivityRecord) -> (String, String) {
     let mut label = format!(
         "{} · {} · {}",
@@ -119,6 +179,11 @@ fn activity_line(r: &ActivityRecord) -> (String, String) {
         (true, true) => String::new(),
     };
     (label, detail)
+}
+
+/// Whether the free "Tell Romail" is being read.
+fn thinking_free(cx: &App) -> bool {
+    crate::ui::learn::hub(cx).is_some_and(|hub| hub.read(cx).is_pending(FREE_ID))
 }
 
 impl Settings {
@@ -209,20 +274,26 @@ impl Settings {
             // What the last typed instruction did (a revised rule is
             // listed below with its own undo).
             if let Some(note) = note.as_ref().filter(|n| {
-                n.resolved && !matches!(n.undo, Some(romail_learn::feedback::Undo::Revision(_)))
+                n.id != FREE_ID && n.resolved && !matches!(n.undo, Some(Undo::Revision(_)))
             }) {
                 rows.push(Row::note(note.line.clone()));
-                if note.undo.is_some() {
-                    rows.push(Row::button(RowId::LearnNoteUndo, "Undo").indent(1));
-                }
+                note_buttons(&mut rows, note, 1);
             }
             for s in &snapshot.automated {
+                let typed = note
+                    .as_ref()
+                    .filter(|n| n.undo == Some(Undo::Revision(s.id.clone())));
+                let line =
+                    typed.map_or_else(|| band::learned(s, &snapshot.rules), |n| n.line.clone());
                 rows.push(
-                    Row::button(RowId::LearnUndo(s.id.clone()), band::learned(s)).help(format!(
+                    Row::button(RowId::LearnUndo(s.id.clone()), line).help(format!(
                         "{} Press to undo.",
                         band::sentence(&band::announcement_reason(s))
                     )),
                 );
+                if let Some(offer) = typed.and_then(FeedbackNote::offer) {
+                    rows.push(Row::button(RowId::LearnExisting, offer).indent(1));
+                }
             }
             for s in &snapshot.open {
                 rows.push(
@@ -251,37 +322,94 @@ impl Settings {
                 }
             }
         }
-        if !snapshot.rules.is_empty() {
-            rows.push(Row::header("Learned rules"));
-            rows.push(Row::note(
-                "Applied by Romail to new mail as it arrives, on every account.",
-            ));
-            for rule in &snapshot.rules {
-                let removes = |id: &str| {
-                    rule.action
-                        .remove_label_ids
-                        .iter()
-                        .any(|l| l.as_str() == id)
-                };
-                let what = if !rule.action.add_label_ids.is_empty() {
-                    SuggestionKind::AutoLabel
-                } else if removes("INBOX") && removes("UNREAD") {
-                    SuggestionKind::AutoArchive
-                } else if removes("INBOX") {
-                    SuggestionKind::SkipInbox
+        rows.push(Row::header("Rules"));
+        rows.push(Row::note(
+            "Romail files new mail by these as it arrives. To change one, remove it and tell \
+             Romail again.",
+        ));
+        let free_busy = thinking_free(cx);
+        rows.push(
+            Row::text(
+                RowId::LearnTellFree,
+                if free_busy {
+                    "Romail is reading what you wrote…"
                 } else {
-                    SuggestionKind::MarkRead
-                };
-                let origin = match rule.origin {
-                    RuleOrigin::Accepted => "you accepted",
-                    RuleOrigin::Auto => "learned",
-                };
+                    "Tell Romail a new rule"
+                },
+                "",
+                crate::ui::learn::FREE_PLACEHOLDER,
+                TextKind::Plain,
+            )
+            .help("Name a sender or a domain. Rules only file mail; they never delete or send.")
+            .disabled(free_busy || !available),
+        );
+        if let Some(note) = note.as_ref().filter(|n| n.id == FREE_ID) {
+            rows.push(Row::note(note.line.clone()).indent(1));
+            note_buttons(&mut rows, note, 1);
+        }
+        for row in &snapshot.rule_rows {
+            let id = row.rule.id;
+            let confirming = self.confirm == Some(RowId::LearnRuleDelete(id));
+            let mut help = format!(
+                "{}. {}.",
+                band::sentence(&row.origin).trim_end_matches('.'),
+                fired(row)
+            );
+            if row.stats.paused {
+                help.push_str(" Paused because you kept undoing it.");
+            }
+            // The rule itself, in the normal text colour (a paused one says
+            // so on the right); what can be done with it sits under it.
+            rows.push(
+                Row::info(
+                    row.what.clone(),
+                    if row.stats.paused { "Paused" } else { "" },
+                )
+                .help(help),
+            );
+            if row.stats.paused {
+                rows.push(Row::button(RowId::LearnRuleResume(id), "Let it run again").indent(1));
+            }
+            match &row.gmail {
+                GmailFilter::Saved(_) => {
+                    rows.push(Row::note("Also saved as a Gmail filter").indent(1));
+                }
+                GmailFilter::Available => rows.push(
+                    Row::button(RowId::LearnRuleGmail(id), "Also save as a Gmail filter")
+                        .indent(1)
+                        .help("Gmail then files this mail even when Romail isn't running."),
+                ),
+                GmailFilter::Unavailable(why) => rows.push(
+                    Row::button(RowId::LearnRuleGmail(id), "Also save as a Gmail filter")
+                        .indent(1)
+                        .disabled(true)
+                        .help(why.clone()),
+                ),
+            }
+            rows.push(
+                Row::danger(
+                    RowId::LearnRuleDelete(id),
+                    if confirming {
+                        "Press again to remove this rule"
+                    } else {
+                        "Remove"
+                    },
+                )
+                .indent(1),
+            );
+        }
+        if !snapshot.preferences.is_empty() {
+            rows.push(Row::header("Don't suggest"));
+            rows.push(Row::note(
+                "What you told Romail not to suggest. Remove one and Romail may suggest it again.",
+            ));
+            for p in &snapshot.preferences {
                 rows.push(
-                    Row::danger(
-                        RowId::LearnRuleDelete(rule.id),
-                        format!("{}: {}", what.verb(), rule.matcher.describe()),
+                    Row::button(
+                        RowId::LearnPrefRemove(p.suggestion.clone()),
+                        preference_line(p),
                     )
-                    .help(format!("{origin}. Press twice to remove.")),
+                    .help(format!("{} Press to remove.", said(&p.line))),
                 );
             }
         }
@@ -435,6 +563,40 @@ impl Settings {
         .detach();
     }
 
+    /// Run a change to what was learned off the UI thread; a toast says
+    /// how it went, then the page reloads.
+    fn learn_call(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(
+            &crate::integration::learning::LearningStack,
+        ) -> romail_core::Result<Option<String>>
+        + Send
+        + 'static,
+    ) {
+        let Some(stack) = crate::ui::learn::stack(cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { work(&stack) }).await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(line)) => {
+                        toast::show(Toast::success(line), cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        toast::show(Toast::error(format!("Could not {what}: {error}")), cx);
+                    }
+                }
+                this.load_learning(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The Learning page's rows; `Err` hands anything else back.
     pub(super) fn apply_learning(
         &mut self,
@@ -511,26 +673,43 @@ impl Settings {
                 }
             }
             (R::LearnRuleDelete(rule), V::Press) => {
-                if self.confirmed(&R::LearnRuleDelete(rule), cx)
-                    && let Some(stack) = crate::ui::learn::stack(cx)
-                {
-                    cx.spawn(async move |this, cx| {
-                        let result = cx
-                            .background_spawn(async move { stack.delete_rule(rule) })
-                            .await;
-                        this.update(cx, |this, cx| {
-                            if let Err(error) = result {
-                                toast::show(
-                                    Toast::error(format!("Could not remove the rule: {error}")),
-                                    cx,
-                                );
-                            }
-                            this.load_learning(cx);
-                        })
-                        .ok();
-                    })
-                    .detach();
+                if self.confirmed(&R::LearnRuleDelete(rule), cx) {
+                    self.learn_call("remove the rule", cx, move |stack| {
+                        stack.delete_rule(rule).map(|_| None)
+                    });
                 }
+            }
+            (R::LearnTellFree, V::Text(text)) => {
+                if let Some(hub) = hub {
+                    let source = crate::ui::learn::source(cx);
+                    hub.update(cx, |hub, cx| hub.tell_free(text, source, cx));
+                }
+            }
+            (R::LearnExisting, V::Press) => {
+                if let Some(hub) = hub {
+                    hub.update(cx, |hub, cx| hub.apply_existing(cx));
+                }
+            }
+            (R::LearnRuleResume(rule), V::Press) => {
+                self.learn_call("resume the rule", cx, move |stack| {
+                    stack
+                        .resume_rule(rule)
+                        .map(|_| Some("The rule runs again".to_owned()))
+                });
+            }
+            (R::LearnRuleGmail(rule), V::Press) => {
+                self.learn_call("save the Gmail filter", cx, move |stack| {
+                    stack
+                        .save_gmail_filter(rule)
+                        .map(|_| Some("Saved as a Gmail filter".to_owned()))
+                });
+            }
+            (R::LearnPrefRemove(suggestion), V::Press) => {
+                self.learn_call("remove that", cx, move |stack| {
+                    stack
+                        .remove_preference(&suggestion)
+                        .map(|_| Some("Removed. Romail may suggest it again".to_owned()))
+                });
             }
             (R::LearnFilterKind, V::Index(i)) => {
                 self.learning.kind_filter = i.min(KIND_FILTERS.len() - 1);
