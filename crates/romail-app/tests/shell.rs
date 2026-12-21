@@ -1312,29 +1312,31 @@ fn assert_apart_and_inside(
 }
 
 #[gpui::test]
-fn holding_cmd_for_two_seconds_shows_every_buttons_shortcut(cx: &mut TestAppContext) {
+fn holding_cmd_for_a_moment_shows_every_buttons_shortcut(cx: &mut TestAppContext) {
     let (_shell, _, cx) = open_shell(cx);
     cx.update(|window, _| window.activate_window());
     let assistant_badge = assistant_badge();
     let icon_before = cx.debug_bounds("reader-assistant-icon").expect("drawn");
     assert!(cx.debug_bounds(assistant_badge).is_none());
 
-    // A short hold shows nothing.
+    // A short hold (a quick ⌘C) shows nothing.
     modifiers(cx, primary());
-    wait(cx, std::time::Duration::from_millis(1500));
-    assert!(!hints_shown(cx), "1.5 s is not long enough");
+    wait(cx, std::time::Duration::from_millis(400));
+    assert!(!hints_shown(cx), "400 ms is not long enough");
     assert!(cx.debug_bounds(assistant_badge).is_none());
 
-    // Two seconds: every button with a ⌘ shortcut shows it, and nothing
-    // moves. Plain letters (`c`, `e`) do not: they do nothing with ⌘ held.
-    wait(cx, std::time::Duration::from_millis(600));
+    // 700 ms: every button with a ⌘ shortcut shows it, every icon-only
+    // button its letter too, and nothing moves.
+    wait(cx, std::time::Duration::from_millis(300));
     assert!(hints_shown(cx));
     settle(cx);
     let badge = cx
         .debug_bounds(assistant_badge)
         .expect("the assistant button's badge");
-    assert!(cx.debug_bounds("sidebar-compose-shortcut c").is_none());
-    assert!(cx.debug_bounds("reader-archive-shortcut e").is_none());
+    assert!(cx.debug_bounds("sidebar-compose-shortcut c").is_some());
+    assert!(cx.debug_bounds("reader-archive-shortcut e").is_some());
+    // A text button that shows its key already gets no second one.
+    assert!(cx.debug_bounds("reader-footer-reply-shortcut r").is_none());
     assert!(
         cx.debug_bounds(Box::leak(
             format!(
@@ -1406,6 +1408,54 @@ fn the_sidebar_numbers_all_accounts_then_each_account(cx: &mut TestAppContext) {
     }
     assert!(badges.len() >= 5, "{badges:?}");
     assert_apart_and_inside(cx, &badges);
+}
+
+/// The badges of the reader's whole toolbar, at a window `width` wide.
+fn toolbar_badges_apart(width: f32, at_least: usize, cx: &mut TestAppContext) {
+    let (_shell, _, cx) = open_shell(cx);
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+    cx.run_until_parked();
+    modifiers(cx, primary());
+    wait(
+        cx,
+        shortcut_hints::HOLD + std::time::Duration::from_millis(50),
+    );
+    settle(cx);
+    let mut badges = Vec::new();
+    for (id, keys) in [
+        ("reader-archive", "e"),
+        ("reader-trash", "#"),
+        ("reader-unread", "shift-u"),
+        ("reader-star", "s"),
+        ("reader-label", "l"),
+        ("reader-move", "v"),
+        ("reader-snooze", "h"),
+        ("reader-reply", "r"),
+        ("reader-reply-all", "a"),
+        ("reader-forward", "f"),
+        ("reader-summarize", "cmd-shift-s"),
+        ("reader-sender", "b"),
+        ("reader-print", "cmd-shift-p"),
+        ("reader-assistant", "cmd-j"),
+    ] {
+        // A button folded into the toolbar's "More" menu has none.
+        if let Some(bounds) = badge_bounds(cx, id, keys) {
+            badges.push((id, bounds));
+        }
+    }
+    assert!(badges.len() >= at_least, "{width}: {badges:?}");
+    assert_apart_and_inside(cx, &badges);
+}
+
+#[gpui::test]
+fn the_reader_toolbars_badges_never_overlap_at_1440(cx: &mut TestAppContext) {
+    // Every button is on the toolbar at this width.
+    toolbar_badges_apart(1440., 14, cx);
+}
+
+#[gpui::test]
+fn the_reader_toolbars_badges_never_overlap_at_1000(cx: &mut TestAppContext) {
+    toolbar_badges_apart(1000., 6, cx);
 }
 
 #[gpui::test]

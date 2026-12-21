@@ -1,5 +1,6 @@
-//! Hold ⌘ (Ctrl on Windows) for two seconds and every control with a ⌘
-//! shortcut shows it in a small key cap beside it.
+//! Hold ⌘ (Ctrl on Windows) for a moment and every control with a ⌘
+//! shortcut, and every icon-only control with any shortcut, shows it in a
+//! small key cap beside it.
 //!
 //! ```text
 //! // A window's root view, once:
@@ -11,12 +12,13 @@
 //! el.children(shortcut_hints::badge(id, keys, Placement::Below, window, cx))
 //! ```
 //!
-//! * ⌘ going down alone starts a single two-second timer (no frame loop:
+//! * ⌘ going down alone starts a single 600 ms timer (no frame loop:
 //!   idle CPU stays at zero), so ⌘C and friends never flash them. Any other
 //!   key, any other modifier, releasing ⌘, a mouse press or the window
 //!   losing focus cancels it, or hides the badges if they are up.
-//! * Only chords with ⌘ get a badge: holding ⌘ answers "what does ⌘ do
-//!   here", and a plain `e` would not archive with ⌘ held.
+//! * On a control with a text label only chords with ⌘ get a badge
+//!   (holding ⌘ answers "what does ⌘ do here"); an icon-only control shows
+//!   its letter too (`E`, `⇧U`), since nothing else on screen tells it.
 //! * The hints never take input: nothing here stops propagation, so ⌘K
 //!   pressed while holding works exactly as before (and hides the badges).
 //! * Badges paint above everything in their layer, outside any clipping, and
@@ -39,7 +41,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// How long ⌘ has to be held alone before the badges show.
-pub const HOLD: Duration = Duration::from_secs(2);
+pub const HOLD: Duration = Duration::from_millis(600);
 /// The fade in.
 const FADE_IN: Duration = Duration::from_millis(100);
 /// The fade out.
@@ -257,8 +259,9 @@ fn refresh(window: AnyWindowHandle, cx: &mut App) {
 
 /// The badge for a control showing `keys` (display form: `⌘K`, `e`, `g i`),
 /// while the hints are up in `window`; `None` otherwise, and always `None`
-/// for a key without ⌘ (Ctrl on Windows): holding ⌘ shows what ⌘ does, and
-/// `e` with ⌘ held would not archive. Add it as a child of the control: it
+/// for a key without ⌘ (Ctrl on Windows) on a control whose label says what
+/// it does: there holding ⌘ shows what ⌘ does. (An icon-only control shows
+/// its letter too: [`icon_badge`].) Add it as a child of the control: it
 /// covers the control's own box (position absolute) and paints its chip,
 /// unclipped, above the layer it is in, kept inside the window and clear of
 /// the other badges. `id` names it for tests: `"{id}-shortcut {keys}"`.
@@ -272,6 +275,32 @@ pub fn badge(
     if !uses_primary(keys) {
         return None;
     }
+    any_badge(id, keys, placement, window, cx)
+}
+
+/// [`badge`] for a control with no text of its own (an icon, a glyph):
+/// every key shows, letters included (`E`, `⇧U`), since holding ⌘ is the
+/// only way to see them.
+pub fn icon_badge(
+    id: &ElementId,
+    keys: &str,
+    placement: Placement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    if keys.trim().is_empty() {
+        return None;
+    }
+    any_badge(id, keys, placement, window, cx)
+}
+
+fn any_badge(
+    id: &ElementId,
+    keys: &str,
+    placement: Placement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let hints = cx.try_global::<ShortcutHints>()?;
     let handle = window.window_handle();
     if hints.window != Some(handle)
@@ -387,6 +416,15 @@ fn fitting(
     let wanted = ideal(control, size, placement);
     let flipped = match placement {
         Placement::Below | Placement::BelowTrailing if wanted.bottom() > area.height - EDGE => {
+            // Beside the control where there is room (the settings button
+            // at the foot of the sidebar), so it covers nothing above.
+            let beside = Bounds {
+                origin: point(control.right() + GAP, control.center().y - size.height / 2.),
+                size,
+            };
+            if beside.right() <= area.width - EDGE {
+                return beside;
+            }
             Placement::Above
         }
         Placement::Above if wanted.top() < EDGE => Placement::Below,
@@ -515,6 +553,7 @@ pub struct ShortcutBadge {
     id: ElementId,
     keys: SharedString,
     placement: Placement,
+    icon_only: bool,
 }
 
 impl ShortcutBadge {
@@ -527,12 +566,21 @@ impl ShortcutBadge {
             id: id.into(),
             keys: keys.into(),
             placement,
+            icon_only: false,
         }
+    }
+
+    /// The control has no text of its own: letters show too
+    /// ([`icon_badge`]).
+    pub fn icon_only(mut self) -> Self {
+        self.icon_only = true;
+        self
     }
 }
 
 impl RenderOnce for ShortcutBadge {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let badge = if self.icon_only { icon_badge } else { badge };
         badge(&self.id, &self.keys, self.placement, window, cx)
             .unwrap_or_else(|| div().absolute().into_any_element())
     }
@@ -752,11 +800,16 @@ mod tests {
         let trailing = ideal(row, chip, Placement::Trailing);
         assert_eq!(trailing.right(), row.right() - INSET);
         assert_eq!(trailing.center().y, row.center().y);
-        // At the foot of the window a badge goes over its control instead.
+        // At the foot of the window a badge goes beside its control, or
+        // over it where there is no room beside.
         let area = gpui::size(px(400.), px(300.));
         let foot = rect(100., 270., 22., 22.);
-        let flipped = fitting(foot, chip, Placement::Below, area);
-        assert!(flipped.bottom() <= foot.top() + OVERLAP);
+        let beside = fitting(foot, chip, Placement::Below, area);
+        assert_eq!(beside.left(), foot.right() + GAP);
+        assert_eq!(beside.center().y, foot.center().y);
+        let corner = rect(372., 270., 22., 22.);
+        let flipped = fitting(corner, chip, Placement::Below, area);
+        assert!(flipped.bottom() <= corner.top() + OVERLAP);
     }
 
     #[test]
