@@ -1,0 +1,20 @@
+[package]
+name = "rumomail-html"
+description = "RumoMail full-HTML mail: litehtml layout into a display list the app paints (no GPUI here)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# litehtml (C++17, vendored and built by litehtml-sys's build script) with
+# its email preprocessing: charset decoding, sanitising, legacy attributes.
+litehtml.workspace = true
+# The layout deadline (RumoMail's patch of litehtml-sys, vendor/litehtml-sys).
+litehtml-sys.workspace = true
+tracing.workspace = true
+# The engine lock is taken with a bounded wait (`try_lock_for`).
+parking_lot.workspace = true

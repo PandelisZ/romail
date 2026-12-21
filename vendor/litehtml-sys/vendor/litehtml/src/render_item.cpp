@@ -32,7 +32,7 @@ litehtml::pixel_t litehtml::render_item::render(pixel_t x, pixel_t y, const cont
 {
 	pixel_t ret;
 
-	// Romail patch: past the layout deadline, stop (see cancel.h).
+	// RumoMail patch: past the layout deadline, stop (see cancel.h).
 	if (render_cancelled()) return 0;
 
 	calc_outlines(containing_block_size.width);

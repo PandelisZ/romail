@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compiles the layered Icon Composer source (app-icon/Romail.icon) with Xcode's
+# Compiles the layered Icon Composer source (app-icon/RumoMail.icon) with Xcode's
 # actool into an asset catalog the system can render itself, with its own
 # default, dark and tinted appearances.
 #
@@ -16,11 +16,11 @@
 set -euo pipefail
 
 A="$(cd "$(dirname "$0")/.." && pwd)"
-out="$1"; name="${2:-Romail}"
+out="$1"; name="${2:-RumoMail}"
 mkdir -p "$out"
-work="$(mktemp -d "${TMPDIR:-/tmp}/romail-icon.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/rumomail-icon.XXXXXX")"
 # actool names the icon after the .icon bundle.
-cp -R "$A/app-icon/Romail.icon" "$work/$name.icon"
+cp -R "$A/app-icon/RumoMail.icon" "$work/$name.icon"
 xcrun actool "$work/$name.icon" --compile "$out" --app-icon "$name" \
     --platform macosx --minimum-deployment-target 13.0 \
     --output-partial-info-plist "$out/partial.plist" \

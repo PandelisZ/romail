@@ -14,7 +14,7 @@ litehtml::render_item_table::render_item_table(std::shared_ptr<element> _src_el)
 litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, const containing_block_context &containing_block_size, formatting_context* fmt_ctx, bool /*second_pass*/)
 {
     if (!m_grid) return 0;
-    // Romail patch: past the layout deadline, stop (see cancel.h).
+    // RumoMail patch: past the layout deadline, stop (see cancel.h).
     if (render_cancelled()) return 0;
 
 	containing_block_context self_size = calculate_containing_block_context(containing_block_size);

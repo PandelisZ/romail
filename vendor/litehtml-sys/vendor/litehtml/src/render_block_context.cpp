@@ -14,7 +14,7 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
     bool is_first = true;
     for (const auto& el : m_children)
     {
-        // Romail patch: past the layout deadline, stop (see cancel.h).
+        // RumoMail patch: past the layout deadline, stop (see cancel.h).
         if (render_cancelled()) break;
         // we don't need to process absolute and fixed positioned element on the second pass
         if (second_pass)

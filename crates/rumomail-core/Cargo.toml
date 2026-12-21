@@ -1,0 +1,27 @@
+[package]
+name = "rumomail-core"
+description = "RumoMail domain types, errors and the contracts between crates"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel.workspace = true
+dirs.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+# The account's home from the password database (`Paths::keychain_service`),
+# not `$HOME`, which any child process can set.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

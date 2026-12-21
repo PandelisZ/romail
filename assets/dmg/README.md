@@ -1,4 +1,4 @@
-# Romail installer artwork
+# RumoMail installer artwork
 
 Finder draws the app and the Applications link. The background contains
 the instructions, paper plane and orange pocket. Keep both icon centres

@@ -1,7 +1,7 @@
-# dmgbuild settings for the Romail installer disk image.
+# dmgbuild settings for the RumoMail installer disk image.
 #
-#   dmgbuild -s assets/dmg/dmg-settings.py -D app=<path>/Romail.app \
-#       -D assets=<repo>/assets/dmg "Romail <version>" Romail-<version>.dmg
+#   dmgbuild -s assets/dmg/dmg-settings.py -D app=<path>/RumoMail.app \
+#       -D assets=<repo>/assets/dmg "RumoMail <version>" RumoMail-<version>.dmg
 #
 # The window is 660x440 points; background.tiff holds the 1x and 2x art.
 # Run node assets/dmg/installer.mjs (after npm ci in assets/) to regenerate both scales.
@@ -16,7 +16,7 @@ format = "UDZO"
 filesystem = "HFS+"
 files = [app]
 symlinks = {"Applications": "/Applications"}
-icon = os.path.join(app, "Contents", "Resources", "Romail.icns")
+icon = os.path.join(app, "Contents", "Resources", "RumoMail.icns")
 if not os.path.exists(icon):
     icon = None
 

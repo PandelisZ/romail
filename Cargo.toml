@@ -1,18 +1,18 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/romail-core",
-    "crates/romail-store",
-    "crates/romail-gmail",
-    "crates/romail-imap",
-    "crates/romail-ai",
-    "crates/romail-mcp",
-    "crates/romail-platform",
-    "crates/romail-canvas",
-    "crates/romail-learn",
-    "crates/romail-avatars",
-    "crates/romail-html",
-    "crates/romail-app",
+    "crates/rumomail-core",
+    "crates/rumomail-store",
+    "crates/rumomail-gmail",
+    "crates/rumomail-imap",
+    "crates/rumomail-ai",
+    "crates/rumomail-mcp",
+    "crates/rumomail-platform",
+    "crates/rumomail-canvas",
+    "crates/rumomail-learn",
+    "crates/rumomail-avatars",
+    "crates/rumomail-html",
+    "crates/rumomail-app",
 ]
 # Vendored, patched crates (see [patch.crates-io] below): built as
 # dependencies, never linted or tested as workspace members.
@@ -26,20 +26,20 @@ license = "MIT"
 
 [workspace.dependencies]
 # ---- workspace crates -------------------------------------------------------
-romail-core = { path = "crates/romail-core" }
-romail-store = { path = "crates/romail-store" }
-romail-gmail = { path = "crates/romail-gmail" }
-romail-imap = { path = "crates/romail-imap" }
-romail-ai = { path = "crates/romail-ai" }
-romail-mcp = { path = "crates/romail-mcp" }
-romail-platform = { path = "crates/romail-platform" }
+rumomail-core = { path = "crates/rumomail-core" }
+rumomail-store = { path = "crates/rumomail-store" }
+rumomail-gmail = { path = "crates/rumomail-gmail" }
+rumomail-imap = { path = "crates/rumomail-imap" }
+rumomail-ai = { path = "crates/rumomail-ai" }
+rumomail-mcp = { path = "crates/rumomail-mcp" }
+rumomail-platform = { path = "crates/rumomail-platform" }
 # Round 4: the Canvas engine (block documents, Roder app-server agent) and the
 # avatar resolver/cache. See ARCHITECTURE.md section 21.
-romail-canvas = { path = "crates/romail-canvas" }
-romail-avatars = { path = "crates/romail-avatars" }
-romail-html = { path = "crates/romail-html" }
-# The activity log, the heartbeat and what Romail learns from them.
-romail-learn = { path = "crates/romail-learn" }
+rumomail-canvas = { path = "crates/rumomail-canvas" }
+rumomail-avatars = { path = "crates/rumomail-avatars" }
+rumomail-html = { path = "crates/rumomail-html" }
+# The activity log, the heartbeat and what RumoMail learns from them.
+rumomail-learn = { path = "crates/rumomail-learn" }
 
 # ---- UI ---------------------------------------------------------------------
 # GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the
@@ -64,17 +64,17 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 ureq = { version = "3.6", features = ["json"] }
 url = "2.5"
 percent-encoding = "2.3"
-# Mock Gmail server (romail-gmail feature "mock") and the OAuth loopback listener.
+# Mock Gmail server (rumomail-gmail feature "mock") and the OAuth loopback listener.
 tiny_http = "0.12"
 
-# TLS for the IMAP/SMTP backend (romail-imap). These are the versions `ureq`
+# TLS for the IMAP/SMTP backend (rumomail-imap). These are the versions `ureq`
 # already resolves to, so nothing new is compiled; rustls keeps its default
 # crypto provider (aws-lc-rs), the same one ureq uses.
 rustls = "0.23"
 rustls-pki-types = "1"
 webpki-roots = "1"
 # Test CA and server certificate for the mock IMAP/SMTP servers
-# (romail-imap feature "mock"); aws-lc-rs so no second crypto library is built.
+# (rumomail-imap feature "mock"); aws-lc-rs so no second crypto library is built.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # ---- mail -------------------------------------------------------------------
@@ -100,7 +100,7 @@ uuid = { version = "1.29", features = ["v4"] }
 # ---- platform ---------------------------------------------------------------
 security-framework = "3.7"
 dirs = "7"
-# macOS frameworks for romail-platform (notifications, pasteboard, the notch
+# macOS frameworks for rumomail-platform (notifications, pasteboard, the notch
 # panel). Same objc2 generation as the one GPUI already pulls in.
 objc2 = "0.6"
 objc2-foundation = "0.3"
@@ -112,7 +112,7 @@ dispatch2 = "0.3"
 regex = "1"
 
 # ---- MCP (tests only) ---------------------------------------------------------
-# The official Rust MCP SDK, used as the *client* in romail-mcp's protocol
+# The official Rust MCP SDK, used as the *client* in rumomail-mcp's protocol
 # tests. The server itself is blocking (tiny_http): no tokio in the app.
 rmcp = { version = "1.4", default-features = false, features = [
     "client",
@@ -125,16 +125,16 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ti
 # ---- images (round 4: avatars, inline cid: images) --------------------------
 # Both already in the lock file through GPUI (same versions), so nothing new
 # is compiled. Decoding untrusted bytes always goes through the bounded
-# decoders in `romail-avatars::decode` (size and pixel caps, no panics).
+# decoders in `rumomail-avatars::decode` (size and pixel caps, no panics).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
 resvg = { version = "0.51", default-features = false }
-# Full-HTML mail layout (`romail-html`): litehtml, vendored C++17 source
+# Full-HTML mail layout (`rumomail-html`): litehtml, vendored C++17 source
 # built by its own build script (needs a C++17 compiler: Xcode's clang on
 # macOS, MSVC on Windows). `email` adds its sanitiser, charset decoding,
 # legacy-attribute preprocessing and email master stylesheet.
 litehtml = { version = "0.2.6", features = ["email"] }
 # Its raw bindings, for the one call the safe crate has no wrapper for: the
-# layout deadline Romail patches in (vendor/litehtml-sys, below).
+# layout deadline RumoMail patches in (vendor/litehtml-sys, below).
 litehtml-sys = { version = "0.2.5", default-features = false }
 
 # ---- misc -------------------------------------------------------------------
@@ -154,14 +154,14 @@ criterion = "0.8"
 # expected to use so parallel work does not fight over Cargo.toml/Cargo.lock.
 # Turn this back to "warn" once the crates are feature-complete.
 unused_dependencies = "allow"
-# Same reason at workspace level: `romail-mcp` and `romail-platform` are
-# declared for the integration step, which adds them to `romail-app`.
+# Same reason at workspace level: `rumomail-mcp` and `rumomail-platform` are
+# declared for the integration step, which adds them to `rumomail-app`.
 unused_workspace_dependencies = "allow"
 
-# litehtml-sys with Romail's patch: a per-thread layout deadline, so a mail
+# litehtml-sys with RumoMail's patch: a per-thread layout deadline, so a mail
 # whose layout would run for hours (deeply nested tables) stops after a
 # budget instead of holding the layout lock forever. See
-# vendor/litehtml-sys/README.romail.md.
+# vendor/litehtml-sys/README.rumomail.md.
 [patch.crates-io]
 litehtml-sys = { path = "vendor/litehtml-sys" }
 

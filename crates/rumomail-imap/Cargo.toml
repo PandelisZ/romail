@@ -1,0 +1,53 @@
+[package]
+name = "rumomail-imap"
+description = "RumoMail's IMAP + SMTP backend (app-password and XOAUTH2 accounts) and its mock servers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# The in-process mock IMAP + SMTP servers (TLS with a throw-away test CA)
+# used by tests and `rumomail --demo`.
+mock = ["dep:rcgen"]
+
+[lints]
+workspace = true
+
+# Dependencies are pre-declared (see the workspace manifest's note on
+# `unused_dependencies`). There is deliberately no IMAP or SMTP client crate
+# here: see "Why the protocol layer is ours" in src/lib.rs.
+[dependencies]
+rumomail-core.workspace = true
+async-channel.workspace = true
+base64.workspace = true
+chrono.workspace = true
+# RFC 5322 parsing of fetched messages / building of sent ones (the same
+# crates rumomail-gmail uses).
+mail-builder.workspace = true
+mail-parser.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+# TLS for IMAP (993 / STARTTLS on 143) and SMTP (465 / STARTTLS on 587).
+# Same rustls as `ureq` already brings in; certificates are verified against
+# the same root set (`webpki-roots`). There is no code path without
+# verification.
+rustls.workspace = true
+rustls-pki-types.workspace = true
+webpki-roots.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+# Test CA + server certificate of the mock servers.
+rcgen = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Self dev-dependency: turns the `mock` feature on for this crate's own tests.
+rumomail-imap = { workspace = true, features = ["mock"] }
+tempfile.workspace = true
+# Captures every log line of a session to prove no credential is printed.
+tracing-subscriber.workspace = true

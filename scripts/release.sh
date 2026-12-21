@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build, sign and package a Romail release; optionally publish it.
+# Build, sign and package a RumoMail release; optionally publish it.
 #
 #   scripts/release.sh <version> [--build <n>] [--dry-run | --publish [--yes]]
 #                      [--skip-build] [--sign <identity>] [--team-id <TEAMID>]
@@ -11,16 +11,16 @@
 #   1. checks the version (x.y.z) and picks the build number (default: the
 #      number of commits on HEAD, which only grows on main)
 #   2. release build + scripts/bundle.sh into dist/release/<version>/ (never
-#      dist/Romail.app): Developer ID signature with the hardened runtime,
+#      dist/RumoMail.app): Developer ID signature with the hardened runtime,
 #      Sparkle embedded and signed inside out, SUFeedURL + SUPublicEDKey
 #   3. notarization: only reports whether the notarytool profile
 #      "romail-notary" exists (offline Keychain lookup); nothing is submitted
-#   4. Romail-<version>.zip (ditto, for Sparkle) and Romail-<version>.dmg
+#   4. RumoMail-<version>.zip (ditto, for Sparkle) and RumoMail-<version>.dmg
 #      (hdiutil, signed)
 #   5. EdDSA signature of the zip with sign_update. A dry run signs with a
 #      throwaway key so the login Keychain is not touched (and no Keychain
 #      prompt appears); --keychain-key uses the real key (account
-#      sh.roder.romail) instead. Either way the signature is checked with
+#      com.rumomail.app) instead. Either way the signature is checked with
 #      sign_update --verify.
 #   7. release notes (git log since the last tag, or --notes) with install
 #      instructions and SHA-256 sums
@@ -53,7 +53,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=appcast/sparkle.sh
 source "$ROOT/scripts/appcast/sparkle.sh"
 
-REPO="PandelisZ/romail"
+REPO="PandelisZ/rumomail"
 NOTARY_PROFILE="romail-notary"
 VERSION=""
 BUILD=""
@@ -96,7 +96,7 @@ TAG="v$VERSION"
 [[ "$BUILD" =~ ^[0-9]+$ ]] || die "build must be a number"
 [[ -n "$OUT" ]] || OUT="$ROOT/dist/release/$VERSION"
 case "$(cd "$(dirname "$OUT")" 2>/dev/null && pwd)/$(basename "$OUT")" in
-    "$ROOT/dist"|"$ROOT/dist/") die "--out must not be dist/ itself (dist/Romail.app is the installed app)" ;;
+    "$ROOT/dist"|"$ROOT/dist/") die "--out must not be dist/ itself (dist/RumoMail.app is the installed app)" ;;
 esac
 if [[ -z "$SIGN" ]]; then
     SIGN="$(security find-identity -v -p codesigning 2>/dev/null \
@@ -106,12 +106,12 @@ fi
 PUBLIC_KEY="$(sparkle_public_key)"
 [[ -n "$PUBLIC_KEY" ]] || die "scripts/appcast/ed25519-public-key is empty (run vendor/sparkle/bin/generate_keys --account $SPARKLE_KEY_ACCOUNT -p)"
 
-ZIP="Romail-$VERSION.zip"
-DMG="Romail-$VERSION.dmg"
+ZIP="RumoMail-$VERSION.zip"
+DMG="RumoMail-$VERSION.dmg"
 DOWNLOAD_BASE="https://github.com/$REPO/releases/download/$TAG"
 NOTES_URL="https://github.com/$REPO/releases/tag/$TAG"
 
-echo "Romail $VERSION (build $BUILD), mode: $MODE"
+echo "RumoMail $VERSION (build $BUILD), mode: $MODE"
 echo "identity: $SIGN"
 echo "output:   $OUT"
 
@@ -127,7 +127,7 @@ if [[ "$MODE" == "publish" ]]; then
     git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG exists"
     command -v gh >/dev/null || die "gh is required to publish"
     if [[ "$YES" != 1 ]]; then
-        read -r -p "Publish Romail $VERSION to github.com/$REPO? Type the version to confirm: " answer
+        read -r -p "Publish RumoMail $VERSION to github.com/$REPO? Type the version to confirm: " answer
         [[ "$answer" == "$VERSION" ]] || die "not confirmed"
     fi
 else
@@ -161,7 +161,7 @@ BUNDLE_ARGS=(--out "$OUT" --version "$VERSION" --build "$BUILD" --team-id "$TEAM
     --ed-public-key "$PUBLIC_KEY" --feed-url "$SPARKLE_DEFAULT_FEED")
 [[ "$SKIP_BUILD" == 1 ]] && BUNDLE_ARGS+=(--skip-build)
 "$ROOT/scripts/bundle.sh" "${BUNDLE_ARGS[@]}" 2>&1 | grep -v "replacing existing signature" | sed 's/^/    /'
-APP="$OUT/Romail.app"
+APP="$OUT/RumoMail.app"
 [[ -d "$APP" ]] || die "bundle.sh produced no app"
 codesign --verify --strict --deep "$APP"
 sparkle_verify "$APP"
@@ -203,7 +203,7 @@ spctl -a -vv -t exec "$APP" 2>&1 | sed 's/^/    spctl: /' || true
 # ---- 5. archives -------------------------------------------------------------------
 step "5. zip and DMG"
 rm -f "$OUT/$ZIP" "$OUT/$DMG"
-(cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent Romail.app "$ZIP")
+(cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent RumoMail.app "$ZIP")
 DMG_SRC="$(mktemp -d)"
 trap 'rm -rf "$DMG_SRC" "${THROWAWAY:-}"' EXIT
 # The installer window (background art, icon layout) comes from dmgbuild
@@ -211,12 +211,12 @@ trap 'rm -rf "$DMG_SRC" "${THROWAWAY:-}"' EXIT
 # Without it the DMG is a plain folder with the app and an Applications link.
 DMGBUILD="${DMGBUILD:-$(command -v dmgbuild || true)}"
 if [[ -n "$DMGBUILD" ]]; then
-    "$DMGBUILD" -s "$ROOT/assets/dmg/dmg-settings.py" -D app="$APP" -D assets="$ROOT/assets/dmg" "Romail $VERSION" "$OUT/$DMG" | sed 's/^/    /'
+    "$DMGBUILD" -s "$ROOT/assets/dmg/dmg-settings.py" -D app="$APP" -D assets="$ROOT/assets/dmg" "RumoMail $VERSION" "$OUT/$DMG" | sed 's/^/    /'
 else
     echo "    WARNING: dmgbuild not found; building a plain DMG without the installer background"
     cp -R "$APP" "$DMG_SRC/"
     ln -s /Applications "$DMG_SRC/Applications"
-    hdiutil create -quiet -volname "Romail $VERSION" -srcfolder "$DMG_SRC" -ov -format UDZO "$OUT/$DMG"
+    hdiutil create -quiet -volname "RumoMail $VERSION" -srcfolder "$DMG_SRC" -ov -format UDZO "$OUT/$DMG"
 fi
 codesign --force --sign "$SIGN" --timestamp "$OUT/$DMG"
 codesign --verify "$OUT/$DMG"
@@ -267,7 +267,7 @@ if [[ -n "$NOTES_FILE" ]]; then
 else
     LAST_TAG="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || true)"
     {
-        echo "## Romail $VERSION"
+        echo "## RumoMail $VERSION"
         echo
         if [[ -n "$LAST_TAG" ]]; then
             git -C "$ROOT" log --no-merges --format='- %s' "$LAST_TAG..HEAD"
@@ -280,12 +280,12 @@ fi
     echo
     echo "### Install"
     echo
-    echo "Download $DMG, open it and drag Romail to Applications. Requires macOS 13 or later."
-    echo "Romail updates itself (Sparkle 2, EdDSA-signed updates)."
+    echo "Download $DMG, open it and drag RumoMail to Applications. Requires macOS 13 or later."
+    echo "RumoMail updates itself (Sparkle 2, EdDSA-signed updates)."
     if [[ "$NOTARIZED" == 0 ]]; then
         echo
         echo "This build is signed with a Developer ID but **not notarized**: on first launch,"
-        echo "Control-click Romail in Applications and choose Open."
+        echo "Control-click RumoMail in Applications and choose Open."
     fi
     echo
     echo "SHA-256:"
@@ -311,20 +311,20 @@ echo "    $OUT/appcast.xml ($(grep -c '<item>' "$OUT/appcast.xml") item(s)); enc
 step "9. publish"
 if [[ "$MODE" != "publish" ]]; then
     would "push main and tag $TAG to origin"
-    would "gh release create $TAG $OUT/$ZIP $OUT/$DMG --repo $REPO --title \"Romail $VERSION\" --notes-file $NOTES"
-    would "copy $OUT/appcast.xml to appcast.xml, commit \"Appcast: Romail $VERSION\" and push (after the release exists)"
+    would "gh release create $TAG $OUT/$ZIP $OUT/$DMG --repo $REPO --title \"RumoMail $VERSION\" --notes-file $NOTES"
+    would "copy $OUT/appcast.xml to appcast.xml, commit \"Appcast: RumoMail $VERSION\" and push (after the release exists)"
     VIS="$(gh repo view "$REPO" --json visibility --jq .visibility 2>/dev/null || echo unknown)"
     echo "    repository visibility: $VIS (release.sh never changes it; the feed needs it public)"
     echo
     echo "Dry run complete. Nothing was pushed, tagged, uploaded or submitted."
     exit 0
 fi
-git -C "$ROOT" tag -a "$TAG" -m "Romail $VERSION"
+git -C "$ROOT" tag -a "$TAG" -m "RumoMail $VERSION"
 git -C "$ROOT" push origin "HEAD:main" "$TAG"
 gh release create "$TAG" "$OUT/$ZIP" "$OUT/$DMG" --repo "$REPO" \
-    --title "Romail $VERSION" --notes-file "$NOTES" --verify-tag
+    --title "RumoMail $VERSION" --notes-file "$NOTES" --verify-tag
 cp "$OUT/appcast.xml" "$ROOT/appcast.xml"
 git -C "$ROOT" add appcast.xml
-git -C "$ROOT" commit -q -m "Appcast: Romail $VERSION"
+git -C "$ROOT" commit -q -m "Appcast: RumoMail $VERSION"
 git -C "$ROOT" push origin "HEAD:main"
-echo "Published Romail $VERSION: https://github.com/$REPO/releases/tag/$TAG"
+echo "Published RumoMail $VERSION: https://github.com/$REPO/releases/tag/$TAG"

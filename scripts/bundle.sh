@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Romail.app.
+# Build RumoMail.app.
 #
 #   scripts/bundle.sh [--out <dir>] [--version <x.y.z>] [--build <n>]
 #                     [--team-id <TEAMID>] [--sign <identity>]
@@ -8,13 +8,13 @@
 #                     [--no-timestamp] [--register]
 #                     [--no-sparkle] [--feed-url <url>] [--ed-public-key <base64>]
 #
-# Produces <dir>/Romail.app (default dir: dist/) containing
-#   Contents/MacOS/romail            the app
-#   Contents/MacOS/romail-mcp        stdio bridge for MCP clients
-#   Contents/MacOS/romail-clipboard-watchdog   clears a copied one-time code
+# Produces <dir>/RumoMail.app (default dir: dist/) containing
+#   Contents/MacOS/rumomail            the app
+#   Contents/MacOS/rumomail-mcp        stdio bridge for MCP clients
+#   Contents/MacOS/rumomail-clipboard-watchdog   clears a copied one-time code
 #                                    if the app dies (see PLATFORM.md)
-#   Contents/PlugIns/RomailWidget.appex        the WidgetKit extension
-#   Contents/Frameworks/libRomailWidgetBridge.dylib   widget reload bridge
+#   Contents/PlugIns/RumoMailWidget.appex        the WidgetKit extension
+#   Contents/Frameworks/libRumoMailWidgetBridge.dylib   widget reload bridge
 #   Contents/Frameworks/Sparkle.framework      the updater (vendor/sparkle,
 #                                    Sparkle 2; see docs/RELEASE.md). Info.plist
 #                                    gets SUFeedURL (default: the appcast on the
@@ -22,34 +22,34 @@
 #                                    SUPublicEDKey (scripts/appcast/ed25519-public-key
 #                                    or --ed-public-key; public key only). Skip
 #                                    with --no-sparkle
-#   Contents/Resources/Romail.icns   assets/app-icon/AppIcon.icns, or built from
+#   Contents/Resources/RumoMail.icns   assets/app-icon/AppIcon.icns, or built from
 #                                    assets/app-icon/AppIcon-1024.png, or (if
 #                                    neither exists) a placeholder drawn here
-#   Contents/Resources/Assets.car    the layered icon (assets/app-icon/Romail.icon)
+#   Contents/Resources/Assets.car    the layered icon (assets/app-icon/RumoMail.icon)
 #                                    compiled by actool, for the dark and tinted
 #                                    appearances; skipped with --no-layered-icon
 #                                    or without Xcode
 #
 # Signing: ad-hoc ("-") by default. Notifications, the notch popup, the
-# clipboard and the romail:// scheme work with an ad-hoc signature; the
+# clipboard and the rumomail:// scheme work with an ad-hoc signature; the
 # widget then reads its snapshot through a sandbox exception for one file.
 # With --team-id and --sign "Developer ID Application: ... (<TEAMID>)" the
-# app and the widget share the App Group <TEAMID>.sh.roder.romail instead,
+# app and the widget share the App Group <TEAMID>.com.rumomail.app instead,
 # everything is signed with the hardened runtime and a secure timestamp
 # (--no-timestamp for offline builds), and macOS keeps the notification and
 # Keychain decisions across rebuilds. Local use only: this script does not
-# notarise. See crates/romail-platform/PLATFORM.md for what was verified.
+# notarise. See crates/rumomail-platform/PLATFORM.md for what was verified.
 #
 # The app is signed last and never with --deep: --deep would re-sign the
 # widget extension without its sandbox, and WidgetKit would ignore it.
 #
 # --register tells LaunchServices about the bundle so the widget shows up
 # in the gallery without moving the app to /Applications. Undo with
-#   lsregister -u <dir>/Romail.app
+#   lsregister -u <dir>/RumoMail.app
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUNDLE_ID="sh.roder.romail"
+BUNDLE_ID="com.rumomail.app"
 OUT="$ROOT/dist"
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 BUILD="1"
@@ -94,7 +94,7 @@ fi
 
 # ---- 1. binaries ------------------------------------------------------------
 TARGET_DIR="$ROOT/target/release"
-CARGO_ARGS=(build --release -p romail-app -p romail-mcp -p romail-platform --bins)
+CARGO_ARGS=(build --release -p rumomail-app -p rumomail-mcp -p rumomail-platform --bins)
 if [[ -n "$ARCH" ]]; then
     case "$ARCH" in
         arm64) TRIPLE="aarch64-apple-darwin" ;;
@@ -107,23 +107,23 @@ fi
 if [[ "$CARGO_BUILD" == 1 ]]; then
     (cd "$ROOT" && cargo "${CARGO_ARGS[@]}")
 fi
-for binary in romail romail-mcp romail-clipboard-watchdog; do
+for binary in rumomail rumomail-mcp rumomail-clipboard-watchdog; do
     [[ -x "$TARGET_DIR/$binary" ]] || { echo "bundle.sh: $TARGET_DIR/$binary is missing" >&2; exit 1; }
 done
 
-APP="$OUT/Romail.app"
+APP="$OUT/RumoMail.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/PlugIns" "$APP/Contents/Frameworks"
-cp "$TARGET_DIR/romail" "$APP/Contents/MacOS/romail"
-cp "$TARGET_DIR/romail-mcp" "$APP/Contents/MacOS/romail-mcp"
-cp "$TARGET_DIR/romail-clipboard-watchdog" "$APP/Contents/MacOS/romail-clipboard-watchdog"
+cp "$TARGET_DIR/rumomail" "$APP/Contents/MacOS/rumomail"
+cp "$TARGET_DIR/rumomail-mcp" "$APP/Contents/MacOS/rumomail-mcp"
+cp "$TARGET_DIR/rumomail-clipboard-watchdog" "$APP/Contents/MacOS/rumomail-clipboard-watchdog"
 
 # ---- 2. icon and bundled assets -----------------------------------------------------
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 ICON_DIR="$ROOT/assets/app-icon"
 if [[ -f "$ICON_DIR/AppIcon.icns" ]]; then
-    cp "$ICON_DIR/AppIcon.icns" "$APP/Contents/Resources/Romail.icns"
+    cp "$ICON_DIR/AppIcon.icns" "$APP/Contents/Resources/RumoMail.icns"
     ICON_SOURCE="assets/app-icon/AppIcon.icns"
 else
     if [[ -f "$ICON_DIR/AppIcon-1024.png" ]]; then
@@ -133,30 +133,30 @@ else
         python3 "$ROOT/scripts/make-icon.py" "$WORK/icon.png"
         ICON_SOURCE="placeholder"
     fi
-    ICONSET="$WORK/Romail.iconset"
+    ICONSET="$WORK/RumoMail.iconset"
     mkdir -p "$ICONSET"
     for size in 16 32 128 256 512; do
         sips -s format png -z "$size" "$size" "$WORK/icon.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
         double=$((size * 2))
         sips -s format png -z "$double" "$double" "$WORK/icon.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
     done
-    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Romail.icns"
+    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/RumoMail.icns"
 fi
-# The art the app shows is compiled into the binary (crates/romail-app/src/
+# The art the app shows is compiled into the binary (crates/rumomail-app/src/
 # brand.rs embeds it), and the widget's placeholder is copied into the
 # extension by its own build: nothing else of assets/ belongs in the bundle.
 
-# The layered icon (assets/app-icon/Romail.icon), compiled into an asset
+# The layered icon (assets/app-icon/RumoMail.icon), compiled into an asset
 # catalog: with CFBundleIconName the system draws the icon itself and with
-# it the dark and tinted appearances. Romail.icns stays as CFBundleIconFile
+# it the dark and tinted appearances. RumoMail.icns stays as CFBundleIconFile
 # for everything that does not read the catalog. Needs Xcode's actool.
 ICON_NAME=""
-if [[ "$LAYERED_ICON" == 1 && -d "$ICON_DIR/Romail.icon" ]] && xcrun --find actool >/dev/null 2>&1; then
-    if TMPDIR="$WORK" "$ROOT/assets/scripts/compile-icon.sh" "$WORK/layered" Romail >/dev/null 2>"$WORK/actool.log" \
+if [[ "$LAYERED_ICON" == 1 && -d "$ICON_DIR/RumoMail.icon" ]] && xcrun --find actool >/dev/null 2>&1; then
+    if TMPDIR="$WORK" "$ROOT/assets/scripts/compile-icon.sh" "$WORK/layered" RumoMail >/dev/null 2>"$WORK/actool.log" \
         && [[ -f "$WORK/layered/Assets.car" ]]; then
         cp "$WORK/layered/Assets.car" "$APP/Contents/Resources/Assets.car"
-        ICON_NAME="Romail"
-        ICON_SOURCE="$ICON_SOURCE + Romail.icon (dark, tinted)"
+        ICON_NAME="RumoMail"
+        ICON_SOURCE="$ICON_SOURCE + RumoMail.icon (dark, tinted)"
     else
         echo "bundle.sh: could not compile the layered icon; the bundle has the flat icon only" >&2
         sed 's/^/    /' "$WORK/actool.log" >&2 || true
@@ -171,14 +171,14 @@ cat > "$PLIST" <<PLIST_END
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-    <key>CFBundleExecutable</key><string>romail</string>
-    <key>CFBundleName</key><string>Romail</string>
-    <key>CFBundleDisplayName</key><string>Romail</string>
+    <key>CFBundleExecutable</key><string>rumomail</string>
+    <key>CFBundleName</key><string>RumoMail</string>
+    <key>CFBundleDisplayName</key><string>RumoMail</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD</string>
-    <key>CFBundleIconFile</key><string>Romail</string>
+    <key>CFBundleIconFile</key><string>RumoMail</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -188,26 +188,28 @@ cat > "$PLIST" <<PLIST_END
     <array>
         <dict>
             <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
-            <key>CFBundleURLSchemes</key><array><string>romail</string></array>
+            <!-- romail: the scheme of Romail 0.2.x, before the rename;
+                 links saved since then keep opening RumoMail. -->
+            <key>CFBundleURLSchemes</key><array><string>rumomail</string><string>romail</string></array>
         </dict>
         <dict>
-            <!-- A3: lets the user pick Romail as the default mail app
-                 (romail_platform::mail_handler); macOS never makes it the
+            <!-- A3: lets the user pick RumoMail as the default mail app
+                 (rumomail_platform::mail_handler); macOS never makes it the
                  default by itself. -->
             <key>CFBundleURLName</key><string>Email Address URL</string>
             <key>CFBundleURLSchemes</key><array><string>mailto</string></array>
         </dict>
     </array>
-    <!-- Sender pictures from the Contacts card (romail-avatars); asked the
+    <!-- Sender pictures from the Contacts card (rumomail-avatars); asked the
          first time a picture is looked up, and only while Settings >
          General > "Use pictures from Contacts" is on. -->
     <key>NSContactsUsageDescription</key>
-    <string>Romail shows the pictures of people you know next to their mail.</string>
+    <string>RumoMail shows the pictures of people you know next to their mail.</string>
 </dict>
 </plist>
 PLIST_END
 if [[ -n "$TEAM_ID" ]]; then
-    /usr/libexec/PlistBuddy -c "Add :RomailAppGroup string $TEAM_ID.$BUNDLE_ID" "$PLIST"
+    /usr/libexec/PlistBuddy -c "Add :RumoMailAppGroup string $TEAM_ID.$BUNDLE_ID" "$PLIST"
 fi
 if [[ -n "$ICON_NAME" ]]; then
     /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $ICON_NAME" "$PLIST"
@@ -229,12 +231,12 @@ SIGN_ARGS=()
 ARCH_ARGS=()
 [[ -n "$ARCH" ]] && ARCH_ARGS+=(--arch "$ARCH")
 if [[ "$WIDGET" == 1 ]]; then
-    "$ROOT/apple/RomailWidget/build.sh" appex --out "$APP/Contents/PlugIns" \
+    "$ROOT/apple/RumoMailWidget/build.sh" appex --out "$APP/Contents/PlugIns" \
         --bundle-id "$BUNDLE_ID.widget" --version "$VERSION" --build "$BUILD" \
         ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"}
     BRIDGE_SIGN=()
     [[ "$SIGN" != "-" ]] && BRIDGE_SIGN+=(--sign "$SIGN")
-    "$ROOT/apple/RomailWidget/build.sh" bridge --out "$APP/Contents/Frameworks" \
+    "$ROOT/apple/RumoMailWidget/build.sh" bridge --out "$APP/Contents/Frameworks" \
         ${BRIDGE_SIGN[@]+"${BRIDGE_SIGN[@]}"} ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"}
 else
     rmdir "$APP/Contents/PlugIns"
@@ -252,19 +254,19 @@ if [[ "$SPARKLE" == 1 ]]; then
     sparkle_sign "$APP" "$SIGN" "$TIMESTAMP"
 fi
 if [[ "$SIGN" == "-" ]]; then
-    codesign --force --sign - --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/romail-mcp"
+    codesign --force --sign - --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/rumomail-mcp"
     codesign --force --sign - --identifier "$BUNDLE_ID.clipboard-watchdog" \
-        "$APP/Contents/MacOS/romail-clipboard-watchdog"
+        "$APP/Contents/MacOS/rumomail-clipboard-watchdog"
     codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 else
     # Hardened runtime throughout. No runtime exceptions are needed: nothing
     # is JIT-compiled, no unsigned library is loaded (the widget bridge is
     # signed by the same team), and the helpers need no entitlement at all.
     codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
-        --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/romail-mcp"
+        --identifier "$BUNDLE_ID.mcp-bridge" "$APP/Contents/MacOS/rumomail-mcp"
     codesign --force --options runtime $TIMESTAMP --sign "$SIGN" \
         --identifier "$BUNDLE_ID.clipboard-watchdog" \
-        "$APP/Contents/MacOS/romail-clipboard-watchdog"
+        "$APP/Contents/MacOS/rumomail-clipboard-watchdog"
     # The hardened runtime blocks Contacts unless the app asks for it.
     GROUPS_ENTRY=""
     if [[ -n "$TEAM_ID" ]]; then
@@ -288,14 +290,14 @@ fi
 
 # ---- 6. verify ---------------------------------------------------------------------
 codesign --verify --strict "$APP"
-for helper in romail-mcp romail-clipboard-watchdog; do
+for helper in rumomail-mcp rumomail-clipboard-watchdog; do
     codesign --verify --strict "$APP/Contents/MacOS/$helper"
 done
 if [[ "$SPARKLE" == 1 ]]; then
     sparkle_verify "$APP"
 fi
 if [[ "$WIDGET" == 1 ]]; then
-    if ! codesign -d --entitlements - "$APP/Contents/PlugIns/RomailWidget.appex" 2>/dev/null \
+    if ! codesign -d --entitlements - "$APP/Contents/PlugIns/RumoMailWidget.appex" 2>/dev/null \
         | grep -q "com.apple.security.app-sandbox"; then
         echo "bundle.sh: the widget extension lost its sandbox entitlement" >&2
         exit 1

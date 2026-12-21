@@ -1664,7 +1664,7 @@ float lh_element_get_line_height(lh_element_t* el)
 } /* extern "C" */
 
 /* --------------------------------------------------------------------------
- * Romail patch: layout deadline (see litehtml/cancel.h)
+ * RumoMail patch: layout deadline (see litehtml/cancel.h)
  * -------------------------------------------------------------------------- */
 
 void lh_render_deadline_set(double seconds)

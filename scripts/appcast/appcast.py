@@ -2,10 +2,10 @@
 """Add (or replace) one release in a Sparkle appcast.
 
     appcast.py --appcast appcast.xml --version 0.2.1 --build 201 \
-        --url https://github.com/.../Romail-0.2.1.zip --length 12345 \
+        --url https://github.com/.../RumoMail-0.2.1.zip --length 12345 \
         --signature <EdDSA base64 from sign_update> \
         [--min-system 13.0] [--notes-file notes.md] [--full-notes-url https://...] \
-        [--notes-url https://...] [--title Romail] [--link https://github.com/...] \
+        [--notes-url https://...] [--title RumoMail] [--link https://github.com/...] \
         [--pub-date "RFC 2822 date"]
 
 --notes-file is a small Markdown file (headings "#"/"##"/"###", "- " bullets,
@@ -87,8 +87,8 @@ def main(argv):
     ap.add_argument("--notes-url")
     ap.add_argument("--notes-file")
     ap.add_argument("--full-notes-url")
-    ap.add_argument("--title", default="Romail")
-    ap.add_argument("--link", default="https://github.com/PandelisZ/romail")
+    ap.add_argument("--title", default="RumoMail")
+    ap.add_argument("--link", default="https://github.com/PandelisZ/rumomail")
     ap.add_argument("--pub-date")
     args = ap.parse_args(argv)
 

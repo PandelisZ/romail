@@ -1,4 +1,4 @@
-# Romail Express B
+# RumoMail Express B
 
 Use the [Express handbook and production files](express/README.md) for marketing. The approved B wordmark has ten short lines aligned to the R. Use Archivo 900 Italic for campaign headlines and upright DM Sans for reading. Reserve the speed lines for the supplied wordmark. Keep the native app icon as the closed orange envelope.
 
@@ -10,10 +10,10 @@ itself is the envelope. A broad V with a softly rounded tip ends about
 letter, lower seams or inset glyph. Fine grain, a bright cut edge and a
 tight shadow give the fold depth.
 
-Use `app-icon/Romail.icon/Assets/paper.png` as the full-bleed master.
+Use `app-icon/RumoMail.icon/Assets/paper.png` as the full-bleed master.
 The system supplies its corner mask. For small sizes use the simplified
 orange SVG mark, or the one-colour outline for tinted controls. The
-wordmark pairs it with Romail in system semibold. Keep keyboard focus
+wordmark pairs it with RumoMail in system semibold. Keep keyboard focus
 visible and use the system accent for native controls.
 
 The website uses warm paper (#FFFAF2), ink (#100F0D) and orange (#FF530D).

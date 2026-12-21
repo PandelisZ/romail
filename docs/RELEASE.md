@@ -6,12 +6,12 @@ GitHub release, push tags, change the repository's visibility, submit for
 notarization or upload anything: `scripts/release.sh` defaults to a dry run
 and the main session publishes after review. Local update tests use a
 scratch bundle with its own bundle identifier and an appcast served from
-127.0.0.1, never the user's running `dist/Romail.app` or their data.
+127.0.0.1, never the user's running `dist/RumoMail.app` or their data.
 
 ## Goals
 
-- A production build of Romail, signed with the local Developer ID identity
-  (team 7UNZ734ZYN), published as a GitHub release on `PandelisZ/romail` so
+- A production build of RumoMail, signed with the local Developer ID identity
+  (team 7UNZ734ZYN), published as a GitHub release on `PandelisZ/rumomail` so
   the user can send it to people.
 - Open source: MIT licence (`LICENSE`, done), `CONTRIBUTING.md` (done), CI
   (`.github/workflows/ci.yml`, done), then make the repository public (the
@@ -22,7 +22,7 @@ scratch bundle with its own bundle identifier and an appcast served from
 ## Built-in auto-update (user request, 2026-12-19)
 
 - Sparkle 2 (the standard macOS updater): `Sparkle.framework` embedded in
-  `Romail.app/Contents/Frameworks`, `SPUStandardUpdaterController` driven
+  `RumoMail.app/Contents/Frameworks`, `SPUStandardUpdaterController` driven
   from Rust through objc2, "Check for Updates…" in the app menu and command
   palette, and an "Automatically check / download" setting.
 - Updates are verified with Sparkle's EdDSA signature plus the Developer ID
@@ -45,7 +45,7 @@ archive's SHA-256 was checked against the digest GitHub publishes for the
 release asset, and the Swift-package zip of the same release against the
 `checksum` in `Package.swift` at the tag; see `vendor/sparkle/README.md`.
 Sparkle ships ad-hoc signed, so there is no upstream code signature to
-verify; Romail re-signs everything. `scripts/appcast/fetch-sparkle.sh`
+verify; RumoMail re-signs everything. `scripts/appcast/fetch-sparkle.sh`
 reproduces the folder from the digest-pinned archive (`--check` compares,
 and CI runs it).
 
@@ -54,7 +54,8 @@ and CI runs it).
 - The EdDSA key pair was generated with
   `vendor/sparkle/bin/generate_keys --account sh.roder.romail` into the
   login Keychain (service `https://sparkle-project.org`, account
-  `sh.roder.romail`) on 2026-12-19. Only the public key is in the
+  `sh.roder.romail`, the bundle identifier of Romail 0.2.x; kept after the
+  rename on purpose) on 2026-12-19. Only the public key is in the
   repository: `scripts/appcast/ed25519-public-key`
   (`6oTy2mKQ4mWLpy9Xo1SN6znJekzpnDWT7y95fQ36AhA=`).
 - **Back it up.** Losing the private key means existing installs can never
@@ -70,7 +71,7 @@ and CI runs it).
 ### The bundle (`scripts/bundle.sh`, section 3 and the signing steps)
 
 - Info.plist: `SUFeedURL` =
-  `https://raw.githubusercontent.com/PandelisZ/romail/main/appcast.xml`
+  `https://raw.githubusercontent.com/PandelisZ/rumomail/main/appcast.xml`
   (`--feed-url` to change; https://rumomail.com/appcast.xml mirrors it),
   `SUPublicEDKey` from `scripts/appcast/ed25519-public-key`
   (`--ed-public-key`), `SUEnableAutomaticChecks` true,
@@ -86,7 +87,7 @@ and CI runs it).
   `Contents/Resources/Licenses/Sparkle.txt`.
 - The bundle grows by about 2.5 MB.
 
-### The app side (`romail_platform::updater`, `romail_core::update`)
+### The app side (`rumomail_platform::updater`, `rumomail_core::update`)
 
 - `SparkleUpdater::start(hooks, config.updates)` loads the framework at run
   time (`NSBundle -load`, so `cargo run` and tests need nothing), creates
@@ -104,7 +105,7 @@ and CI runs it).
   main thread (flush drafts and the outbox); returning `false` postpones
   the relaunch, and the update installs on quit or on
   `install_and_relaunch()`.
-- Feed override for testing: `ROMAIL_UPDATE_FEED_URL` or
+- Feed override for testing: `RUMOMAIL_UPDATE_FEED_URL` or
   `[updates] feed_url_override`, accepted only for `https://` or
   `http://` to a loopback host (`validate_feed_override`). Even an accepted
   override cannot install anything not signed with the Info.plist key.
@@ -116,7 +117,7 @@ and CI runs it).
 
 `scripts/release.sh <x.y.z>` is a **dry run by default**: preconditions,
 the version bump it would make, release build + bundle + Developer ID
-signature into `dist/release/<version>/` (never `dist/Romail.app`),
+signature into `dist/release/<version>/` (never `dist/RumoMail.app`),
 notarization check (offline Keychain lookup of `romail-notary`), zip
 (`ditto`) and signed DMG (`hdiutil`), EdDSA signature (throwaway key in a
 dry run) verified with `sign_update --verify`, release notes with SHA-256
@@ -133,7 +134,7 @@ of commits on `HEAD`, which only grows on `main`.
 
 ### Open-source readiness
 
-- `LICENSE` (MIT, "The Romail authors": change the holder if wanted; the
+- `LICENSE` (MIT, "The RumoMail authors": change the holder if wanted; the
   workspace manifest already says `license = "MIT"`), `CONTRIBUTING.md`,
   `.github/workflows/ci.yml` (fmt, clippy `-D warnings`, `cargo test
   --workspace` via cargo-nextest on Linux `boxduty-4x`; vendored Sparkle
@@ -152,13 +153,13 @@ of commits on `HEAD`, which only grows on `main`.
   - the commit author and committer on every commit, "Pandelis Zembashis
     <p@ndel.is>" (already public for the commits on `origin/main`);
   - the Apple team ID `7UNZ734ZYN` in `scripts/release.sh`, `docs/RELEASE.md`
-    and `crates/romail-platform/PLATFORM.md` (also inside every signed
+    and `crates/rumomail-platform/PLATFORM.md` (also inside every signed
     build); the identity's organisation name is not in the repository;
   - the GitHub owner `PandelisZ` in URLs (repository, feed);
-  - the local path `/Users/pz/w/romail` (user name `pz`) in
-    `crates/romail-app/tests/fixtures/mail_corpus/tools/render_harness.Cargo.toml`
+  - the local path `/Users/pz/w/rumomail` (user name `pz`) in
+    `crates/rumomail-app/tests/fixtures/mail_corpus/tools/render_harness.Cargo.toml`
     as committed in c7d3b36; the gate commit replaced it with
-    `/path/to/romail`, but it stays in that commit unless history is
+    `/path/to/rumomail`, but it stays in that commit unless history is
     rewritten before pushing;
   - scratch paths `/private/tmp/claude-501/...` in `docs/AUDIT.md` (no
     personal data);
@@ -167,29 +168,29 @@ of commits on `HEAD`, which only grows on `main`.
   made-up provider addresses, brand `noreply@` senders in the one-time-code
   corpus) or the Sparkle licence's author address; the one phone number is
   the UK drama range `+44 7700 900123` in a scam-mail fixture; `GOCSPX-`,
-  `ya29.` and `romail_mcp_` strings are placeholders and test values.
+  `ya29.` and `rumomail_mcp_` strings are placeholders and test values.
   Screenshots in `docs/screenshots` are `--demo` data.
 
 ## Verification (2026-12-19)
 
 | What | How | Result |
 |---|---|---|
-| Find, download, verify, install, relaunch | `scripts/appcast/verify-local-update.sh`: harness bundle 0.2.0-test (build 200) and 0.2.1-test (201), Developer ID + hardened runtime, Sparkle signed as in `bundle.sh`, appcast and zip on 127.0.0.1, feed via `ROMAIL_UPDATE_FEED_URL`, background download + `install_and_relaunch()` | found, `ReadyToInstall`, `prepare_to_install` called, installed, relaunched process reports 0.2.1-test, installed bundle verifies |
+| Find, download, verify, install, relaunch | `scripts/appcast/verify-local-update.sh`: harness bundle 0.2.0-test (build 200) and 0.2.1-test (201), Developer ID + hardened runtime, Sparkle signed as in `bundle.sh`, appcast and zip on 127.0.0.1, feed via `RUMOMAIL_UPDATE_FEED_URL`, background download + `install_and_relaunch()` | found, `ReadyToInstall`, `prepare_to_install` called, installed, relaunched process reports 0.2.1-test, installed bundle verifies |
 | Same through Sparkle's UI | `--interactive`, "Install Update" then "Install and Relaunch" clicked through Sparkle's windows | relaunched into 0.2.1-test, `prepare_to_install` called |
 | Tampered archive | modified app re-zipped, offered with the genuine signature | rejected (`SUInstallationError` wrapping `SUValidationError`), status "signature is not valid", 0.2.0-test kept, no relaunch |
 | Foreign key | genuine archive signed with another EdDSA key | rejected the same way |
 | Real bundle | `bundle.sh --team-id 7UNZ734ZYN --sign "Developer ID …"` into a scratch folder (not launched) | `codesign --verify --strict --deep` ok; Autoupdate, Updater.app, framework and app all hardened runtime, timestamped, team 7UNZ734ZYN; Info.plist keys present; `spctl`: "Unnotarized Developer ID" as expected. Ad-hoc and `--no-sparkle` builds verify too |
 | Release dry run | `scripts/release.sh 0.2.0 --skip-build` | every local step passed; nothing pushed, tagged, uploaded or submitted |
 
-The harness (`crates/romail-platform/examples/updater_harness.rs` →
-`romail_platform::updater::harness`) runs the real `SparkleUpdater` in a
+The harness (`crates/rumomail-platform/examples/updater_harness.rs` →
+`rumomail_platform::updater::harness`) runs the real `SparkleUpdater` in a
 minimal AppKit app with its own bundle identifier
-(`sh.roder.romail.updaterharness`), so the tests never touch Romail's
+(`com.rumomail.app.updaterharness`), so the tests never touch RumoMail's
 defaults, data or Keychain. The script removes the server, processes,
 scratch folder, the harness's defaults and caches and its LaunchServices
 registration on exit.
 
-**Not verified:** the Romail binary itself installing an update and
+**Not verified:** the RumoMail binary itself installing an update and
 relaunching (a relaunch outside `--demo` would open the user's data);
 notarization (the `romail-notary` profile exists now, but nothing was
 submitted); CI on GitHub's runners. The HTTPS feed on GitHub is public and
@@ -198,10 +199,10 @@ answered (see the final-gate dry run below).
 ## Final-gate dry run for 0.2.0 (19 Dec 2026, local `main` at the gate commit)
 
 - `scripts/release.sh 0.2.0` (dry run) exited 0: `dist/release/0.2.0/`
-  holds `Romail.app` (0.2.0, build 24, Developer ID, hardened runtime,
+  holds `RumoMail.app` (0.2.0, build 24, Developer ID, hardened runtime,
   Sparkle 2.11.0, `SUFeedURL` raw.githubusercontent.com, `SUPublicEDKey`
   as above; `codesign --verify --strict --deep` ok; `spctl`: Unnotarized
-  Developer ID), `Romail-0.2.0.zip`, `Romail-0.2.0.dmg` (plain: `dmgbuild`
+  Developer ID), `RumoMail-0.2.0.zip`, `RumoMail-0.2.0.dmg` (plain: `dmgbuild`
   was not on PATH, so no installer background), `SHA256SUMS`,
   `RELEASE_NOTES.md`, `appcast.xml`. The EdDSA signature is a throwaway
   key's. The `romail-notary` profile **exists**, so `--publish` will
@@ -216,18 +217,18 @@ answered (see the final-gate dry run below).
   subjects and say "not notarized". Write proper notes (`--notes`).
 - Launch: a scratch copy of the bundle opens in `--demo`; Check for
   Updates… there shows "Updates are off in the demo". A copy with the
-  bundle identifier `sh.roder.romail.gatecheck` (re-signed with the same
+  bundle identifier `com.rumomail.app.gatecheck` (re-signed with the same
   Developer ID so its Sparkle defaults stay apart from the installed
   app's), started without `--demo` on an empty scratch data directory
   with Canvas and picture lookups off, reached the live feed: "You're up to
-  date! Romail 0.1.0 is currently the newest version available. (You are
+  date! RumoMail 0.1.0 is currently the newest version available. (You are
   currently running version 0.2.0.)" Its defaults, caches and
   LaunchServices entries were removed afterwards.
 
 **Before publishing 0.2.0:** local `main` (round 4) and `origin/main`
 (b60dd8e release prep + addfe96 appcast) have diverged from 05379da; a
-merge conflicts in `crates/romail-app/src/app.rs` (2 hunks),
-`crates/romail-app/src/updates.rs` (4) and `crates/romail-core/src/config.rs`
+merge conflicts in `crates/rumomail-app/src/app.rs` (2 hunks),
+`crates/rumomail-app/src/updates.rs` (4) and `crates/rumomail-core/src/config.rs`
 (1). Merge (or rebase) first, so the published tree carries
 `appcast.xml`, the release notes start at `v0.1.0` and the build number
 keeps growing.
@@ -246,5 +247,5 @@ keeps growing.
    Sparkle EdDSA private key).
 6. Make the repository public (the appcast URL needs it), or move the
    feed to GitHub Pages and rebuild with `--feed-url`.
-7. The copy in `dist/Romail.app` predates Sparkle: install the first
+7. The copy in `dist/RumoMail.app` predates Sparkle: install the first
    Sparkle-enabled release by hand once; later releases arrive by update.

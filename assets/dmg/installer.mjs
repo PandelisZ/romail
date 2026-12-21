@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = (path) => new URL(path, import.meta.url);
 const data = (path) => readFileSync(here(path)).toString("base64");
-const paper = data("../app-icon/Romail.icon/Assets/paper.png");
+const paper = data("../app-icon/RumoMail.icon/Assets/paper.png");
 const sans = data(
   "../node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2",
 );

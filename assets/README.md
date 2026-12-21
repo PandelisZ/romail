@@ -1,4 +1,4 @@
-# Romail assets
+# RumoMail assets
 
 Brand and imagery for the app (ARCHITECTURE.md section 19, item B1). The
 brief is in [`BRAND.md`](BRAND.md): a closed orange paper envelope with a single rounded fold.
@@ -11,7 +11,7 @@ the dark content surface.
 
 ## For UI owners: how to place an asset
 
-Everything is reached through `crates/romail-app/src/brand.rs`. Views never
+Everything is reached through `crates/rumomail-app/src/brand.rs`. Views never
 build a path and never read a file.
 
 ```rust
@@ -26,7 +26,7 @@ img(Illustration::CalloutAi.image(theme.dark, window.scale_factor())).size(px(64
 img(brand::mark(theme.dark)).size(px(20.))            // colour mark (SVG)
 img(brand::mark_mono(theme.dark)).size(px(16.))       // one-colour mark (SVG)
 img(brand::app_icon(theme.dark, 64., window.scale_factor())).size(px(64.))
-brand::wordmark_element(theme.dark, window)           // mark + "Romail", 108 x 32 pt
+brand::wordmark_element(theme.dark, window)           // mark + "RumoMail", 108 x 32 pt
 ```
 
 * Calling an accessor from `render` is fine: it returns a cached
@@ -66,7 +66,7 @@ brand::wordmark_element(theme.dark, window)           // mark + "Romail", 108 x 
 | `app-icon/AppIcon.icns` | The bundle icon (`CFBundleIconFile`) | 16 to 1024 px | none (bundle script) |
 | `app-icon/AppIcon-dark.icns` | Optional alternate / docs | 16 to 1024 px | none |
 | `app-icon/AppIcon-1024.png`, `-dark-`, `-tinted-` | Masters of the three variants (asset catalog, docs, notifications) | 1024 px | none |
-| `app-icon/Romail.icon` | Icon Composer source (system-rendered appearances) | 1024 px | bundle script |
+| `app-icon/RumoMail.icon` | Icon Composer source (system-rendered appearances) | 1024 px | bundle script |
 
 Every illustration exists in four exports: `<stem>.webp`, `<stem>@2x.webp`,
 `<stem>-dark.webp`, `<stem>-dark@2x.webp`. All are transparent.
@@ -81,15 +81,15 @@ assets/
   scripts/
     generate.sh            one master image through the Codex CLI
     build.sh               masters -> every export, the .icns, the contact sheet
-    compile-icon.sh        Romail.icon -> Assets.car (Xcode's actool)
-    wordmark.swift         sets "Romail" in the system font (used by build.sh)
+    compile-icon.sh        RumoMail.icon -> Assets.car (Xcode's actool)
+    wordmark.swift         sets "RumoMail" in the system font (used by build.sh)
   app-icon/
     source/                original glass studies + candidates.jpg (archive)
     prompts/               the prompts of the two kept masters; rejected/ for the rest
     AppIcon-1024.png  AppIcon-dark-1024.png  AppIcon-tinted-1024.png
     AppIcon.icns  AppIcon-dark.icns           16, 32, 128, 256, 512 px and @2x
     app-icon-128.webp  app-icon-256.webp  (+ -dark)      in-app copies
-    Romail.icon/           icon.json + Assets/paper.png (current master)
+    RumoMail.icon/           icon.json + Assets/paper.png (current master)
   brand/
     logo-mark.svg  logo-mark-dark.svg  logo-mark-mono.svg   hand-built vector
     logo-mark.webp  wordmark.webp  (+ @2x, -dark)           built from the SVGs
@@ -167,12 +167,12 @@ project's files.
 
 **Hand-built, not generated:** the three mark SVGs, the wordmark (the name is
 set in the system font by `wordmark.swift`, never generated), and the layered
-`Romail.icon` source.
+`RumoMail.icon` source.
 
 **Post-processing** (`scripts/build.sh`, local tools only: ImageMagick,
 librsvg, iconutil, Swift):
 
-* Icon: the full-bleed orange paper master in `Romail.icon/Assets/paper.png`
+* Icon: the full-bleed orange paper master in `RumoMail.icon/Assets/paper.png`
   is masked to the 824 px macOS grid. A rim and a soft shadow
   are added. The tinted variant is the dark one in greyscale. `iconutil`
   builds the `.icns` from Lanczos downscales (lightly sharpened at 1x).
@@ -183,22 +183,22 @@ librsvg, iconutil, Swift):
 
 These are outside the asset owner's paths:
 
-1. `crates/romail-app/src/lib.rs`: add `pub mod brand;`.
+1. `crates/rumomail-app/src/lib.rs`: add `pub mod brand;`.
 2. `scripts/bundle.sh`: replace the placeholder icon step (`make-icon.py` +
    `sips` + `iconutil`) with
-   `cp "$ROOT/assets/app-icon/AppIcon.icns" "$APP/Contents/Resources/Romail.icns"`.
+   `cp "$ROOT/assets/app-icon/AppIcon.icns" "$APP/Contents/Resources/RumoMail.icns"`.
    `scripts/make-icon.py` can then go.
 3. Optional, for system-rendered default / dark / tinted icon appearances on
-   current macOS: `assets/scripts/compile-icon.sh "$APP/Contents/Resources" Romail`
-   and add `CFBundleIconName = Romail` to `Info.plist` (keep
+   current macOS: `assets/scripts/compile-icon.sh "$APP/Contents/Resources" RumoMail`
+   and add `CFBundleIconName = RumoMail` to `Info.plist` (keep
    `CFBundleIconFile`). Note that compile-icon.sh also writes a flat
-   `Romail.icns` rendered from the layers into the output directory: write to
+   `RumoMail.icns` rendered from the layers into the output directory: write to
    a scratch directory and copy only `Assets.car` if the generated-art
    `.icns` from step 2 should stay the fallback. With `Assets.car` present
    the Dock shows the system's rendering of the vector layers, which is the
    same design but flatter than the generated artwork; decide by looking at
    both.
-4. Widget (`apple/RomailWidget`): add `assets/widget/widget-placeholder*.png`
+4. Widget (`apple/RumoMailWidget`): add `assets/widget/widget-placeholder*.png`
    to the widget's asset catalog as an image set with light and dark
    appearances (1x and 2x), and use it for the placeholder / no-data state.
 5. `ui/components/icon.rs` (`Assets::load`): fall through to
@@ -209,18 +209,18 @@ These are outside the asset owner's paths:
 
 ## Not verified
 
-* `brand.rs` inside `romail-app`: `lib.rs` does not declare the module yet,
-  and `romail-imap` (a dependency of the app crate) did not compile while
+* `brand.rs` inside `rumomail-app`: `lib.rs` does not declare the module yet,
+  and `rumomail-imap` (a dependency of the app crate) did not compile while
   this was written. The file was compiled, linted (clippy) and its 11 tests
   run in a throw-away crate that includes it by path against the same pinned
   GPUI build; the tests decode all 52 illustration exports, the icons and the
   wordmark with GPUI's decoder and rasterise the marks with its SVG renderer.
-  Run `cargo test -p romail-app brand::` once the module is declared.
+  Run `cargo test -p rumomail-app brand::` once the module is declared.
 * No view shows any of this yet, so nothing was seen inside the running app.
 * The icon in the Dock, Finder and a notification: the bundle script is not
   wired yet, so the `.icns` was only inspected as files (all ten
   representations present and viewed at 16, 32 and 64 px).
-* `Romail.icon` compiles with `actool` (Xcode 27.3) into an `Assets.car`
+* `RumoMail.icon` compiles with `actool` (Xcode 27.3) into an `Assets.car`
   holding default, dark and tintable appearances, and actool's own flat
   rendering of it was viewed. It was not opened in Icon Composer and not seen
   rendered by the Dock.

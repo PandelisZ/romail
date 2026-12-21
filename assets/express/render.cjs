@@ -47,7 +47,7 @@ const { pathToFileURL } = require("node:url");
         ),
       );
       await page.pdf({
-        path: "Romail-Express.pdf",
+        path: "RumoMail-Express.pdf",
         preferCSSPageSize: true,
         printBackground: true,
         tagged: true,

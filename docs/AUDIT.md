@@ -1,15 +1,15 @@
-# Romail audit, 2026-12-19
+# RumoMail audit, 2026-12-19
 
-Three auditors (Opus) looked at Romail this round. They used their own
+Three auditors (Opus) looked at RumoMail this round. They used their own
 `--demo` instances only, never the user's app, data or Keychain.
 
-- **UX.** Drove `target/release/romail --demo` with cua-driver in dark and
+- **UX.** Drove `target/release/rumomail --demo` with cua-driver in dark and
   light themes at 1320x820, 760x520 and 1800x1072, and read the
   accessibility tree.
 - **Utility.** Compared the product with what a daily mail user needs, from
   the docs, the code and a live `--demo` instance.
 - **Reading.** Built a corpus of 29 fictional `.eml` files in
-  `crates/romail-app/tests/fixtures/mail_corpus/`. Its generator is
+  `crates/rumomail-app/tests/fixtures/mail_corpus/`. Its generator is
   `tools/make_corpus.py` and its headless GPUI render harness is
   `tools/render_harness.rs` (with `render_harness.Cargo.toml`), both in
   that directory. The harness renders every message with the production
@@ -59,10 +59,10 @@ for the shared scrollbar).
 
 **Done and tested, not looked at live this round:** A2 keep running when
 the window closes (the Dock icon brings it back), A3 `mailto:` in-app and
-"Make Romail the default mail app", A4 menu bar, A9 status area, A11
+"Make RumoMail the default mail app", A4 menu bar, A9 status area, A11
 snooze resolution, A12 reserved labels, A14 action toasts, A17, A19, A20,
 A23, A25, and the reader items R1 to R18 and R20 (golden corpus
-of 30 messages in `crates/romail-app/tests/reader.rs`).
+of 30 messages in `crates/rumomail-app/tests/reader.rs`).
 
 **R3 link labels, finished on `feat/link-labels`:** redirects are
 unwrapped locally (Google `/url?q=`, SafeLinks `?url=`, urldefense v2 and
@@ -128,7 +128,7 @@ UIDVALIDITY change turning a queued change into a visible stale-target
 failure instead of a silent no-op.
 
 **Found by the review and fixed:** the canvas session token could act on
-mail outside any run; a signed Romail started with a scratch `--data-dir`
+mail outside any run; a signed RumoMail started with a scratch `--data-dir`
 could read the user's Keychain items (now scoped per data directory, with
 Google endpoints pinned for real sign-ins); hostile SVGs could cost
 gigabytes and minutes in the shared decoder; the canvas shell could read a
@@ -255,7 +255,7 @@ Acceptance:
 **A7. Spring motion primitive and its first uses.** This is the base for
 scope item 3.
 Source: UX, "No GPU motion at all yet". `with_animation`/`Animation::new`
-appear nowhere in `romail-app/src`, and `reduce_motion` is tracked
+appear nowhere in `rumomail-app/src`, and `reduce_motion` is tracked
 (`theme.rs:207,241,764`) but never used.
 Acceptance:
 - A spring value type (position and velocity) advances only inside
@@ -343,7 +343,7 @@ Every change must keep the sanitiser's guarantees and linear-time bounds.
 Verify with before/after shots from the corpus harness in light and dark.
 
 **R1. The text/plain alternative always wins, so most commercial mail loses its HTML structure** (high / small)
-> Evidence: crates/romail-gmail/src/mime/render.rs:46-52 `render_body` returns `plain_to_blocks(plain)` whenever the plain part is non-empty. The IMAP backend keeps both parts (romail-imap/src/mime.rs:282-297 says 'the reader prefers plain'), so this applies to the user's real account too. Corpus: 01-newsletter-substack today = 14 paragraph blocks with 9 raw 100-300 character URLs as link labels, '* bullets' and '1.' lists as plain text, and the hero image as '[https://substackcdn…png]'. Its HTML part through html_to_blocks = H1/H3 headings, real ListItems, 'View in browser', 'Subscribe' (screenshots 01-…__today__light-654.png vs 01-…__html-part__light-654.png). The same happens in 02 (receipt), 03 (GitHub PR: H4 sections and file lists become '  * M crates/…' text), 06 (calendar) and 11 (German).
+> Evidence: crates/rumomail-gmail/src/mime/render.rs:46-52 `render_body` returns `plain_to_blocks(plain)` whenever the plain part is non-empty. The IMAP backend keeps both parts (rumomail-imap/src/mime.rs:282-297 says 'the reader prefers plain'), so this applies to the user's real account too. Corpus: 01-newsletter-substack today = 14 paragraph blocks with 9 raw 100-300 character URLs as link labels, '* bullets' and '1.' lists as plain text, and the hero image as '[https://substackcdn…png]'. Its HTML part through html_to_blocks = H1/H3 headings, real ListItems, 'View in browser', 'Subscribe' (screenshots 01-…__today__light-654.png vs 01-…__html-part__light-654.png). The same happens in 02 (receipt), 03 (GitHub PR: H4 sections and file lists become '  * M crates/…' text), 06 (calendar) and 11 (German).
 >
 > Proposal: Prefer the HTML part when one exists (it is already sanitised into the same block model), and fall back to plain only when the HTML conversion comes out degenerate (no text blocks, only image placeholders, or the parse_bounded fallback fired) or when a new 'Prefer plain text' setting is on. Keep the plain part for quoting and for AI context. Update the unit test render_body_prefers_plain_and_falls_back_to_html.
 
@@ -354,7 +354,7 @@ Acceptance:
 - Quoting and AI context still use the plain part.
 
 **R2. No reading measure: lines reach about 160 characters in a wide reader** (high / small)
-> Evidence: crates/romail-app/src/ui/reader.rs:1787-1802: a body row is `mx(S4).px(S4)` on a card that fills the pane, with no max width. body.rs:756-760 sets 14 px text on a 21 px line. Screenshot 01-…__today__light-1100.png (1100 pt reader) shows lines of about 160 characters ('Last month I spent … before it fades:' on one line). At the default 1280-wide window (sidebar 224 + list 400, theme.rs:642-645) the text column is about 588 px, roughly 85 characters, which is already at the top of the 60-80 target.
+> Evidence: crates/rumomail-app/src/ui/reader.rs:1787-1802: a body row is `mx(S4).px(S4)` on a card that fills the pane, with no max width. body.rs:756-760 sets 14 px text on a 21 px line. Screenshot 01-…__today__light-1100.png (1100 pt reader) shows lines of about 160 characters ('Last month I spent … before it fades:' on one line). At the default 1280-wide window (sidebar 224 + list 400, theme.rs:642-645) the text column is about 588 px, roughly 85 characters, which is already at the top of the 60-80 target.
 >
 > Proposal: Wrap the message body column in max_w of about 66-70 em (about 640-680 px at 15 px), left-aligned inside the card, with the card itself staying full width. Move the body to a reading size (15 px on a 24 px line) and keep code and preformatted text at 13 px. Apply the same limit to the virtualised rows (render_body_row) and to render_prepared.
 
@@ -376,7 +376,7 @@ Acceptance:
 **R4. Tables collapse into space-joined runs, and multi-column layouts merge unrelated cells** (high / large; accepted because 07 misstates delivery status)
 > Evidence: render.rs:781/797: `td`/`th` only call `cell_gap` (a space), and `tr` is a block, so each row becomes one paragraph. 24-html-edge-cases: a bank statement table renders as 'Date Description Category Amount' / 'Dec 01 Coffee Roasters Ltd — beans, 1 kg Groceries −€24.90'. 02b-receipt-html-only: 'Amount paid⏎$142.18 Date paid⏎Dec 17, 2026 Payment method'. 09 HTML: 'Room Harbour Hall (2nd floor)'. 07-shipping is a semantic error: the 4-step tracker merges into one paragraph 'Shipped⏎Dec 17⏎Out for delivery⏎Delivered' (screenshot 07…light-654), which reads as if the parcel was delivered. Empty-alt step icons vanish (render.rs:690) and the <br>s inside cells chain the steps together.
 >
-> Proposal: Add BodyBlock::Table { header, rows: Vec<Vec<Vec<TextSpan>>> } to romail-core for data tables: those with th, a border, or 2-6 columns with mostly text and no nested tables. Draw it as a real grid with right-aligned numeric columns and horizontal scroll past the measure. Treat layout tables (role=presentation, nested tables, single-column, width≥500) as block flow, where every td whose siblings carry text flushes as its own block. Cap columns and rows so the linear-time guarantee holds. Extend realistic_documents_still_get_the_full_renderer with the corpus.
+> Proposal: Add BodyBlock::Table { header, rows: Vec<Vec<Vec<TextSpan>>> } to rumomail-core for data tables: those with th, a border, or 2-6 columns with mostly text and no nested tables. Draw it as a real grid with right-aligned numeric columns and horizontal scroll past the measure. Treat layout tables (role=presentation, nested tables, single-column, width≥500) as block flow, where every td whose siblings carry text flushes as its own block. Cap columns and rows so the linear-time guarantee holds. Extend realistic_documents_still_get_the_full_renderer with the corpus.
 
 Acceptance:
 - Corpus 24 and 02b render as grids.
@@ -405,7 +405,7 @@ Acceptance:
 - The load-images part waits for decision D2.
 
 **R7. Inline (cid:) images and pasted screenshots cannot be seen at all** (high / medium)
-> Evidence: 17-inline-cid-images: the three cid images (local bytes inside the message) render as 'Image not loaded: Sync latency, Dec 7-13' and 'Image not loaded' (empty alt). reader/attachments.rs:212-217 also hides every `inline` attachment from the chips, and IMAP marks any part with a Content-ID as inline (romail-imap/src/mime.rs:328-330). So an image someone pasted into a Gmail reply cannot be reached anywhere in the reader. When plain is preferred, the user sees '[image: image.png]' as text (17 today).
+> Evidence: 17-inline-cid-images: the three cid images (local bytes inside the message) render as 'Image not loaded: Sync latency, Dec 7-13' and 'Image not loaded' (empty alt). reader/attachments.rs:212-217 also hides every `inline` attachment from the chips, and IMAP marks any part with a Content-ID as inline (rumomail-imap/src/mime.rs:328-330). So an image someone pasted into a Gmail reply cannot be reached anywhere in the reader. When plain is preferred, the user sees '[image: image.png]' as text (17 today).
 >
 > Proposal: Draw cid: images inline from the message's own attachment bytes (no network, so the 'never loads remote content' promise holds). Decode off the UI thread with size and pixel caps (for example 4096², 20 MB), scale to the measure and cache like avatars. At minimum, list inline images that a placeholder references as attachment chips (Quick Look). Keep the decoder behind a hardened path (ImageIO or the image crate with limits) because it is new untrusted input.
 
@@ -419,7 +419,7 @@ Acceptance:
 **R8. RTL paragraphs that wrap show their lines in reverse order (content is scrambled)** (high / large; accepted as a correctness bug, last in the reader queue)
 > Evidence: Screenshot 13-rtl-arabic-hebrew-html__today__light-654.png: in the first Arabic paragraph the top line is the end of the sentence ('…بتوقيت القاهرة.') and the second line is its start ('شكراً لتسجيلك …'). The Hebrew paragraph shows the same. Everything is left-aligned and the bullets sit on the left. Cause: GPUI wraps the shaped line in visual glyph order (gpui crates/gpui/src/text_system/line_layout.rs:476-505 iterates glyphs by x; the comment at 488-491 says 'Workaround for the lack of complete UAX #9 support'). Also, body.rs:188-191 strips bidi isolates U+2066-2069 (a security choice), which legitimate mixed RTL/LTR text uses.
 >
-> Proposal: Detect RTL-dominant blocks (dir=rtl/lang ancestor, or the first strong character) and carry a `rtl` flag in BodyBlock. For those blocks, break lines in logical order in Romail (GPUI LineWrapper over the logical string at the row width) and draw each line as its own right-aligned StyledText, with list markers and quote bars mirrored. Alternatively, upstream a logical-order wrap fix to GPUI. Keep stripping the override characters U+202A-202E, but consider allowing the isolates U+2066-2069, which cannot reorder across their boundary.
+> Proposal: Detect RTL-dominant blocks (dir=rtl/lang ancestor, or the first strong character) and carry a `rtl` flag in BodyBlock. For those blocks, break lines in logical order in RumoMail (GPUI LineWrapper over the logical string at the row width) and draw each line as its own right-aligned StyledText, with list markers and quote bars mirrored. Alternatively, upstream a logical-order wrap fix to GPUI. Keep stripping the override characters U+202A-202E, but consider allowing the isolates U+2066-2069, which cannot reorder across their boundary.
 
 Acceptance:
 - In corpus 13, lines read in logical order and are right-aligned, with
@@ -428,7 +428,7 @@ Acceptance:
 - If this is not reached this round, it is recorded in README Limitations.
 
 **R9. Legacy CJK charsets decode to garbage (ISO-2022-JP, Shift_JIS, EUC-KR, Big5, GBK)** (high / small)
-> Evidence: 12-japanese-iso2022jp (valid ISO-2022-JP with ESC sequences) renders as '$B%"%l%C%/%9MM(B' / '$B$$$D$b…' and the From name as '$BEDCf (B'. Cause: mail-parser 1.0.6 is built without its `full_encoding` feature (Cargo.lock, default features only). Without it, MultiByte charsets fall back to UTF-8 (mail-parser src/decoders/charsets/multi_byte.rs:193-195), and the ESC bytes are then removed as control characters. On the Gmail-API path, romail-gmail/src/mime/parse.rs:212-219 also returns early when the bytes are valid UTF-8, which 7-bit ISO-2022-JP always is, so enabling the feature alone would not fix Gmail. The IMAP path (romail-imap/src/mime.rs:210-217 decode_append) is affected the same way.
+> Evidence: 12-japanese-iso2022jp (valid ISO-2022-JP with ESC sequences) renders as '$B%"%l%C%/%9MM(B' / '$B$$$D$b…' and the From name as '$BEDCf (B'. Cause: mail-parser 1.0.6 is built without its `full_encoding` feature (Cargo.lock, default features only). Without it, MultiByte charsets fall back to UTF-8 (mail-parser src/decoders/charsets/multi_byte.rs:193-195), and the ESC bytes are then removed as control characters. On the Gmail-API path, rumomail-gmail/src/mime/parse.rs:212-219 also returns early when the bytes are valid UTF-8, which 7-bit ISO-2022-JP always is, so enabling the feature alone would not fix Gmail. The IMAP path (rumomail-imap/src/mime.rs:210-217 decode_append) is affected the same way.
 >
 > Proposal: Enable mail-parser's `full_encoding` (encoding_rs) in the workspace dependency, and in parse.rs:decode_text take the early return only for utf-8/us-ascii labels. Add tests decoding ISO-2022-JP bodies and headers, Shift_JIS and EUC-KR. Check the binary-size and cold-start budgets: encoding_rs is already widely used and its tables are static.
 
@@ -449,7 +449,7 @@ Acceptance:
 - Each detector has unit tests.
 
 **R11. Forwarded and attached messages: raw header block, 'noname' attachment, inconsistent handling between backends** (medium / medium)
-> Evidence: 09 (plain and HTML): each '---------- Forwarded message ---------' header renders as a 5-line raw text paragraph, with no visual boundary between the forwarder's note and the original. 18b: a message/rfc822 part without a filename becomes attachment 'noname' (parse_rfc822 path; the IMAP leaf path in romail-imap/src/mime.rs:286-297 does the same), and its text is not readable in the reader. The Gmail-API payload walker (romail-gmail/src/mime/parse.rs:293-300) walks into an unnamed message/rfc822 and concatenates its text/plain into the body with only '\n' (Collected::add_plain 251-262), so no headers or separator are shown.
+> Evidence: 09 (plain and HTML): each '---------- Forwarded message ---------' header renders as a 5-line raw text paragraph, with no visual boundary between the forwarder's note and the original. 18b: a message/rfc822 part without a filename becomes attachment 'noname' (parse_rfc822 path; the IMAP leaf path in rumomail-imap/src/mime.rs:286-297 does the same), and its text is not readable in the reader. The Gmail-API payload walker (rumomail-gmail/src/mime/parse.rs:293-300) walks into an unnamed message/rfc822 and concatenates its text/plain into the body with only '\n' (Collected::add_plain 251-262), so no headers or separator are shown.
 >
 > Proposal: Render forwarded-header blocks (plain or gmail_attr HTML) as a compact 'Forwarded from <name> · <date> · <subject>' card. Treat message/rfc822 parts the same way in all three paths: show them inline below the body as a nested, sanitised, collapsible message (recursive render_body with depth limits), and name the chip after the inner Subject instead of 'noname'.
 
@@ -533,7 +533,7 @@ Acceptance:
 - Placeholders use an image glyph.
 
 **R20. Calendar invitations have no event card, and the demo/mock parser shows raw ICS in the body** (medium / large; partly accepted)
-> Evidence: 06-calendar-invite: the reader shows Google's plain text ('Reply for alex… and view more details https://calendar…eid=…&tok=…&ctz=…') with no date card or RSVP. invite.ics is only a chip. With parse_rfc822 (the path the mock Gmail server and the demo use), the text/calendar part inside multipart/alternative is appended to the plain body as raw 'BEGIN:VCALENDAR … END:VCALENDAR' (romail-gmail/src/mime/parse.rs:558-563 walk_raw takes every PartKind::Text). The Gmail-API (parse.rs:306-310) and IMAP (romail-imap/src/mime.rs:289) paths accept only text/plain, so demo/test output differs from production.
+> Evidence: 06-calendar-invite: the reader shows Google's plain text ('Reply for alex… and view more details https://calendar…eid=…&tok=…&ctz=…') with no date card or RSVP. invite.ics is only a chip. With parse_rfc822 (the path the mock Gmail server and the demo use), the text/calendar part inside multipart/alternative is appended to the plain body as raw 'BEGIN:VCALENDAR … END:VCALENDAR' (rumomail-gmail/src/mime/parse.rs:558-563 walk_raw takes every PartKind::Text). The Gmail-API (parse.rs:306-310) and IMAP (rumomail-imap/src/mime.rs:289) paths accept only text/plain, so demo/test output differs from production.
 >
 > Proposal: Restrict walk_raw to text/plain so the demo matches production. Parse METHOD:REQUEST/CANCEL VEVENTs (summary, start/end converted to local time, organiser, location, conference URL) into an invitation card above the body, with 'Add to Calendar' (EventKit or .ics open) and, as a later step, iTIP Yes/No/Maybe replies sent through the normal send path.
 
@@ -603,7 +603,7 @@ Acceptance:
 - Unit tests cover the priority order.
 
 **A11. Snooze weekend resolution and ordering.**
-Source: UX. Evidence: `romail-core/src/snooze.rs:154-157,171`.
+Source: UX. Evidence: `rumomail-core/src/snooze.rs:154-157,171`.
 Acceptance:
 - On Saturday before `morning_minute`, "This weekend" resolves to today;
   otherwise it resolves to Sunday morning.
@@ -662,26 +662,26 @@ Also from this area: the sidebar toggle and its preference for A8.
 
 ### composer
 
-**A3. Handle `mailto:` in Romail.**
+**A3. Handle `mailto:` in RumoMail.**
 Source: utility. Evidence: `reader/body.rs:625` and `reader.rs:1347` hand
 mailto links to `open_url`, `deeplink.rs:291` rejects mailto, and
-`bundle.sh:171-177` registers only `romail`.
+`bundle.sh:171-177` registers only `rumomail`.
 Acceptance:
-- An RFC 6068 parser in `romail_core::deeplink` reuses the existing caps
+- An RFC 6068 parser in `rumomail_core::deeplink` reuses the existing caps
   and header-injection rules, accepts only to/cc/bcc/subject/body, and
   never sends.
 - A mailto click in the reader opens a Prefilled composer for the
   conversation's account.
 - `mailto` is added to CFBundleURLSchemes and routed through
-  `romail_platform::urls::dispatch`.
-- Settings > General gets "Make Romail the default mail app", which shows
+  `rumomail_platform::urls::dispatch`.
+- Settings > General gets "Make RumoMail the default mail app", which shows
   the current default and uses `NSWorkspace setDefaultApplicationAtURL`.
-  This setting is opt-in; Romail never claims the scheme by itself.
+  This setting is opt-in; RumoMail never claims the scheme by itself.
 - Tests cover hostile strings (CRLF in hfields, an oversize body, many
   recipients) and a reader click opening the composer.
 
 **A25. Autocomplete leaves out spam and no-reply senders.**
-Source: UX. Evidence: `romail-store/src/outbox.rs:345-357`.
+Source: UX. Evidence: `rumomail-store/src/outbox.rs:345-357`.
 Acceptance:
 - Addresses seen only in Spam or Trash are excluded, and so are
   no-reply/noreply/notifications/mailer-daemon addresses, unless the user
@@ -695,10 +695,10 @@ at 560x420 (see below).
 ### settings+onboarding+palette+help
 
 **A4. Complete macOS menu bar.** This merges the UX and utility findings.
-Evidence: `app.rs:405-452` has only Romail (Settings, Services, Quit), File,
+Evidence: `app.rs:405-452` has only RumoMail (Settings, Services, Quit), File,
 Edit, View, Go and Help. Edit > Undo is bound to `text_input::Undo` only.
 Acceptance:
-- Romail menu: About Romail, Check for Updates… (wired to Sparkle by the
+- RumoMail menu: About RumoMail, Check for Updates… (wired to Sparkle by the
   release work), Settings…, Services, Hide ⌘H, Hide Others, Show All, Quit.
 - A Message menu (Reply, Reply All, Forward, Archive, Move to Trash, Mark
   Read/Unread, Star, Snooze…, Label…, Move to…, Mute, Block, Unsubscribe,
@@ -754,12 +754,12 @@ the URL in step 2 should be a link.
 **A2. Keep running when the window closes.**
 Source: utility. Evidence: `app.rs:303` sets `QuitMode::LastWindowClosed`.
 The pinned GPUI has `QuitMode::Explicit` and `App::on_reopen`. README
-Limitations notes that snooze and send-later stop when Romail is closed.
+Limitations notes that snooze and send-later stop when RumoMail is closed.
 Acceptance:
 - The app uses `QuitMode::Explicit`.
 - The close button and ⌘W hide or close the main window; the process keeps
   syncing, notifying, waking snoozes and sending scheduled mail.
-- Clicking the Dock icon, opening a `romail://` or `mailto:` link, or
+- Clicking the Dock icon, opening a `rumomail://` or `mailto:` link, or
   clicking a notification reopens the window on the same view.
 - ⌘Q flushes drafts and the outbox, then quits.
 - Settings > General gets "Open at login" through `SMAppService.mainApp`
@@ -769,7 +769,7 @@ Acceptance:
   and reopening restores the view.
 
 **A14. Specific action toasts.**
-Source: UX. Evidence: `MailAction::describe` (`romail-core/src/mutation.rs:594-620`)
+Source: UX. Evidence: `MailAction::describe` (`rumomail-core/src/mutation.rs:594-620`)
 returns fixed strings.
 Acceptance:
 - Toast text comes from context:
@@ -816,7 +816,7 @@ Acceptance:
 locally.** The demo Inbox mixes CI notifications, newsletters and receipts
 with real people (108 unread), and IMAP accounts, the user's default
 connection, never get Gmail's CATEGORY_* labels in the cache
-(`romail-imap/src/sync.rs:484`). The signals for a good local classifier are
+(`rumomail-imap/src/sync.rs:484`). The signals for a good local classifier are
 already stored: `List-Unsubscribe` (`messages.unsubscribe`), `contacts.sent_count`,
 no-reply style senders and Gmail categories when present. Classifying on
 upsert into `thread_local` keeps paging one indexed query. A segmented
@@ -834,8 +834,8 @@ view (Settings > Reading, on by default; litehtml, drawn natively)
 loads remote images while "Load remote images" is on (the default), over
 HTTPS through one cookieless, per-host-limited fetcher with a disk cache;
 the readable view still never does, and the per-sender choice below is not
-built. Before that, Romail never loads
-remote content and says so ("{n} remote images not loaded. Romail never
+built. Before that, RumoMail never loads
+remote content and says so ("{n} remote images not loaded. RumoMail never
 loads remote content.", `reader.rs:2094-2115`). The corpus has up to 12
 blocked images per message, so marketing, shipping and newsletter mail is
 hard to follow. UI_GUIDE section 0 asks for a per-sender "load images"

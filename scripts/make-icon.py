@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw Romail's placeholder app icon (a white envelope on a blue rounded
+"""Draw RumoMail's placeholder app icon (a white envelope on a blue rounded
 square) as a 1024x1024 PNG, with nothing but the standard library.
 
 usage: make-icon.py <out.png>

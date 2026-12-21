@@ -1,7 +1,7 @@
 #ifndef LH_CANCEL_H
 #define LH_CANCEL_H
 
-// Romail patch: a per-thread deadline for layout.
+// RumoMail patch: a per-thread deadline for layout.
 //
 // Laying out deeply nested tables is exponential in litehtml (each table
 // renders its cells for their minimum, maximum and final widths, at every
@@ -23,7 +23,7 @@ namespace litehtml
 	// for a yielding layout, once another layout is waiting).
 	bool render_cancelled();
 
-	// Romail patch: background layouts that give way. A layout on a thread
+	// RumoMail patch: background layouts that give way. A layout on a thread
 	// marked yielding (until the deadline is set again or cleared) is
 	// cancelled as soon as a layout that does not yield is waiting for the
 	// engine (the count below is above zero), so a background layout never

@@ -399,7 +399,7 @@ litehtml::pixel_t litehtml::table_grid::calc_table_width(pixel_t block_width, bo
 						}
 					}
 				}
-				// Romail patch: one pixel per step can take very long (or
+				// RumoMail patch: one pixel per step can take very long (or
 				// forever, past float precision); the deadline ends it.
 				if(cur_width == block_width || !shrunk || render_cancelled())
 				{

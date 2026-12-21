@@ -1,0 +1,55 @@
+/* RumoMail's mail defaults, after litehtml's email stylesheet
+   (EMAIL_MASTER_CSS). Author styles in the mail override all of these. */
+
+/* litehtml-sys adds this to its own default. */
+table { text-align: left; }
+
+/* EMAIL_MASTER_CSS resets paragraph and heading margins and makes links
+   inherit their colour; that suits mail that styles itself, but unstyled
+   mail (bare <p>, <a>) then runs together and hides its links. Restore the
+   browser defaults those mails were written against. */
+p { margin: 1em 0; }
+h1 { margin: 0.67em 0; }
+h2 { margin: 0.83em 0; }
+h3 { margin: 1em 0; }
+h4 { margin: 1.33em 0; }
+h5 { margin: 1.67em 0; }
+h6 { margin: 2.33em 0; }
+a { color: #0b57d0; }
+
+/* Unstyled text reads like the rest of the app's mail. EMAIL_MASTER_CSS
+   zeroes the body margin; mail that does not set its own gets the browser
+   default back, so text does not touch the page's edge. */
+body {
+    margin: 8px;
+    font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.4;
+    color: #1f1f1f;
+}
+pre, code, tt, kbd, samp { font-family: Menlo, Consolas, monospace; }
+blockquote[type=cite] {
+    margin: 0 0 0 0.8ex;
+    border-left: 1px solid #cccccc;
+    padding-left: 1ex;
+}
+
+/* Browsers centre a table inside a centred cell or block (the `align`
+   attribute and <center> centre blocks, not only text); mail layout relies
+   on it to centre its 600 px column. */
+center > table,
+table[align="center"],
+td[align="center"] > table,
+th[align="center"] > table,
+div[align="center"] > table {
+    margin-left: auto;
+    margin-right: auto;
+}
+
+/* EMAIL_MASTER_CSS also collapses tables and zeroes cell padding, so the
+   cells of an unstyled table run together ("Reference635479"). Browsers
+   separate them by 2 px of spacing and 1 px of padding; mail that wants
+   tight cells says so (cellspacing="0" cellpadding="0", or CSS), which
+   still wins. */
+table { border-collapse: separate; border-spacing: 2px; }
+td, th { padding: 1px; }

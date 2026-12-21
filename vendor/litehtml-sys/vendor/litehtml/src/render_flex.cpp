@@ -139,7 +139,7 @@ litehtml::pixel_t litehtml::render_item_flex::_render_content(pixel_t x, pixel_t
 		}
 		if(!m_lines.empty())
 		{
-			// Romail patch: the deadline ends a one-pixel walk that would
+			// RumoMail patch: the deadline ends a one-pixel walk that would
 			// not finish (see cancel.h).
 			while (free_cross_size > 0 && !render_cancelled())
 			{

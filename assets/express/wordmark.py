@@ -1,4 +1,4 @@
-"""Build the Romail SVGs with Python, fonttools and brotli."""
+"""Build the RumoMail SVGs with Python, fonttools and brotli."""
 from pathlib import Path
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
@@ -58,7 +58,7 @@ for fast in (False, True):
     path = SVGPathPen(glyphs, ntos=lambda n: str(round(n, 4)))
     bounds = BoundsPen(glyphs)
     x = 0
-    for char in "Romail":
+    for char in "RumoMail":
         glyph = glyphs[cmap[ord(char)]]
         for target in (path, bounds):
             pen = ExpressPen(target, (1, 0, 0.095, -1, x, 0))
@@ -68,8 +68,8 @@ for fast in (False, True):
     l, t, r, b = bounds.bounds
     box = " ".join(str(round(n, 4)) for n in (l, t, r-l, b-t))
     for shade, color in [("black", "#100F0D"), ("paper", "#FFFAF2")]:
-        name = "express" if fast else "romail"
+        name = "express" if fast else "rumomail"
         Path(f"marks/{name}-{shade}.svg").write_text(
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}" '
-            f'fill="{color}" role="img" aria-label="Romail">'
+            f'fill="{color}" role="img" aria-label="RumoMail">'
             f'<path d="{path.getCommands()}"/></svg>\n')

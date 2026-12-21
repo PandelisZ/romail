@@ -32,8 +32,9 @@ SPARKLE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SPARKLE_VENDOR="$SPARKLE_ROOT/vendor/sparkle"
 SPARKLE_PUBLIC_KEY_FILE="$SPARKLE_ROOT/scripts/appcast/ed25519-public-key"
 # Keychain account of the EdDSA private key (generate_keys --account).
+# Kept from Romail 0.2.x on purpose: the release key already lives there.
 SPARKLE_KEY_ACCOUNT="sh.roder.romail"
-SPARKLE_DEFAULT_FEED="https://raw.githubusercontent.com/PandelisZ/romail/main/appcast.xml"
+SPARKLE_DEFAULT_FEED="https://raw.githubusercontent.com/PandelisZ/rumomail/main/appcast.xml"
 
 sparkle_public_key() {
     [[ -f "$SPARKLE_PUBLIC_KEY_FILE" ]] || return 0

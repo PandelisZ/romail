@@ -1,6 +1,6 @@
-# Romail architecture
+# RumoMail architecture
 
-Romail is a native macOS mail client for Gmail written in Rust with GPUI. An
+RumoMail is a native macOS mail client for Gmail written in Rust with GPUI. An
 account is connected over **IMAP + SMTP with an app password by default**, or
 over the Gmail REST API with OAuth (advanced). Priorities, in
 order: **speed** (instant start from a local cache, 120 fps lists, no UI-thread
@@ -8,12 +8,12 @@ blocking), **keyboard-first** operation, **multiple accounts**, **safety with
 untrusted mail**, and **built-in AI** through the local Roder CLI.
 
 This document is the contract for everyone working on the code. The
-authoritative signatures live in `crates/romail-core`; when this document and
-the code disagree, the code in `romail-core` wins and this file must be fixed.
+authoritative signatures live in `crates/rumomail-core`; when this document and
+the code disagree, the code in `rumomail-core` wins and this file must be fixed.
 
 Contents: 1 Crates · 2 Threading model · 3 Data model and SQLite schema ·
 4 Sync · 5 Security rules · 6 Performance budget · 7 GPUI (pinned rev and
-cheat-sheet) · 8 romail-app module ownership · 9 Default keymap · 10 Testing
+cheat-sheet) · 8 rumomail-app module ownership · 9 Default keymap · 10 Testing
 and demo mode · 11 Build notes · 12 Roder notes · 13 Account tags, labels and
 label colours · 14 Shared labels · 15 MCP server · 16 macOS integration
 (notifications, one-time codes, notch popup, widget, deep links) ·
@@ -28,7 +28,7 @@ the first crates were written. Where an earlier implementation does not yet
 do what they say, the implementation is what has to change.
 
 Sections 17-20 and the additions marked **(R3)** describe round 3. Their
-contracts are in `romail-core` with real signatures; implementations that do
+contracts are in `rumomail-core` with real signatures; implementations that do
 not exist yet are **stubs that return `Error::unimplemented` (never panic)**
 and are marked `STUB (<owner>)` in the code. Section 20 says who replaces
 which stub.
@@ -41,62 +41,62 @@ One cargo workspace, one shared `target/` directory. Do not create extra
 target dirs or worktrees.
 
 ```
-crates/romail-core    domain types, Error, contracts (traits). No heavy deps.
-crates/romail-store   SQLite cache (rusqlite bundled, WAL, FTS5), outbox, sync state
-crates/romail-gmail   OAuth, Gmail REST client, MIME, sync engine + outbox (backend-neutral),
+crates/rumomail-core    domain types, Error, contracts (traits). No heavy deps.
+crates/rumomail-store   SQLite cache (rusqlite bundled, WAL, FTS5), outbox, sync state
+crates/rumomail-gmail   OAuth, Gmail REST client, MIME, sync engine + outbox (backend-neutral),
                       service facade, mock Gmail server
-crates/romail-imap    IMAP + SMTP backend (app password / XOAUTH2), own protocol layer,
+crates/rumomail-imap    IMAP + SMTP backend (app password / XOAUTH2), own protocol layer,
                       mock IMAP + SMTP servers                                   (R3)
-crates/romail-ai      Roder integration (sandboxed process, streaming, cancellation)
-crates/romail-mcp     built-in MCP server (loopback Streamable HTTP) + stdio bridge binary `romail-mcp`
-crates/romail-platform macOS integration: notifications, clipboard, notch popup, one-time-code
-                      extractor, widget snapshot, Keychain secrets, romail:// plumbing
-crates/romail-app     GPUI application, binary `romail`
-apple/RomailWidget    WidgetKit extension (Swift/SwiftUI), built by scripts/bundle.sh
+crates/rumomail-ai      Roder integration (sandboxed process, streaming, cancellation)
+crates/rumomail-mcp     built-in MCP server (loopback Streamable HTTP) + stdio bridge binary `rumomail-mcp`
+crates/rumomail-platform macOS integration: notifications, clipboard, notch popup, one-time-code
+                      extractor, widget snapshot, Keychain secrets, rumomail:// plumbing
+crates/rumomail-app     GPUI application, binary `rumomail`
+apple/RumoMailWidget    WidgetKit extension (Swift/SwiftUI), built by scripts/bundle.sh
 ```
 
 Dependency direction (no cycles, no sideways edges except where shown):
 
 ```
-romail-app ──> romail-gmail ──> romail-core
-     │              (dev: romail-store for tests)
-     ├────────> romail-imap ───> romail-core   (dev: romail-gmail[mock], romail-store)   (R3)
-     ├────────> romail-store ──> romail-core
-     ├────────> romail-ai ─────> romail-core
-     ├────────> romail-mcp ────> romail-core   (dev: romail-store, romail-gmail[mock], rmcp client)
-     ├────────> romail-platform > romail-core
-     └────────> romail-core
+rumomail-app ──> rumomail-gmail ──> rumomail-core
+     │              (dev: rumomail-store for tests)
+     ├────────> rumomail-imap ───> rumomail-core   (dev: rumomail-gmail[mock], rumomail-store)   (R3)
+     ├────────> rumomail-store ──> rumomail-core
+     ├────────> rumomail-ai ─────> rumomail-core
+     ├────────> rumomail-mcp ────> rumomail-core   (dev: rumomail-store, rumomail-gmail[mock], rmcp client)
+     ├────────> rumomail-platform > rumomail-core
+     └────────> rumomail-core
 ```
 
-`romail-gmail` never depends on `romail-imap`: the engine reaches an IMAP
+`rumomail-gmail` never depends on `rumomail-imap`: the engine reaches an IMAP
 account only as `Arc<dyn MailBackend>` obtained from an
 `Arc<dyn BackendProvider>` that the app registers
-(`GmailService::with_provider`). `romail-imap` depends on `romail-gmail` only
+(`GmailService::with_provider`). `rumomail-imap` depends on `rumomail-gmail` only
 in tests, to run the real engine against its mock servers.
 
-`romail-gmail` receives the store as `Arc<dyn MailStore>`; it never names
-`SqliteStore` outside tests. `romail-ai` knows nothing about mail storage.
-`romail-mcp` sees only `Arc<dyn McpHost>` (no store type, no Gmail client, no
-token store). `romail-platform` knows nothing about Gmail or SQLite; the
-one-time-code extractor reaches `romail-mcp`/`romail-ai` callers only as an
+`rumomail-gmail` receives the store as `Arc<dyn MailStore>`; it never names
+`SqliteStore` outside tests. `rumomail-ai` knows nothing about mail storage.
+`rumomail-mcp` sees only `Arc<dyn McpHost>` (no store type, no Gmail client, no
+token store). `rumomail-platform` knows nothing about Gmail or SQLite; the
+one-time-code extractor reaches `rumomail-mcp`/`rumomail-ai` callers only as an
 `Arc<dyn OneTimeCodeScanner>` handed over by the app.
 
-### Contracts (all in `romail-core`)
+### Contracts (all in `rumomail-core`)
 
 | Contract | Module | Implemented by | Expected concrete type |
 |---|---|---|---|
-| `MailStore` | `store` | romail-store | `SqliteStore` (`open(path)`, `open_in_memory()`) |
-| `MailBackend` | `backend` | romail-gmail, romail-imap | `GmailClient`, `ImapBackend` (one per account) |
-| `BackendProvider` **(R3)** | `account` | romail-imap (and romail-gmail internally for the API kind) | `ImapProvider::new(secrets, sync_config)` |
-| `AccessTokenSource` **(R3)** | `account` | romail-gmail | OAuth access tokens for IMAP `XOAUTH2` |
-| `TokenStore` | `backend` | romail-gmail | `KeychainTokenStore`, `FileTokenStore`, `MemoryTokenStore` |
-| `MailService` | `service` | romail-gmail | `GmailService::new(store, config, token_store)` |
-| `AiEngine` | `ai` | romail-ai | `RoderEngine::new(AiConfig)` |
-| `McpHost` | `mcp` | romail-app (tests: over the mock stack) | consumed by `romail_mcp::McpServer` |
-| `SecretStore` | `mcp` | romail-platform | `KeychainSecretStore`; `MemorySecretStore` (core, tests/demo) |
-| `OneTimeCodeScanner` | `otp` | romail-platform | `otp::Extractor` |
-| `Notifier`, `Clipboard`, `NotchPresenter`, `WidgetWriter` | `platform` | romail-platform | real AppKit types + recording fakes (`fake`) |
-| `Printer`, `AppearanceSource` **(R3)** | `platform` | romail-platform | `NSPrintOperation` printer; system appearance reader; fakes |
+| `MailStore` | `store` | rumomail-store | `SqliteStore` (`open(path)`, `open_in_memory()`) |
+| `MailBackend` | `backend` | rumomail-gmail, rumomail-imap | `GmailClient`, `ImapBackend` (one per account) |
+| `BackendProvider` **(R3)** | `account` | rumomail-imap (and rumomail-gmail internally for the API kind) | `ImapProvider::new(secrets, sync_config)` |
+| `AccessTokenSource` **(R3)** | `account` | rumomail-gmail | OAuth access tokens for IMAP `XOAUTH2` |
+| `TokenStore` | `backend` | rumomail-gmail | `KeychainTokenStore`, `FileTokenStore`, `MemoryTokenStore` |
+| `MailService` | `service` | rumomail-gmail | `GmailService::new(store, config, token_store)` |
+| `AiEngine` | `ai` | rumomail-ai | `RoderEngine::new(AiConfig)` |
+| `McpHost` | `mcp` | rumomail-app (tests: over the mock stack) | consumed by `rumomail_mcp::McpServer` |
+| `SecretStore` | `mcp` | rumomail-platform | `KeychainSecretStore`; `MemorySecretStore` (core, tests/demo) |
+| `OneTimeCodeScanner` | `otp` | rumomail-platform | `otp::Extractor` |
+| `Notifier`, `Clipboard`, `NotchPresenter`, `WidgetWriter` | `platform` | rumomail-platform | real AppKit types + recording fakes (`fake`) |
+| `Printer`, `AppearanceSource` **(R3)** | `platform` | rumomail-platform | `NSPrintOperation` printer; system appearance reader; fakes |
 
 Other shared pieces in core: ids (`ids`), model types (`model`), the outbox
 vocabulary (`mutation`: `MailAction` → `Mutation`, `LabelDelta`,
@@ -109,7 +109,7 @@ tests: colours (`color`), label hierarchy (`labels`), shared labels
 (`shared`), notification rules and payloads (`notify`), MCP settings, tool
 table, permission verdicts, confirmation broker and audit entry (`mcp`),
 one-time-code types, freshness rule and redaction (`otp`), notch request,
-widget snapshot and platform events (`platform`), `romail://` links
+widget snapshot and platform events (`platform`), `rumomail://` links
 (`deeplink`).
 
 **(R3)** New core modules: `account` (connection kinds, capabilities,
@@ -130,16 +130,16 @@ must override every one (lists in sections 3 and 13-15).
 
 The same holds for the round-3 methods (lists in sections 3, 17 and 18).
 
-If a contract must change: make the smallest change in `romail-core`, keep
+If a contract must change: make the smallest change in `rumomail-core`, keep
 every crate compiling, and say so in your report.
 
-### Composition (what `romail-app` does at startup)
+### Composition (what `rumomail-app` does at startup)
 
 ```rust
 let config = AppConfig::load()?;                       // + CLI overrides / demo
 let store: Arc<dyn MailStore> = Arc::new(SqliteStore::open(config.paths.database_file())?);
 let tokens: Arc<dyn TokenStore> = /* Keychain, or File in demo mode */;
-let secrets: Arc<dyn SecretStore> = /* Keychain, or romail_imap FileSecretStore in demo mode */;
+let secrets: Arc<dyn SecretStore> = /* Keychain, or rumomail_imap FileSecretStore in demo mode */;
 let imap = Arc::new(ImapProvider::new(secrets.clone(), config.sync.clone()));        // (R3)
 let service: Arc<dyn MailService> = Arc::new(
     GmailService::new(store.clone(), config.clone(), tokens).with_provider(imap));
@@ -169,7 +169,7 @@ results delivered to GPUI.** There is no tokio. Three kinds of execution:
    sync worker per account, a small fetch pool, the OAuth loopback listener,
    the mock server, and one reader thread per Roder process. They push
    progress to the UI over `async_channel` (re-exported as
-   `romail_core::async_channel`), which works on any executor.
+   `rumomail_core::async_channel`), which works on any executor.
 
 ### The two patterns every view uses
 
@@ -213,8 +213,8 @@ interrupt a blocking call. Long blocking operations therefore take a
 `CancelToken` (attachment download) or return a handle that cancels on drop
 (`AiStream`).
 
-Working example at the pinned rev: `crates/romail-app/src/ui/thread_list.rs`
-(`ThreadListView::new`) and its test `crates/romail-app/tests/shell.rs`.
+Working example at the pinned rev: `crates/rumomail-app/src/ui/thread_list.rs`
+(`ThreadListView::new`) and its test `crates/rumomail-app/tests/shell.rs`.
 
 ### Rules inside the service crates
 
@@ -229,11 +229,11 @@ Working example at the pinned rev: `crates/romail-app/src/ui/thread_list.rs`
 
 ## 3. Data model and SQLite schema
 
-Types: `romail-core/src/model.rs`. Ids are per-account Gmail strings; anything
+Types: `rumomail-core/src/model.rs`. Ids are per-account Gmail strings; anything
 crossing accounts carries `AccountId` (`ThreadKey = (AccountId, ThreadId)`).
 Times are `Timestamp` = Unix **milliseconds** UTC (= Gmail `internalDate`).
 
-### Pragmas (already implemented in `romail-store/src/db.rs`)
+### Pragmas (already implemented in `rumomail-store/src/db.rs`)
 
 `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`,
 `temp_store=MEMORY`, `cache_size=-32000` (32 MB), `mmap_size=256 MB`,
@@ -370,7 +370,7 @@ CREATE TABLE mcp_audit (
 #### Schema additions (R3)
 
 **v4 is applied (`schema::V4_CONNECTIONS_CURSOR`)** and implemented in
-`romail-store` by the foundation step:
+`rumomail-store` by the foundation step:
 
 ```sql
 ALTER TABLE accounts   ADD COLUMN connection TEXT;  -- serde_json(account::Connection); NULL = Gmail API. Never a secret.
@@ -481,7 +481,7 @@ names; plus the default-bodied methods to override: `set_label_prefs`,
 `unlink_shared_label`, `append_mcp_audit`, `list_mcp_audit`,
 `prune_mcp_audit`.
 
-### Semantics the store must implement (see `romail-core/src/store.rs`)
+### Semantics the store must implement (see `rumomail-core/src/store.rs`)
 
 * **Messages are the source of truth for labels.** `threads` and
   `thread_labels` are derived and recomputed for every touched thread inside
@@ -519,7 +519,7 @@ in the background (the 5,000-conversation cap is gone), and the fixed poll
 interval is replaced by **adaptive polling** for API accounts and **IDLE
 push** for IMAP accounts.
 
-One worker thread per account (`romail-gmail::sync`). The loop:
+One worker thread per account (`rumomail-gmail::sync`). The loop:
 
 ```
 loop {
@@ -626,7 +626,7 @@ inverse); the mock server implements the same rule.
 * Label sync (`labels.list` → `replace_labels`) must not undo pending label
   edits: the store re-overlays them (section 3).
 * Label colours: Gmail accepts only its fixed palette for
-  `color.backgroundColor`/`textColor`. `romail-gmail` owns the palette table
+  `color.backgroundColor`/`textColor`. `rumomail-gmail` owns the palette table
   (taken from the Gmail API reference, not from memory) and rejects other
   colours with `Error::Invalid` *before* queueing; the mock server enforces
   the same palette so the rule is tested.
@@ -650,7 +650,7 @@ backoff, UI keeps working from cache.
 ### OAuth
 
 **(R3)** OAuth is now the *advanced* way to connect (section 17). The
-scopes requested are `romail_gmail::oauth::DEFAULT_SCOPES` (`gmail.modify`,
+scopes requested are `rumomail_gmail::oauth::DEFAULT_SCOPES` (`gmail.modify`,
 `gmail.send`, `userinfo.email`, `userinfo.profile`) **plus
 `gmail.settings.basic`** (`config::GMAIL_SETTINGS_SCOPE`; filters and vacation
 responder), which the gmail owner adds to that list and to the mock OAuth
@@ -666,10 +666,10 @@ Installed-app flow with PKCE (S256) and a loopback redirect
 opens `AuthFlow::authorize_url` in the system browser. Tokens go to the macOS
 Keychain (service `sh.roder.romail`, account = e-mail); `FileTokenStore`
 (0600 JSON) is for tests and demo mode. Scope: `gmail.modify`. Endpoints and
-API base are overridable (`config.toml [google]`, env `ROMAIL_GMAIL_API_BASE`,
-`ROMAIL_OAUTH_AUTH_URL`, `ROMAIL_OAUTH_TOKEN_URL`, `ROMAIL_OAUTH_REVOKE_URL`).
+API base are overridable (`config.toml [google]`, env `RUMOMAIL_GMAIL_API_BASE`,
+`RUMOMAIL_OAUTH_AUTH_URL`, `RUMOMAIL_OAUTH_TOKEN_URL`, `RUMOMAIL_OAUTH_REVOKE_URL`).
 Client id/secret come only from the user (Settings UI, config file, or env
-`ROMAIL_GOOGLE_CLIENT_ID` / `ROMAIL_GOOGLE_CLIENT_SECRET`). None is embedded.
+`RUMOMAIL_GOOGLE_CLIENT_ID` / `RUMOMAIL_GOOGLE_CLIENT_SECRET`). None is embedded.
 
 ---
 
@@ -685,17 +685,17 @@ Mail is hostile input. These rules are not negotiable.
    tracking pixels vanish, CSS is ignored,
    `<script>/<style>/<iframe>/<object>/<form>` content is dropped.
    The one exception is full HTML (`[reading] full_html`, on by default;
-   `crates/romail-html`, `romail-app/src/ui/reader/designed.rs`). The HTML
+   `crates/rumomail-html`, `rumomail-app/src/ui/reader/designed.rs`). The HTML
    goes through litehtml's email preparation (charset decoding, legacy
    attributes to CSS, its sanitiser: no `script`, `iframe`, `object`,
    `embed`, `form` or `on*` attribute, no style sheet `<link>`), is laid out
    by litehtml (C++, vendored, no script engine) on a background thread and
    drawn by a GPUI element from the recorded draw calls. Every layout has a
    budget, because litehtml's table layout is exponential in the nesting
-   depth: a deadline checked inside litehtml's render paths (Romail's patch,
-   `vendor/litehtml-sys/README.romail.md`), a bounded wait for the
+   depth: a deadline checked inside litehtml's render paths (RumoMail's patch,
+   `vendor/litehtml-sys/README.rumomail.md`), a bounded wait for the
    process-wide layout lock, and a byte-scan preflight that skips mail
-   nesting tables deeper than `romail_html::MAX_TABLE_DEPTH`. Mail over
+   nesting tables deeper than `rumomail_html::MAX_TABLE_DEPTH`. Mail over
    budget is shown readable with a note and remembered
    (`designed/slow.rs`). `import_css`
    returns nothing, so no style sheet or font is ever fetched. Images:
@@ -705,7 +705,7 @@ Mail is hostile input. These rules are not negotiable.
    size, through one background fetcher with a per-host limit and a disk
    cache (`mail-images/` in the data directory). The reader warms the
    conversations next to the list's cursor ahead of time
-   (`romail-app/src/ui/reader/warm.rs`) and fetches less for them than
+   (`rumomail-app/src/ui/reader/warm.rs`) and fetches less for them than
    opening would, never more: remote images only with that setting on,
    never for mail in Spam or Trash, and never one that could be a tracking
    pixel (only images the mail sizes larger than 2 px on both sides); the
@@ -724,7 +724,7 @@ Mail is hostile input. These rules are not negotiable.
 3. **Attachments** are saved under the app's attachments dir with sanitised
    file names (no path separators, no leading dots, length-capped) and opened
    only on explicit user action. Never executed.
-4. **AI isolation** (details in `romail-core/src/ai.rs`): mail text goes into
+4. **AI isolation** (details in `rumomail-core/src/ai.rs`): mail text goes into
    the prompt only inside delimited untrusted-data blocks with an instruction
    not to follow anything inside; delimiters are made unforgeable (strip or
    escape the delimiter token from the data, or use a random per-request
@@ -751,7 +751,7 @@ Mail is hostile input. These rules are not negotiable.
    user enabled `mcp.expose_one_time_codes`. `OneTimeCode` has a redacting
    `Debug` and no `Serialize`; callers use `otp::redact_code`. The clipboard
    copy is marked concealed + transient.
-10. **(A-I) `romail://` links are untrusted input** (any app or web page can
+10. **(A-I) `rumomail://` links are untrusted input** (any app or web page can
     open one). They only navigate or pre-fill; nothing in a link sends,
     deletes or changes mail. Parsing is strict and size-capped
     (`deeplink::DeepLink::parse`).
@@ -775,7 +775,7 @@ Mail is hostile input. These rules are not negotiable.
     disables certificate verification. Tests trust a throw-away CA through
     `TrustRoots::PublicAnd`, which is not reachable from user configuration.
 14. **(R3) Unsubscribe is always user-initiated** and never follows
-    redirects or sends cookies/credentials (`romail_core::unsubscribe`). Not
+    redirects or sends cookies/credentials (`rumomail_core::unsubscribe`). Not
     exposed to AI or MCP.
 15. **(R3) Rich-text compose does not touch the reader's sanitiser.** The
     composer edits a `RichText` document (no HTML is ever parsed from user
@@ -822,7 +822,7 @@ screen, and text blocks are cut at 6,000 bytes so no single row is large.
 * P1 cold start was 335-450 ms against 300 ms. **Done in round 3:** 212-334
   ms, median 278, 9 of 10 runs under 300 on a 54,004-conversation cache
   (README, "What was verified"). `startup.rs` records every stage
-  (`romail --startup-trace`); `startup::prefetch` reads the accounts and the
+  (`rumomail --startup-trace`); `startup::prefetch` reads the accounts and the
   first inbox page on a background thread as soon as the store is open, and
   `Mailbox::new` / `ThreadList::new` take them, so the first frame carries
   mail; the menu bar, `Backend::start` (sync workers, MCP, notification
@@ -839,7 +839,7 @@ revision has no accessibility tree was wrong. It ships AccessKit with a macOS
 adapter; the app simply never annotated its elements. See section 18,
 "Accessibility".
 
-`romail-store` carries criterion benches for the SQLite rows of this table
+`rumomail-store` carries criterion benches for the SQLite rows of this table
 (seeded 100k-message database). Debug-build numbers are not meaningful for
 render; they are for SQLite (it is built optimised in every profile).
 
@@ -881,7 +881,7 @@ files (paths relative to that checkout):
 | Menus | `crates/gpui/examples/set_menus.rs` |
 | Style methods | `crates/gpui/src/styled.rs`, `crates/gpui/src/elements/div.rs`, `interactivity.rs` |
 
-Our own working reference: `crates/romail-app/src/{app.rs,keymap.rs,theme.rs}`,
+Our own working reference: `crates/rumomail-app/src/{app.rs,keymap.rs,theme.rs}`,
 `src/ui/{shell.rs,thread_list.rs}`, `tests/shell.rs`.
 
 ### Cheat-sheet (verified against the pinned rev)
@@ -897,7 +897,7 @@ gpui_platform::application()
         cx.set_global(MyGlobal { .. });                    // impl gpui::Global
         cx.bind_keys([KeyBinding::new("cmd-k", TogglePalette, None)]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());  // global handler (runs if nothing on the focus path handled it)
-        cx.set_menus([Menu::new("Romail").items([MenuItem::action("Quit", Quit)])]);
+        cx.set_menus([Menu::new("RumoMail").items([MenuItem::action("Quit", Quit)])]);
         cx.open_window(WindowOptions { .. }, |window, cx| cx.new(|cx| Root::new(window, cx)))
             .detach_and_log_err(cx);                       // open_window returns a Task<Result<WindowHandle<V>>>
         cx.activate(true);
@@ -980,8 +980,8 @@ in a container with a definite height (`flex_1` inside a `flex_col` with
 **Actions and key bindings**
 
 ```rust
-actions!(romail, [Archive, Trash]);                        // unit actions `romail::Archive`
-#[derive(Clone, PartialEq, Action)] #[action(namespace = romail, no_json)]
+actions!(rumomail, [Archive, Trash]);                        // unit actions `rumomail::Archive`
+#[derive(Clone, PartialEq, Action)] #[action(namespace = rumomail, no_json)]
 pub struct SwitchAccount { pub index: usize }              // data-carrying, Rust-only
 
 cx.bind_keys([KeyBinding::new("g i", GoToInbox, Some("MailNav"))]);   // sequences are space-separated
@@ -1072,7 +1072,7 @@ prefer in-memory fakes of `MailStore`/`MailService`/`AiEngine` for view tests.
 
 ---
 
-## 8. romail-app module ownership
+## 8. rumomail-app module ownership
 
 Each file has one owner. Do not edit files you do not own; if you need a
 change in someone else's file, keep it minimal and report it. New shared
@@ -1080,7 +1080,7 @@ widgets go in `ui/components/`. Panes communicate through **actions**
 (`keymap.rs`), **events** (`cx.emit` to the shell) and the shared
 `AppState` global; they do not reach into each other's fields.
 
-| Area | Files (under `crates/romail-app/src/`) | Notes |
+| Area | Files (under `crates/rumomail-app/src/`) | Notes |
 |---|---|---|
 | Shell, theme, components | `main.rs`, `lib.rs`, `app.rs`, `theme.rs`, `state.rs` (new: `AppState` global holding `Arc<dyn MailService>`, `Arc<dyn MailStore>`, `Arc<dyn AiEngine>`, accounts, current `ThreadQuery`), `ui/mod.rs`, `ui/shell.rs`, `ui/components/*` (button, icon, avatar, badge, toast/undo bar, modal frame, list-row primitives, scrollbar), `ui/text_input.rs` | Owns layout, pane focus routing, overlay stack, service-event pump |
 | Keymap | `keymap.rs`, `ui/help.rs` (`?` overlay) | Adding an action or default binding goes through this owner |
@@ -1096,18 +1096,18 @@ widgets go in `ui/components/`. Panes communicate through **actions**
 
 | Owner | Adds |
 |---|---|
-| Accounts, settings, onboarding (`ui/sidebar.rs`, `ui/settings.rs`, `ui/accounts.rs`, `ui/onboarding.rs`; new files `ui/settings/*`, `ui/labels.rs`, `ui/shared_labels.rs`, `ui/mcp.rs` belong here) | **A** alias + colour editor in accounts settings and on the add-account screen (`Account::normalize_alias`, `color::ACCOUNT_COLORS` + free hex), account colour/alias in the sidebar and account switcher. **B/C** label manager: nested tree (collapsible, state persisted in `settings`), create / rename / nest / delete, show/hide, colour picker with "only in Romail" vs "also in Gmail" (`ColorTarget`), per-label notification rule; sidebar label tree with colours and unread counts. **D** shared-label manager: create, promote, link/unlink accounts, rename/recolour, reorder, delete, merge suggestions (`shared_label_suggestions`); "Shared labels" sidebar section. **E** MCP settings (on/off, port, read-only, per-action policy, expose-codes switch, token show/copy/regenerate, client config snippets, server status), audit trail view, and the confirmation modal fed by `ConfirmationBroker` events. **F-H** settings for notifications (master, quiet hours, badge, preview, per-account rule), one-time codes (`OtpConfig`), notch (`NotchConfig`), and the permission state/"open System Settings" hint. |
+| Accounts, settings, onboarding (`ui/sidebar.rs`, `ui/settings.rs`, `ui/accounts.rs`, `ui/onboarding.rs`; new files `ui/settings/*`, `ui/labels.rs`, `ui/shared_labels.rs`, `ui/mcp.rs` belong here) | **A** alias + colour editor in accounts settings and on the add-account screen (`Account::normalize_alias`, `color::ACCOUNT_COLORS` + free hex), account colour/alias in the sidebar and account switcher. **B/C** label manager: nested tree (collapsible, state persisted in `settings`), create / rename / nest / delete, show/hide, colour picker with "only in RumoMail" vs "also in Gmail" (`ColorTarget`), per-label notification rule; sidebar label tree with colours and unread counts. **D** shared-label manager: create, promote, link/unlink accounts, rename/recolour, reorder, delete, merge suggestions (`shared_label_suggestions`); "Shared labels" sidebar section. **E** MCP settings (on/off, port, read-only, per-action policy, expose-codes switch, token show/copy/regenerate, client config snippets, server status), audit trail view, and the confirmation modal fed by `ConfirmationBroker` events. **F-H** settings for notifications (master, quiet hours, badge, preview, per-account rule), one-time codes (`OtpConfig`), notch (`NotchConfig`), and the permission state/"open System Settings" hint. |
 | Thread list / Reader | account colour marker (thin bar) + alias on rows in unified and shared-label views; coloured label chips (`Label::effective_color`, shared label colour wins in merged views; nested labels show the leaf with the full path as tooltip); merged lists for `MailboxView::SharedLabel`; `l`/`v` pickers list shared labels first and apply them with `MailAction::ModifySharedLabels`. |
 | Composer | From picker shows alias + colour; handles `DeepLink::Compose` pre-fill (never auto-sends). |
 | Command palette / Search / Help | actions: go to label (`g l`), manage labels, manage shared labels, new label, new shared label, edit account tag, MCP settings, copy MCP token/config, notification settings, copy last one-time code; account colour/alias in account entries; `label:` completion offering per-account and shared labels; help overlay lists the new keys. |
-| Shell / state / integrator (`app.rs`, `state.rs`, new `integration/*`) | `AppState` gains shared labels, `Arc<dyn McpHost>` impl, MCP server handle, platform handles; the sync-event → one-time-code → clipboard/notch/notification pipeline; notification responses and `romail://` links → navigation/outbox; widget snapshot writes; Dock badge; `--mcp` flag; `scripts/bundle.sh`. |
+| Shell / state / integrator (`app.rs`, `state.rs`, new `integration/*`) | `AppState` gains shared labels, `Arc<dyn McpHost>` impl, MCP server handle, platform handles; the sync-event → one-time-code → clipboard/notch/notification pipeline; notification responses and `rumomail://` links → navigation/outbox; widget snapshot writes; Dock badge; `--mcp` flag; `scripts/bundle.sh`. |
 
 What exists today: `app.rs`, `keymap.rs`, `theme.rs`, `ui/shell.rs` (sidebar
 and reader are inline placeholders), `ui/thread_list.rs` (placeholder rows,
 real virtualisation and navigation). Owners replace the placeholders; the
 shell tests in `tests/shell.rs` should be adapted, not deleted.
 
-Key contexts (set by the owning pane; full table in `keymap.rs`): `Romail`
+Key contexts (set by the owning pane; full table in `keymap.rs`): `RumoMail`
 (root), `MailNav` (sidebar/list/reader: single-letter shortcuts live),
 `Sidebar`, `ThreadList`, `Reader`, `Composer`, `TextInput`, `Modal`, `AiPanel`.
 Overlays are siblings of the pane row, never children of a `MailNav` element.
@@ -1198,26 +1198,26 @@ the *effective* keys.
 ## 10. Testing and demo mode
 
 * **No real Google account is used anywhere.** Everything automated runs
-  against the mock Gmail + OAuth server in `romail-gmail` (feature `mock`),
+  against the mock Gmail + OAuth server in `rumomail-gmail` (feature `mock`),
   an in-process `tiny_http` server on `127.0.0.1:<random port>` that
   implements the endpoints the client uses (profile, labels, threads, messages,
   history, modify/batchModify, trash/untrash, drafts, send, attachments, token
   and authorize endpoints), keeps a history log so incremental sync is real,
   and can inject faults (401, 429 with `Retry-After`, 404 history, 5xx,
   dropped connections).
-* **Demo mode**: `romail --demo` starts the mock server in-process, points the
+* **Demo mode**: `rumomail --demo` starts the mock server in-process, points the
   config at it, uses `Paths::demo()` (a separate `demo/` data dir) and a
   `FileTokenStore`, and seeds two or more accounts with realistic mail. It
   exercises the real OAuth, sync, store and UI code paths.
 * Unit tests live next to the code; cross-crate flows (sync against the mock
-  into a real `SqliteStore`) are integration tests in `romail-gmail/tests/`.
+  into a real `SqliteStore`) are integration tests in `rumomail-gmail/tests/`.
   UI behaviour is tested with `#[gpui::test]` (§7).
 * Tests are real: no stubbed assertions, no `#[ignore]` to hide failures. If
   something cannot be made to work, say so in the report.
 * `cargo build --workspace` and `cargo test --workspace` must stay green.
-* **(R3) Mock IMAP + SMTP servers** in `romail-imap` (feature `mock`):
+* **(R3) Mock IMAP + SMTP servers** in `rumomail-imap` (feature `mock`):
   in-process, TLS with a throw-away CA, faithful enough to drive the real
-  client code (section 17, "Testing"). `romail --demo` connects **at least
+  client code (section 17, "Testing"). `rumomail --demo` connects **at least
   one account through the IMAP path** next to the Gmail API ones. There is
   no local IMAP server on this machine (no dovecot); nothing may be
   installed for the purpose.
@@ -1231,7 +1231,7 @@ the *effective* keys.
   * gmail: label CRUD + colours against the mock (palette rejection, offline
     create-then-apply replayed in order, 409 on create), `NewMail` semantics;
   * mcp: protocol-level tests with a real MCP client (`rmcp`) over Streamable
-    HTTP **and** through the `romail-mcp` stdio bridge against the mock Gmail
+    HTTP **and** through the `rumomail-mcp` stdio bridge against the mock Gmail
     stack: `initialize`, `tools/list`, every tool, wrong/missing token,
     foreign `Origin`, read-only mode, deny policy, the confirmation flow
     (approve, deny, timeout → pending → retry, approval not reusable for
@@ -1255,7 +1255,7 @@ the *effective* keys.
 * **Metal shaders.** GPUI normally compiles its shaders at build time with
   `xcrun metal`. On this machine Xcode 27.3 reports the "Metal Toolchain"
   component as *uninstalled* (`xcodebuild -showComponent MetalToolchain`), so
-  that step fails. `romail-app` therefore enables `gpui_platform/runtime_shaders`
+  that step fails. `rumomail-app` therefore enables `gpui_platform/runtime_shaders`
   through its default feature `runtime-shaders` (shaders are compiled by Metal
   when the renderer starts). After `xcodebuild -downloadComponent MetalToolchain`
   you can build with `--no-default-features` to embed a precompiled metallib.
@@ -1274,21 +1274,21 @@ the *effective* keys.
   `tempfile`, `criterion`. Several are newer major versions than you may
   remember (`rand` 0.10, `sha2` 0.11, `base64` 0.23, `ureq` 3, `rusqlite`
   0.44): check the docs in `~/.cargo/registry/src` before using them.
-* **(R3)** `romail-imap` adds no IMAP/SMTP client crate (the protocol layer
+* **(R3)** `rumomail-imap` adds no IMAP/SMTP client crate (the protocol layer
   is ours; reasons in its `lib.rs`). TLS is `rustls` 0.23 with
   `rustls-pki-types` and `webpki-roots`, the exact versions `ureq` already
   resolves to (default crypto provider aws-lc-rs). `rcgen` 0.14 (feature
   `aws_lc_rs`, no ring) creates the mock servers' CA and certificate and is
   only compiled with the `mock` feature. `serde_json` is now a normal
-  dependency of `romail-core`.
-* Logging: `tracing`; level via `ROMAIL_LOG` (default `info`), to stderr.
+  dependency of `rumomail-core`.
+* Logging: `tracing`; level via `RUMOMAIL_LOG` (default `info`), to stderr.
 * Concurrent cargo invocations wait on the build lock. Wait; do not kill.
 
 ---
 
 ## 12. Roder notes (for the AI crate)
 
-* Binary: `~/.local/bin/roder` (0.7.6 here). `romail_ai::find_roder` resolves
+* Binary: `~/.local/bin/roder` (0.7.6 here). `rumomail_ai::find_roder` resolves
   configured path → `~/.local/bin/roder` → `$PATH`.
 * `roder exec [OPTIONS] [PROMPT]`: `--json` (JSONL events on stdout),
   `--model <BACKEND/PROVIDER/ID>`, `--ephemeral`, `--skip-git-repo-check`,
@@ -1336,7 +1336,7 @@ Every account has a **tag**: an alias and a colour, both local (SQLite).
 * System and user labels are synced (`labels.list`) with name, visibility and
   Gmail colour. Counts are computed locally.
 * **Hierarchy is a naming convention** (`a/b/c`). All tree logic is in
-  `romail_core::labels`: `build_label_tree` (implicit parents get a node with
+  `rumomail_core::labels`: `build_label_tree` (implicit parents get a node with
   `label: None`; `subtree_unread` for collapsed nodes; `flatten` with an
   expanded-predicate for the virtualised sidebar), `label_leaf/parent/depth`,
   `validate_label_name`, `rename_plan` (rename/nest/un-nest moves the whole
@@ -1374,7 +1374,7 @@ Every account has a **tag**: an alias and a colour, both local (SQLite).
 
 ## 14. Shared labels (D)
 
-Module `romail_core::shared` (rules in its module docs, logic tested there).
+Module `rumomail_core::shared` (rules in its module docs, logic tested there).
 
 **Model.** A `SharedLabel { id, name, color, position, show_in_sidebar, links,
 threads_total, threads_unread }` is app-level metadata; each
@@ -1414,7 +1414,7 @@ colour marker. A shared view survives an account-scope switch.
 
 ## 15. MCP server (E)
 
-Crate `romail-mcp`; contracts in `romail_core::mcp`. The app owns one server
+Crate `rumomail-mcp`; contracts in `rumomail_core::mcp`. The app owns one server
 instance for its lifetime and starts/stops it as the setting changes.
 
 **Why it is safe to embed.** Tools run on the server's own worker threads and
@@ -1425,17 +1425,17 @@ ordinary `ServiceEvent`s, so an agent's actions appear live.
 ### Transport
 
 * **Streamable HTTP** at `http://127.0.0.1:<port>/mcp` (default port 47800,
-  `[mcp] port`, `ROMAIL_MCP_PORT`). Bound to `127.0.0.1` only; there is no
+  `[mcp] port`, `RUMOMAIL_MCP_PORT`). Bound to `127.0.0.1` only; there is no
   setting to bind anything else. `POST` carries JSON-RPC and is answered with
   `application/json`; `GET` (server-initiated stream) may answer 405; session
   ids (`Mcp-Session-Id`) and the protocol-version header follow the current
   MCP specification, which the implementer must read rather than recall.
-* **stdio bridge**: the `romail-mcp` binary proxies newline-delimited
-  JSON-RPC on stdin/stdout to the HTTP endpoint (`ROMAIL_MCP_URL`,
-  `ROMAIL_MCP_TOKEN`). It contains no mail logic and exits with a clear error
+* **stdio bridge**: the `rumomail-mcp` binary proxies newline-delimited
+  JSON-RPC on stdin/stdout to the HTTP endpoint (`RUMOMAIL_MCP_URL`,
+  `RUMOMAIL_MCP_TOKEN`). It contains no mail logic and exits with a clear error
   if the app is not running or MCP is off.
 * Implementation: blocking `tiny_http` + hand-written JSON-RPC (no tokio in
-  the app; see the SDK note in `romail-mcp/src/lib.rs`). `rmcp` is the test
+  the app; see the SDK note in `rumomail-mcp/src/lib.rs`). `rmcp` is the test
   client.
 
 ### Authentication and request checks (in this order, before the body is read)
@@ -1459,7 +1459,7 @@ Failures 1-3 are answered with 403/401 and no detail, and audited
 
 ### Tools
 
-Names and access classes are `romail_core::mcp::tools::ALL` (single source
+Names and access classes are `rumomail_core::mcp::tools::ALL` (single source
 for `tools/list`, the permission check and the settings screen). Every tool
 has a typed JSON Schema, takes `account` as an e-mail address or id where
 relevant, paginates with `limit` (bounded) + opaque `cursor`, and returns
@@ -1474,7 +1474,7 @@ truncated with an explicit `truncated: true`).
 | Guarded: Trash | `trash` |
 | Guarded: DeleteLabel | `delete_label` |
 
-Resources (optional, read-only): `romail://thread/<account>/<id>` and message
+Resources (optional, read-only): `rumomail://thread/<account>/<id>` and message
 resources mirroring `get_thread`/`get_message`.
 
 Writes go **only** through `MailService` (`apply`, `save_draft`,
@@ -1497,7 +1497,7 @@ For every `tools/call` the server re-reads the config and evaluates
 
 ### Confirmation flow ("ask in app")
 
-`romail_core::mcp::ConfirmationBroker` (implemented and tested in core) is
+`rumomail_core::mcp::ConfirmationBroker` (implemented and tested in core) is
 shared by the server and the UI via `McpHost::confirmations()`.
 
 1. The server validates the arguments fully, resolves what would happen
@@ -1539,11 +1539,11 @@ shared by the server and the UI via `McpHost::confirmations()`.
 
 ## 16. macOS integration (F, G, H, I)
 
-Crate `romail-platform` (+ `apple/RomailWidget`); contracts in
-`romail_core::{notify, otp, platform, deeplink}`. The traits (`Notifier`,
+Crate `rumomail-platform` (+ `apple/RumoMailWidget`); contracts in
+`rumomail_core::{notify, otp, platform, deeplink}`. The traits (`Notifier`,
 `Clipboard`, `NotchPresenter`, `WidgetWriter`, `OneTimeCodeScanner`,
 `SecretStore`) are implemented there, with recording fakes for tests. The
-**pipeline** that connects them lives in `romail-app` (`integration/*`,
+**pipeline** that connects them lives in `rumomail-app` (`integration/*`,
 integrator-owned) and runs on a background task subscribed to
 `ServiceEvent`s; AppKit calls hop to the main thread inside the platform
 crate.
@@ -1593,7 +1593,7 @@ thread with a reply draft. Categories/identifiers are constants in
 
 ### One-time-code extractor (G)
 
-`romail_platform::otp::Extractor` implements `OneTimeCodeScanner`: pure, no
+`rumomail_platform::otp::Extractor` implements `OneTimeCodeScanner`: pure, no
 I/O, no regex backtracking hazards on hostile input (bounded input length),
 well under 1 ms per message. Returns `OneTimeCode { code, display, service,
 confidence }`. The acceptance bar is the table-driven corpus described in
@@ -1614,8 +1614,8 @@ function of screen metrics (`notch::layout`, unit-tested).
 ### Widget (I)
 
 * The app writes `WidgetSnapshot` (JSON shape pinned by a test in
-  `romail_core::platform`; `version` field for compatibility) and asks
-  WidgetKit to reload timelines for kind `RomailWidget`.
+  `rumomail_core::platform`; `version` field for compatibility) and asks
+  WidgetKit to reload timelines for kind `RumoMailWidget`.
 * Location: the App Group container when the build is signed with a team
   (group id derived from the team id by `scripts/bundle.sh`); otherwise a
   documented fallback that the platform agent establishes by experiment
@@ -1623,19 +1623,19 @@ function of screen metrics (`notch::layout`, unit-tested).
   extension may not be able to read it, in which case that is reported, not
   papered over).
 * Content: total unread, and per account (alias, colour) its unread count
-  and newest Inbox threads; rows deep-link with `romail://thread/…`, a
-  compose button with `romail://compose`. **Never** a one-time code: snippets
+  and newest Inbox threads; rows deep-link with `rumomail://thread/…`, a
+  compose button with `rumomail://compose`. **Never** a one-time code: snippets
   of messages with a detected code are blanked.
 * The extension is built from the command line and embedded into
-  `Romail.app/Contents/PlugIns` by `scripts/bundle.sh`, which takes the Apple
+  `RumoMail.app/Contents/PlugIns` by `scripts/bundle.sh`, which takes the Apple
   team id as a parameter and ad-hoc signs otherwise. What works ad-hoc versus
   what needs a Developer ID/team is determined by experiment on this machine
   and stated in the platform report.
 
 ### Deep links
 
-`romail://inbox`, `romail://thread/<email>/<thread>`,
-`romail://label/<email>/<label>`, `romail://compose?…`
+`rumomail://inbox`, `rumomail://thread/<email>/<thread>`,
+`rumomail://label/<email>/<label>`, `rumomail://compose?…`
 (`deeplink::DeepLink`, strict parser with round-tripping `Display`).
 `Info.plist` registers the scheme; the platform crate turns an open-URL
 event into `PlatformEvent::DeepLinkOpened`; the app navigates. `compose`
@@ -1643,10 +1643,10 @@ pre-fills only.
 
 ### Bundle
 
-Bundle id `sh.roder.romail` (widget: `sh.roder.romail.widget`), constants in
-`romail_core::platform`. Notifications, the widget and URL-scheme
+Bundle id `com.rumomail.app` (widget: `com.rumomail.app.widget`), constants in
+`rumomail_core::platform`. Notifications, the widget and URL-scheme
 registration need the `.app` bundle; under `cargo run`
-(`romail_platform::running_from_app_bundle() == false`) they degrade to
+(`rumomail_platform::running_from_app_bundle() == false`) they degrade to
 `NotificationAuthorization::Unavailable` and no-ops, and the notch popup and
 clipboard still work.
 
@@ -1659,7 +1659,7 @@ An account is added with **an e-mail address and an app password** and is
 reached over IMAP + SMTP. The Gmail REST API stays as an optional, advanced
 connection kind; nothing about it may regress.
 
-### Account model (`romail_core::account`)
+### Account model (`rumomail_core::account`)
 
 * `Account::connection: Connection` = `GmailApi` | `ImapSmtp { settings }`
   (`ServerSettings`: provider, IMAP and SMTP endpoints, user name, auth
@@ -1697,7 +1697,7 @@ connection kind; nothing about it may regress.
   `SecretStore` item `account::password_secret_name(email)` in the Keychain
   service `sh.roder.romail`. Read back only by `ImapProvider::open`.
 * XOAUTH2 (optional): `AuthMethod::XOAuth2`; access tokens come from
-  `romail-gmail` through `AccessTokenSource` (same OAuth client as the API
+  `rumomail-gmail` through `AccessTokenSource` (same OAuth client as the API
   kind, scope `https://mail.google.com/`).
 * Security rules 12 and 13 in section 5 apply.
 
@@ -1760,11 +1760,11 @@ connection kind; nothing about it may regress.
 4. First-run onboarding offers this screen; it does not mention OAuth
    credentials unless the user opens Advanced.
 
-### `romail-imap` (owner: imap)
+### `rumomail-imap` (owner: imap)
 
 Skeleton today (`ImapProvider` with real credential handling, `ImapBackend`
 answering `Error::unimplemented`, `ImapCursor` implemented and tested). The
-module plan is in `crates/romail-imap/src/lib.rs`. Design points:
+module plan is in `crates/rumomail-imap/src/lib.rs`. Design points:
 
 * **Protocol layer written here**, shared by client and mock server; no
   IMAP/SMTP client crate (the maintained ones are pre-release, tied to a
@@ -1829,11 +1829,11 @@ module plan is in `crates/romail-imap/src/lib.rs`. Design points:
   change, SMTP 4xx/5xx, a certificate for the wrong host, no STARTTLS);
   seedable with the same demo mail as the Gmail mock; an API to deliver new
   mail and change flags "from another client".
-* End-to-end tests run the **real engine and outbox** (`romail-gmail`)
+* End-to-end tests run the **real engine and outbox** (`rumomail-gmail`)
   against it into a real `SqliteStore`: initial sync, backfill, IDLE →
   `NewMail`, every mutation kind, send exactly once, UIDVALIDITY change,
   each fallback level, connection-test taxonomy, password never in logs.
-* `romail --demo` adds at least one IMAP account (integrator wires the mock
+* `rumomail --demo` adds at least one IMAP account (integrator wires the mock
   server and a file-backed secret store).
 * No real mailbox and no local IMAP server exist here; **no real-Gmail or
   real-IMAP verification may be claimed**.
@@ -1846,7 +1846,7 @@ Each feature runs end to end: core contract → store → backend(s) + mock →
 outbox → UI → keyboard → tests. Contracts are in core today; the rest is
 stubbed (section 20 lists owners).
 
-### Snooze (`romail_core::snooze`)
+### Snooze (`rumomail_core::snooze`)
 
 * Server state is a label: the thread gets the account's `Romail/Snoozed`
   user label (`ReservedLabel::Snoozed`; created hidden on first use through
@@ -1880,12 +1880,12 @@ mail that arrives in a thread carrying the label and does not raise
 `MailService::schedule_send(draft, send_at)` (`validate_send_time`: 1 minute
 to 2 years ahead) queues `Mutation::SendScheduled` with
 `next_attempt_at = send_at`. It is **held locally in the outbox**: survives
-restarts, leaves when Romail runs at or after the time (the dialog says
+restarts, leaves when RumoMail runs at or after the time (the dialog says
 so), an overdue message goes at the next start. `cancel_scheduled_send`
 (also what opening a scheduled draft for editing does), `reschedule_send`,
 `list_scheduled`. Exactly-once rules are those of `SendDraft`.
 
-### Progressive backfill (S1; `romail_core::syncpolicy`)
+### Progressive backfill (S1; `rumomail_core::syncpolicy`)
 
 Initial sync = Inbox page, then the newest `SyncConfig::initial_sync_threads`
 (500) conversations → `initial_sync_done`. Then the worker backfills older
@@ -1928,7 +1928,7 @@ reader show a failure badge for `mutation::failed_threads` (click → that
 entry). `SyncStatus::failed_mutations` drives the sidebar badge;
 `ServiceEvent::OutboxChanged` refreshes all of it.
 
-### Filters, vacation responder, block sender (`romail_core::filters`)
+### Filters, vacation responder, block sender (`rumomail_core::filters`)
 
 Gmail API accounts only for filters and vacation (capability-gated,
 scope-gated). Server is the source of truth (`refresh_mail_settings`); edits
@@ -1939,7 +1939,7 @@ delete + create. **Block sender works everywhere** as a local rule
 outbox and does not announce it); on API accounts the service also queues
 `FilterSpec::block_sender` and `BlockOutcome::server_filter` says so.
 
-### Unsubscribe (`romail_core::unsubscribe`)
+### Unsubscribe (`rumomail_core::unsubscribe`)
 
 Backends parse `List-Unsubscribe` / `List-Unsubscribe-Post` into
 `Message::unsubscribe` at sync time. The reader shows "Unsubscribe" only
@@ -1948,7 +1948,7 @@ showing the target host; `MailService::unsubscribe` then does RFC 8058
 one-click `POST` (https only, no cookies/credentials, no redirects), else
 queues a `mailto:` message, else returns the page for the app to open.
 
-### Rich-text compose and inline reply (`romail_core::richtext`)
+### Rich-text compose and inline reply (`rumomail_core::richtext`)
 
 `Draft::rich: Option<RichText>` (blocks and spans, the reader's own types);
 `Draft::body` is always its plain mirror. Unformatted documents are sent as
@@ -1968,7 +1968,7 @@ sender/recipients/date/`RenderedBody`/attachment names) and hands it to
 `NSPrintOperation` (the standard panel provides "Save as PDF"). No web view,
 nothing remote is loaded.
 
-### Contacts (`romail_core::contacts`)
+### Contacts (`rumomail_core::contacts`)
 
 Derived from mail only (the `contacts` table maintained on message upsert),
 aggregated by address across accounts, ranked by `Contact::score` (sent to >
@@ -1997,7 +1997,7 @@ add_contact_note, set_suggestions_hidden, merge_contacts, unmerge_contact}`
 and the VIP/block defaults end in `contacts_changed`, which the services
 publish as `ServiceEvent::ContactsChanged`.
 
-### Shortcut customisation (`romail_core::keys`)
+### Shortcut customisation (`rumomail_core::keys`)
 
 Action id = GPUI action name. `[keymap]` (`KeymapOverrides`: action id →
 keystrokes replacing all defaults; empty list = unbound).
@@ -2142,7 +2142,7 @@ calm content.
 * **Tokens only.** Every colour, radius, shadow, blur tint and duration is a
   `Theme` token (`theme.rs`). No view may contain a colour literal
   (`rgb(..)`, `hsla(..)`, hex); the design owner adds a test in
-  `romail-app` that scans `src/ui` for them. Tokens to provide at least: `glass_sidebar`, `glass_chrome`,
+  `rumomail-app` that scans `src/ui` for them. Tokens to provide at least: `glass_sidebar`, `glass_chrome`,
   `glass_panel` (palette, popovers, toasts, composer, notch) each with a
   **solid fallback**; `surface_content`, `surface_raised`; hairline
   `border_subtle` / `border_strong`; `highlight_inner`; `shadow_panel`;
@@ -2190,7 +2190,7 @@ an error.
 ## 20. Ownership for the round-3 phases
 
 One owner per file. Do not edit files you do not own; if you need a change
-elsewhere, keep it minimal and report it. `romail-core` is shared: contract
+elsewhere, keep it minimal and report it. `rumomail-core` is shared: contract
 changes are the smallest possible, keep every crate compiling, and are
 reported. Stubs are marked `STUB (<owner>)`.
 
@@ -2198,13 +2198,13 @@ reported. Stubs are marked `STUB (<owner>)`.
 
 | Owner | Files | Replaces / delivers |
 |---|---|---|
-| **store** | `crates/romail-store/**` | migration **v5** (section 3); every R3 `MailStore` obligation listed there; P2 (cancellable + bounded search, criterion bench for 1-2 letter prefixes); `clean_snippet` on write (M1); its share of P1 (open + first page) |
-| **gmail** | `crates/romail-gmail/**` (client, oauth, mime, sync engine, service, mock Gmail server, in-memory mock store) | backend-neutral engine + provider registry + push thread (section 17); every R3 `MailService` method; outbox replay of the new mutations; snooze wake-ups, mute and blocked-sender handling in the worker; backfill; adaptive polling; scheduled send; `gmail.settings.basic` + re-authorise; filters/vacation in client **and mock**; `List-Unsubscribe` parsing; `multipart/alternative` building with a reader round-trip test; `AccessTokenSource` for XOAUTH2; `OutboxChanged` & co. |
-| **imap** | `crates/romail-imap/**` | everything in section 17 "romail-imap" and "Testing"; `FileSecretStore` |
-| **platform** | `crates/romail-platform/**`, `apple/**`, `scripts/**` | clipboard watchdog helper + signal handling (C1); `Printer`; `AppearanceSource` + `AppearanceChanged`; `SystemActivity` (wake, network); notch and widget restyle (G1); app icon into the bundle (B1); V1 items on its side (notifications with the signed bundle, widget with real data, notch focus) |
-| **mcp** | `crates/romail-mcp/**`, and **only** the `tools` module + tool docs of `crates/romail-core/src/mcp.rs` | `list_accounts` reports `connection_kind` and capabilities; unsupported calls answer with the capability's reason; new tools where sensible (`snooze`, `unsnooze`, `mute`, `schedule_send` as guarded Send, `list_outbox`, `list_contacts`, `list_filters`); cleaned snippets; **no** unsubscribe tool, no secrets or app passwords in any result; V1: stdio bridge end to end |
+| **store** | `crates/rumomail-store/**` | migration **v5** (section 3); every R3 `MailStore` obligation listed there; P2 (cancellable + bounded search, criterion bench for 1-2 letter prefixes); `clean_snippet` on write (M1); its share of P1 (open + first page) |
+| **gmail** | `crates/rumomail-gmail/**` (client, oauth, mime, sync engine, service, mock Gmail server, in-memory mock store) | backend-neutral engine + provider registry + push thread (section 17); every R3 `MailService` method; outbox replay of the new mutations; snooze wake-ups, mute and blocked-sender handling in the worker; backfill; adaptive polling; scheduled send; `gmail.settings.basic` + re-authorise; filters/vacation in client **and mock**; `List-Unsubscribe` parsing; `multipart/alternative` building with a reader round-trip test; `AccessTokenSource` for XOAUTH2; `OutboxChanged` & co. |
+| **imap** | `crates/rumomail-imap/**` | everything in section 17 "rumomail-imap" and "Testing"; `FileSecretStore` |
+| **platform** | `crates/rumomail-platform/**`, `apple/**`, `scripts/**` | clipboard watchdog helper + signal handling (C1); `Printer`; `AppearanceSource` + `AppearanceChanged`; `SystemActivity` (wake, network); notch and widget restyle (G1); app icon into the bundle (B1); V1 items on its side (notifications with the signed bundle, widget with real data, notch focus) |
+| **mcp** | `crates/rumomail-mcp/**`, and **only** the `tools` module + tool docs of `crates/rumomail-core/src/mcp.rs` | `list_accounts` reports `connection_kind` and capabilities; unsupported calls answer with the capability's reason; new tools where sensible (`snooze`, `unsnooze`, `mute`, `schedule_send` as guarded Send, `list_outbox`, `list_contacts`, `list_filters`); cleaned snippets; **no** unsubscribe tool, no secrets or app passwords in any result; V1: stdio bridge end to end |
 
-### UI (`crates/romail-app/src/ui/`)
+### UI (`crates/rumomail-app/src/ui/`)
 
 | Owner | Files | Delivers |
 |---|---|---|
@@ -2216,10 +2216,10 @@ reported. Stubs are marked `STUB (<owner>)`.
 
 | Files | Owner |
 |---|---|
-| `crates/romail-app/src/app.rs`, `state.rs`, `main.rs`, `demo.rs`, `lib.rs`, `ui/mod.rs`, `ui/shell.rs`, `integration/**`, `persist.rs`, `format.rs`, `tests/shell.rs`, `tests/e2e_*.rs`, `tests/stack/**`, `tests/support/**`, `crates/romail-app/Cargo.toml`, workspace `Cargo.toml` / `Cargo.lock`, `README.md`, `docs/**` | **integrator only**. UI owners needing a new shell overlay slot, `AppState` field, action routing or a sample-provider method describe it in their report; the integrator wires it. (`demo.rs` is the fake behind view tests: UI owners may add the *minimum* their tests need to it and report it.) |
+| `crates/rumomail-app/src/app.rs`, `state.rs`, `main.rs`, `demo.rs`, `lib.rs`, `ui/mod.rs`, `ui/shell.rs`, `integration/**`, `persist.rs`, `format.rs`, `tests/shell.rs`, `tests/e2e_*.rs`, `tests/stack/**`, `tests/support/**`, `crates/rumomail-app/Cargo.toml`, workspace `Cargo.toml` / `Cargo.lock`, `README.md`, `docs/**` | **integrator only**. UI owners needing a new shell overlay slot, `AppState` field, action routing or a sample-provider method describe it in their report; the integrator wires it. (`demo.rs` is the fake behind view tests: UI owners may add the *minimum* their tests need to it and report it.) |
 | `theme.rs`, `ui/components/**`, `assets/**` | **design** (G1/B1) phase; other UI owners use tokens and components, never colour literals. If no separate design agent runs, the integrator owns them. |
-| `ui/ai_panel.rs`, `ui/ai_panel/*`, `crates/romail-ai/**` | unassigned this round (theme tokens only; integrator for fixes) |
-| `crates/romail-core/**` | shared contract; smallest change, reported |
+| `ui/ai_panel.rs`, `ui/ai_panel/*`, `crates/rumomail-ai/**` | unassigned this round (theme tokens only; integrator for fixes) |
+| `crates/rumomail-core/**` | shared contract; smallest change, reported |
 | `ARCHITECTURE.md` | integrator; owners append corrections to their own sections |
 
 The integrator also owns: registering `ImapProvider` and the demo IMAP
@@ -2247,69 +2247,69 @@ schedule, context bounds and the UI interaction model. Crate layout:
 
 | Piece | Where | Status |
 |---|---|---|
-| Guardrails (verbatim), `CanvasConfig`, canvas MCP profile (`CANVAS_MAIL_TOOLS`, `canvas_verdict`), `CanvasPrincipal`, `CanvasToolHost`, `CanvasMailAction` | `romail_core::canvas` | real |
-| `McpHost::canvas_principal` / `canvas_tools` (defaults `None`) | `romail_core::mcp` | contract |
-| Paths: `canvas/`, `canvas/canvas.db`, `canvas/workspaces/` | `romail_core::config::Paths` | real |
-| Block model, ops, ownership rules | `romail_canvas::{blocks, doc}` | real, tested |
-| `Canvas` trait (UI facade), `CanvasEngine`, events | `romail_canvas::engine` | engine STUB |
-| Store: schema v1, `CanvasStore`, `MemoryCanvasStore` | `romail_canvas::store` | memory real; SQLite STUB |
-| Roder app-server runtime | `romail_canvas::agent::{roder, context, prompt}` | prompt fencing + context fitting real; runtime STUB |
-| `canvas_emit` / `canvas_status` / `canvas_context` | `romail_canvas::tools` | arg mapping real; host STUB |
-| Actions log, schedule, workspaces, markdown fallback | `romail_canvas::{actions, schedule, workspace, markdown}` | real, tested |
-| `FakeCanvas` (scripted agent) | `romail_canvas::fake` | real (view tests, `--demo`) |
-| UI | `romail_app::ui::canvas` (`CanvasGlobal`, `install`, `CanvasView`) | STUB |
-| Keys | `keymap.rs`: `GoToCanvas` `g b`, context `Canvas` (a text-free child of `MailNav` for `romail_core::keys` validation and conflicts), `Canvas*` actions, thread actions bound to `ThreadList \|\| Reader \|\| Canvas` | bound |
+| Guardrails (verbatim), `CanvasConfig`, canvas MCP profile (`CANVAS_MAIL_TOOLS`, `canvas_verdict`), `CanvasPrincipal`, `CanvasToolHost`, `CanvasMailAction` | `rumomail_core::canvas` | real |
+| `McpHost::canvas_principal` / `canvas_tools` (defaults `None`) | `rumomail_core::mcp` | contract |
+| Paths: `canvas/`, `canvas/canvas.db`, `canvas/workspaces/` | `rumomail_core::config::Paths` | real |
+| Block model, ops, ownership rules | `rumomail_canvas::{blocks, doc}` | real, tested |
+| `Canvas` trait (UI facade), `CanvasEngine`, events | `rumomail_canvas::engine` | engine STUB |
+| Store: schema v1, `CanvasStore`, `MemoryCanvasStore` | `rumomail_canvas::store` | memory real; SQLite STUB |
+| Roder app-server runtime | `rumomail_canvas::agent::{roder, context, prompt}` | prompt fencing + context fitting real; runtime STUB |
+| `canvas_emit` / `canvas_status` / `canvas_context` | `rumomail_canvas::tools` | arg mapping real; host STUB |
+| Actions log, schedule, workspaces, markdown fallback | `rumomail_canvas::{actions, schedule, workspace, markdown}` | real, tested |
+| `FakeCanvas` (scripted agent) | `rumomail_canvas::fake` | real (view tests, `--demo`) |
+| UI | `rumomail_app::ui::canvas` (`CanvasGlobal`, `install`, `CanvasView`) | STUB |
+| Keys | `keymap.rs`: `GoToCanvas` `g b`, context `Canvas` (a text-free child of `MailNav` for `rumomail_core::keys` validation and conflicts), `Canvas*` actions, thread actions bound to `ThreadList \|\| Reader \|\| Canvas` | bound |
 
 **MCP server side of the canvas profile (owner engine-items, in
-`romail-mcp`)**: a request whose bearer token is not the user's MCP token
+`rumomail-mcp`)**: a request whose bearer token is not the user's MCP token
 is offered to `McpHost::canvas_principal`; a canvas principal is served even
 when `McpConfig::enabled` is false, `tools/list` returns the allowed mail
 tools plus `canvas_tools().tools()`, every call is decided by
 `canvas_verdict` (never the confirmation broker), one-time codes are always
 redacted, results keep the untrusted-content notice, the audit trail records
-client "Romail Canvas", and after each mail call the server calls
+client "RumoMail Canvas", and after each mail call the server calls
 `CanvasToolHost::record_mail_action` with the receipt's undo actions.
 `canvas_*` calls go to `CanvasToolHost::call`. The integrator implements the
 two `McpHost` methods by delegating to the installed `Canvas`.
 
-**A16 `list_waiting`** (`romail_core::canvas::LIST_WAITING_TOOL`) is a
+**A16 `list_waiting`** (`rumomail_core::canvas::LIST_WAITING_TOOL`) is a
 normal read tool for every MCP client and the canvas agent; it lists
 `MailboxView::Waiting` (21.2).
 
 ### 21.2 Store v7 and engine items (owner engine-items)
 
-`romail-store` migration **v7** (the canvas has its own database and does
+`rumomail-store` migration **v7** (the canvas has its own database and does
 not use it):
 
 | Change | For |
 |---|---|
-| Index for the Waiting view: threads whose newest message is from one of the account's own addresses (`accounts.email` + send-as addresses when known) and older than N days, excluding Trash/Spam, keyset-paged on the usual order. One indexed query; store tests cover the query and paging. `MailboxView::Waiting { older_than_days }` (`romail_core::query`, default `WAITING_DEFAULT_DAYS` = 3) is answered by the stores (today: `Error::unimplemented`, STUB). The demo provider already implements it. | A16 |
-| `outbox.failure TEXT` (`FailureKind` as snake_case; NULL = unknown/pending), read into `PendingMutation::failure` (field exists; `romail-store/src/outbox.rs` writes `None`, STUB). Set by the outbox worker: `Transient` when retries run out on network/429/5xx, `Permanent` on refusal, `MaybeSent` for the plain-SMTP lost final reply (never retried automatically), `StaleTarget` after an unremappable UIDVALIDITY change. | A10, SMTP and UIDVALIDITY leftovers |
+| Index for the Waiting view: threads whose newest message is from one of the account's own addresses (`accounts.email` + send-as addresses when known) and older than N days, excluding Trash/Spam, keyset-paged on the usual order. One indexed query; store tests cover the query and paging. `MailboxView::Waiting { older_than_days }` (`rumomail_core::query`, default `WAITING_DEFAULT_DAYS` = 3) is answered by the stores (today: `Error::unimplemented`, STUB). The demo provider already implements it. | A16 |
+| `outbox.failure TEXT` (`FailureKind` as snake_case; NULL = unknown/pending), read into `PendingMutation::failure` (field exists; `rumomail-store/src/outbox.rs` writes `None`, STUB). Set by the outbox worker: `Transient` when retries run out on network/429/5xx, `Permanent` on refusal, `MaybeSent` for the plain-SMTP lost final reply (never retried automatically), `StaleTarget` after an unremappable UIDVALIDITY change. | A10, SMTP and UIDVALIDITY leftovers |
 | Contacts ranking: a `received_only` flag (or a sent count of 0 joined at query time) and exclusion of addresses seen only in Spam/Trash and of no-reply / notifications / mailer-daemon addresses unless the user wrote to them. | A25 (store side; the composer consumes) |
 | Anything else an engine item needs (UIDVALIDITY remap by Message-ID). | leftovers |
 
 Other engine items: **A2** keep running when the window closes
 (`QuitMode::Explicit`, reopen on Dock/URL/notification, ⌘Q flushes) with the
 app side wired by the integrator and "Open at login" in
-`romail_platform::login_item` (STUB) + palette `ToggleOpenAtLogin`;
+`rumomail_platform::login_item` (STUB) + palette `ToggleOpenAtLogin`;
 **A14** toast text `MailAction::toast_text(&ToastContext)` in
-`romail_core::mutation` (STUB returns `describe()`; the icon and motion are
+`rumomail_core::mutation` (STUB returns `describe()`; the icon and motion are
 motion's); IMAP IDLE without 100 ms wake-ups; one-click unsubscribe refusing
 private-range hosts after DNS resolution and on every redirect; the canvas
 MCP profile (21.1); `list_waiting`; reserved labels (A12) never returned by
 MCP `list_labels` or offered to the canvas (use
-`romail_core::labels::is_reserved_name` and the system-label rules).
+`rumomail_core::labels::is_reserved_name` and the system-label rules).
 
 ### 21.3 Readable mail: the body block model (owner reader)
 
-`romail_core::model::BodyBlock` gained (all `serde`-compatible with stored
+`rumomail_core::model::BodyBlock` gained (all `serde`-compatible with stored
 bodies; old JSON still loads):
 
 | Variant / type | Audit | Meaning |
 |---|---|---|
 | `Table(Box<TableBlock>)` (`header`, `rows`, `align`, `truncated`; caps `TABLE_MAX_COLUMNS` 8, `TABLE_MAX_ROWS` 200, `TABLE_MAX_CELL_CHARS` 500) | R4 | data tables only; layout tables flatten into block flow |
 | `Button { label, link }` | R14 | CTA links drawn as buttons; link sanitised, opened only on click via `is_safe_link` |
-| `Image(Box<ImageBlock>)` (`alt`, `source: Remote{url} / Inline{content_id} / Unknown`, `link`, `width`, `height`) | R6, R7, R19 | nothing is fetched; `cid:` images come from the message's own attachment bytes, decoded off the UI thread with `romail_avatars::decode::decode_bounded` (`DecodeLimits::mail_inline`) |
+| `Image(Box<ImageBlock>)` (`alt`, `source: Remote{url} / Inline{content_id} / Unknown`, `link`, `width`, `height`) | R6, R7, R19 | nothing is fetched; `cid:` images come from the message's own attachment bytes, decoded off the UI thread with `rumomail_avatars::decode::decode_bounded` (`DecodeLimits::mail_inline`) |
 | `Forwarded(Box<ForwardedHeader>)` | R11 | forwarded-header card |
 | `Styled { attrs: BlockAttrs, inner }` (`rtl`, `small`, `muted`, `signature`, `history`, `pull_quote`, `quote_depth`) | R8, R10, R13, R16, R18 | presentation flags; built only with `BodyBlock::styled` (flattens, never nests, never wraps defaults); read with `BodyBlock::parts()` |
 | `BodyBlock::{spans, plain_text}`; `RenderedBody::to_plain_text` | | quoting, AI context, print, rich-text conversion use these |
@@ -2320,7 +2320,7 @@ Other contracts: `RenderOptions { prefer_plain }` +
 `MailService::render_body_with` (default calls `render_body`; Gmail
 overrides it with `mime::render_body_with`, STUB delegating) and
 `ReadingConfig::prefer_plain_text` / `render_options()` for R1;
-`romail_core::links` (`display_label`, `unwrap_redirect`,
+`rumomail_core::links` (`display_label`, `unwrap_redirect`,
 `domain_in_label`, `link_mismatch`, `bare_domain_link`, `MAX_URL_BYTES`;
 pass-through STUBs) shared by the converters and the reader for R3, R15 and
 R17; mail-parser's `full_encoding` feature is on (R9; the reader fixes
@@ -2330,12 +2330,12 @@ parts are rendered from the attachment on expand and their chip is named
 from the inner Subject at parse time. Consumers already handle the new
 variants with plain fallbacks: `richtext.rs`, `print.rs` (block layout is
 the reader's to improve), `reader/body.rs`, `text_input/rich.rs`. The
-fixture corpus `crates/romail-app/tests/fixtures/mail_corpus/` (from the
+fixture corpus `crates/rumomail-app/tests/fixtures/mail_corpus/` (from the
 audit; not yet committed) is adopted and committed by the reader owner.
 
 ### 21.4 Avatars (owner avatars)
 
-Crate `romail-avatars` (no GPUI): `AvatarResolver` (`lookup` non-blocking
+Crate `rumomail-avatars` (no GPUI): `AvatarResolver` (`lookup` non-blocking
 in-memory → `Found(AvatarBitmap)` / `None` / `Pending`; `prefetch`;
 `subscribe` → `AvatarEvent::{Resolved, Invalidated}`; `set_config`;
 `clear`), `AvatarKey { email, bimi_hint }`, `AvatarSlot` with sizes in
@@ -2364,7 +2364,7 @@ frames requested only during the fade), and `Effect` descriptors
 (specular sweep, shimmer, glow, glass; STUB painters). Views animate by
 calling `window.request_animation_frame()` from `render` while something is
 unsettled; keys act on the first frame. A Metal pass, if one is needed, lives
-in `romail_platform::effects` (STUB, `available()` = false) and is presented
+in `rumomail_platform::effects` (STUB, `available()` = false) and is presented
 through GPUI's `surface` element or an AppKit layer; the decision is written
 up in UI_GUIDE (A7). Motion also owns A1 (one shared scrollbar in
 `components/scroll.rs`), A24 glyphs, the A14 toast icon/motion, the context
@@ -2372,11 +2372,11 @@ menu component's look (A6) and the palette visuals.
 
 ### 21.6 Updater (owner updater)
 
-`romail_core::update`: `UpdateConfig` (`[updates]`: `automatically_check`
+`rumomail_core::update`: `UpdateConfig` (`[updates]`: `automatically_check`
 true, `automatically_download` false, `feed_url_override`), `UpdaterStatus`,
 `UpdateHooks::prepare_to_install` (flush drafts and the outbox; `false`
 postpones to quit), `Updater` (`status`, `check_now`, `configure`,
-`can_check`). `romail_platform::updater::{SparkleUpdater (STUB: always
+`can_check`). `rumomail_platform::updater::{SparkleUpdater (STUB: always
 Unavailable), FakeUpdater}`. Palette/menu action `CheckForUpdates`. The
 release work this round is **prepare and dry-run only**: `scripts/release.sh`
 with a `--dry-run` default that never creates a GitHub release, pushes tags,
@@ -2386,18 +2386,18 @@ Sparkle steps in `scripts/bundle.sh`; the Info.plist it writes gets
 stays in the user's login Keychain and is never printed or committed);
 `docs/RELEASE.md`. Local verification uses an appcast served from
 127.0.0.1 and a scratch copy of the bundle with `--demo`, never the user's
-running `dist/Romail.app`.
+running `dist/RumoMail.app`.
 
 ### 21.7 Other cross-crate pieces
 
 | Item | Contract | Owner |
 |---|---|---|
-| A3 `mailto:` | `DeepLink::parse_mailto` in `romail_core::deeplink` (STUB `None`; RFC 6068, to/cc/bcc/subject/body only, same caps and header-injection rules, never sends; add `bcc` to `DeepLink::Compose`); `romail_platform::mail_handler::{is_default, make_default}` (STUB); `mailto` in CFBundleURLSchemes (the updater edits the Info.plist section of `scripts/bundle.sh` on app-items' request); palette `MakeDefaultMailApp` | app-items (composer) |
-| A2 open at login | `romail_platform::login_item::{status, set_enabled}` (STUB); palette `ToggleOpenAtLogin` | engine-items |
+| A3 `mailto:` | `DeepLink::parse_mailto` in `rumomail_core::deeplink` (STUB `None`; RFC 6068, to/cc/bcc/subject/body only, same caps and header-injection rules, never sends; add `bcc` to `DeepLink::Compose`); `rumomail_platform::mail_handler::{is_default, make_default}` (STUB); `mailto` in CFBundleURLSchemes (the updater edits the Info.plist section of `scripts/bundle.sh` on app-items' request); palette `MakeDefaultMailApp` | app-items (composer) |
+| A2 open at login | `rumomail_platform::login_item::{status, set_enabled}` (STUB); palette `ToggleOpenAtLogin` | engine-items |
 | A4 menu bar | actions `ShowAbout`, `HideApp` ⌘H, `HideOthers` ⌥⌘H, `ShowAll`, `Minimize` ⌘M, `Zoom`, `BringAllToFront`, `CheckForUpdates`, `GoToCanvas`, `GoToWaiting`; menus are built in `app.rs` (integrator) from a menu description app-items provides | app-items + integrator |
 | A8 sidebar toggle | `ToggleSidebar` ⌘⌃S; the preference and `visible_panes` change are app-items' (state field via integrator) | app-items |
 | A6 copy link | `CopyThreadLink` (palette; context menus) | app-items |
-| A12 reserved labels | `romail_core::labels::is_reserved_name` + system-label checks everywhere labels are offered (pickers, palette, MCP, canvas) | app-items (UI), engine-items (MCP) |
+| A12 reserved labels | `rumomail_core::labels::is_reserved_name` + system-label checks everywhere labels are offered (pickers, palette, MCP, canvas) | app-items (UI), engine-items (MCP) |
 | A21 Assistant page | shows `GUARDRAILS` and Roder's provider/model list | app-items |
 | R1 setting | `ReadingConfig::prefer_plain_text` in Settings > Reading | app-items (settings) with reader |
 | New `AppConfig` sections | `[reading]`, `[avatars]`, `[canvas]`, `[updates]` | readers: their owners |
@@ -2410,25 +2410,25 @@ overlays and menu items.
 ## 22. Ownership for round 4
 
 One owner per file. Do not edit files you do not own; if you need a change
-elsewhere, keep it minimal, mark it, and report it. `romail-core` is shared:
+elsewhere, keep it minimal, mark it, and report it. `rumomail-core` is shared:
 contract changes are the smallest possible, keep every crate compiling, and
 are reported. Stubs are marked `STUB (<owner>)`.
 
 | Owner | Files (exact paths) | Delivers |
 |---|---|---|
-| **canvas-engine** | `crates/romail-canvas/**`, `crates/romail-core/src/canvas.rs` (with the integrator's review for policy changes), `crates/romail-ai/RODER.md` (app-server notes) | the engine of `docs/CANVAS.md` "Build contract": SQLite store, Roder app-server runtime, `canvas_*` tool host, schedule thread, actions log + undo through `MailService::apply`, context building with OTP redaction, workspace sandboxing (sandbox-exec feasibility), `CanvasEngine` replacing the stubs |
-| **canvas-ui** | `crates/romail-app/src/ui/canvas/**`, `crates/romail-app/tests/canvas.rs` | the Canvas pane (A5, A13 pattern for any side panel): block rendering and editing, slash menu, ask-in-place, keyboard map, past days, empty state with `GUARDRAIL_SUMMARIES`, sidebar row content (rendered by a function list+sidebar calls) |
-| **motion** | `crates/romail-app/src/ui/components/motion/**`, `crates/romail-app/src/ui/components/scroll.rs`, `ui/components/glass.rs`, `ui/components/icon.rs`, `ui/components/toast.rs`, `ui/components/modal.rs`, `ui/components/button.rs`, `ui/components/list_row.rs`, `ui/components/badge.rs`, `ui/components/key_hint.rs`, `ui/components/tooltip.rs`, `ui/components/empty_state.rs`, `ui/components/split.rs`, `ui/components/perf.rs`, `ui/components/mod.rs`, new `ui/components/context_menu.rs`, `crates/romail-app/src/theme.rs`, `crates/romail-app/assets/**`, the palette's visuals in `ui/command_palette/` **view code only** (`render` and styling; behaviour is app-items'), `crates/romail-platform/src/effects/**`, `crates/romail-app/UI_GUIDE.md` (motion and component sections) | A1, A7, A24, A14 icon + motion, A6 menu look, standing alignment rule in shared components, palette motion, Metal decision write-up |
-| **reader** | `crates/romail-app/src/ui/reader.rs`, `crates/romail-app/src/ui/reader/**`, `crates/romail-app/tests/reader.rs`, `crates/romail-app/tests/fixtures/mail_corpus/**`, `crates/romail-gmail/src/mime/render.rs`, `crates/romail-gmail/src/mime/parse.rs`, `crates/romail-imap/src/mime.rs`, `crates/romail-core/src/links.rs`, the `BodyBlock` types in `crates/romail-core/src/model.rs` (reported), `crates/romail-core/src/richtext.rs` (only the round-4 block arms), `crates/romail-platform/src/print.rs` (block layout only) | R1–R20 as accepted, A8 toolbar overflow + back button, A10, A15 |
-| **avatars** | `crates/romail-avatars/**`, `crates/romail-app/src/ui/components/avatar.rs` and any `ui/components/avatar_*.rs` | resolver, sources, cache, decoder; texture LRU and the `Avatar` image path; A18 contact header card (in the contact list header: coordinate the slot with app-items) |
-| **app-items** | `crates/romail-app/src/ui/thread_list.rs`, `ui/thread_list/**`, `ui/sidebar.rs`, `ui/composer.rs`, `ui/composer/**`, `ui/text_input.rs`, `ui/text_input/**`, `ui/settings.rs`, `ui/settings/**`, `ui/accounts.rs`, `ui/onboarding.rs`, `ui/command_palette.rs`, `ui/command_palette/**` (behaviour), `ui/help.rs`, `ui/help/**`, `ui/search.rs`, `ui/search/**`, `ui/ai_panel.rs`, `ui/ai_panel/**`, `ui/a11y.rs`, `crates/romail-core/src/deeplink.rs` (mailto), `crates/romail-platform/src/mail_handler.rs`, `crates/romail-platform/src/urls.rs` (mailto routing), tests `crates/romail-app/tests/{thread_list,composer,text_input,settings,palette_search,chrome,accessibility,ai}.rs` | A3, A4 (menu description; `app.rs` wiring via integrator), A6 (rows, sidebar), A8 sidebar toggle, A9, A11, A12 (UI), A13 (Assistant panel), A17, A19, A20, A21, A22, A23, A25 (UI), leftovers: composer relayout per frame, Assistant strip overlap at 560x420, non-Gmail password label/placeholder |
-| **engine-items** | `crates/romail-store/**` (incl. migration **v7**), `crates/romail-imap/**` except `src/mime.rs`, `crates/romail-gmail/**` except `src/mime/render.rs` and `src/mime/parse.rs`, `crates/romail-mcp/**`, `crates/romail-ai/**` except `RODER.md`, `crates/romail-core/src/mutation.rs` (toast text, `FailureKind`), `crates/romail-core/src/query.rs`, `crates/romail-core/src/unsubscribe.rs`, `crates/romail-platform/src/login_item.rs` | A2 (engine side + login item), A14 text, A16 (store query, MCP + canvas tool), A12 (MCP), canvas MCP profile (21.1), leftovers: IMAP IDLE wake-ups, plain-SMTP duplicate send, unsubscribe private-range hosts, UIDVALIDITY stale outbox |
-| **updater** | `crates/romail-platform/src/updater/**`, `crates/romail-core/src/update.rs`, `scripts/release.sh`, `scripts/bundle.sh` (Sparkle steps and the Info.plist it writes, section 3 of the script; other edits to the script on request), `docs/RELEASE.md`, a new `scripts/appcast/**` if needed | Sparkle 2 facade, release script (dry-run), appcast tooling, local-appcast verification; **no publishing** |
+| **canvas-engine** | `crates/rumomail-canvas/**`, `crates/rumomail-core/src/canvas.rs` (with the integrator's review for policy changes), `crates/rumomail-ai/RODER.md` (app-server notes) | the engine of `docs/CANVAS.md` "Build contract": SQLite store, Roder app-server runtime, `canvas_*` tool host, schedule thread, actions log + undo through `MailService::apply`, context building with OTP redaction, workspace sandboxing (sandbox-exec feasibility), `CanvasEngine` replacing the stubs |
+| **canvas-ui** | `crates/rumomail-app/src/ui/canvas/**`, `crates/rumomail-app/tests/canvas.rs` | the Canvas pane (A5, A13 pattern for any side panel): block rendering and editing, slash menu, ask-in-place, keyboard map, past days, empty state with `GUARDRAIL_SUMMARIES`, sidebar row content (rendered by a function list+sidebar calls) |
+| **motion** | `crates/rumomail-app/src/ui/components/motion/**`, `crates/rumomail-app/src/ui/components/scroll.rs`, `ui/components/glass.rs`, `ui/components/icon.rs`, `ui/components/toast.rs`, `ui/components/modal.rs`, `ui/components/button.rs`, `ui/components/list_row.rs`, `ui/components/badge.rs`, `ui/components/key_hint.rs`, `ui/components/tooltip.rs`, `ui/components/empty_state.rs`, `ui/components/split.rs`, `ui/components/perf.rs`, `ui/components/mod.rs`, new `ui/components/context_menu.rs`, `crates/rumomail-app/src/theme.rs`, `crates/rumomail-app/assets/**`, the palette's visuals in `ui/command_palette/` **view code only** (`render` and styling; behaviour is app-items'), `crates/rumomail-platform/src/effects/**`, `crates/rumomail-app/UI_GUIDE.md` (motion and component sections) | A1, A7, A24, A14 icon + motion, A6 menu look, standing alignment rule in shared components, palette motion, Metal decision write-up |
+| **reader** | `crates/rumomail-app/src/ui/reader.rs`, `crates/rumomail-app/src/ui/reader/**`, `crates/rumomail-app/tests/reader.rs`, `crates/rumomail-app/tests/fixtures/mail_corpus/**`, `crates/rumomail-gmail/src/mime/render.rs`, `crates/rumomail-gmail/src/mime/parse.rs`, `crates/rumomail-imap/src/mime.rs`, `crates/rumomail-core/src/links.rs`, the `BodyBlock` types in `crates/rumomail-core/src/model.rs` (reported), `crates/rumomail-core/src/richtext.rs` (only the round-4 block arms), `crates/rumomail-platform/src/print.rs` (block layout only) | R1–R20 as accepted, A8 toolbar overflow + back button, A10, A15 |
+| **avatars** | `crates/rumomail-avatars/**`, `crates/rumomail-app/src/ui/components/avatar.rs` and any `ui/components/avatar_*.rs` | resolver, sources, cache, decoder; texture LRU and the `Avatar` image path; A18 contact header card (in the contact list header: coordinate the slot with app-items) |
+| **app-items** | `crates/rumomail-app/src/ui/thread_list.rs`, `ui/thread_list/**`, `ui/sidebar.rs`, `ui/composer.rs`, `ui/composer/**`, `ui/text_input.rs`, `ui/text_input/**`, `ui/settings.rs`, `ui/settings/**`, `ui/accounts.rs`, `ui/onboarding.rs`, `ui/command_palette.rs`, `ui/command_palette/**` (behaviour), `ui/help.rs`, `ui/help/**`, `ui/search.rs`, `ui/search/**`, `ui/ai_panel.rs`, `ui/ai_panel/**`, `ui/a11y.rs`, `crates/rumomail-core/src/deeplink.rs` (mailto), `crates/rumomail-platform/src/mail_handler.rs`, `crates/rumomail-platform/src/urls.rs` (mailto routing), tests `crates/rumomail-app/tests/{thread_list,composer,text_input,settings,palette_search,chrome,accessibility,ai}.rs` | A3, A4 (menu description; `app.rs` wiring via integrator), A6 (rows, sidebar), A8 sidebar toggle, A9, A11, A12 (UI), A13 (Assistant panel), A17, A19, A20, A21, A22, A23, A25 (UI), leftovers: composer relayout per frame, Assistant strip overlap at 560x420, non-Gmail password label/placeholder |
+| **engine-items** | `crates/rumomail-store/**` (incl. migration **v7**), `crates/rumomail-imap/**` except `src/mime.rs`, `crates/rumomail-gmail/**` except `src/mime/render.rs` and `src/mime/parse.rs`, `crates/rumomail-mcp/**`, `crates/rumomail-ai/**` except `RODER.md`, `crates/rumomail-core/src/mutation.rs` (toast text, `FailureKind`), `crates/rumomail-core/src/query.rs`, `crates/rumomail-core/src/unsubscribe.rs`, `crates/rumomail-platform/src/login_item.rs` | A2 (engine side + login item), A14 text, A16 (store query, MCP + canvas tool), A12 (MCP), canvas MCP profile (21.1), leftovers: IMAP IDLE wake-ups, plain-SMTP duplicate send, unsubscribe private-range hosts, UIDVALIDITY stale outbox |
+| **updater** | `crates/rumomail-platform/src/updater/**`, `crates/rumomail-core/src/update.rs`, `scripts/release.sh`, `scripts/bundle.sh` (Sparkle steps and the Info.plist it writes, section 3 of the script; other edits to the script on request), `docs/RELEASE.md`, a new `scripts/appcast/**` if needed | Sparkle 2 facade, release script (dry-run), appcast tooling, local-appcast verification; **no publishing** |
 
 ### Integrator only
 
 | Files | Notes |
 |---|---|
-| `crates/romail-app/src/app.rs`, `state.rs`, `main.rs`, `demo.rs`, `demo/**`, `lib.rs`, `ui/mod.rs`, `ui/shell.rs`, `keymap.rs`, `integration/**`, `persist.rs`, `format.rs`, `startup.rs`, `brand.rs`, `tests/shell.rs`, `tests/e2e_*.rs`, `tests/stack/**`, `tests/support/**`, `crates/romail-app/Cargo.toml`, workspace `Cargo.toml` / `Cargo.lock`, `README.md`, `ARCHITECTURE.md`, `docs/CANVAS.md`, `docs/AUDIT.md` | Owners needing a pane (`Pane::Canvas`), an overlay slot, an `AppState` field, action routing, a menu item, a key, a dependency or a demo-provider method describe it in their report; the integrator wires it. `keymap.rs` already has every round-4 action and default key (section 21.7, CANVAS.md section 6); new keys go through the integrator. Owners may add the *minimum* their tests need to `demo.rs` and report it. |
-| `crates/romail-core/**` not listed above | shared contract; smallest change, reported |
-| `crates/romail-platform/**` not listed above, `apple/**` | integrator (fixes only this round) |
+| `crates/rumomail-app/src/app.rs`, `state.rs`, `main.rs`, `demo.rs`, `demo/**`, `lib.rs`, `ui/mod.rs`, `ui/shell.rs`, `keymap.rs`, `integration/**`, `persist.rs`, `format.rs`, `startup.rs`, `brand.rs`, `tests/shell.rs`, `tests/e2e_*.rs`, `tests/stack/**`, `tests/support/**`, `crates/rumomail-app/Cargo.toml`, workspace `Cargo.toml` / `Cargo.lock`, `README.md`, `ARCHITECTURE.md`, `docs/CANVAS.md`, `docs/AUDIT.md` | Owners needing a pane (`Pane::Canvas`), an overlay slot, an `AppState` field, action routing, a menu item, a key, a dependency or a demo-provider method describe it in their report; the integrator wires it. `keymap.rs` already has every round-4 action and default key (section 21.7, CANVAS.md section 6); new keys go through the integrator. Owners may add the *minimum* their tests need to `demo.rs` and report it. |
+| `crates/rumomail-core/**` not listed above | shared contract; smallest change, reported |
+| `crates/rumomail-platform/**` not listed above, `apple/**` | integrator (fixes only this round) |

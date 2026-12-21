@@ -1,4 +1,4 @@
-// Renders the word "Romail" in the system font to a transparent PNG.
+// Renders the word "RumoMail" in the system font to a transparent PNG.
 //
 //   swift wordmark.swift <out.png> <point-size> <scale> <hex-colour>
 //
@@ -22,7 +22,7 @@ let colour = NSColor(
 
 let font = NSFont.systemFont(ofSize: CGFloat(size), weight: .semibold)
 let text = NSAttributedString(
-    string: "Romail",
+    string: "RumoMail",
     attributes: [.font: font, .foregroundColor: colour, .kern: -0.01 * size])
 let bounds = text.size()
 let height = (size * 1.25).rounded(.up)

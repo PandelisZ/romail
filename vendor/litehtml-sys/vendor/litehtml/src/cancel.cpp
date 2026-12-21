@@ -1,4 +1,4 @@
-// Romail patch: see include/litehtml/cancel.h.
+// RumoMail patch: see include/litehtml/cancel.h.
 
 #include "cancel.h"
 #include <atomic>

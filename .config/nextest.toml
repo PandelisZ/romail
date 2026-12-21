@@ -17,9 +17,9 @@ failure-output = "immediate-final"
 # - the two Gmail tests: behave differently on Linux (not yet understood).
 default-filter = """
 not (
-    (binary_id(romail-canvas::injection) & test(=injected_instructions_meet_the_guardrails_romail_controls))
-  | (binary_id(romail-gmail::engine) & test(=server_changes_merge_with_pending_local_changes))
-  | (binary_id(romail-gmail::resilience) & test(=an_overdue_scheduled_send_whose_answer_was_lost_is_not_repeated))
+    (binary_id(rumomail-canvas::injection) & test(=injected_instructions_meet_the_guardrails_rumomail_controls))
+  | (binary_id(rumomail-gmail::engine) & test(=server_changes_merge_with_pending_local_changes))
+  | (binary_id(rumomail-gmail::resilience) & test(=an_overdue_scheduled_send_whose_answer_was_lost_is_not_repeated))
 )
 """
 
@@ -30,4 +30,4 @@ fail-fast = false
 retries = 2
 slow-timeout = { period = "30s", terminate-after = 4 }
 failure-output = "immediate-final"
-default-filter = "not binary_id(romail-platform::appkit_main_thread)"
+default-filter = "not binary_id(rumomail-platform::appkit_main_thread)"

@@ -4,10 +4,10 @@
 #   scripts/appcast/verify-local-update.sh [--sign <identity>] [--keep]
 #                                          [--skip-build] [--interactive]
 #
-# Builds the updater harness (crates/romail-platform/examples/
-# updater_harness.rs, which runs romail_platform::updater::SparkleUpdater
+# Builds the updater harness (crates/rumomail-platform/examples/
+# updater_harness.rs, which runs rumomail_platform::updater::SparkleUpdater
 # inside a minimal AppKit app), bundles it twice with the vendored Sparkle
-# signed exactly as scripts/bundle.sh signs Romail:
+# signed exactly as scripts/bundle.sh signs RumoMail:
 #
 #   0.2.0-test (build 200)  installed into a scratch "Applications" folder
 #   0.2.1-test (build 201)  zipped, EdDSA-signed, listed in an appcast
@@ -27,7 +27,7 @@
 #
 # The EdDSA key used here is a throwaway pair generated for the run (never
 # the release key in the login Keychain). The harness has its own bundle
-# identifier (sh.roder.romail.updaterharness): Romail's defaults, data and
+# identifier (com.rumomail.app.updaterharness): RumoMail's defaults, data and
 # Keychain items are never touched, and the real app is never launched.
 # Everything (server, processes, scratch folder, the harness's defaults and
 # caches, its LaunchServices registration) is removed on exit unless
@@ -41,9 +41,9 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=sparkle.sh
 source "$ROOT/scripts/appcast/sparkle.sh"
 
-HARNESS_ID="sh.roder.romail.updaterharness"
-HARNESS_EXE="romail-updater-harness"
-APP_NAME="RomailUpdaterHarness"
+HARNESS_ID="com.rumomail.app.updaterharness"
+HARNESS_EXE="rumomail-updater-harness"
+APP_NAME="RumoMailUpdaterHarness"
 SIGN=""
 KEEP=0
 BUILD_HARNESS=1
@@ -63,7 +63,7 @@ if [[ -z "$SIGN" ]]; then
     [[ -n "$SIGN" ]] || SIGN="-"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/romail-update-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rumomail-update-test.XXXXXX")"
 SERVER_PID=""
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 cleanup() {
@@ -88,7 +88,7 @@ trap cleanup EXIT INT TERM
 
 # ---- harness binary ----------------------------------------------------------------
 if [[ "$BUILD_HARNESS" == 1 ]]; then
-    (cd "$ROOT" && cargo build --release -p romail-platform --example updater_harness)
+    (cd "$ROOT" && cargo build --release -p rumomail-platform --example updater_harness)
 fi
 HARNESS_BIN="$ROOT/target/release/examples/updater_harness"
 [[ -x "$HARNESS_BIN" ]] || { echo "verify-local-update: $HARNESS_BIN is missing" >&2; exit 1; }
@@ -143,14 +143,14 @@ make_bundle() { # <dir> <version> <build> <mode>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>RomailUpdaterHarnessLog</key><string>$LOG</string>
-    <key>RomailUpdaterHarnessMode</key><string>$mode</string>
-    <key>RomailUpdaterHarnessTimeout</key><string>90</string>
+    <key>RumoMailUpdaterHarnessLog</key><string>$LOG</string>
+    <key>RumoMailUpdaterHarnessMode</key><string>$mode</string>
+    <key>RumoMailUpdaterHarnessTimeout</key><string>90</string>
 </dict>
 </plist>
 PLIST_END
-    # The production feed in Info.plist, as in Romail; the test overrides it
-    # with ROMAIL_UPDATE_FEED_URL (the facade's validated override).
+    # The production feed in Info.plist, as in RumoMail; the test overrides it
+    # with RUMOMAIL_UPDATE_FEED_URL (the facade's validated override).
     sparkle_plist "$app/Contents/Info.plist" "$SPARKLE_DEFAULT_FEED" "$TEST_PUBLIC_KEY" false
     sparkle_embed "$app"
     local ts="--timestamp=none"
@@ -221,7 +221,7 @@ wait_for() { # <pattern> <seconds>
 }
 
 run_old() {
-    ROMAIL_UPDATE_FEED_URL="$FEED" "$INSTALL/$APP_NAME.app/Contents/MacOS/$HARNESS_EXE" \
+    RUMOMAIL_UPDATE_FEED_URL="$FEED" "$INSTALL/$APP_NAME.app/Contents/MacOS/$HARNESS_EXE" \
         >>"$WORK/harness.stdout" 2>&1 &
 }
 

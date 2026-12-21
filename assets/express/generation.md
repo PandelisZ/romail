@@ -1,4 +1,4 @@
-# Romail Express B — generated assets
+# RumoMail Express B — generated assets
 
 Make the action tangible. Choose a physical object a reader could pick up. Show the precise detail that connects it to the action. Keep the orange silhouette strong at 300 px wide.
 

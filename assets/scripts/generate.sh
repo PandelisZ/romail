@@ -27,7 +27,7 @@ set -euo pipefail
 
 name="$1"; prompt="$2"; out="$3"; ref="${4:-}"
 mkdir -p "$out"
-work="$(mktemp -d "${TMPDIR:-/tmp}/romail-gen.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/rumomail-gen.XXXXXX")"
 
 {
     echo "Use your built-in image generation tool to create exactly one image, then copy the resulting PNG file into the current working directory as $name.png. Do not write code, do not draw it with scripts, do not run any other commands. Reply with the file name only."

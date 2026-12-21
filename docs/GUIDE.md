@@ -1,6 +1,6 @@
-# Romail guide
+# RumoMail guide
 
-[Back to Romail](../README.md) · [Gmail setup](#use-it-with-gmail) · [Keyboard shortcuts](#keys) · [Limitations](#limitations)
+[Back to RumoMail](../README.md) · [Gmail setup](#use-it-with-gmail) · [Keyboard shortcuts](#keys) · [Limitations](#limitations)
 
 ## Use it with Gmail
 
@@ -8,10 +8,10 @@
 
 1. Turn on 2-Step Verification for the Google account, then create an app
    password at <https://myaccount.google.com/apppasswords>.
-2. In Romail: add an account, enter the address and the 16-letter app
+2. In RumoMail: add an account, enter the address and the 16-letter app
    password (spaces are fine).
 
-Romail tests the connection before it saves anything and names what is
+RumoMail tests the connection before it saves anything and names what is
 wrong: wrong password, an ordinary password where an app password is
 needed, IMAP switched off (by you, or by a Workspace administrator), server
 unreachable, or a certificate that cannot be trusted. Connections are
@@ -27,8 +27,8 @@ would be, and blocking a sender still works locally.
 
 ### With the Gmail API and your own OAuth client
 
-Romail ships no Google credentials. You create an OAuth client in your own
-Google Cloud project and give Romail its id and secret:
+RumoMail ships no Google credentials. You create an OAuth client in your own
+Google Cloud project and give RumoMail its id and secret:
 
 1. Open <https://console.cloud.google.com/>, create a project.
 2. *APIs & Services → Library*: enable the **Gmail API**.
@@ -42,7 +42,7 @@ Google Cloud project and give Romail its id and secret:
    after seven days).
 4. *APIs & Services → Credentials → Create credentials → OAuth client ID*,
    application type **Desktop app**. Copy the client id and client secret.
-5. Give them to Romail in one of three ways:
+5. Give them to RumoMail in one of three ways:
    - in the app: Settings (`cmd-,`) → Accounts, or the first-run screen;
    - in `~/Library/Application Support/Romail/config.toml`:
 
@@ -51,21 +51,21 @@ Google Cloud project and give Romail its id and secret:
      client_id = "1234-abc.apps.googleusercontent.com"
      client_secret = "GOCSPX-..."
      ```
-   - in the environment: `ROMAIL_GOOGLE_CLIENT_ID`,
-     `ROMAIL_GOOGLE_CLIENT_SECRET`.
-6. Add an account. Your browser opens Google's consent page; Romail listens
+   - in the environment: `RUMOMAIL_GOOGLE_CLIENT_ID`,
+     `RUMOMAIL_GOOGLE_CLIENT_SECRET`.
+6. Add an account. Your browser opens Google's consent page; RumoMail listens
    on `127.0.0.1` for the answer (PKCE, loopback redirect). Refresh tokens go
    to the macOS Keychain, never to a file or the log.
 
 ## AI with Roder
 
 Install [Roder](https://roder.sh) and sign it in to a model provider.
-Romail looks for the binary at `~/.local/bin/roder`, then on `$PATH`; set
-`[ai] roder_path` (or `ROMAIL_RODER_PATH`) for another place and `[ai] model`
-(or `ROMAIL_AI_MODEL`) to pick a model. `cmd-j` opens the panel; without
+RumoMail looks for the binary at `~/.local/bin/roder`, then on `$PATH`; set
+`[ai] roder_path` (or `RUMOMAIL_RODER_PATH`) for another place and `[ai] model`
+(or `RUMOMAIL_AI_MODEL`) to pick a model. `cmd-j` opens the panel; without
 Roder it explains what is missing.
 
-Mail is untrusted input. Romail runs `roder exec` in an empty temporary
+Mail is untrusted input. RumoMail runs `roder exec` in an empty temporary
 directory with approvals denied and no bypass mode, and passes mail text
 inside delimiters that mark it as data. One-time codes are redacted before
 any text reaches Roder.
@@ -100,8 +100,8 @@ token of a run in progress can call a tool (each run gets its own, revoked
 when the run ends); the per-session token Roder starts with is for tool
 discovery only, and the file that carries it is deleted once Roder has
 connected. Where macOS `sandbox-exec` works, the agent's shell cannot read
-Romail's data directory, run or copy Romail's own app (the running bundle,
-`/Applications/Romail.app`, `~/Applications/Romail.app`), start apps
+RumoMail's data directory, run or copy RumoMail's own app (the running bundle,
+`/Applications/RumoMail.app`, `~/Applications/RumoMail.app`), start apps
 through LaunchServices or `launchctl`, send Apple events, or read the
 clipboard (where a copied one-time code may sit). Without Roder the Canvas
 says what is missing. Turn it off in Settings > Assistant.
@@ -118,11 +118,11 @@ unless you enable them. The 34 tools cover reading, search, labels, drafts
 and sending, snooze, mute, the outbox, scheduled sends, filters and
 contacts.
 The settings page offers ready-made client snippets for the HTTP endpoint
-and for the `romail-mcp` stdio bridge inside the app bundle.
+and for the `rumomail-mcp` stdio bridge inside the app bundle.
 
 ## Notifications, codes, widget
 
-- **Notifications** arrive for new mail that reached the inbox while Romail
+- **Notifications** arrive for new mail that reached the inbox while RumoMail
   was running (never for the first download), with Archive, Mark as Read and
   Reply actions. Per-account and per-label rules, quiet hours and a per-sync
   limit are in Settings → Notifications. macOS asks for permission when the
@@ -130,7 +130,7 @@ and for the `romail-mcp` stdio bridge inside the app bundle.
 - **One-time codes** in new mail are copied to the clipboard (marked as
   concealed, so clipboard managers skip them, and cleared after a while if
   the clipboard still holds the code; a small helper process clears it even
-  if Romail crashes or is killed first), shown in a popup under the notch (or
+  if RumoMail crashes or is killed first), shown in a popup under the notch (or
   at the top of the screen on Macs without one), and announced with a
   notification that does not contain the code unless you ask for that.
   `cmd-shift-v` copies the last code again. Codes are never logged, never
@@ -146,7 +146,7 @@ and for the `romail-mcp` stdio bridge inside the app bundle.
   Sparkle (Settings > General > Updates; also Check for Updates… in the app
   menu and the palette). Downloading automatically is off by default. The bare binary and the demo say why updates are off.
 - **Widget**: after `scripts/bundle.sh` and one launch of the app from
-  `/Applications` (or `scripts/bundle.sh --register`), "Romail" appears in
+  `/Applications` (or `scripts/bundle.sh --register`), "RumoMail" appears in
   the widget gallery in small, medium and large sizes.
 
 ## Keys
@@ -186,9 +186,9 @@ which also shows them. The essentials:
 ## Try it without a Google account: demo mode
 
 ```sh
-cargo run --release -p romail-app -- --demo
+cargo run --release -p rumomail-app -- --demo
 # or
-open dist/Romail.app --args --demo
+open dist/RumoMail.app --args --demo
 ```
 
 Demo mode starts a mock Gmail API server and a mock IMAP/SMTP server inside
@@ -201,14 +201,14 @@ tomorrow morning, a refused send waiting in the Outbox (Retry sends it), two
 Gmail filters and newsletters that can be unsubscribed from. The Canvas
 (`g b`, first row of the sidebar) shows today's briefing of the demo mail:
 written by Roder when it is installed, otherwise a scripted briefing that
-says "Demo briefing" at the top (`ROMAIL_DEMO_CANVAS=scripted` or `agent`
+says "Demo briefing" at the top (`RUMOMAIL_DEMO_CANVAS=scripted` or `agent`
 chooses). Nothing leaves the machine apart from Roder's calls to its model.
 Its data lives in a `demo` folder inside the data directory and is rebuilt on
 every start, separately from your real cache.
 
 | Option | Effect |
 | --- | --- |
-| `--demo-threads <N>` (or `ROMAIL_DEMO_THREADS`) | Conversations per account, default 300 |
+| `--demo-threads <N>` (or `RUMOMAIL_DEMO_THREADS`) | Conversations per account, default 300 |
 | `--demo-code-after <S>` | Deliver a sign-in code mail after S seconds, to see the code popup |
 | `--mcp` | Turn the MCP server on for this run |
 | `--data-dir <DIR>` | Keep the database and settings somewhere else |
@@ -239,7 +239,7 @@ every start, separately from your real cache.
   from the message. "Load remote images" (on by default) lets that view
   fetch the sender's images over HTTPS without cookies, which tells the
   sender when and where the mail was opened; turn it off to block them.
-  To make moving through your mail instant, Romail gets the next few
+  To make moving through your mail instant, RumoMail gets the next few
   conversations ready while you read; for those it fetches only images
   the mail gives a real size (never tracking pixels), and none at all when
   "Load remote images" is off. Getting a conversation ready does not mark
@@ -257,16 +257,16 @@ every start, separately from your real cache.
   at once; older mail follows in the background (a year by default, per
   account in Settings, with pause and "everything"). Mail older than the
   chosen range is found through search, which also asks the server.
-- Snooze and send later are kept by Romail: a snoozed conversation carries
-  a `Romail/Snoozed` label on the server and comes back when Romail runs at
-  or after its time; a scheduled message leaves when Romail runs at or
-  after its time. With Romail closed, neither happens.
+- Snooze and send later are kept by RumoMail: a snoozed conversation carries
+  a `Romail/Snoozed` label on the server and comes back when RumoMail runs at
+  or after its time; a scheduled message leaves when RumoMail runs at or
+  after its time. With RumoMail closed, neither happens.
 - The MIME code is not one module: reading differs by source (the Gmail
   API returns a parsed JSON tree, IMAP returns BODYSTRUCTURE and raw
   parts), so each backend has its own reader on the same parser
-  (`mail-parser`) and the same header rules in `romail-core`. Building
+  (`mail-parser`) and the same header rules in `rumomail-core`. Building
   outgoing mail and sanitising and rendering HTML exist once
-  (`romail-gmail`) and serve both.
+  (`rumomail-gmail`) and serve both.
 - Accessibility: the window has a macOS accessibility tree (VoiceOver,
   Accessibility Inspector, Voice Control). Readable and operable: the
   sidebar, the conversation list (each row says unread/starred state,
@@ -275,7 +275,7 @@ every start, separately from your real cache.
   fields and buttons, search, the command palette, pickers, settings,
   the shortcuts list, adding an account and the first-run screens. New
   mail and every notice in the window are spoken; when a one-time code is
-  copied, Romail says that a code was copied, never the code. Limits: no
+  copied, RumoMail says that a code was copied, never the code. Limits: no
   context menus through accessibility (use the palette, `cmd-k`); a link
   in a message is offered as a link for its whole paragraph; formatting
   inside the message editor is not described; the notch popup is not in
@@ -284,19 +284,19 @@ every start, separately from your real cache.
   person.
 - Drafts made in another Gmail client can be edited and sent (`Edit draft`
   in the conversation, or `enter` in Drafts); their formatting is reduced to
-  plain text when they are saved from Romail.
+  plain text when they are saved from RumoMail.
 - The window can be as small as 560 x 400. Below about 1000 points wide it
   shows fewer panes (the one with keyboard focus and what fits beside it);
   `tab` / `shift-tab`, `enter` and `escape` move between them.
 - Rich text is bold, italic, underline, strikethrough, links, lists, quotes
   and code; no inline images, fonts or colours.
-- The widget refreshes when Romail writes a new snapshot; with Romail closed
+- The widget refreshes when RumoMail writes a new snapshot; with RumoMail closed
   it shows the last state.
 - A change that the server keeps refusing is given up after 15 minutes and
   8 attempts, undone locally and listed in the Outbox with Retry and
   Discard. Being offline or rate-limited never gives up.
 - Protection against sending a message twice after a lost answer relies on
-  Gmail keeping the Message-ID Romail sets and finding it by
+  Gmail keeping the Message-ID RumoMail sets and finding it by
   `rfc822msgid:` search; this was only checked against the mock server.
 - Mail nested more than 256 HTML elements deep is shown as plain text.
 - One-click unsubscribe is sent only to `https` targets, without cookies,
@@ -309,7 +309,7 @@ every start, separately from your real cache.
   its mail to the Archive folder first; snooze and mute move messages
   between folders, so a message's original folder is not remembered.
 - On a plain SMTP server, if the answer to a send is lost after the server
-  may already have accepted the message, Romail does not retry by itself:
+  may already have accepted the message, RumoMail does not retry by itself:
   the Outbox marks it "may have been sent" and offers "Send again" (Gmail
   files the sent copy itself, which the retry finds).
 - The Canvas needs Roder. Its shell commands start in the page's workspace
@@ -317,14 +317,14 @@ every start, separately from your real cache.
   a command can still `cd` elsewhere with the user's permissions, and if
   `sandbox-exec` cannot start, Roder runs without the sandbox. Apart from
   the rules above the sandbox allows by default, so a signed copy of
-  Romail somewhere it does not know about (another folder, a disk image)
+  RumoMail somewhere it does not know about (another folder, a disk image)
   can still be started; Keychain scoping keeps such a copy away from the
   user's secrets. The run token itself lives in Roder's memory; a shell
   that obtained it would still act only inside that run, recorded and
   undoable. The guardrails are kept deliberately simple (no confirmation
   steps).
-- Keychain items belong to the data directory. A real (non-demo) Romail
-  started with another `--data-dir` or `ROMAIL_DATA_DIR` does not see the
+- Keychain items belong to the data directory. A real (non-demo) RumoMail
+  started with another `--data-dir` or `RUMOMAIL_DATA_DIR` does not see the
   sign-ins of the default directory and asks to sign in again there.
 - BIMI logos found through DNS are shown for the sender's domain without
   checking the message's DMARC result (the message model does not keep

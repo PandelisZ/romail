@@ -1,0 +1,81 @@
+[package]
+name = "rumomail-app"
+description = "RumoMail: the GPUI application"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rumomail"
+path = "src/main.rs"
+
+[features]
+# Compile the Metal shaders when the renderer starts instead of at build time.
+# Build-time compilation needs Xcode's separately downloaded "Metal Toolchain"
+# component (`xcodebuild -downloadComponent MetalToolchain`), which is not
+# installed on the build machine. With it installed, build with
+# `--no-default-features` to embed a precompiled metallib (faster cold start).
+default = ["runtime-shaders"]
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+# `rumomail --screenshot <path>`: render the window's own scene to a PNG (no
+# screen-recording permission needed). Uses GPUI's `render_to_image`, which
+# only exists behind its `test-support` feature, so it is opt-in:
+#   cargo run -p rumomail-app --features screenshot -- --demo --screenshot out.png
+screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# Process start time for the cold-start trace (`startup.rs`).
+libc = "0.2"
+rumomail-core.workspace = true
+rumomail-store.workspace = true
+# `mock`: the in-process Gmail server behind `rumomail --demo` and the tests.
+rumomail-gmail = { workspace = true, features = ["mock"] }
+# IMAP + SMTP backend; `mock` brings the in-process mock servers `--demo` uses.
+rumomail-imap = { workspace = true, features = ["mock"] }
+rumomail-ai.workspace = true
+rumomail-mcp.workspace = true
+rumomail-learn.workspace = true
+rumomail-platform.workspace = true
+# Round 4: the canvas engine (ui/canvas) and avatars (ui/components/avatar*).
+rumomail-canvas.workspace = true
+rumomail-avatars.workspace = true
+# Full-HTML mail layout (litehtml) for "Show emails as designed".
+rumomail-html.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+anyhow.workspace = true
+# `data:` URIs for the inline images of full-HTML mail (reader/designed.rs).
+base64.workspace = true
+# Names of the remote-image cache files (full HTML).
+sha2.workspace = true
+url.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+# `current_text_system`: the large-mail measurement (tests/reader.rs, V2)
+# lays text out with CoreText, as the app does, not with the no-op shaper.
+gpui_platform = { workspace = true, features = ["text-system"] }
+tempfile.workspace = true
+# The official MCP SDK as the *client* in the end-to-end MCP test.
+rmcp.workspace = true
+tokio.workspace = true
+ureq.workspace = true

@@ -5192,13 +5192,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-ai"
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rumomail-ai"
 version = "0.2.6"
 dependencies = [
  "async-channel",
  "libc",
  "parking_lot 0.13.0",
- "romail-core",
+ "rumomail-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -5209,7 +5227,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-app"
+name = "rumomail-app"
 version = "0.2.6"
 dependencies = [
  "anyhow",
@@ -5223,17 +5241,17 @@ dependencies = [
  "libc",
  "parking_lot 0.13.0",
  "rmcp",
- "romail-ai",
- "romail-avatars",
- "romail-canvas",
- "romail-core",
- "romail-gmail",
- "romail-html",
- "romail-imap",
- "romail-learn",
- "romail-mcp",
- "romail-platform",
- "romail-store",
+ "rumomail-ai",
+ "rumomail-avatars",
+ "rumomail-canvas",
+ "rumomail-core",
+ "rumomail-gmail",
+ "rumomail-html",
+ "rumomail-imap",
+ "rumomail-learn",
+ "rumomail-mcp",
+ "rumomail-platform",
+ "rumomail-store",
  "serde",
  "serde_json",
  "sha2",
@@ -5250,7 +5268,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-avatars"
+name = "rumomail-avatars"
 version = "0.2.6"
 dependencies = [
  "async-channel",
@@ -5262,8 +5280,8 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot 0.13.0",
  "resvg",
- "romail-core",
  "roxmltree",
+ "rumomail-core",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5277,7 +5295,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-canvas"
+name = "rumomail-canvas"
 version = "0.2.6"
 dependencies = [
  "async-channel",
@@ -5285,8 +5303,8 @@ dependencies = [
  "libc",
  "parking_lot 0.13.0",
  "rand 0.10.5",
- "romail-ai",
- "romail-core",
+ "rumomail-ai",
+ "rumomail-core",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5299,7 +5317,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-core"
+name = "rumomail-core"
 version = "0.2.6"
 dependencies = [
  "async-channel",
@@ -5314,7 +5332,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-gmail"
+name = "rumomail-gmail"
 version = "0.2.6"
 dependencies = [
  "async-channel",
@@ -5327,8 +5345,8 @@ dependencies = [
  "parking_lot 0.13.0",
  "percent-encoding",
  "rand 0.10.5",
- "romail-core",
- "romail-gmail",
+ "rumomail-core",
+ "rumomail-gmail",
  "scraper",
  "security-framework",
  "serde",
@@ -5344,7 +5362,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-html"
+name = "rumomail-html"
 version = "0.2.6"
 dependencies = [
  "litehtml",
@@ -5354,7 +5372,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-imap"
+name = "rumomail-imap"
 version = "0.2.6"
 dependencies = [
  "async-channel",
@@ -5365,8 +5383,8 @@ dependencies = [
  "parking_lot 0.13.0",
  "rand 0.10.5",
  "rcgen",
- "romail-core",
- "romail-imap",
+ "rumomail-core",
+ "rumomail-imap",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -5381,13 +5399,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-learn"
+name = "rumomail-learn"
 version = "0.2.6"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
- "romail-core",
- "romail-store",
+ "rumomail-core",
+ "rumomail-store",
  "serde",
  "serde_json",
  "tempfile",
@@ -5395,14 +5413,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-mcp"
+name = "rumomail-mcp"
 version = "0.2.6"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
  "parking_lot 0.13.0",
  "rmcp",
- "romail-core",
+ "rumomail-core",
  "serde",
  "serde_json",
  "sha2",
@@ -5417,7 +5435,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-platform"
+name = "rumomail-platform"
 version = "0.2.6"
 dependencies = [
  "async-channel",
@@ -5432,7 +5450,7 @@ dependencies = [
  "objc2-user-notifications",
  "parking_lot 0.13.0",
  "regex",
- "romail-core",
+ "rumomail-core",
  "security-framework",
  "serde",
  "serde_json",
@@ -5444,36 +5462,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "romail-store"
+name = "rumomail-store"
 version = "0.2.6"
 dependencies = [
  "criterion",
  "parking_lot 0.13.0",
- "romail-core",
+ "rumomail-core",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
-]
-
-[[package]]
-name = "roxmltree"
-version = "0.21.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
-dependencies = [
- "memchr",
-]
-
-[[package]]
-name = "rsqlite-vfs"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
-dependencies = [
- "thiserror 2.0.21",
 ]
 
 [[package]]

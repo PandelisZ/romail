@@ -1,6 +1,6 @@
-# Contributing to Romail
+# Contributing to RumoMail
 
-Thanks for helping. Romail is a native macOS mail client in Rust and
+Thanks for helping. RumoMail is a native macOS mail client in Rust and
 [GPUI](https://github.com/zed-industries/gpui). Read `ARCHITECTURE.md`
 first: it is the contract between the crates, and its rules are enforced in
 review.
@@ -14,8 +14,8 @@ review.
 ```sh
 cargo build --workspace
 cargo test --workspace          # unit, view and end-to-end tests (mock servers)
-cargo run -p romail-app -- --demo   # the app on demo data in its own data folder
-scripts/bundle.sh               # dist/Romail.app (ad-hoc signed)
+cargo run -p rumomail-app -- --demo   # the app on demo data in its own data folder
+scripts/bundle.sh               # dist/RumoMail.app (ad-hoc signed)
 ```
 
 ## Rules that every change keeps

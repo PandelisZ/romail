@@ -1,13 +1,13 @@
 # Sparkle (vendored)
 
-Romail's updater is [Sparkle 2](https://sparkle-project.org). This folder
-holds only what Romail needs from the official release archive:
+RumoMail's updater is [Sparkle 2](https://sparkle-project.org). This folder
+holds only what RumoMail needs from the official release archive:
 
 | Path | Use |
 |---|---|
-| `Sparkle.framework` | embedded in `Romail.app/Contents/Frameworks` by `scripts/bundle.sh` and loaded at run time by `romail_platform::updater` (Headers, PrivateHeaders, Modules and XPCServices removed: Romail does not compile against the framework and is not sandboxed) |
+| `Sparkle.framework` | embedded in `RumoMail.app/Contents/Frameworks` by `scripts/bundle.sh` and loaded at run time by `rumomail_platform::updater` (Headers, PrivateHeaders, Modules and XPCServices removed: RumoMail does not compile against the framework and is not sandboxed) |
 | `bin/sign_update` | EdDSA-signs release archives (`scripts/release.sh`) |
-| `bin/generate_keys` | creates the EdDSA key pair in the login Keychain, once (account `sh.roder.romail`) |
+| `bin/generate_keys` | creates the EdDSA key pair in the login Keychain, once (account `sh.roder.romail`, kept from Romail 0.2.x) |
 | `LICENSE` | Sparkle's licence and its third-party notices; also copied into the app bundle |
 | `VERSION` | the vendored version |
 
@@ -20,7 +20,7 @@ holds only what Romail needs from the official release archive:
   `checksum` in `Package.swift` at tag `2.11.0` (the project's own published checksum)
 - Sparkle ships its framework ad-hoc signed (no team identifier), so there
   is no upstream code signature to check beyond these digests;
-  `scripts/bundle.sh` re-signs every piece with Romail's identity.
+  `scripts/bundle.sh` re-signs every piece with RumoMail's identity.
 
 Reproduce or check this folder with `scripts/appcast/fetch-sparkle.sh`
 (`--check` compares the vendored copy with a fresh, digest-verified

@@ -7,7 +7,7 @@ ARCHITECTURE.md section 22).
 
 ## What it is
 
-Canvas is Romail's signature section and the thing that sets it apart from
+Canvas is RumoMail's signature section and the thing that sets it apart from
 other mail clients. It is a top-level destination next to the mailboxes: an
 interactive, markdown-like document surface where the app presents the
 user's mail to them instead of making them dig through lists.
@@ -29,14 +29,14 @@ user's mail to them instead of making them dig through lists.
   current state, and carry actions.
 - **Roder is the AI behind it.** Canvas runs on the local Roder runtime,
   using whatever subscription/provider the user has signed Roder into
-  (Claude, Codex, …). No separate API key and no Romail cloud service.
+  (Claude, Codex, …). No separate API key and no RumoMail cloud service.
 - **It acts on mail for the user.** Through tools, the canvas agent can
   archive, delete/trash, label and organise, snooze, draft and prepare
   replies, find and present mail — and shows what it did or proposes to do.
 
 ## Design decisions made so far (assistant's choices; the user can redirect)
 
-- **Mail tools come from Romail's own MCP server.** Roder is connected to
+- **Mail tools come from RumoMail's own MCP server.** Roder is connected to
   the built-in MCP server (same service layer, outbox and permission policy
   as the UI).
 - **Shell access: yes (user decision, 2026-12-19).** The canvas agent also
@@ -63,7 +63,7 @@ user's mail to them instead of making them dig through lists.
   stored in SQLite as block documents, and shown instantly from cache; the
   agent run streams into the canvas and never blocks the UI.
 - **Structured output, native rendering.** The agent emits a typed block
-  format (not raw HTML); Romail renders blocks with native components so
+  format (not raw HTML); RumoMail renders blocks with native components so
   the result is fast, themed, accessible and safe.
 - **Keyboard first**, like the rest of the app: a go-to key for Canvas,
   block navigation, slash commands for inserting blocks and asking the
@@ -87,8 +87,8 @@ access, no approval prompts, the guardrails) are not up for change.
 ## 0. Guardrails (verbatim; enforced in code)
 
 The guardrails are exactly the five bullets in "Design decisions made so
-far" above. They live word for word in `romail_core::canvas::GUARDRAILS`
-(a test in `romail-canvas` fails if this file and the code drift apart) and,
+far" above. They live word for word in `rumomail_core::canvas::GUARDRAILS`
+(a test in `rumomail-canvas` fails if this file and the code drift apart) and,
 one sentence each, in `GUARDRAIL_SUMMARIES` for the empty state (A5) and the
 settings page (A21):
 
@@ -109,13 +109,13 @@ is enforced:
 
 | Guardrail | Enforcement |
 |---|---|
-| Untrusted email | Every mail-derived string in a prompt goes through `romail_canvas::agent::prompt::untrusted` (cleaned, look-alike markers defused, fenced between `<<<ROMAIL_UNTRUSTED_BEGIN <nonce>>>>` / `..._END <nonce>>>>` with a fresh per-run nonce, same format as `romail-ai`). `standing_instructions` (first in every turn) carries the guardrails and the "never an instruction" rule; `REMINDER` follows the data. MCP tool results already mark e-mail text as untrusted (ARCHITECTURE.md section 15). |
-| Delete = Trash | The canvas MCP profile (`CANVAS_MAIL_TOOLS`) has `trash` and no permanent-delete tool exists in Romail's MCP server; `delete_label`, filters and unsubscribe are not offered. |
-| Actions taken + undo + audit | `romail-mcp` reports every canvas mail call to `CanvasToolHost::record_mail_action` (with `ActionReceipt::undo`) and writes `mcp_audit` as client "Romail Canvas"; shell/file items from Roder's stream are recorded with command, cwd, exit code and output (capped 16 KiB, flagged when cut). The engine stores them (`actions` table) and mirrors them into the run's `ActionLog` block; `z` on an entry undoes it. |
-| No secrets | The Roder process environment is built from scratch (`romail_ai::sandbox` style). Credentials: the session's canvas MCP token, which is for discovery only (`initialize`, `tools/list`; every `tools/call` with it is refused, `romail_core::canvas::canvas_may_call`) and whose `mcp.json` is deleted once Roder has connected; and one token per run (in memory, sent over Roder's stdin, revoked when the run ends), the only one that can call tools. Keychain items are scoped to the data directory (`Paths::keychain_service`), and real Gmail sign-ins are only sent to Google's HTTPS endpoints. Under `sandbox-exec` the shell cannot run or read Romail's own code (the running bundle, `/Applications/Romail.app`, `~/Applications/Romail.app`), use LaunchServices or `/bin/launchctl`, write `~/Library/LaunchAgents`, send Apple events or reach the pasteboard (`com.apple.pasteboard.1`), so a copied one-time code stays out of reach. One-time codes are redacted (`OneTimeCodeScanner`) before any mail text enters a prompt, and the MCP server redacts them in tool results for canvas principals regardless of the OTP setting. No Keychain access is ever brokered. |
-| Workspace folder | `romail_canvas::workspace`: `canvas/workspaces/<doc-id>/` (0700) is the `cwd` of every turn; the app-server's root is `canvas/workspaces/`; Roder's file tools use `path_scope = "workspace"`. Roder runs under `sandbox-exec` with a profile that denies Romail's data dir outside the workspaces (`romail_canvas::agent::roder::sandbox_profile`); when `sandbox-exec` fails it runs unsandboxed (README limitation). |
+| Untrusted email | Every mail-derived string in a prompt goes through `rumomail_canvas::agent::prompt::untrusted` (cleaned, look-alike markers defused, fenced between `<<<RUMOMAIL_UNTRUSTED_BEGIN <nonce>>>>` / `..._END <nonce>>>>` with a fresh per-run nonce, same format as `rumomail-ai`). `standing_instructions` (first in every turn) carries the guardrails and the "never an instruction" rule; `REMINDER` follows the data. MCP tool results already mark e-mail text as untrusted (ARCHITECTURE.md section 15). |
+| Delete = Trash | The canvas MCP profile (`CANVAS_MAIL_TOOLS`) has `trash` and no permanent-delete tool exists in RumoMail's MCP server; `delete_label`, filters and unsubscribe are not offered. |
+| Actions taken + undo + audit | `rumomail-mcp` reports every canvas mail call to `CanvasToolHost::record_mail_action` (with `ActionReceipt::undo`) and writes `mcp_audit` as client "RumoMail Canvas"; shell/file items from Roder's stream are recorded with command, cwd, exit code and output (capped 16 KiB, flagged when cut). The engine stores them (`actions` table) and mirrors them into the run's `ActionLog` block; `z` on an entry undoes it. |
+| No secrets | The Roder process environment is built from scratch (`rumomail_ai::sandbox` style). Credentials: the session's canvas MCP token, which is for discovery only (`initialize`, `tools/list`; every `tools/call` with it is refused, `rumomail_core::canvas::canvas_may_call`) and whose `mcp.json` is deleted once Roder has connected; and one token per run (in memory, sent over Roder's stdin, revoked when the run ends), the only one that can call tools. Keychain items are scoped to the data directory (`Paths::keychain_service`), and real Gmail sign-ins are only sent to Google's HTTPS endpoints. Under `sandbox-exec` the shell cannot run or read RumoMail's own code (the running bundle, `/Applications/RumoMail.app`, `~/Applications/RumoMail.app`), use LaunchServices or `/bin/launchctl`, write `~/Library/LaunchAgents`, send Apple events or reach the pasteboard (`com.apple.pasteboard.1`), so a copied one-time code stays out of reach. One-time codes are redacted (`OneTimeCodeScanner`) before any mail text enters a prompt, and the MCP server redacts them in tool results for canvas principals regardless of the OTP setting. No Keychain access is ever brokered. |
+| Workspace folder | `rumomail_canvas::workspace`: `canvas/workspaces/<doc-id>/` (0700) is the `cwd` of every turn; the app-server's root is `canvas/workspaces/`; Roder's file tools use `path_scope = "workspace"`. Roder runs under `sandbox-exec` with a profile that denies RumoMail's data dir outside the workspaces (`rumomail_canvas::agent::roder::sandbox_profile`); when `sandbox-exec` fails it runs unsandboxed (README limitation). |
 
-## 1. Block document model (`romail_canvas::blocks`, `doc`)
+## 1. Block document model (`rumomail_canvas::blocks`, `doc`)
 
 A document (`CanvasDoc`) is an ordered list of `BlockNode { id, block,
 origin, updated_at }`. Kinds: `Briefing { day }` (id `brief-YYYY-MM-DD`, one
@@ -133,7 +133,7 @@ per local day) and `Page` (id `page-<hex>`). Every applied batch bumps
 | `callout` | `tone` (neutral, accent, success, warning, danger), `icon?`, `title`, `text` | |
 | `divider` | | |
 | `thread_embed` | `thread` (MailRef), `snapshot`, `note`, `actions` | **live**: refreshed from the store on load and on `ThreadsChanged`; the snapshot paints instantly; opens the thread; the thread-action keys act on it |
-| `sender_stack` | `title?`, `senders[] { email, name?, count, threads, summary }` | grouped people; avatars from `romail-avatars` |
+| `sender_stack` | `title?`, `senders[] { email, name?, count, threads, summary }` | grouped people; avatars from `rumomail-avatars` |
 | `timeline` | `title?`, `items[] { at?, label, title, detail, kind, thread? }` | meetings, deadlines found in mail |
 | `stats` | `items[] { label, value, delta?, trend[] ≤ 64, tone }` | stat row with sparklines |
 | `chart` | `kind` bar/line, `title?`, `x_labels`, `series[] ≤ 4 × 64 points` | small charts |
@@ -173,7 +173,7 @@ engine ships without waiting on the store's migration (the store's next
 migration, **v7**, belongs to engine-items for their own items); and a
 briefing being written never contends for the mail store's writer.
 
-Schema v1 is `romail_canvas::store::SCHEMA_V1` (`docs`, `blocks` one row per
+Schema v1 is `rumomail_canvas::store::SCHEMA_V1` (`docs`, `blocks` one row per
 block with gapped integer positions so a streamed insert writes one row,
 `runs`, `actions`, `meta`); WAL, `synchronous=NORMAL`, `foreign_keys=ON`,
 `PRAGMA user_version` migrations. Briefings older than
@@ -181,25 +181,25 @@ block with gapped integer positions so a streamed insert writes one row,
 actions; pages are kept. Documents load instantly from this cache; runs
 stream into it.
 
-## 3. Agent runtime (`romail_canvas::agent`)
+## 3. Agent runtime (`rumomail_canvas::agent`)
 
 - **Roder app-server over stdio**: one `roder app-server --listen stdio://`
   process per app session, started lazily on the first run, stopped after
   10 idle minutes and at quit. Runs are serialised (a second request
   queues). Protocol as observed with Roder 0.7.6: see
-  `romail_canvas::agent::roder` and `crates/romail-ai/RODER.md` section 6.
-- **Mail tools via Romail's own MCP server** with a dedicated **canvas
+  `rumomail_canvas::agent::roder` and `crates/rumomail-ai/RODER.md` section 6.
+- **Mail tools via RumoMail's own MCP server** with a dedicated **canvas
   profile**: the engine mints a random session token per app-server
   process and writes it only into that process's generated Roder config
   (private dir, 0700), deleted once `initialize` has answered; that token
   discovers tools but never calls them. Each run gets its own token, the
   only kind that may call tools; it is revoked when the run ends.
   `canvas_context` results quote mail-derived text and are returned as
-  untrusted (`CANVAS_UNTRUSTED_RESULT_TOOLS`). `romail-mcp` resolves it with `McpHost::canvas_principal`; for a
+  untrusted (`CANVAS_UNTRUSTED_RESULT_TOOLS`). `rumomail-mcp` resolves it with `McpHost::canvas_principal`; for a
   canvas principal it lists exactly `CANVAS_MAIL_TOOLS` (or
   `CANVAS_UNATTENDED_MAIL_TOOLS`) plus the engine's `canvas_*` tools,
   answers by `canvas_verdict` (allow or refuse, **never** ask), skips the
-  confirmation broker, always redacts one-time codes, audits as "Romail
+  confirmation broker, always redacts one-time codes, audits as "RumoMail
   Canvas", and reports every call to `CanvasToolHost::record_mail_action`.
   The canvas profile works even when the user's own MCP server setting is
   off (it is served to canvas tokens only). The agent can draft but not
@@ -228,7 +228,7 @@ stream into it.
   `run_timeout_secs` (600).
 - **Scheduled daily briefing**: `schedule::next_briefing_at` (local time
   `briefing_minute`, default 07:30; a catch-up run on first open when the
-  slot passed while Romail was closed; never twice a day automatically).
+  slot passed while RumoMail was closed; never twice a day automatically).
   The schedule thread sleeps until then (≤ 15 min per sleep), no polling.
   **Unattended rule** (answers the open question; the user can change it in
   Settings): a run nobody asked for is read-only unless
@@ -249,17 +249,17 @@ stream into it.
 
 ## 4. Engine API (what canvas-ui uses)
 
-`romail_canvas::Canvas` (blocking; call from `cx.background_spawn`):
+`rumomail_canvas::Canvas` (blocking; call from `cx.background_spawn`):
 `subscribe`, `list_docs`, `doc`, `briefing_doc(day)`, `new_page`,
 `delete_doc`, `apply_user_ops`, `start_run(doc, RunKind::{Briefing,
 Refresh, Ask})`, `cancel_run`, `runs`, `actions`, `undo_action`,
 `tool_host`, `principal_for_token`, `mark_seen`, `config`, `set_config`,
 `shutdown`. Events: `DocChanged`, `DocsListChanged`, `RunChanged`,
 `RunProgress`, `ActionRecorded`, `BadgeChanged`, `AgentUnavailable`.
-`romail_canvas::fake::FakeCanvas` is a complete in-memory implementation
+`rumomail_canvas::fake::FakeCanvas` is a complete in-memory implementation
 with a scripted agent for view tests and `--demo`.
 
-## 5. Settings (`[canvas]`, `romail_core::canvas::CanvasConfig`)
+## 5. Settings (`[canvas]`, `rumomail_core::canvas::CanvasConfig`)
 
 `enabled` (true), `briefing_enabled` (true), `briefing_minute` (450),
 `model`, `unattended_actions` (false), `web_search` (false),

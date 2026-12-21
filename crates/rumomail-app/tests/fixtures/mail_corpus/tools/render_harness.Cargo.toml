@@ -1,0 +1,26 @@
+# Scratch crate manifest for render_harness.rs: copy both into an empty
+# folder (as Cargo.toml and src/main.rs) and point /path/to/rumomail at your
+# checkout.
+[package]
+name = "corpus-shots"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rumomail-app = { path = "/path/to/rumomail/crates/rumomail-app" }
+rumomail-gmail = { path = "/path/to/rumomail/crates/rumomail-gmail", features = ["mock"] }
+rumomail-core = { path = "/path/to/rumomail/crates/rumomail-core" }
+gpui = { git = "https://github.com/zed-industries/gpui.git", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", features = ["test-support"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui.git", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", features = ["font-kit", "test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

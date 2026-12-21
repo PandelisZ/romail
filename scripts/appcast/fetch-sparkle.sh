@@ -9,13 +9,13 @@
 # GitHub reports for the release asset; the Swift-package zip of the same
 # release is pinned too and is checked against the `checksum` in that
 # tag's Package.swift when you bump the version), and copies only what
-# Romail needs:
+# RumoMail needs:
 #
 #   vendor/sparkle/Sparkle.framework   minus Headers, PrivateHeaders,
-#                                      Modules (Romail loads it at run time
+#                                      Modules (RumoMail loads it at run time
 #                                      and does not compile against it) and
 #                                      XPCServices (only sandboxed apps use
-#                                      them; Romail is not sandboxed)
+#                                      them; RumoMail is not sandboxed)
 #   vendor/sparkle/bin/sign_update     EdDSA-signs release archives
 #   vendor/sparkle/bin/generate_keys   creates the key pair in the login
 #                                      Keychain (once)
@@ -23,7 +23,7 @@
 #
 # Sparkle ships its framework ad-hoc signed (no team): there is no
 # upstream code signature to verify beyond the archive digest, and
-# scripts/bundle.sh re-signs every piece with Romail's identity.
+# scripts/bundle.sh re-signs every piece with RumoMail's identity.
 #
 # --check re-extracts into a temporary directory and compares it with the
 # vendored copy (exit 1 on any difference).

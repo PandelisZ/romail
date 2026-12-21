@@ -1,0 +1,50 @@
+[package]
+name = "rumomail-gmail"
+description = "Google OAuth, Gmail REST client, MIME, sync engine and mock Gmail server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# The in-process mock Gmail + OAuth HTTP server used by tests and `rumomail --demo`.
+mock = []
+
+[lints]
+workspace = true
+
+[dependencies]
+rumomail-core.workspace = true
+async-channel.workspace = true
+base64.workspace = true
+chrono.workspace = true
+# Names the DOM node type that `scraper` exposes (already in the lockfile via scraper).
+ego-tree = "0.11"
+# The parser behind `scraper` (same version, already in the lockfile): driven
+# directly so hostile HTML can be fed in chunks and abandoned (mime/render.rs).
+html5ever = "0.40"
+mail-builder.workspace = true
+mail-parser.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tiny_http.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[dev-dependencies]
+# Self dev-dependency: turns the `mock` feature on for this crate's own tests
+# (unit and integration) without requiring `--features mock` on the command line.
+rumomail-gmail = { workspace = true, features = ["mock"] }
+tempfile.workspace = true

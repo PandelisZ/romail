@@ -14,7 +14,7 @@
 set -euo pipefail
 
 A="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/romail-assets.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rumomail-assets.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 what="${1:-all}"
 
@@ -88,7 +88,7 @@ build_icon() {
     magick "$WORK/mask-a.png" -alpha extract "$WORK/mask.png"
     magick "$WORK/rim-a.png" -alpha extract "$WORK/rim.png"
 
-    local paper="$A/app-icon/Romail.icon/Assets/paper.png"
+    local paper="$A/app-icon/RumoMail.icon/Assets/paper.png"
     magick "$paper" -modulate 84,100 "$WORK/dark.png"
     build_icon_variant "$paper" "$A/app-icon/AppIcon-1024.png" 60
     build_icon_variant "$WORK/dark.png" "$A/app-icon/AppIcon-dark-1024.png" 32
@@ -117,7 +117,7 @@ build_brand() {
             # Mark alone, 64 pt.
             rsvg-convert -w $(( 64 * scale )) -h $(( 64 * scale )) "$svg" -o "$WORK/mark.png"
             magick "$WORK/mark.png" -define webp:lossless=true -define webp:method=6 "$A/brand/logo-mark${stem}${suffix}.webp"
-            # Wordmark: mark (32 pt) + "Romail" (22 pt semibold), 32 pt tall.
+            # Wordmark: mark (32 pt) + "RumoMail" (22 pt semibold), 32 pt tall.
             h=$(( 32 * scale ))
             rsvg-convert -w "$h" -h "$h" "$svg" -o "$WORK/wm-mark.png"
             swift "$A/scripts/wordmark.swift" "$WORK/wm-text.png" 22 "$scale" "$ink"

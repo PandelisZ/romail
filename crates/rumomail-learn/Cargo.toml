@@ -1,0 +1,25 @@
+[package]
+name = "rumomail-learn"
+description = "RumoMail learns from what the user does: the activity recorder, the heartbeat, pattern detectors, suggestions and Markdown memory"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# No GPUI, no SQLite: the store is reached through `rumomail_core::learn::
+# LearningStore` and `MailStore`, Roder through `rumomail_core::ai::AiEngine`.
+[dependencies]
+rumomail-core.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# A real in-memory mail cache for the tests (testkit messages).
+rumomail-store.workspace = true
+tempfile.workspace = true

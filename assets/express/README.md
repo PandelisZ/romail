@@ -1,4 +1,4 @@
-# Romail Express B
+# RumoMail Express B
 
 Use the ten-line wordmark in `marks/express-black.svg` or `marks/express-paper.svg`.
 The compact variant omits the lines. The app keeps its existing paper envelope.

@@ -1,4 +1,4 @@
-# The only way to publish a Romail release, and the only workflow that uses
+# The only way to publish a RumoMail release, and the only workflow that uses
 # a Mac. Start it from the Actions tab or with:
 #
 #   gh workflow run release.yml -f version=0.2.6
@@ -61,7 +61,7 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: 0
         run: |
           cargo nextest run --workspace --profile release
-          cargo test -p romail-platform --test appkit_main_thread
+          cargo test -p rumomail-platform --test appkit_main_thread
           cargo test --workspace --doc
       - name: Vendored Sparkle matches upstream
         run: scripts/appcast/fetch-sparkle.sh --check
