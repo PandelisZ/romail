@@ -899,6 +899,12 @@ impl Theme {
         ]
     }
 
+    /// The shadow a sliding pane's edge casts on the content beside it, at
+    /// full speed (`ui/components/motion/slide`).
+    pub fn shadow_edge(&self) -> Hsla {
+        hsla(0., 0., 0., if self.dark { 0.75 } else { 0.26 })
+    }
+
     /// A shortcut-hint badge: lifted just off whatever it overlaps. No
     /// inner highlight (its fill is the text colour).
     pub fn shadow_badge(&self) -> Vec<BoxShadow> {

@@ -1382,6 +1382,7 @@ impl Render for AiPanel {
                             .gap(space::S2)
                             .children(crate::ui::chrome::leading_controls(
                                 crate::ui::shell::Pane::AiPanel,
+                                space::S2,
                                 cx,
                             ))
                             .child(Icon::new(IconName::Sparkles).color(theme.accent))

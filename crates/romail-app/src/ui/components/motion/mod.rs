@@ -36,6 +36,7 @@
 pub mod effects;
 pub mod flourish;
 pub mod palette;
+pub mod slide;
 
 pub use effects::{Effect, GlassOverlay, Sweep, glow};
 pub use flourish::{Flourish, FlourishIcon};
@@ -136,6 +137,15 @@ impl SpringConfig {
     pub const GLIDE: SpringConfig = SpringConfig {
         stiffness: 900.0,
         damping: 60.0,
+        mass: 1.0,
+    };
+    /// A pane sliding in or out (the sidebar, the assistant): quick and
+    /// just under critical damping (ζ ≈ 0.91), so it lands firmly with no
+    /// visible overshoot (under 0.2%): 60% in ~75 ms, 99% in ~225 ms, at
+    /// rest in ~340 ms.
+    pub const PANE: SpringConfig = SpringConfig {
+        stiffness: 640.0,
+        damping: 46.0,
         mass: 1.0,
     };
 }
@@ -250,6 +260,10 @@ impl Animated {
     }
     pub fn target(&self) -> f32 {
         self.spring.target()
+    }
+    /// Units per second, signed.
+    pub fn velocity(&self) -> f32 {
+        self.spring.velocity()
     }
     pub fn is_settled(&self) -> bool {
         self.spring.is_settled()
@@ -606,6 +620,7 @@ mod tests {
             SpringConfig::BOUNCY,
             SpringConfig::LIQUID,
             SpringConfig::GLIDE,
+            SpringConfig::PANE,
         ] {
             let mut spring = Spring::new(0.0, config);
             spring.set_target(1.0);

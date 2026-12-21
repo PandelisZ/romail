@@ -47,6 +47,7 @@ use crate::ui::ai_panel::{AiCommand, AiPanel};
 use crate::ui::canvas::{CanvasView, CanvasViewEvent};
 use crate::ui::command_palette::CommandPalette;
 use crate::ui::components::modal::modal_layer;
+use crate::ui::components::motion::{self, slide::PaneSlide};
 use crate::ui::components::perf::PerfMonitor;
 use crate::ui::components::shortcut_hints;
 use crate::ui::components::toast::{self, Toast, ToastStack};
@@ -249,6 +250,13 @@ pub struct Shell {
     last_pane: Pane,
     /// Whether the assistant panel was on screen at the last draw.
     ai_shown: bool,
+    /// The sidebar column sliding in and out (`ui/components/motion/slide`).
+    sidebar_slide: PaneSlide,
+    /// The assistant panel sliding in and out.
+    ai_slide: PaneSlide,
+    /// The window width and the panes at the last frame: a change of either
+    /// beside a pane's own is a re-layout, which snaps instead of sliding.
+    motion_layout: Option<(f32, Vec<Pane>)>,
     overlay: Option<ActiveOverlay>,
     toasts: Entity<ToastStack>,
     /// The live region spoken announcements go through (`a11y::announce`).
@@ -385,6 +393,9 @@ impl Shell {
             _canvas_subscriptions: Vec::new(),
             last_pane: Pane::ThreadList,
             ai_shown: false,
+            sidebar_slide: PaneSlide::new(),
+            ai_slide: PaneSlide::new(),
+            motion_layout: None,
             overlay: None,
             toasts,
             announcer,
@@ -1497,6 +1508,42 @@ impl Shell {
 
     // ---- rendering ----
 
+    /// Follow this frame's layout with the sliding panes (the sidebar
+    /// column, the assistant): a pane that comes or goes while nothing else
+    /// about the layout changes (the user's toggle) slides; the first frame,
+    /// a resize or a re-arranged narrow window snap. Asks for the next frame
+    /// only while one moves.
+    fn update_motion(&mut self, shown: &[Pane], window: &mut Window, cx: &mut Context<Self>) {
+        let now = motion::now(cx);
+        let prefs = motion::prefs(cx);
+        let width = f32::from(window.viewport_size().width);
+        let previous = self.motion_layout.replace((width, shown.to_vec()));
+        let without = |panes: &[Pane], pane: Pane| -> Vec<Pane> {
+            panes.iter().copied().filter(|p| *p != pane).collect()
+        };
+        // Whether, `pane` aside, the layout is the last frame's.
+        let steady = |pane: Pane| {
+            previous.as_ref().is_some_and(|(last_width, last)| {
+                *last_width == width && without(last, pane) == without(shown, pane)
+            })
+        };
+        let content = without(shown, Pane::Sidebar);
+        let sidebar_stable = steady(Pane::Sidebar) && !content.is_empty();
+        self.sidebar_slide
+            .follow(shown.contains(&Pane::Sidebar), sidebar_stable, now, prefs);
+        // The assistant slides beside the reader or the canvas (alone in a
+        // narrow window it is the whole content: no slide).
+        let beside = shown.contains(&Pane::Reader) || shown.contains(&Pane::Canvas);
+        let ai_stable = steady(Pane::AiPanel) && beside;
+        self.ai_slide
+            .follow(shown.contains(&Pane::AiPanel), ai_stable, now, prefs);
+        let sidebar_moving = self.sidebar_slide.advance(now, prefs);
+        let ai_moving = self.ai_slide.advance(now, prefs);
+        if sidebar_moving || ai_moving {
+            window.request_animation_frame();
+        }
+    }
+
     fn render_statusbar(
         &self,
         window: &Window,
@@ -1682,26 +1729,32 @@ impl Shell {
     /// the title bar where it lies ([`crate::ui::chrome`]). Nothing here
     /// paints the window itself: what the sidebar and chrome leave
     /// translucent shows the blurred desktop.
-    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_body(&self, shown: &[Pane], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let mail = self.has_accounts(cx);
-        let shown = if mail {
-            self.panes_shown(window, cx)
+        let now = motion::now(cx);
+        // The column is drawn while it slides out, too.
+        let sidebar_column = mail && self.sidebar_slide.visible();
+        let sidebar_frame = self.sidebar_slide.frame(now).filter(|_| sidebar_column);
+        let sidebar_progress = if sidebar_column {
+            self.sidebar_slide.progress()
         } else {
-            Vec::new()
+            0.
         };
-        let sidebar_column = shown.contains(&Pane::Sidebar);
-        // Without the sidebar column the leftmost pane carries the window
-        // controls. Full-screen windows have no traffic lights to leave
-        // room for, and Windows draws its caption above the panes.
+        // Without the sidebar column at rest the leftmost pane carries the
+        // window controls (beside the column while it slides). Full-screen
+        // windows have no traffic lights to leave room for, and Windows
+        // draws its caption above the panes.
         let lights = !cfg!(windows) && !window.is_fullscreen();
         crate::ui::chrome::set(
             crate::ui::chrome::WindowChrome {
-                leading: if sidebar_column {
+                leading: if sidebar_column && sidebar_frame.is_none() {
                     None
                 } else {
-                    shown.first().copied()
+                    shown.iter().copied().find(|pane| *pane != Pane::Sidebar)
                 },
+                sidebar: sidebar_progress,
+                sidebar_target: shown.contains(&Pane::Sidebar),
                 lights,
                 ai_open: self.ai_open,
             },
@@ -1710,7 +1763,7 @@ impl Shell {
         let statusbar = self.render_statusbar(window, cx);
         if !sidebar_column {
             let panes = if mail {
-                self.render_panes(window, cx)
+                self.render_panes(shown, cx)
             } else {
                 // Onboarding: an empty title bar, room for the traffic
                 // lights, above the welcome.
@@ -1731,6 +1784,9 @@ impl Shell {
                 .child(statusbar)
                 .into_any_element();
         }
+        // While the column slides, the strip's buttons hand over with the
+        // leading pane's (`chrome::leading_controls`).
+        let strip_controls = crate::ui::chrome::handover_opacity(sidebar_progress);
         let sidebar = div()
             .size_full()
             .flex()
@@ -1745,6 +1801,7 @@ impl Shell {
                     .child(
                         crate::ui::chrome::controls()
                             .gap(space::S0_5)
+                            .when(sidebar_frame.is_some(), |el| el.opacity(strip_controls))
                             .child(crate::ui::chrome::compose_button("sidebar-compose"))
                             .child(
                                 IconButton::new("sidebar-hide", IconName::Sidebar)
@@ -1755,7 +1812,7 @@ impl Shell {
             )
             .child(div().flex_1().min_h_0().child(self.sidebar_element()));
         // Alone in a narrow window the sidebar is the content.
-        if shown.len() == 1 {
+        if shown == [Pane::Sidebar] {
             return div()
                 .size_full()
                 .flex()
@@ -1774,7 +1831,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.render_panes(window, cx)),
+                    .child(self.render_panes(shown, cx)),
             )
             .child(statusbar);
         SplitPane::new(
@@ -1784,6 +1841,8 @@ impl Shell {
             sidebar,
             content,
         )
+        .fixed_selector("sidebar-column")
+        .reveal(sidebar_frame)
         .into_any_element()
     }
 
@@ -1803,40 +1862,33 @@ impl Shell {
 
     /// The panes of the content column, right of the sidebar column (which
     /// [`Self::render_body`] draws).
-    fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.panes_shown(window, cx);
+    fn render_panes(&self, shown: &[Pane], cx: &mut Context<Self>) -> AnyElement {
         let has = |pane: Pane| shown.contains(&pane);
+        // The assistant is drawn while it slides out, too.
+        let ai_frame = self.ai_slide.frame(motion::now(cx));
+        let ai_split = |main: AnyElement, ai: AnyElement| {
+            SplitPane::new("ai-split", &self.ai_split, FixedSide::End, main, ai)
+                .fixed_selector("ai-column")
+                .reveal(ai_frame)
+                .into_any_element()
+        };
         // Built right to left: each fixed-width pane splits off what is
         // left, and the reader (or, without it, the last pane) flexes.
         let mut rest: Option<AnyElement> = None;
-        if has(Pane::AiPanel) {
+        if has(Pane::AiPanel) || self.ai_slide.visible() {
             rest = Some(self.ai_panel.clone().into_any_element());
         }
         if has(Pane::Canvas)
             && let Some(canvas) = &self.canvas
         {
             rest = Some(match rest {
-                Some(ai) => SplitPane::new(
-                    "ai-split",
-                    &self.ai_split,
-                    FixedSide::End,
-                    canvas.clone(),
-                    ai,
-                )
-                .into_any_element(),
+                Some(ai) => ai_split(canvas.clone().into_any_element(), ai),
                 None => canvas.clone().into_any_element(),
             });
         }
         if has(Pane::Reader) {
             rest = Some(match rest {
-                Some(ai) => SplitPane::new(
-                    "ai-split",
-                    &self.ai_split,
-                    FixedSide::End,
-                    self.reader.clone(),
-                    ai,
-                )
-                .into_any_element(),
+                Some(ai) => ai_split(self.reader.clone().into_any_element(), ai),
                 None => self.reader.clone().into_any_element(),
             });
         }
@@ -1909,6 +1961,13 @@ impl Render for Shell {
             });
         }
         let theme = Theme::get(cx).clone();
+        let shown = if self.has_accounts(cx) {
+            self.panes_shown(window, cx)
+        } else {
+            Vec::new()
+        };
+        self.update_motion(&shown, window, cx);
+        let body = self.render_body(&shown, window, cx);
         shortcut_hints::set_covered(window, self.overlay.is_some(), cx);
         let overlay = self.overlay.as_ref().map(|overlay| {
             let shell = cx.weak_entity();
@@ -2255,7 +2314,7 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(theme.font_ui.clone())
             .text_size(text::BASE)
-            .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
+            .child(div().flex_1().min_h_0().child(body))
             .child(self.announcer.clone())
             .children(overlay)
             // The contact sheet: above any overlay (it opens from the

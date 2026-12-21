@@ -703,7 +703,9 @@ fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) 
     assert!(hidden(cx));
     assert!(!shown(&shell, cx).contains(&Pane::Sidebar));
 
-    // Back with its twin in the list's top row.
+    // Back with its twin in the list's top row, once the sidebar has slid
+    // out of its way.
+    settle_slide(cx);
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
@@ -721,4 +723,18 @@ fn the_sidebar_hides_from_its_title_strip_and_its_menu(cx: &mut TestAppContext) 
     assert!(hidden(cx));
     keys(cx, "cmd-ctrl-s");
     assert!(!hidden(cx));
+}
+
+/// Let a sidebar or assistant slide finish: frames 100 ms apart until the
+/// spring is at rest (tests have no frame loop; the clock moves only when
+/// told to).
+fn settle_slide(cx: &mut VisualTestContext) {
+    for _ in 0..6 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
 }

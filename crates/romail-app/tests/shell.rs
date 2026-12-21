@@ -628,6 +628,8 @@ fn the_assistant_button_and_close_button_show_and_hide_the_panel(cx: &mut TestAp
     // The panel's × closes it and hands the keyboard back to the list.
     keys(cx, "cmd-j");
     assert_eq!(focused_pane(&shell, cx), Some(Pane::AiPanel));
+    // Its button can be pressed once it has slid in.
+    settle_slide(cx);
     click(cx, "ai-close-icon");
     assert!(!open(&shell, cx));
     assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
@@ -1229,6 +1231,20 @@ fn primary() -> gpui::Modifiers {
     } else {
         gpui::Modifiers::command()
     }
+}
+
+/// Let a sidebar or assistant slide finish: frames 100 ms apart until the
+/// spring is at rest (tests have no frame loop; the clock moves only when
+/// told to).
+fn settle_slide(cx: &mut VisualTestContext) {
+    for _ in 0..6 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
 }
 
 fn hints_shown(cx: &mut VisualTestContext) -> bool {

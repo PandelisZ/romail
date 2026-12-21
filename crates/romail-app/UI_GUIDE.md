@@ -667,6 +667,31 @@ idle rule. **Hooks for other owners:** canvas blocks and briefings
 blocks appearing), the reader (a `Sweep` on a newly arrived message card,
 `FlourishIcon` on its toolbar buttons), the AI panel (`StreamGlow`).
 
+**Sliding panes.** The sidebar column and the assistant slide in and out
+(`motion::slide`, drawn by `SplitPane::reveal`): the column's width rides
+`SpringConfig::PANE` (k 640, c 46, ζ ≈ 0.91: 99% in ~225 ms, no visible
+overshoot) while the pane's content stays laid out at full width, moves
+with the edge 24 pt less than it (parallax), fades slightly and is
+clipped, so its text never re-wraps; only the flexible pane beside it
+(the reader, or the canvas) reflows. The edge carries the light: a
+Gaussian drop shadow clipped to the content side and a rim with a soft
+inner glow, both scaled by the edge's speed, plus one faint sweep across
+the arriving pane driven by its progress. The leading pane's traffic-light
+room and its sidebar and Compose buttons narrow and fade as the column
+widens while the strip's own buttons fade in (`chrome::leading_controls`,
+`handover_opacity`); only the set that stays takes clicks, and a pane on
+its way out takes none. `PaneSlide::follow` slides only a change made while
+nothing else about the layout changed (the user's toggle, from any button,
+key or menu): the window opening, a restored layout, a live resize and a
+narrow window re-arranging itself snap. Reduce Motion: instant, with a
+140 ms fade-in of an arriving pane. To look at a slide frame by frame,
+`ROMAIL_PANE_FREEZE=0.3` (screenshot builds only) holds every slide 30%
+of the way along its course, at the spring's real speed there:
+`--keys "cmd-ctrl-s cmd-ctrl-s"` shows the sidebar 30% open, `--keys
+"cmd-j"` the assistant. `ROMAIL_PERF_SCENARIO=panes --perf-report 16`
+toggles both (release, 1440x900: median 1.4 ms, p95 2.6, p99 4.2, none
+over 16.7 ms).
+
 **The Metal decision (A7).** The pinned GPUI exposes no custom shader or
 backdrop hook: its scene is shadows (blurred, inset), quads with two-stop
 linear gradients, paths, underlines, sprites, `surface`s (a

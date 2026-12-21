@@ -809,6 +809,9 @@ fn perf_report(seconds: u64, window: WindowHandle<Shell>, cx: &mut App) {
                 // Open the palette, let its spring settle, close it.
                 ("palette", n) if n % 2 == 0 => "cmd-k",
                 ("palette", _) => "escape",
+                // The sidebar and the assistant sliding out and back in.
+                ("panes", n) if n % 4 < 2 => "cmd-ctrl-s",
+                ("panes", _) => "cmd-j",
                 // Down a long list (or document) and back up.
                 ("canvas" | "contacts", 0..=24) => "j",
                 ("canvas" | "contacts", _) => "k",
@@ -827,7 +830,11 @@ fn perf_report(seconds: u64, window: WindowHandle<Shell>, cx: &mut App) {
                 }
             }
             step += 1;
-            let pause = if scenario == "palette" { 400 } else { 40 };
+            let pause = if matches!(scenario.as_str(), "palette" | "panes") {
+                400
+            } else {
+                40
+            };
             executor.timer(Duration::from_millis(pause)).await;
         }
         if let Some(monitor) = monitor {

@@ -10,8 +10,17 @@
 //!
 //! Nest `SplitPane`s for more than two panes. Observe the `SplitState` to
 //! persist the size (the shell saves them to `ui-state.json`).
+//!
+//! The fixed pane can slide in and out ([`SplitPane::reveal`], driven by a
+//! [`PaneSlide`](crate::ui::components::motion::slide::PaneSlide)): its
+//! column narrows to a part of its width while its content stays laid out
+//! at full width, moves with the edge and is clipped.
 
 use crate::theme::Theme;
+use crate::ui::components::motion::{
+    self,
+    slide::{EdgeLight, Side, SlideFrame, edge_effects},
+};
 use gpui::{
     AnyElement, App, Context, CursorStyle, ElementId, Entity, EntityId, IntoElement, Pixels,
     Render, RenderOnce, Window, div, prelude::*, px,
@@ -72,6 +81,10 @@ pub struct SplitPane {
     fixed: FixedSide,
     first: AnyElement,
     second: AnyElement,
+    /// The fixed pane is sliding (or fading) in or out.
+    reveal: Option<SlideFrame>,
+    /// Names the fixed pane's column for tests (`debug_bounds`).
+    fixed_selector: Option<&'static str>,
 }
 
 impl SplitPane {
@@ -88,7 +101,23 @@ impl SplitPane {
             fixed,
             first: first.into_any_element(),
             second: second.into_any_element(),
+            reveal: None,
+            fixed_selector: None,
         }
+    }
+
+    /// Draw the fixed pane at this point of a slide (`None`: at rest).
+    /// While it slides the divider cannot be dragged, and a pane on its way
+    /// out takes no clicks.
+    pub fn reveal(mut self, frame: Option<SlideFrame>) -> Self {
+        self.reveal = frame;
+        self
+    }
+
+    /// Name the fixed pane's column for window tests.
+    pub fn fixed_selector(mut self, selector: &'static str) -> Self {
+        self.fixed_selector = Some(selector);
+        self
     }
 }
 
@@ -104,14 +133,50 @@ impl RenderOnce for SplitPane {
         let state = self.state.clone();
         let state_id = self.state.entity_id();
 
-        let fixed_pane = |child: AnyElement| div().flex_none().h_full().w(size).child(child);
+        let reveal = self.reveal;
+        let selector = self.fixed_selector;
+        let side = match fixed {
+            FixedSide::Start => Side::Start,
+            FixedSide::End => Side::End,
+        };
+        let fixed_pane = |child: AnyElement| {
+            let column = div()
+                .flex_none()
+                .h_full()
+                .when_some(selector, |el, selector| {
+                    el.debug_selector(move || selector.to_owned())
+                });
+            match reveal {
+                None => column.w(size).child(child),
+                // Laid out at its full width, moved with the edge, clipped
+                // by the column.
+                Some(frame) => column
+                    .relative()
+                    .w(size * frame.progress)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(frame.content_offset(side, size))
+                            .w(size)
+                            .opacity(frame.opacity)
+                            .child(child),
+                    )
+                    .when(!frame.opening, |el| {
+                        el.child(div().absolute().top_0().left_0().size_full().occlude())
+                    }),
+            }
+        };
         let flex_pane = |child: AnyElement| div().flex_1().min_w_0().h_full().child(child);
         let (first, second) = match fixed {
             FixedSide::Start => (fixed_pane(self.first), flex_pane(self.second)),
             FixedSide::End => (flex_pane(self.first), fixed_pane(self.second)),
         };
 
-        // A 1 px line with a 7 px grab area centred on it.
+        // A 1 px line with a 7 px grab area centred on it (none while the
+        // pane slides).
         let divider = div()
             .relative()
             .flex_none()
@@ -119,19 +184,23 @@ impl RenderOnce for SplitPane {
             .w(px(1.))
             .bg(base)
             .child(div().size_full().bg(border))
-            .child(
-                div()
-                    .id("split-handle")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-3.))
-                    .w(px(7.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .hover(move |style| style.bg(accent.opacity(0.35)))
-                    .active(move |style| style.bg(accent.opacity(0.6)))
-                    .on_drag(SplitDrag(state_id), |_, _, _, cx| cx.new(|_| DragGhost)),
-            );
+            .when(reveal.is_none(), |el| {
+                el.child(
+                    div()
+                        .id("split-handle")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(-3.))
+                        .w(px(7.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .hover(move |style| style.bg(accent.opacity(0.35)))
+                        .active(move |style| style.bg(accent.opacity(0.6)))
+                        .on_drag(SplitDrag(state_id), |_, _, _, cx| cx.new(|_| DragGhost)),
+                )
+            });
+        let effects = reveal
+            .map(|frame| edge_effects(side, frame, size, EdgeLight::of(theme, motion::prefs(cx))));
 
         div()
             .id(self.id)
@@ -154,9 +223,11 @@ impl RenderOnce for SplitPane {
                     }
                 });
             })
+            .relative()
             .child(first)
             .child(divider)
             .child(second)
+            .children(effects)
     }
 }
 

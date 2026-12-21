@@ -2443,7 +2443,7 @@ impl Reader {
     ) -> AnyElement {
         use crate::ui::chrome;
         let theme = Theme::get(cx);
-        let leading = chrome::leading_controls(crate::ui::shell::Pane::Reader, cx);
+        let leading = chrome::leading_controls(crate::ui::shell::Pane::Reader, px(0.), cx);
         let (toolbar, status) = match toolbar {
             Some((toolbar, status)) => (Some(toolbar), Some(status)),
             None => (None, None),
