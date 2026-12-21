@@ -808,6 +808,10 @@ impl MailBackend for GmailClient {
         self.filters_list()
     }
 
+    fn list_send_as(&self) -> Result<Vec<romail_core::identity::RemoteIdentity>> {
+        self.send_as_list()
+    }
+
     fn create_filter(
         &self,
         spec: &romail_core::filters::FilterSpec,

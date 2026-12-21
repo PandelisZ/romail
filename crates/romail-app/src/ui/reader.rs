@@ -4469,6 +4469,7 @@ mod tests {
         MessageWithBody {
             message: Message {
                 unsubscribe: None,
+                delivered_to: Vec::new(),
                 account_id: AccountId(1),
                 id: MessageId::new(id),
                 thread_id: ThreadId::new("t"),

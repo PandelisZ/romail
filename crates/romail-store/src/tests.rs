@@ -362,13 +362,8 @@ fn check_invariants(store: &SqliteStore) {
             // contacts == an independent recount over the cached messages:
             // sent mail counts for each recipient, other mail for its
             // sender; drafts and the account's own address for nobody.
-            let own: BTreeMap<i64, String> = conn
-                .prepare("SELECT id, email FROM accounts")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
+            // Every address of the user, across accounts and identities.
+            let own = crate::identities::me(conn).unwrap();
             let mut expected_contacts: BTreeMap<(i64, String), (i64, i64)> = BTreeMap::new();
             let mut stmt = conn
                 .prepare(
@@ -406,7 +401,7 @@ fn check_invariants(store: &SqliteStore) {
                 }
                 for email in who {
                     let email = email.trim().to_lowercase();
-                    if email.is_empty() || !email.contains('@') || email == own[&account] {
+                    if email.is_empty() || !email.contains('@') || own.is_me(&email) {
                         continue;
                     }
                     let entry = expected_contacts.entry((account, email)).or_default();
@@ -2875,6 +2870,7 @@ fn derived_data_stays_consistent_under_random_operations() {
 /// Account tags, label preferences and edits, shared labels, the MCP audit
 /// trail and the v3 migration.
 mod crm;
+mod identities;
 mod round3;
 mod round4;
 mod tags_and_shared;

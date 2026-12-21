@@ -165,6 +165,9 @@ pub(crate) struct Mailbox {
     next_filter: u64,
     /// `users.settings.vacation` resource.
     pub vacation: Value,
+    /// `users.settings.sendAs` resources besides the primary address (which
+    /// is always listed first, built from `email` and `name`).
+    pub send_as: Vec<Value>,
 }
 
 /// RFC 2047 "B" encoding for non-ASCII header text, like real servers send.
@@ -234,7 +237,38 @@ impl Mailbox {
             filters: Vec::new(),
             next_filter: 1,
             vacation: json!({"enableAutoReply": false}),
+            send_as: Vec::new(),
         }
+    }
+
+    /// `users.settings.sendAs.list`: the primary address, then the aliases.
+    pub fn list_send_as(&self) -> Value {
+        let has_default = self
+            .send_as
+            .iter()
+            .any(|s| s["isDefault"].as_bool() == Some(true));
+        let mut list = vec![json!({
+            "sendAsEmail": self.email,
+            "displayName": self.name,
+            "replyToAddress": "",
+            "isPrimary": true,
+            "isDefault": !has_default,
+            "treatAsAlias": false,
+        })];
+        list.extend(self.send_as.iter().cloned());
+        json!({ "sendAs": list })
+    }
+
+    /// Whether Gmail would send as `email` for this account: the primary
+    /// address or a verified send-as alias.
+    pub fn may_send_as(&self, email: &str) -> bool {
+        email.trim().eq_ignore_ascii_case(&self.email)
+            || self.send_as.iter().any(|s| {
+                s["sendAsEmail"]
+                    .as_str()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(email.trim()))
+                    && s["verificationStatus"].as_str() != Some("pending")
+            })
     }
 
     // ----- settings: filters and vacation ---------------------------------------
@@ -1125,6 +1159,11 @@ impl Mailbox {
     /// `messages.send`.
     pub fn send(&mut self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<Value> {
         let mut message = self.message_from_raw(raw, thread_id, vec!["SENT".into()])?;
+        // Like Gmail: a From that is not the account or one of its verified
+        // send-as aliases is rewritten to the account's address.
+        if !self.may_send_as(&message.from.email) {
+            message.from = Address::new(self.name.clone(), self.email.clone());
+        }
         let no_recipients =
             message.to.is_empty() && message.cc.is_empty() && message.bcc.is_empty();
         if no_recipients {

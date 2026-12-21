@@ -22,6 +22,7 @@ use crate::tokens::MemoryTokenStore;
 use parking_lot::Mutex;
 use romail_core::backend::{LabelSpec, ListThreadsRequest, MailBackend, MessageFormat, TokenStore};
 use romail_core::config::{AppConfig, DEFAULT_GMAIL_API_BASE};
+use romail_core::identity::{Identity, Me, reply_identity};
 use romail_core::model::{LabelColor, LabelPrefs};
 use romail_core::mutation::{ActionReceipt, LabelDelta, MailAction, Mutation, MutationState};
 use romail_core::query::{AccountScope, PageRequest, ThreadPage};
@@ -1176,6 +1177,36 @@ impl MailService for GmailService {
         self.inner.refresh_mail_settings_op(account)
     }
 
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        identity.validate()?;
+        self.inner.account(identity.account_id)?;
+        self.inner.store.save_identity(identity)?;
+        self.inner.publish(ServiceEvent::AccountsChanged);
+        Ok(())
+    }
+
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        let removed = self.inner.store.delete_identity(account, email)?;
+        if removed {
+            self.inner.publish(ServiceEvent::AccountsChanged);
+        }
+        Ok(removed)
+    }
+
+    fn set_default_identity(&self, account: AccountId, email: Option<&str>) -> Result<()> {
+        self.inner.store.set_default_identity(account, email)?;
+        self.inner.publish(ServiceEvent::AccountsChanged);
+        Ok(())
+    }
+
+    fn refresh_identities(&self, account: AccountId) -> Result<()> {
+        let record = self.inner.account(account)?;
+        if record.connection.kind() != romail_core::account::ConnectionKind::GmailApi {
+            return Ok(());
+        }
+        self.inner.engine(account)?.refresh_identities().map(|_| ())
+    }
+
     fn create_filter(
         &self,
         account: AccountId,
@@ -1762,7 +1793,21 @@ impl MailService for GmailService {
     fn new_draft(&self, account: AccountId) -> Result<Draft> {
         let record = self.inner.account(account)?;
         let mut draft = Draft::new(new_local_draft_id(), account);
-        draft.body = signature_block(&record.signature);
+        let identities = self
+            .inner
+            .store
+            .list_identities(AccountScope::One(account))
+            .unwrap_or_default();
+        match identities.iter().find(|i| i.is_default) {
+            Some(identity) => {
+                draft.body = signature_block(identity.signature_or(&record.signature));
+                draft.set_identity(
+                    Some(identity.from_address(Some(&record))),
+                    identity.reply_to_address(),
+                );
+            }
+            None => draft.body = signature_block(&record.signature),
+        }
         self.inner.store.save_draft(&draft)?;
         self.inner.publish(ServiceEvent::DraftsChanged {
             account_id: account,
@@ -1776,30 +1821,65 @@ impl MailService for GmailService {
         message: &MessageId,
         mode: ComposeMode,
     ) -> Result<Draft> {
-        let account = thread.account_id;
-        let record = self.inner.account(account)?;
+        let held_by = thread.account_id;
         let original = self
             .inner
             .store
-            .get_message(account, message)?
+            .get_message(held_by, message)?
             .ok_or_else(|| Error::not_found(format!("message {message}")))?;
-        let body = self.inner.store.get_body(account, message)?;
+        let body = self.inner.store.get_body(held_by, message)?;
+        // Who the reply is from: the identity the original was addressed
+        // to (`identity::reply_identity`). A reply may move to another
+        // account that owns that identity; a forward stays with the account
+        // holding the message (its attachments are fetched from there).
+        let identities = self
+            .inner
+            .store
+            .list_identities(AccountScope::All)
+            .unwrap_or_default();
+        let accounts = self.inner.store.list_accounts()?;
+        let me = Me::new(&accounts, &identities);
+        let candidates: Vec<Identity> = if mode == ComposeMode::Forward {
+            identities
+                .iter()
+                .filter(|i| i.account_id == held_by)
+                .cloned()
+                .collect()
+        } else {
+            identities.clone()
+        };
+        let identity = reply_identity(&candidates, held_by, &original).cloned();
+        let account = identity.as_ref().map_or(held_by, |i| i.account_id);
+        let record = self.inner.account(account)?;
+        let same_account = account == held_by;
         let mut draft = Draft::new(new_local_draft_id(), account);
         draft.mode = mode;
-        draft.in_reply_to_message = Some(message.clone());
-        draft.body = signature_block(&record.signature);
+        if same_account {
+            draft.in_reply_to_message = Some(message.clone());
+        }
+        match &identity {
+            Some(identity) => {
+                draft.body = signature_block(identity.signature_or(&record.signature));
+                draft.set_identity(
+                    Some(identity.from_address(Some(&record))),
+                    identity.reply_to_address(),
+                );
+            }
+            None => draft.body = signature_block(&record.signature),
+        }
         match mode {
             ComposeMode::Forward => {
                 draft.subject = forward_subject(&original.subject);
                 draft.quoted = Some(quote_for_forward(&original, body.as_ref()));
             }
             ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::New => {
-                let (to, cc) =
-                    reply_recipients(&original, &record.email, mode == ComposeMode::ReplyAll);
+                let (to, cc) = reply_recipients(&original, &me, mode == ComposeMode::ReplyAll);
                 draft.to = to;
                 draft.cc = cc;
                 draft.subject = reply_subject(&original.subject);
-                draft.thread_id = Some(thread.thread_id.clone());
+                // Thread ids belong to an account: a reply sent from another
+                // one is threaded by its headers alone.
+                draft.thread_id = same_account.then(|| thread.thread_id.clone());
                 draft.in_reply_to = original.rfc822_message_id.clone();
                 let mut references = original.references.clone();
                 if let Some(id) = &original.rfc822_message_id
@@ -1833,7 +1913,21 @@ impl MailService for GmailService {
                 .inner
                 .store
                 .get_account(account)?
-                .map(|a| signature_block(&a.signature))
+                .map(|a| {
+                    let identity = draft.from.as_ref().and_then(|from| {
+                        self.inner
+                            .store
+                            .list_identities(AccountScope::One(account))
+                            .ok()?
+                            .into_iter()
+                            .find(|i| i.email.eq_ignore_ascii_case(from.email.trim()))
+                    });
+                    signature_block(
+                        identity
+                            .as_ref()
+                            .map_or(a.signature.as_str(), |i| i.signature_or(&a.signature)),
+                    )
+                })
                 .unwrap_or_default();
             !draft.has_recipients()
                 && draft.subject.trim().is_empty()
@@ -2229,6 +2323,7 @@ mod tests {
         );
         let message = Message {
             unsubscribe: None,
+            delivered_to: Vec::new(),
             account_id: AccountId(1),
             id: MessageId::new("m"),
             thread_id: ThreadId::new("t"),

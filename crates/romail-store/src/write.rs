@@ -31,9 +31,10 @@ pub(crate) struct Tracker {
     /// Net `(total, unread)` change per label, flushed once.
     counts: BTreeMap<LabelId, (i64, i64)>,
     labels_changed: BTreeSet<LabelId>,
-    /// The account's own address (lower-case); loaded on first use so it is
-    /// not recorded as a contact.
-    own_email: Option<String>,
+    /// Every address of the user (accounts and identities, `identity::Me`);
+    /// loaded on first use so they are not recorded as contacts and count
+    /// as "mine" for Waiting.
+    own: Option<romail_core::identity::Me>,
     /// Ids of the account's `Romail/Snoozed` and `Romail/Muted` labels,
     /// looked up by name on first use.
     reserved: Option<Reserved>,
@@ -57,7 +58,7 @@ impl Tracker {
             added: Vec::new(),
             counts: BTreeMap::new(),
             labels_changed: BTreeSet::new(),
-            own_email: None,
+            own: None,
             reserved: None,
             snooze_label_hint: None,
         }
@@ -90,15 +91,11 @@ impl Tracker {
         self.touched.contains(thread)
     }
 
-    fn own_email(&mut self, conn: &Connection) -> R<&str> {
-        if self.own_email.is_none() {
-            let email: Option<String> = conn
-                .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
-                .query_row([self.account.0], |r| r.get(0))
-                .optional()?;
-            self.own_email = Some(email.unwrap_or_default().trim().to_lowercase());
+    fn own(&mut self, conn: &Connection) -> R<&romail_core::identity::Me> {
+        if self.own.is_none() {
+            self.own = Some(crate::identities::me(conn)?);
         }
-        Ok(self.own_email.as_deref().unwrap_or_default())
+        Ok(self.own.get_or_insert_with(Default::default))
     }
 
     /// Recompute every touched thread, flush label counts and report.
@@ -170,6 +167,9 @@ struct MessageCols {
     history_id: Option<i64>,
     /// `serde_json(UnsubscribeInfo)`; `None` for ordinary mail.
     unsubscribe: Option<String>,
+    /// `serde_json(Vec<String>)` of `Message::delivered_to`; `None` when
+    /// empty.
+    delivered_json: Option<String>,
 }
 
 impl MessageCols {
@@ -195,6 +195,7 @@ impl MessageCols {
             references_json: to_json(&m.references),
             history_id: m.history_id.map(|h| h.0 as i64),
             unsubscribe: m.unsubscribe.as_ref().map(to_json),
+            delivered_json: (!m.delivered_to.is_empty()).then(|| to_json(&m.delivered_to)),
         }
     }
 
@@ -222,7 +223,7 @@ fn load_stored(conn: &Connection, account: AccountId, id: &str) -> R<Option<Stor
         "SELECT rowid, thread_id, from_name, from_email, to_json, cc_json, bcc_json,
                 reply_to_json, subject, snippet, date, label_ids, size_estimate,
                 rfc822_message_id, in_reply_to, references_json, history_id, flags, has_body,
-                unsubscribe
+                unsubscribe, delivered_json
          FROM messages WHERE account_id = ?1 AND id = ?2",
     )?;
     Ok(stmt
@@ -247,6 +248,7 @@ fn load_stored(conn: &Connection, account: AccountId, id: &str) -> R<Option<Stor
                     references_json: r.get(15)?,
                     history_id: r.get(16)?,
                     unsubscribe: r.get(19)?,
+                    delivered_json: r.get(20)?,
                 },
                 flags: r.get(17)?,
                 has_body: r.get(18)?,
@@ -276,9 +278,9 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             "INSERT INTO messages (account_id, id, thread_id, from_name, from_email, to_json,
                  cc_json, bcc_json, reply_to_json, subject, snippet, date, label_ids,
                  size_estimate, rfc822_message_id, in_reply_to, references_json, history_id,
-                 flags, thread_date, unsubscribe)
+                 flags, thread_date, unsubscribe, delivered_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?12, ?20)",
+                     ?17, ?18, ?19, ?12, ?20, ?21)",
         )?
         .execute(params![
             account.0,
@@ -301,6 +303,7 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             cols.history_id,
             label_bits | attachment_bit,
             cols.unsubscribe,
+            cols.delivered_json,
         ])?;
         let rowid = conn.last_insert_rowid();
         if rm.attachments_known && !m.attachments.is_empty() {
@@ -342,6 +345,11 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
 
     let mut changed = false;
     let mut reindex = false;
+    // A copy fetched without the envelope headers keeps what was recorded.
+    let mut cols = cols;
+    if cols.delivered_json.is_none() {
+        cols.delivered_json = old.cols.delivered_json.clone();
+    }
 
     let mut new_flags = label_bits | (old.flags & flags::ATTACHMENT);
     if rm.attachments_known {
@@ -380,7 +388,7 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
                  cc_json = ?6, bcc_json = ?7, reply_to_json = ?8, subject = ?9, snippet = ?10,
                  date = ?11, label_ids = ?12, size_estimate = ?13, rfc822_message_id = ?14,
                  in_reply_to = ?15, references_json = ?16, history_id = ?17, flags = ?18,
-                 unsubscribe = ?19
+                 unsubscribe = ?19, delivered_json = ?20
              WHERE rowid = ?1",
         )?
         .execute(params![
@@ -403,6 +411,7 @@ pub(crate) fn upsert_message(conn: &Connection, t: &mut Tracker, rm: &RemoteMess
             cols.history_id,
             new_flags,
             cols.unsubscribe,
+            cols.delivered_json,
         ])?;
         if recount {
             count_stored_message(conn, t, old.rowid, None, 1)?;
@@ -1027,9 +1036,8 @@ pub(crate) fn recompute_thread(
         .filter(|r| r.flags & (hidden | flags::DRAFT) == 0)
         .max_by_key(|r| r.date);
     if let Some(newest) = newest_real {
-        let own = t.own_email(conn)?;
-        let mine = newest.flags & flags::SENT != 0
-            || (!own.is_empty() && newest.from_email.trim().eq_ignore_ascii_case(own));
+        let own = t.own(conn)?;
+        let mine = newest.flags & flags::SENT != 0 || own.is_me(&newest.from_email);
         if mine {
             membership.insert(LabelId::new(WAITING));
         }
@@ -1278,7 +1286,7 @@ fn record_contacts(
         return Ok(());
     }
     let account = t.account;
-    let own = t.own_email(conn)?.to_owned();
+    let own = t.own(conn)?;
     let mut add = conn.prepare_cached(
         "INSERT INTO contacts (account_id, email, name, sent_count, received_count, last_seen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -1302,7 +1310,7 @@ fn record_contacts(
     )?;
     let mut bump = |address: &Address, sent: bool| -> R<()> {
         let email = address.email.trim().to_lowercase();
-        if email.is_empty() || !email.contains('@') || email == own {
+        if email.is_empty() || !email.contains('@') || own.is_me(&email) {
             return Ok(());
         }
         if sign > 0 {

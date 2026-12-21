@@ -9,6 +9,9 @@ use romail_core::ThreadLocal;
 use romail_core::backend::{RemoteLabel, RemoteMessage};
 use romail_core::color::normalize_hex;
 use romail_core::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
+use romail_core::identity::{
+    Identity, RemoteIdentity, default_identity_key, memory as identity_memory, resolve_identities,
+};
 use romail_core::ids::FilterId;
 use romail_core::labels::ReservedLabel;
 use romail_core::labels::label_names_match;
@@ -74,6 +77,7 @@ struct SharedRow {
 
 #[derive(Default)]
 struct Inner {
+    identities: Vec<Identity>,
     shared: Vec<SharedRow>,
     next_shared: i64,
     audit: Vec<McpAuditEntry>,
@@ -2060,6 +2064,55 @@ impl MailStore for MemoryStore {
         Ok(self.inner.lock().settings.get(key).cloned())
     }
 
+    // ----- sender identities ------------------------------------------------
+
+    fn list_identities(&self, scope: AccountScope) -> Result<Vec<Identity>> {
+        let inner = self.inner.lock();
+        let mut accounts = inner.accounts.clone();
+        accounts.sort_by_key(|a| a.position);
+        Ok(accounts
+            .iter()
+            .filter(|a| scope.includes(a.id))
+            .flat_map(|a| {
+                let local = inner.settings.get(&default_identity_key(a.id)).cloned();
+                resolve_identities(a, &inner.identities, local.as_deref())
+            })
+            .collect())
+    }
+
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        let mut inner = self.inner.lock();
+        if !inner.accounts.iter().any(|a| a.id == identity.account_id) {
+            return Err(Error::not_found(format!("account {}", identity.account_id)));
+        }
+        identity_memory::save(&mut inner.identities, identity)
+    }
+
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        let mut inner = self.inner.lock();
+        let removed = identity_memory::delete(&mut inner.identities, account, email);
+        let key = default_identity_key(account);
+        if removed
+            && inner.settings.get(&key).map(String::as_str)
+                == Some(romail_core::contacts::normalize_email(email).as_str())
+        {
+            inner.settings.remove(&key);
+        }
+        Ok(removed)
+    }
+
+    fn replace_remote_identities(
+        &self,
+        account: AccountId,
+        remote: &[RemoteIdentity],
+    ) -> Result<bool> {
+        Ok(identity_memory::replace_remote(
+            &mut self.inner.lock().identities,
+            account,
+            remote,
+        ))
+    }
+
     fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.inner
             .lock()
@@ -2111,6 +2164,7 @@ mod tests {
         RemoteMessage {
             message: Message {
                 unsubscribe: None,
+                delivered_to: Vec::new(),
                 account_id: AccountId(1),
                 id: MessageId::new(id),
                 thread_id: ThreadId::new(thread),

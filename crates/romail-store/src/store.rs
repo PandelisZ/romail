@@ -8,6 +8,7 @@ use romail_core::contacts::{
     Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
 };
 use romail_core::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
+use romail_core::identity::{Identity, Me, RemoteIdentity};
 use romail_core::ids::{
     AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
 };
@@ -25,7 +26,9 @@ use romail_core::syncpolicy::BackfillPolicy;
 use romail_core::time::Timestamp;
 
 use crate::db::SqliteStore;
-use crate::{accounts, audit, contacts, local, mail, outbox, query, rules, shared, write};
+use crate::{
+    accounts, audit, contacts, identities, local, mail, outbox, query, rules, shared, write,
+};
 
 impl SqliteStore {
     /// Drop cached bodies, oldest mail first, until at most `max_bytes` of
@@ -74,6 +77,32 @@ impl MailStore for SqliteStore {
 
     fn delete_account(&self, id: AccountId) -> Result<()> {
         self.write(|c| accounts::delete_account(c, id))
+    }
+
+    // ----- sender identities ------------------------------------------------
+
+    fn list_identities(&self, scope: AccountScope) -> Result<Vec<Identity>> {
+        self.read(|c| identities::list_identities(c, scope))
+    }
+
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        self.write(|c| identities::save_identity(c, identity))
+    }
+
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        self.write(|c| identities::delete_identity(c, account, email))
+    }
+
+    fn replace_remote_identities(
+        &self,
+        account: AccountId,
+        remote: &[RemoteIdentity],
+    ) -> Result<bool> {
+        self.write(|c| identities::replace_remote_identities(c, account, remote))
+    }
+
+    fn me(&self) -> Result<Me> {
+        self.read(identities::me)
     }
 
     // ----- sync state ------------------------------------------------------

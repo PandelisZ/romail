@@ -27,6 +27,7 @@ use romail_core::ai::{
     TriagePriority, TriageSuggestion,
 };
 use romail_core::backend::{LabelSpec, RemoteLabel};
+use romail_core::identity::Identity;
 use romail_core::labels::{label_names_match, rename_plan, validate_label_name};
 use romail_core::mcp::McpAuditEntry;
 use romail_core::model::{LabelColor, LabelPrefs};
@@ -106,6 +107,8 @@ struct Data {
     r3: r3::Extra,
     /// The contacts CRM (`crm.rs`).
     crm: crm::Crm,
+    /// Sender identities besides the accounts' own addresses.
+    identities: Vec<Identity>,
 }
 
 struct Inner {
@@ -166,6 +169,30 @@ impl DemoProvider {
 
     /// Publish an event as the service would (tests use this to simulate
     /// sync activity).
+    /// A new draft of `account` sent as `identity` (its signature, or the
+    /// account's).
+    fn new_draft_as(&self, account: AccountId, identity: Option<&Identity>) -> Result<Draft> {
+        let record = self.inner.data.lock().account(account)?.clone();
+        let mut draft = Draft::new(
+            DraftId::new(format!("local:demo-{}", self.inner.next_id())),
+            account,
+        );
+        let signature = identity.map_or(record.signature.as_str(), |i| {
+            i.signature_or(&record.signature)
+        });
+        if !signature.is_empty() {
+            draft.body = format!("\n\n{signature}");
+        }
+        if let Some(identity) = identity {
+            draft.set_identity(
+                Some(identity.from_address(Some(&record))),
+                identity.reply_to_address(),
+            );
+        }
+        MailStore::save_draft(self, &draft)?;
+        Ok(draft)
+    }
+
     pub fn publish(&self, event: ServiceEvent) {
         self.inner.bus.publish(event);
     }
@@ -1353,6 +1380,54 @@ impl MailStore for DemoProvider {
         Ok(self.inner.data.lock().settings.get(key).cloned())
     }
 
+    fn list_identities(&self, scope: AccountScope) -> Result<Vec<Identity>> {
+        let data = self.inner.data.lock();
+        let mut accounts = data.accounts.clone();
+        accounts.sort_by_key(|a| (a.position, a.id));
+        Ok(accounts
+            .iter()
+            .filter(|a| scope.includes(a.id))
+            .flat_map(|a| {
+                let local = data
+                    .settings
+                    .get(&romail_core::identity::default_identity_key(a.id))
+                    .cloned();
+                romail_core::identity::resolve_identities(a, &data.identities, local.as_deref())
+            })
+            .collect())
+    }
+
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        let mut data = self.inner.data.lock();
+        data.account(identity.account_id)?;
+        romail_core::identity::memory::save(&mut data.identities, identity)
+    }
+
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        let mut data = self.inner.data.lock();
+        let removed = romail_core::identity::memory::delete(&mut data.identities, account, email);
+        let key = romail_core::identity::default_identity_key(account);
+        if removed
+            && data.settings.get(&key) == Some(&romail_core::contacts::normalize_email(email))
+        {
+            data.settings.remove(&key);
+        }
+        Ok(removed)
+    }
+
+    fn replace_remote_identities(
+        &self,
+        account: AccountId,
+        remote: &[romail_core::identity::RemoteIdentity],
+    ) -> Result<bool> {
+        let mut data = self.inner.data.lock();
+        Ok(romail_core::identity::memory::replace_remote(
+            &mut data.identities,
+            account,
+            remote,
+        ))
+    }
+
     fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.inner
             .data
@@ -1715,6 +1790,24 @@ impl MailService for DemoProvider {
 
     fn update_account(&self, account: &Account) -> Result<()> {
         MailStore::update_account(self, account)?;
+        self.inner.bus.publish(ServiceEvent::AccountsChanged);
+        Ok(())
+    }
+
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        MailStore::save_identity(self, identity)?;
+        self.inner.bus.publish(ServiceEvent::AccountsChanged);
+        Ok(())
+    }
+
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        let removed = MailStore::delete_identity(self, account, email)?;
+        self.inner.bus.publish(ServiceEvent::AccountsChanged);
+        Ok(removed)
+    }
+
+    fn set_default_identity(&self, account: AccountId, email: Option<&str>) -> Result<()> {
+        MailStore::set_default_identity(self, account, email)?;
         self.inner.bus.publish(ServiceEvent::AccountsChanged);
         Ok(())
     }
@@ -2128,16 +2221,10 @@ impl MailService for DemoProvider {
     }
 
     fn new_draft(&self, account: AccountId) -> Result<Draft> {
-        let signature = self.inner.data.lock().account(account)?.signature.clone();
-        let mut draft = Draft::new(
-            DraftId::new(format!("local:demo-{}", self.inner.next_id())),
-            account,
-        );
-        if !signature.is_empty() {
-            draft.body = format!("\n\n{signature}");
-        }
-        MailStore::save_draft(self, &draft)?;
-        Ok(draft)
+        let identity = MailStore::list_identities(self, AccountScope::One(account))?
+            .into_iter()
+            .find(|i| i.is_default);
+        self.new_draft_as(account, identity.as_ref())
     }
 
     fn new_reply(
@@ -2146,20 +2233,38 @@ impl MailService for DemoProvider {
         message: &MessageId,
         mode: ComposeMode,
     ) -> Result<Draft> {
-        let (me, original, body) = {
+        let (accounts, original, body) = {
             let data = self.inner.data.lock();
-            let me = data.account(thread.account_id)?.clone();
+            data.account(thread.account_id)?;
             let (original, body) = data
                 .thread(thread)
                 .and_then(|t| t.messages.iter().find(|(m, _)| &m.id == message))
                 .cloned()
                 .ok_or_else(|| Error::not_found(format!("message {message}")))?;
-            (me, original, body)
+            (data.accounts.clone(), original, body)
         };
-        let mut draft = self.new_draft(thread.account_id)?;
+        // The same rules as the real service: the reply is from the
+        // identity the original was addressed to (a forward stays with the
+        // account), and reply-all leaves out every address of the user.
+        let identities = MailStore::list_identities(self, AccountScope::All)?;
+        let me = romail_core::identity::Me::new(&accounts, &identities);
+        let candidates: Vec<Identity> = identities
+            .iter()
+            .filter(|i| mode != ComposeMode::Forward || i.account_id == thread.account_id)
+            .cloned()
+            .collect();
+        let identity =
+            romail_core::identity::reply_identity(&candidates, thread.account_id, &original)
+                .cloned();
+        let account = identity
+            .as_ref()
+            .map_or(thread.account_id, |i| i.account_id);
+        let mut draft = self.new_draft_as(account, identity.as_ref())?;
         draft.mode = mode;
-        draft.thread_id = Some(thread.thread_id.clone());
-        draft.in_reply_to_message = Some(message.clone());
+        if account == thread.account_id {
+            draft.thread_id = Some(thread.thread_id.clone());
+            draft.in_reply_to_message = Some(message.clone());
+        }
         draft.in_reply_to = original.rfc822_message_id.clone();
         draft.references = original.references.clone();
         draft.references.extend(original.rfc822_message_id.clone());
@@ -2175,8 +2280,7 @@ impl MailService for DemoProvider {
                 ));
             }
             _ => {
-                let (to, cc) =
-                    reply_recipients(&original, &me.email, mode == ComposeMode::ReplyAll);
+                let (to, cc) = reply_recipients(&original, &me, mode == ComposeMode::ReplyAll);
                 draft.to = to;
                 draft.cc = cc;
                 draft.subject = reply_subject(&original.subject);
@@ -2220,6 +2324,10 @@ impl MailService for DemoProvider {
         let key = {
             let mut data = self.inner.data.lock();
             let me = data.account(draft.account_id)?.clone();
+            let from = draft
+                .from
+                .clone()
+                .unwrap_or_else(|| Address::new(me.display_name.clone(), me.email.clone()));
             let thread_id = draft
                 .thread_id
                 .clone()
@@ -2228,14 +2336,15 @@ impl MailService for DemoProvider {
             let text = draft.full_text();
             let message = Message {
                 unsubscribe: None,
+                delivered_to: Vec::new(),
                 account_id: draft.account_id,
                 id: message_id.clone(),
                 thread_id,
-                from: Address::new(me.display_name.clone(), me.email.clone()),
+                from,
                 to: draft.to.clone(),
                 cc: draft.cc.clone(),
                 bcc: draft.bcc.clone(),
-                reply_to: Vec::new(),
+                reply_to: draft.reply_to.clone().into_iter().collect(),
                 subject: draft.subject.clone(),
                 snippet: snippet_of(&text),
                 date: now,
@@ -2890,6 +2999,7 @@ fn seed_account(
         let id = MessageId::new(format!("m{:x}{:06x}", account.0, serial));
         let message = Message {
             unsubscribe: None,
+            delivered_to: Vec::new(),
             account_id: account,
             id: id.clone(),
             thread_id: thread.clone(),

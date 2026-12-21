@@ -32,6 +32,7 @@ use crate::contacts::ContactMeta;
 use crate::error::{Error, Result};
 use crate::event::{ServiceEvent, SyncStatus};
 use crate::filters::{BlockedSender, Filter, FilterSpec, VacationSettings};
+use crate::identity::Identity;
 use crate::ids::{
     AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
 };
@@ -736,6 +737,39 @@ pub trait MailService: Send + Sync + 'static {
     // answer `Error::Unsupported` on IMAP accounts and `Error::MissingScope`
     // on API accounts authorised without `gmail.settings.basic`; check
     // `account_capabilities` first and show its explanation instead.
+
+    // ----- sender identities (`crate::identity`) ----------------------------
+
+    /// Every account's identities (see `MailStore::list_identities`).
+    fn list_identities(&self, scope: AccountScope) -> Result<Vec<Identity>> {
+        self.store().list_identities(scope)
+    }
+
+    /// Add or edit a manual identity (validated). Emits `AccountsChanged`.
+    fn save_identity(&self, identity: &Identity) -> Result<()> {
+        identity.validate()?;
+        self.store().save_identity(identity)
+    }
+
+    /// Remove a manual identity. Emits `AccountsChanged`.
+    fn delete_identity(&self, account: AccountId, email: &str) -> Result<bool> {
+        self.store().delete_identity(account, email)
+    }
+
+    /// Make `email` the identity new mail of `account` starts from (`None`
+    /// = back to the server's default). Emits `AccountsChanged`.
+    fn set_default_identity(&self, account: AccountId, email: Option<&str>) -> Result<()> {
+        self.store().set_default_identity(account, email)
+    }
+
+    /// **[network]** Import the account's send-as addresses from the server
+    /// (Gmail API accounts; a no-op elsewhere). Emits `AccountsChanged`
+    /// when something changed. Also done by the sync worker, at most every
+    /// few hours.
+    fn refresh_identities(&self, account: AccountId) -> Result<()> {
+        let _ = account;
+        Ok(())
+    }
 
     /// Download filters and vacation settings into the store.
     /// **[network]** Emits `MailSettingsChanged` when something changed.

@@ -193,6 +193,10 @@ pub(crate) fn delete_account(conn: &Connection, id: AccountId) -> R<()> {
         "DELETE FROM settings WHERE key = ?1",
         [romail_core::syncpolicy::backfill_policy_key(id)],
     )?;
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [romail_core::identity::default_identity_key(id)],
+    )?;
     let remaining: Vec<i64> = {
         let mut stmt = conn.prepare("SELECT id FROM accounts ORDER BY position, id")?;
         let rows = stmt.query_map([], |r| r.get(0))?;

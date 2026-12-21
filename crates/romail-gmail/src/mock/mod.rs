@@ -128,6 +128,11 @@ impl IncomingMail {
         self
     }
 
+    pub fn cc(mut self, cc: Address) -> Self {
+        self.cc.push(cc);
+        self
+    }
+
     pub fn html(mut self, html: &str) -> Self {
         self.html = Some(html.to_owned());
         self
@@ -181,6 +186,7 @@ pub struct MessageSnapshot {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub message_id: String,
     pub in_reply_to: Option<String>,
@@ -207,6 +213,7 @@ fn snapshot(message: &MockMessage) -> MessageSnapshot {
         to: message.to.clone(),
         cc: message.cc.clone(),
         bcc: message.bcc.clone(),
+        reply_to: message.reply_to.clone(),
         subject: message.subject.clone(),
         message_id: message.message_id.clone(),
         in_reply_to: message.in_reply_to.clone(),
@@ -906,6 +913,40 @@ impl MockGmail {
         self.with_mailbox(email, |m| m.vacation = vacation);
     }
 
+    /// Add a send-as alias to `email` (as Gmail's "Send mail as" settings
+    /// would), verified unless `pending`. `reply_to` may be empty.
+    pub fn add_send_as(
+        &self,
+        email: &str,
+        alias: &str,
+        name: &str,
+        reply_to: &str,
+        default: bool,
+        pending: bool,
+    ) {
+        self.with_mailbox(email, |m| {
+            if default {
+                for s in &mut m.send_as {
+                    s["isDefault"] = json!(false);
+                }
+            }
+            m.send_as.push(json!({
+                "sendAsEmail": alias,
+                "displayName": name,
+                "replyToAddress": reply_to,
+                "isPrimary": false,
+                "isDefault": default,
+                "treatAsAlias": true,
+                "verificationStatus": if pending { "pending" } else { "accepted" },
+            }));
+        });
+    }
+
+    /// Remove every send-as alias of `email`.
+    pub fn clear_send_as(&self, email: &str) {
+        self.with_mailbox(email, |m| m.send_as.clear());
+    }
+
     // ----- list-unsubscribe endpoint -----------------------------------------------
 
     /// Requests received under `/unsubscribe/` so far.
@@ -1290,15 +1331,17 @@ fn route(
     let Some(owner) = state.token_owner(bearer) else {
         return Reply::api_error(401, "Request had invalid authentication credentials.");
     };
-    // `users.settings.*` needs gmail.settings.basic.
-    if api_path.is_some_and(|(rest, _)| rest.starts_with("/settings"))
-        && bearer
-            .and_then(|token| state.token_scopes.get(token))
-            .is_some_and(|scope| {
-                !scope
-                    .split_whitespace()
-                    .any(|s| s == crate::oauth::SCOPE_GMAIL_SETTINGS)
-            })
+    // `users.settings.*` needs gmail.settings.basic, except `sendAs.list`
+    // (gmail.modify is enough for it).
+    if api_path.is_some_and(|(rest, _)| {
+        rest.starts_with("/settings") && !rest.starts_with("/settings/sendAs")
+    }) && bearer
+        .and_then(|token| state.token_scopes.get(token))
+        .is_some_and(|scope| {
+            !scope
+                .split_whitespace()
+                .any(|s| s == crate::oauth::SCOPE_GMAIL_SETTINGS)
+        })
     {
         return Reply::json(
             403,
@@ -1775,6 +1818,7 @@ fn api(
             Ok(Reply::empty())
         }
         ("GET", ["settings", "vacation"]) => ok(mailbox.vacation.clone()),
+        ("GET", ["settings", "sendAs"]) => ok(mailbox.list_send_as()),
         ("PUT", ["settings", "vacation"]) => ok(mailbox.update_vacation(&json_body()?)?),
 
         _ => Err((404, "Not Found".to_owned())),

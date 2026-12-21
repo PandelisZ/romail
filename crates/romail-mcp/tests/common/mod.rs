@@ -182,6 +182,7 @@ impl State {
         self.messages.push(StoredMessage {
             message: Message {
                 unsubscribe: None,
+                delivered_to: Vec::new(),
                 account_id: m.account,
                 id: MessageId::new(m.id),
                 thread_id: ThreadId::new(m.thread),
@@ -1516,7 +1517,7 @@ impl MailService for FakeService {
         draft.in_reply_to = original.message.rfc822_message_id.clone();
         let (to, cc) = reply_recipients(
             &original.message,
-            &account.email,
+            &romail_core::identity::Me::single(&account.email),
             mode == ComposeMode::ReplyAll,
         );
         draft.to = to;

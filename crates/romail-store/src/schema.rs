@@ -475,3 +475,34 @@ CREATE TABLE IF NOT EXISTS contact_hidden (
     created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
+
+/// v11: sender identities (`romail_core::identity`).
+///
+/// * `identities`: the addresses an account can send as besides (or, for
+///   a Gmail-reported primary, describing) its own. `source` is
+///   `IdentitySource::code` (1 = imported from Gmail's send-as list and
+///   replaced on every refresh, 2 = added by the user). `email` is
+///   normalised (`contacts::normalize_email`). The user's choice of default
+///   is the setting `identity.default.<account>`; `is_default` records
+///   Gmail's `isDefault` for imported rows.
+/// * `messages.delivered_json` (added by the Rust half, which can check
+///   whether it exists): `Message::delivered_to`.
+///
+/// Idempotent (a test may rewind `user_version`).
+pub(crate) const V11_IDENTITIES: &str = "
+CREATE TABLE IF NOT EXISTS identities (
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email       TEXT NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    reply_to    TEXT,
+    signature   TEXT,
+    source      INTEGER NOT NULL,
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    verified    INTEGER NOT NULL DEFAULT 1,
+    position    INTEGER NOT NULL DEFAULT 0,
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (account_id, email)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS identities_email ON identities (email);
+";

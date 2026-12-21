@@ -593,6 +593,13 @@ pub struct Message {
     /// user-initiated (`MailService::unsubscribe`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsubscribe: Option<UnsubscribeInfo>,
+    /// Envelope recipients the receiving server recorded (`Delivered-To`,
+    /// `X-Original-To`, `Envelope-To`), lower-cased, in header order. Used
+    /// to tell which of the user's addresses a message reached when the
+    /// visible headers name a list (`identity::reply_identity`). Empty when
+    /// unknown (mail cached by an older build, sent mail).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered_to: Vec<String>,
 }
 
 impl Message {
@@ -1179,6 +1186,15 @@ pub struct Draft {
     /// drafts. See [`crate::richtext`] for how it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich: Option<RichText>,
+    /// The identity chosen in the From picker (`identity::Identity`): its
+    /// address and display name. `None` = the account's default identity,
+    /// resolved when the message is built. An address that is no longer an
+    /// identity of the account is sent from the default instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Address>,
+    /// `Reply-To` for the message (from the chosen identity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Address>,
 }
 
 impl Draft {
@@ -1205,7 +1221,15 @@ impl Draft {
             send_message_id: None,
             upload_message_id: None,
             rich: None,
+            from: None,
+            reply_to: None,
         }
+    }
+
+    /// Send as `identity` (`None` = the account's default).
+    pub fn set_identity(&mut self, from: Option<Address>, reply_to: Option<Address>) {
+        self.from = from;
+        self.reply_to = reply_to;
     }
 
     /// Replace the text with a formatted document, keeping `body` in step.
@@ -1248,6 +1272,8 @@ impl Draft {
             && self.rich == other.rich
             && self.quoted == other.quoted
             && self.attachments == other.attachments
+            && self.from == other.from
+            && self.reply_to == other.reply_to
     }
 
     /// No recipients, subject, body or attachments: safe to discard silently.
@@ -1395,22 +1421,34 @@ pub fn forward_subject(subject: &str) -> String {
     }
 }
 
-/// Recipients for a reply to `message` written by the account `my_email`.
+/// Recipients for a reply to `message` written by the user, whose addresses
+/// (every account and identity) are `me`.
 ///
 /// * Reply: `Reply-To` if present, else `From`; if the message is one I sent,
 ///   reply to its `To` instead.
-/// * Reply-all: the above plus every other `To`/`Cc` address, minus myself,
-///   deduplicated; the extra ones go to Cc.
+/// * Reply-all: the above plus every other `To`/`Cc` address, minus all of
+///   my addresses, deduplicated; the extra ones go to Cc.
 ///
 /// Returns `(to, cc)`.
 pub fn reply_recipients(
     message: &Message,
-    my_email: &str,
+    me: &crate::identity::Me,
     reply_all: bool,
 ) -> (Vec<Address>, Vec<Address>) {
-    let from_me = message.from.same_mailbox(my_email);
+    let from_me = me.is_me(&message.from.email);
     let mut to: Vec<Address> = if from_me {
-        message.to.clone()
+        let others: Vec<Address> = message
+            .to
+            .iter()
+            .filter(|a| !me.is_me(&a.email))
+            .cloned()
+            .collect();
+        // A note to myself is answered to myself.
+        if others.is_empty() {
+            message.to.clone()
+        } else {
+            others
+        }
     } else if !message.reply_to.is_empty() {
         message.reply_to.clone()
     } else {
@@ -1425,7 +1463,7 @@ pub fn reply_recipients(
             message.to.iter().chain(message.cc.iter()).collect()
         };
         for a in others {
-            if a.same_mailbox(my_email) || to.iter().any(|t| t.same_mailbox(&a.email)) {
+            if me.is_me(&a.email) || to.iter().any(|t| t.same_mailbox(&a.email)) {
                 continue;
             }
             cc.push(a.clone());
@@ -1451,6 +1489,7 @@ fn dedup_addresses(list: &mut Vec<Address>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::Me;
 
     #[test]
     fn reply_snippets_lose_the_quote_header() {
@@ -1635,6 +1674,7 @@ mod tests {
             attachments: vec![],
             history_id: None,
             unsubscribe: None,
+            delivered_to: Vec::new(),
         }
     }
 
@@ -1711,11 +1751,11 @@ mod tests {
             &["me@x.org", "bob@x.org"],
             &["carol@x.org", "ME@x.org"],
         );
-        let (to, cc) = reply_recipients(&m, "me@x.org", false);
+        let (to, cc) = reply_recipients(&m, &Me::single("me@x.org"), false);
         assert_eq!(to, vec![Address::bare("ada@x.org")]);
         assert!(cc.is_empty());
 
-        let (to, cc) = reply_recipients(&m, "me@x.org", true);
+        let (to, cc) = reply_recipients(&m, &Me::single("me@x.org"), true);
         assert_eq!(to, vec![Address::bare("ada@x.org")]);
         assert_eq!(
             cc,
@@ -1728,15 +1768,41 @@ mod tests {
         let mut m = msg("list@x.org", &["me@x.org"], &[]);
         m.reply_to = vec![Address::bare("author@x.org")];
         assert_eq!(
-            reply_recipients(&m, "me@x.org", false).0,
+            reply_recipients(&m, &Me::single("me@x.org"), false).0,
             vec![Address::bare("author@x.org")]
         );
 
         // Replying to my own sent message goes to the original recipients.
         let mine = msg("me@x.org", &["bob@x.org"], &["carol@x.org"]);
-        let (to, cc) = reply_recipients(&mine, "me@x.org", true);
+        let (to, cc) = reply_recipients(&mine, &Me::single("me@x.org"), true);
         assert_eq!(to, vec![Address::bare("bob@x.org")]);
         assert_eq!(cc, vec![Address::bare("carol@x.org")]);
+    }
+
+    #[test]
+    fn reply_all_leaves_out_every_one_of_my_addresses() {
+        let me = Me::from_emails([
+            ("me@x.org", AccountId(1)),
+            ("sales@x.org", AccountId(1)),
+            ("me@home.example", AccountId(2)),
+        ]);
+        let m = msg(
+            "ada@x.org",
+            &["Sales@x.org", "bob@x.org", "me+tag@home.example"],
+            &["carol@x.org", "me@x.org"],
+        );
+        let (to, cc) = reply_recipients(&m, &me, true);
+        assert_eq!(to, vec![Address::bare("ada@x.org")]);
+        assert_eq!(
+            cc,
+            vec![Address::bare("bob@x.org"), Address::bare("carol@x.org")]
+        );
+        // My own message, sent from an alias to another of my addresses and
+        // a colleague: the colleague only.
+        let mine = msg("sales@x.org", &["me@home.example", "bob@x.org"], &[]);
+        let (to, cc) = reply_recipients(&mine, &me, true);
+        assert_eq!(to, vec![Address::bare("bob@x.org")]);
+        assert!(cc.is_empty());
     }
 
     #[test]

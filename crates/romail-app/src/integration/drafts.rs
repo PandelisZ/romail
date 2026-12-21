@@ -214,6 +214,7 @@ mod tests {
         RemoteMessage {
             message: Message {
                 unsubscribe: None,
+                delivered_to: Vec::new(),
                 account_id: AccountId(3),
                 id: MessageId::new("m9"),
                 thread_id: ThreadId::new("t9"),

@@ -156,6 +156,13 @@ pub fn build_rfc822(draft: &Draft, from: &Address) -> Result<Vec<u8>> {
         .subject(header_safe(&draft.subject))
         .date(Timestamp::now().as_secs())
         .message_id(message_id);
+    if let Some(reply_to) = draft
+        .reply_to
+        .as_ref()
+        .filter(|a| !a.email.trim().is_empty())
+    {
+        builder = builder.reply_to(builder_address(reply_to)?);
+    }
     if !draft.to.is_empty() {
         builder = builder.to(builder_list(&draft.to)?);
     }
