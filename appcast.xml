@@ -6,6 +6,42 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.3.0</title>
+      <pubDate>Mon, 21 Dec 2026 22:22:19 GMT</pubDate>
+      <sparkle:version>168</sparkle:version>
+      <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;RumoMail 0.3.0&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Release 0.3.0&lt;/li&gt;
+&lt;li&gt;release.sh: --local publishes from this Mac (signing material stays in the login Keychain)&lt;/li&gt;
+&lt;li&gt;Brand images: README banner and contact sheet say RumoMail&lt;/li&gt;
+&lt;li&gt;Brand art: RumoMail wordmark, card logo sizes, installer background, in-app wordmark&lt;/li&gt;
+&lt;li&gt;Rename follow-ups: romail:// on the command line, seeded mock mailboxes unchanged, docs/RENAME.md&lt;/li&gt;
+&lt;li&gt;Update from Romail 0.2.x: Sparkle finds the update, the app renames itself&lt;/li&gt;
+&lt;li&gt;Update feed: channel title and link say RumoMail&lt;/li&gt;
+&lt;li&gt;Keychain: RumoMail&amp;#x27;s own service, reading Romail 0.2 items once and copying them&lt;/li&gt;
+&lt;li&gt;Rename Romail to RumoMail: crates, binaries, types, bundle id com.rumomail.app&lt;/li&gt;
+&lt;li&gt;Move the website to rumomail.com&lt;/li&gt;
+&lt;li&gt;CI on Linux (BoxDuty) with nextest; macOS only in the new Release workflow (#2)&lt;/li&gt;
+&lt;li&gt;Canvas: line the leading Compose up with the pinned sidebar button&lt;/li&gt;
+&lt;li&gt;Sidebar: pin the show / hide button beside the traffic lights&lt;/li&gt;
+&lt;li&gt;cargo fmt&lt;/li&gt;
+&lt;li&gt;Read the first page&amp;#x27;s recipients with the prefetch&lt;/li&gt;
+&lt;li&gt;Appcast: Romail 0.2.6&lt;/li&gt;
+&lt;li&gt;Add in-app custom theme builder and customizable UI/monospace fonts&lt;/li&gt;
+&lt;li&gt;Optimize cold-start time and add theming with 5 default themes&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.3.0.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;ad8b43664e27c5d0fd6bb87a5f0cab8c427ef539cba13d5cffe109a0c3721008  RumoMail-0.3.0.zip&lt;/p&gt;
+&lt;p&gt;7c01555281e9f76ea95564937cefb1cbe45b7ae1aa4fb926a36750b86853be0b  RumoMail-0.3.0.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.3.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.3.0/RumoMail-0.3.0.zip" length="28478331" type="application/octet-stream" sparkle:edSignature="Xb/aSGexDIHdT7fMf47sLSduC2B1GzNTrT5P8/lhpV68oZkpgIfbfB1wS2UAkVB0KTuWm9KVbMTKHYl7o0Q6BA==" />
+    </item>
+    <item>
       <title>Version 0.2.6</title>
       <pubDate>Mon, 21 Dec 2026 15:07:42 GMT</pubDate>
       <sparkle:version>148</sparkle:version>
