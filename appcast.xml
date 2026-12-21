@@ -6,6 +6,27 @@
     <description>Updates for Romail</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.4</title>
+      <pubDate>Mon, 21 Dec 2026 11:11:55 GMT</pubDate>
+      <sparkle:version>122</sparkle:version>
+      <sparkle:shortVersionString>0.2.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;Romail 0.2.4&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Release 0.2.4&lt;/li&gt;
+&lt;li&gt;Fix a crash on mail with non-ASCII text inside stripped elements&lt;/li&gt;
+&lt;li&gt;Appcast: Romail 0.2.3&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download Romail-0.2.4.dmg, open it and drag Romail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;Romail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;7feeb43a2c11bb5ccbb8ba16c49b8fb3ad830b517617854dd03588e80d1aa1a2  Romail-0.2.4.zip&lt;/p&gt;
+&lt;p&gt;b23ba0ea74d4eb621493610a60752b337f2c6322271dcd6c97e8d33256b01434  Romail-0.2.4.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/romail/releases/tag/v0.2.4</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/romail/releases/download/v0.2.4/Romail-0.2.4.zip" length="28055819" type="application/octet-stream" sparkle:edSignature="n/1Vpdn3VIonv2f9EBE9M8I3KdWEQtGp1kYbaHrUWSMd6ysQrAv/4YXJnBIil+PB+fXfqf8l9xnOb6IvkQ9jBg==" />
+    </item>
+    <item>
       <title>Version 0.2.3</title>
       <pubDate>Mon, 21 Dec 2026 09:22:46 GMT</pubDate>
       <sparkle:version>119</sparkle:version>
