@@ -710,7 +710,10 @@ Mail is hostile input. These rules are not negotiable.
    never for mail in Spam or Trash, and never one that could be a tracking
    pixel (only images the mail sizes larger than 2 px on both sides); the
    rest load when the message is opened. Warming marks nothing read and
-   logs nothing as seen. A link opens only on a click, through the
+   logs nothing as seen. Its layouts yield to the open conversation's
+   (`Budget::yields`, the litehtml-sys patch's waiting count): they stop as
+   soon as one of those waits for the engine; mail too slow for a layout
+   on demand joins the slow set ahead of time. A link opens only on a click, through the
    reader's normal link path (rule 2). TLS validation is never relaxed.
 2. **Links open only on explicit user action** (click/keyboard on a link, with
    the real target shown). Only `http:`, `https:` and `mailto:` (and, in

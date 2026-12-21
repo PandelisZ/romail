@@ -8,8 +8,8 @@
 //!   [`WARM_AHEAD`] the way the cursor last moved and [`WARM_BEHIND`] the
 //!   other way. For each, off the UI thread and at low priority, the reader
 //!   loads the thread as it would open (bodies and display data), lays out
-//!   each message that opens as designed at the pane's width (as
-//!   `designed::prelay`), loads and decodes its images, lays it out again
+//!   each message that opens as designed at the pane's width (as opening
+//!   it would: `designed::warm_doc::lay_out_thread`), loads and decodes its images, lays it out again
 //!   with their sizes and darkens it when it would be darkened. The readable
 //!   view's inline (`cid:`) pictures are decoded too. Opening a warmed
 //!   conversation takes all of it as it is ([`Reader::adopt_warm`]); the
@@ -22,7 +22,7 @@
 //!   nothing remote for mail in Spam or Trash, nothing for a message that
 //!   would open readable (the readable view never loads remote content),
 //!   and never an image that could be a tracking pixel: only images the mail
-//!   itself sizes larger than 2 px on both sides (`designed::early_remote`,
+//!   itself sizes larger than 2 px on both sides (`warm_doc::early_remote`,
 //!   the readable renderer's pixel rule). Everything else loads when the
 //!   message is opened, as it always did. `cid:` and `data:` images come
 //!   from the message itself (the account's server, never the sender's).
@@ -38,6 +38,18 @@
 //!   is no longer near the cursor is given up between steps, and its queued
 //!   fetches are dropped. Nothing runs when nothing is left to warm (no
 //!   polling, no redraws: warming never notifies the view).
+//! * **The layout engine** (one document at a time) is the open
+//!   conversation's first. Warming waits while it loads or lays out, and
+//!   every warm layout yields (`romail_html::Budget::yields`): it does not
+//!   start while one of the open conversation's layouts waits for the
+//!   engine, stops as soon as one starts waiting, and waits at most
+//!   `warm_doc::WARM_WAIT` itself. Then warming ends the round, marking
+//!   nothing, and starts again with the next cursor move or load.
+//! * **Slow mail.** A warm layout has a layout on demand's time. Mail too
+//!   slow for it (deeply nested tables) joins the slow set, as it would on
+//!   opening (`designed::slow`): it opens readable with its note at once,
+//!   instead of after the two seconds. Mail already in the set is not laid
+//!   out.
 //! * **Budgets.** At most [`BUDGET_BYTES`] for all warmed conversations
 //!   together (the farthest go first), and only conversations near the
 //!   cursor are kept; per image at most [`MAX_IMAGE_BYTES`] (encoded), per
@@ -49,7 +61,7 @@
 //!   changes the open conversation is laid out again first (as always);
 //!   warmed ones again in turn, nearest first, once the pane has settled.
 
-use super::designed::{self, Prelay, guarded, images, warm_doc};
+use super::designed::{self, Prelay, guarded, images, warm_doc, warm_doc::Outcome};
 use super::inline_images::{self, InlinePicture, InlineRequest};
 use super::{LoadedThread, Reader};
 use crate::state::AppState;
@@ -89,6 +101,12 @@ const OPEN_POLL: Duration = Duration::from_millis(50);
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 /// A warmed conversation older than this is loaded afresh when opened.
 pub const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// The budget of each of warming's layouts of an HTML document `bytes`
+/// long (as long as a layout on demand, yielding to it).
+pub fn layout_budget(bytes: usize) -> romail_html::Budget {
+    warm_doc::warm_budget(bytes)
+}
 
 /// The settings a warmed conversation was made under; opening it with
 /// others loads it afresh.
@@ -778,33 +796,49 @@ async fn warm_load(job: LoadJob, this: &WeakEntity<Reader>, cx: &mut AsyncApp) -
         return Some(Built::Deferred);
     }
     // The thread as it would open, its designed messages laid out.
-    let (thread, early, spam) = executor
+    let (thread, early, spam, laid) = executor
         .spawn_with_priority(Priority::Low, {
             let (service, key, prelay) = (service.clone(), key.clone(), prelay.clone());
-            let executor = executor.clone();
             async move {
                 // Mail nobody opened yet must not take the app down: the
                 // body renderer runs under the guard too.
                 let thread =
                     guarded(|| super::load_thread(service.as_ref(), &key, me.as_ref(), &options))?
                         .ok()?;
-                let thread = designed::prelay(thread, prelay.as_ref());
+                let mut thread = thread;
+                let laid = match &prelay {
+                    Some(prelay) => warm_doc::lay_out_thread(&mut thread, prelay),
+                    None => warm_doc::ThreadLaid::default(),
+                };
                 let spam = thread.detail.summary.label_ids.iter().any(|label| {
                     label.as_str() == system_labels::SPAM || label.as_str() == system_labels::TRASH
                 });
-                let mut early: Vec<HashSet<String>> = Vec::new();
-                for prelaid in &thread.prelaid {
-                    early.push(match (prelaid, &prelay) {
-                        (Some(prelaid), Some(prelay)) if allow_remote && !spam => {
-                            warm_doc::early_remote(&executor, prelaid, prelay.measure()).await
+                let early: Vec<HashSet<String>> = thread
+                    .prelaid
+                    .iter()
+                    .map(|prelaid| match (prelaid, &prelay) {
+                        (Some(prelaid), Some(prelay)) if allow_remote && !spam && !laid.not_now => {
+                            warm_doc::early_remote(prelaid, prelay.measure())
                         }
                         _ => HashSet::new(),
-                    });
-                }
-                Some((thread, early, spam))
+                    })
+                    .collect();
+                Some((thread, early, spam, laid))
             }
         })
         .await?;
+    // Too slow to lay out: readable with the note when opened, at once.
+    if !laid.too_slow.is_empty() {
+        this.update(cx, |this, cx| {
+            for (account, message, error) in &laid.too_slow {
+                this.warm_found_too_slow(*account, message, error, cx);
+            }
+        })
+        .ok()?;
+    }
+    if laid.not_now {
+        return Some(Built::Deferred);
+    }
     // Offline with bodies missing: opening it has to fetch them.
     if thread.messages.iter().any(|display| display.body_missing) || !still_wanted(this, &key, cx) {
         return None;
@@ -996,7 +1030,6 @@ async fn warm_load(job: LoadJob, this: &WeakEntity<Reader>, cx: &mut AsyncApp) -
     }
     let docs = executor
         .spawn_with_priority(Priority::Low, {
-            let executor = executor.clone();
             async move {
                 let mut docs = Vec::new();
                 for (id, prepared, first, width, elapsed, images, darken) in inputs {
@@ -1013,11 +1046,14 @@ async fn warm_load(job: LoadJob, this: &WeakEntity<Reader>, cx: &mut AsyncApp) -
                             continue;
                         };
                         let size = |src: &str| sizes.get(src).copied();
-                        match warm_doc::lay_out(&executor, &prepared, width, measure, &size).await {
-                            Some(layout) => Arc::new(layout),
-                            // Failed or gave up: not warmed (laid out when
-                            // opened), never tried again here.
-                            None => continue,
+                        match warm_doc::lay_out(&prepared, width, measure, &size) {
+                            Outcome::Done(layout) => Arc::new(layout),
+                            // The open conversation wants the engine: the
+                            // round ends, nothing marked.
+                            Outcome::NotNow => return None,
+                            // Not warmed (laid out when opened), never
+                            // tried again here.
+                            Outcome::TooSlow(_) | Outcome::Failed => continue,
                         }
                     };
                     let dark = palette
@@ -1042,10 +1078,13 @@ async fn warm_load(job: LoadJob, this: &WeakEntity<Reader>, cx: &mut AsyncApp) -
                         },
                     ));
                 }
-                docs
+                Some(docs)
             }
         })
         .await;
+    let Some(docs) = docs else {
+        return Some(Built::Deferred);
+    };
     let width = docs.first().map(|(_, doc)| doc.width);
     let mut entry = Entry {
         thread: Arc::new(thread),
@@ -1072,30 +1111,33 @@ async fn warm_relay(job: RelayJob, this: &WeakEntity<Reader>, cx: &mut AsyncApp)
         ..
     } = job;
     let width = prelay.width();
-    let executor = cx.background_executor().clone();
-    let docs = executor
-        .spawn_with_priority(Priority::Low, {
-            let executor = executor.clone();
-            async move {
-                let mut relaid_docs = Vec::new();
-                for (id, prepared, sizes, darken) in docs {
-                    let size = |src: &str| sizes.get(src).copied();
-                    let laid =
-                        warm_doc::lay_out(&executor, &prepared, width, prelay.measure(), &size)
-                            .await;
-                    // Failed or gave up: dropped from what was warmed.
-                    let relaid = laid.map(|layout| {
+    let docs = cx
+        .background_executor()
+        .spawn_with_priority(Priority::Low, async move {
+            let mut relaid_docs = Vec::new();
+            for (id, prepared, sizes, darken) in docs {
+                let size = |src: &str| sizes.get(src).copied();
+                let relaid = match warm_doc::lay_out(&prepared, width, prelay.measure(), &size) {
+                    Outcome::Done(layout) => {
                         let layout = Arc::new(layout);
                         let dark = palette
                             .filter(|_| darken)
                             .and_then(|palette| warm_doc::darkened(&layout, palette));
-                        (layout, dark)
-                    });
-                    relaid_docs.push((id, relaid));
-                }
-                relaid_docs
+                        Some((layout, dark))
+                    }
+                    // The open conversation wants the engine: kept at the
+                    // old width for now.
+                    Outcome::NotNow => return None,
+                    // Dropped from what was warmed.
+                    Outcome::TooSlow(_) | Outcome::Failed => None,
+                };
+                relaid_docs.push((id, relaid));
             }
+            Some(relaid_docs)
         })
         .await;
-    Some(Built::Relaid { width, docs })
+    match docs {
+        Some(docs) => Some(Built::Relaid { width, docs }),
+        None => Some(Built::Deferred),
+    }
 }

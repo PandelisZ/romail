@@ -1681,3 +1681,23 @@ int lh_render_deadline_expired(void)
 {
     return litehtml::render_deadline_expired() ? 1 : 0;
 }
+
+void lh_render_deadline_yielding(int yielding)
+{
+    litehtml::render_deadline_yielding(yielding != 0);
+}
+
+int lh_render_deadline_yielded(void)
+{
+    return litehtml::render_deadline_yielded() ? 1 : 0;
+}
+
+void lh_render_waiting_add(int delta)
+{
+    litehtml::render_waiting_add(delta);
+}
+
+int lh_render_waiting(void)
+{
+    return litehtml::render_waiting();
+}

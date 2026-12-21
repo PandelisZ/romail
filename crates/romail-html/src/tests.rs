@@ -1073,6 +1073,68 @@ fn a_layout_started_while_a_pathological_one_runs_completes_promptly() {
 }
 
 #[test]
+fn a_yielding_layout_gives_way_to_one_that_does_not_at_once() {
+    let _timing = timing();
+    let background = std::thread::spawn(|| {
+        let prepared = pathological_mail();
+        let started = Instant::now();
+        let result = layout(
+            &prepared,
+            600.,
+            &Fixed,
+            &|_| None,
+            Budget {
+                yields: true,
+                ..budget(5_000)
+            },
+        )
+        .map(|_| ());
+        (result, started.elapsed())
+    });
+    // Let the background one take the engine first.
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let laid = layout(&newsletter(), 600., &Fixed, &|_| None, Budget::DEFAULT);
+    let elapsed = started.elapsed();
+    assert!(laid.is_ok(), "{:?}", laid.map(|_| ()));
+    // Not its five seconds: it stopped as soon as this one waited.
+    assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+    let (result, ran) = background.join().unwrap();
+    assert!(matches!(result, Err(Error::GaveWay)), "{result:?}");
+    assert!(!result.unwrap_err().is_too_slow());
+    assert!(ran < Duration::from_secs(1), "{ran:?}");
+
+    // Nothing waiting: a yielding layout runs to the end.
+    let laid = layout(
+        &newsletter(),
+        600.,
+        &Fixed,
+        &|_| None,
+        Budget {
+            yields: true,
+            ..Budget::DEFAULT
+        },
+    );
+    assert!(laid.is_ok(), "{:?}", laid.map(|_| ()));
+    // And its deadline still counts.
+    let slow = layout(
+        &pathological_mail(),
+        600.,
+        &Fixed,
+        &|_| None,
+        Budget {
+            yields: true,
+            ..budget(200)
+        },
+    );
+    assert!(
+        matches!(slow, Err(Error::TimedOut(_))),
+        "{:?}",
+        slow.map(|_| ())
+    );
+}
+
+#[test]
 fn waiting_for_the_engine_is_bounded() {
     let _timing = timing();
     let slow = std::thread::spawn(|| {

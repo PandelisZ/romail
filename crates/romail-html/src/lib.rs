@@ -312,6 +312,10 @@ pub enum Error {
     /// The mail nests tables deeper than [`Budget::max_depth`]: not tried
     /// (it would run past any budget).
     TooDeep(usize),
+    /// A layout that yields ([`Budget::yields`]) gave way to one that does
+    /// not, which was waiting for the engine: nothing is known about this
+    /// mail.
+    GaveWay,
 }
 
 impl Error {
@@ -328,6 +332,7 @@ impl std::fmt::Display for Error {
             Error::Document(message) => write!(f, "the HTML could not be laid out: {message}"),
             Error::TimedOut(after) => write!(f, "the layout was stopped after {after:?}"),
             Error::Busy => write!(f, "another layout held the engine too long"),
+            Error::GaveWay => write!(f, "the layout gave way to another"),
             Error::TooDeep(depth) => write!(f, "tables nested {depth} deep were not laid out"),
         }
     }
@@ -364,6 +369,11 @@ pub struct Budget {
     /// Waiting and running together end here at the latest (a budget
     /// shared by several layouts); `None`: no such end.
     pub until: Option<Instant>,
+    /// A layout ahead of time, in the background: it does not start while
+    /// a layout that does not yield is waiting for the engine, and stops
+    /// ([`Error::GaveWay`]) as soon as one starts waiting, so the layout
+    /// the user waits for never queues behind it.
+    pub yields: bool,
 }
 
 impl Budget {
@@ -373,6 +383,7 @@ impl Budget {
         run: Duration::from_secs(2),
         max_depth: Some(MAX_TABLE_DEPTH),
         until: None,
+        yields: false,
     };
 
     /// Waiting and running together end at `until`.
@@ -443,6 +454,43 @@ impl Deadline {
         // SAFETY: reads a thread-local in litehtml.
         unsafe { litehtml_sys::lh_render_deadline_expired() != 0 }
     }
+
+    /// This layout gives way to one that does not ([`Waiting`]).
+    fn yielding(&self) {
+        // SAFETY: sets a thread-local in litehtml.
+        unsafe { litehtml_sys::lh_render_deadline_yielding(1) };
+    }
+
+    /// It stopped to give way, not because its time ran out.
+    fn yielded(&self) -> bool {
+        // SAFETY: reads a thread-local in litehtml.
+        unsafe { litehtml_sys::lh_render_deadline_yielded() != 0 }
+    }
+}
+
+/// A layout that does not yield, waiting for the engine (litehtml-sys,
+/// Romail's patch: a process-wide count that stops yielding layouts).
+struct Waiting;
+
+impl Waiting {
+    fn start() -> Waiting {
+        // SAFETY: an atomic add in litehtml.
+        unsafe { litehtml_sys::lh_render_waiting_add(1) };
+        Waiting
+    }
+
+    /// Whether any is waiting.
+    fn any() -> bool {
+        // SAFETY: an atomic load in litehtml.
+        unsafe { litehtml_sys::lh_render_waiting() > 0 }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        // SAFETY: an atomic add in litehtml.
+        unsafe { litehtml_sys::lh_render_waiting_add(-1) };
+    }
 }
 
 impl Drop for Deadline {
@@ -475,8 +523,24 @@ pub fn layout(
     if let Some(until) = budget.until {
         wait = wait.min(until.saturating_duration_since(Instant::now()));
     }
-    let Some(_engine) = ENGINE.try_lock_for(wait) else {
-        return Err(Error::Busy);
+    let _engine = if budget.yields {
+        if Waiting::any() {
+            return Err(Error::GaveWay);
+        }
+        let engine = ENGINE.try_lock_for(wait).ok_or(Error::Busy)?;
+        if Waiting::any() {
+            return Err(Error::GaveWay);
+        }
+        engine
+    } else {
+        match ENGINE.try_lock() {
+            Some(engine) => engine,
+            None => {
+                // A yielding layout holding the engine stops for this one.
+                let _waiting = Waiting::start();
+                ENGINE.try_lock_for(wait).ok_or(Error::Busy)?
+            }
+        }
     };
     let started = Instant::now();
     let mut run = budget.run;
@@ -484,7 +548,16 @@ pub fn layout(
         run = run.min(until.saturating_duration_since(started));
     }
     let deadline = Deadline::arm(run);
-    let timed_out = || Error::TimedOut(started.elapsed());
+    if budget.yields {
+        deadline.yielding();
+    }
+    let timed_out = || {
+        if deadline.yielded() {
+            Error::GaveWay
+        } else {
+            Error::TimedOut(started.elapsed())
+        }
+    };
     // What the container records, readable while the document (which
     // borrows the container) is still alive.
     let recorded = RefCell::new(container::Recorded::default());

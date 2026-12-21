@@ -745,6 +745,18 @@ unsafe extern "C" {
     pub fn lh_render_deadline_expired() -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    pub fn lh_render_deadline_yielding(yielding: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
+    pub fn lh_render_deadline_yielded() -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn lh_render_waiting_add(delta: ::std::os::raw::c_int);
+}
+unsafe extern "C" {
+    pub fn lh_render_waiting() -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     pub fn lh_document_draw(
         doc: *mut lh_document_t,
         hdc: usize,

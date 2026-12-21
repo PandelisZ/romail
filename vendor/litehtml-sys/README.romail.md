@@ -57,6 +57,16 @@ The patch adds a per-thread deadline:
   `lh_render_deadline_clear()`, `lh_render_deadline_expired()`, declared in
   the pre-generated `src/bindings.rs` too.
 - `build.rs`: compiles `cancel.cpp`.
+- Yielding layouts (layouts done ahead of time, in the background):
+  `render_deadline_yielding(bool)` marks this thread's armed deadline as
+  one that gives way, and `render_waiting_add(int)` counts layouts that do
+  not give way and are waiting for the engine (process-wide, atomic).
+  While that count is above zero, `render_cancelled()` turns true for a
+  yielding layout (as if its deadline had passed) and
+  `render_deadline_yielded()` says why; setting or clearing the deadline
+  forgets both. C wrappers: `lh_render_deadline_yielding`,
+  `lh_render_deadline_yielded`, `lh_render_waiting_add`,
+  `lh_render_waiting`, declared in `src/bindings.rs` too.
 
 Once it fires, `document::render` unwinds through ordinary returns in a few
 steps (the stack is as deep as the nesting), leaving a half-laid-out

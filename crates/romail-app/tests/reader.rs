@@ -6026,3 +6026,130 @@ fn a_message_known_to_be_too_slow_is_not_warmed(cx: &mut TestAppContext) {
         assert!(reader.designed_layout(last).is_none());
     });
 }
+
+#[gpui::test]
+fn a_pathological_message_near_the_cursor_is_found_slow_ahead_and_opens_readable_at_once(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _remote, inbox, cx) = open_warming_saved(
+        |service| service.html_bodies = Some(vec![Arc::new(pathological_html())]),
+        // Saved state kept in memory.
+        Some(Default::default()),
+        cx,
+    );
+    // The second conversation down: one message, too slow to lay out.
+    *fixture.service.html_thread.lock().unwrap() = Some(inbox[2].clone());
+    let newest = fixture
+        .provider
+        .load_thread(&inbox[2])
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .message
+        .clone();
+    let slow_key = format!("{}/{}-0", newest.account_id, newest.id);
+    let reader = fixture.reader.clone();
+    keys(cx, "j");
+    // Warming spends the layout's budget on it, in the background.
+    settle(cx);
+    assert_eq!(
+        cx.update(|_, cx| romail_app::persist::get(cx).slow_layouts),
+        vec![slow_key],
+        "remembered as too slow, as a layout on demand would"
+    );
+    // And goes on past it.
+    let warmed = reader.read_with(cx, |reader, _| reader.warmed());
+    assert!(warmed.contains(&inbox[2]), "{warmed:?}");
+    assert!(warmed.contains(&inbox[3]), "{warmed:?}");
+
+    // Opening it does not spend the two seconds: readable with the note in
+    // the first frame.
+    let started = Instant::now();
+    press_only(cx, "j");
+    let elapsed = started.elapsed();
+    reader.read_with(cx, |reader, _| {
+        assert_eq!(
+            reader
+                .thread()
+                .map(|thread| thread.detail.summary.key.clone()),
+            Some(inbox[2].clone())
+        );
+        assert!(!reader.is_loading());
+        assert!(!reader.shows_designed(0));
+        assert!(reader.designed_too_slow(0));
+        assert!(reader.designed_layout(0).is_none());
+    });
+    assert!(
+        cx.debug_bounds("message-slow-layout-0").is_some(),
+        "the note"
+    );
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    cx.run_until_parked();
+    assert!(
+        reader.read_with(cx, |reader, _| reader.designed_layout(0).is_none()),
+        "not laid out on open either"
+    );
+
+    // The next one is ready as usual.
+    let started = Instant::now();
+    press_only(cx, "j");
+    let elapsed = started.elapsed();
+    let last = last_of(&fixture, &inbox[3]);
+    reader.read_with(cx, |reader, _| {
+        assert!(!reader.is_loading());
+        assert!(reader.designed_layout(last).is_some(), "finished");
+    });
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+#[gpui::test]
+fn a_warm_layout_running_when_a_conversation_opens_never_delays_it(cx: &mut TestAppContext) {
+    let (fixture, _remote, inbox, cx) = open_warming(|_| {}, cx);
+    let reader = fixture.reader.clone();
+    // A warm layout of mail that would take its whole budget (and more)
+    // holds the engine when the user moves on.
+    let measure =
+        cx.update(|_, cx| romail_app::ui::reader::designed::measure::GpuiMeasure::new(cx));
+    let background = std::thread::spawn(move || {
+        let prepared = romail_html::prepare(&pathological_html());
+        let started = Instant::now();
+        let result = romail_html::layout(
+            &prepared,
+            600.,
+            &measure,
+            &|_| None,
+            romail_html::Budget {
+                run: Duration::from_secs(10),
+                ..romail_app::ui::reader::warm::layout_budget(prepared.html.len())
+            },
+        )
+        .map(|_| ());
+        (result, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let started = Instant::now();
+    keys(cx, "j");
+    let elapsed = started.elapsed();
+    let last = last_of(&fixture, &inbox[1]);
+    reader.read_with(cx, |reader, _| {
+        assert_eq!(
+            reader
+                .thread()
+                .map(|thread| thread.detail.summary.key.clone()),
+            Some(inbox[1].clone())
+        );
+        assert!(!reader.is_loading());
+        assert!(reader.shows_designed(last));
+        assert!(reader.designed_layout(last).is_some(), "laid out");
+        assert!(!reader.designed_too_slow(last));
+    });
+    // Not behind the warm layout's ten seconds: it gave way at once.
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    let (result, ran) = background.join().unwrap();
+    assert!(
+        matches!(result, Err(romail_html::Error::GaveWay)),
+        "{result:?}"
+    );
+    assert!(ran < Duration::from_secs(3), "{ran:?}");
+}

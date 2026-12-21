@@ -335,6 +335,14 @@ void lh_render_deadline_set(double seconds);
 void lh_render_deadline_clear(void);
 /* 1 if the deadline fired since it was last set (the layout is incomplete). */
 int  lh_render_deadline_expired(void);
+/* Romail patch: a yielding layout on this thread (until the deadline is
+   set again or cleared) stops early as soon as a layout that does not
+   yield is waiting (lh_render_waiting_add); lh_render_deadline_yielded
+   says it stopped for that, not for the deadline. */
+void lh_render_deadline_yielding(int yielding);
+int  lh_render_deadline_yielded(void);
+void lh_render_waiting_add(int delta);
+int  lh_render_waiting(void);
 
 /* Add and immediately apply a CSS stylesheet to the document.
    Requires a subsequent render() to update layout. */

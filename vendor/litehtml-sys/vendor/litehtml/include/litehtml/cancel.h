@@ -19,8 +19,22 @@ namespace litehtml
 	void render_deadline_clear();
 	// Whether the deadline fired since it was last set.
 	bool render_deadline_expired();
-	// Checked by the render paths: true once the deadline has passed.
+	// Checked by the render paths: true once the deadline has passed (or,
+	// for a yielding layout, once another layout is waiting).
 	bool render_cancelled();
+
+	// Romail patch: background layouts that give way. A layout on a thread
+	// marked yielding (until the deadline is set again or cleared) is
+	// cancelled as soon as a layout that does not yield is waiting for the
+	// engine (the count below is above zero), so a background layout never
+	// keeps the one the user is waiting for. `render_deadline_yielded()`
+	// tells that apart from the deadline passing.
+	void render_deadline_yielding(bool yielding);
+	bool render_deadline_yielded();
+	// Layouts that do not yield and are waiting: +1 when one starts waiting,
+	// -1 when it stops (process-wide).
+	void render_waiting_add(int delta);
+	int render_waiting();
 }
 
 #endif // LH_CANCEL_H

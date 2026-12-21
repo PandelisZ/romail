@@ -2,35 +2,46 @@
 //! place: every layout it runs, the tracking-pixel rule, and turning a
 //! warmed page into the reader's document and back.
 //!
-//! Warming is a guest: every layout here is optional. One that fails,
-//! panics or takes too long leaves the message "not warmed" (it is laid out
-//! when opened, as before) and is never tried again in a loop; a message
-//! whose first layout was slow ([`SLOW_LAYOUT`]) gets no further layouts
-//! from warming at all, and one known to be too slow ([`super::slow`]) is
-//! not laid out with the thread (`Prelay` skips it), so not warmed either.
-//! Warming's own layouts ([`WARM_BUDGET`]) never queue for the engine:
-//! when another layout (the open conversation's) holds it, warming steps
-//! aside (an idle timer, the thread freed) and tries again a few times
-//! ([`BUSY_TRIES`]), and the message is not warmed if it stays busy. A warm
-//! layout that runs out of time does not mark the
-//! message too slow: only a layout on demand decides that.
+//! Warming lays a message out the way opening it would, so that opening it
+//! has nothing left to do, but it is a guest of the layout engine:
+//!
+//! * Every layout yields ([`warm_budget`], `romail_html::Budget::yields`):
+//!   it waits [`WARM_WAIT`] at most for the engine, does not start while a
+//!   layout of the open conversation is waiting for it, and stops at once
+//!   when one starts waiting. That is "not now" ([`Outcome::NotNow`]):
+//!   warming ends its round, marks nothing, and starts again with the next
+//!   cursor move or load (never a retry loop).
+//! * It runs as long as a layout on demand may ([`slow::on_demand_budget`])
+//!   and reports mail too slow for that the same way
+//!   ([`Outcome::TooSlow`]): it joins the slow set ([`super::slow`]), so
+//!   the message opens readable with its note at once instead of spending
+//!   the two seconds then. Messages already in the set are not laid out.
+//! * A layout that fails otherwise (or panics) leaves the message not
+//!   warmed: it is laid out when opened, as before.
+//! * A message whose first layout was slow ([`SLOW_LAYOUT`]) gets no further
+//!   layouts from warming (no probe for tracking pixels, no second layout
+//!   with its images' sizes).
 
-use super::{DarkLayout, Doc, Laid, Prelaid, Prelay, guarded, measure, slow};
+use super::{DarkLayout, Doc, Laid, LoadedThread, Prelaid, Prelay, guarded, measure, slow};
 use crate::ui::reader::Reader;
 use crate::ui::reader::warm::WarmDoc;
-use gpui::{BackgroundExecutor, Context};
-use romail_core::MessageId;
+use gpui::Context;
+use romail_core::{AccountId, MessageId};
 use romail_html::{Budget, DarkPalette, Layout, Prepared, Rgba};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::images::ImageState;
 
 /// A message whose first layout took longer than this is not warmed any
 /// further (no probe, no second layout): it is laid out when opened.
 pub(in crate::ui::reader) const SLOW_LAYOUT: Duration = Duration::from_millis(100);
+
+/// Longest a warm layout waits for the engine while another layout holds
+/// it.
+pub(in crate::ui::reader) const WARM_WAIT: Duration = Duration::from_millis(50);
 
 impl Prelay {
     pub(in crate::ui::reader) fn width(&self) -> f32 {
@@ -52,20 +63,27 @@ impl Prelaid {
     }
 }
 
-/// The budget of each of warming's layouts: no wait for the engine (it
-/// goes to the open conversation first), and no longer than laying out a
-/// whole thread with it may take.
-pub(in crate::ui::reader) const WARM_BUDGET: Budget = Budget {
-    wait: Duration::ZERO,
-    run: slow::PRELAY_BUDGET,
-    max_depth: Some(romail_html::MAX_TABLE_DEPTH),
-    until: None,
-};
+/// The budget of a warm layout of an HTML document `bytes` long: as long
+/// as a layout on demand, but yielding to it and hardly waiting.
+pub(in crate::ui::reader) fn warm_budget(bytes: usize) -> Budget {
+    Budget {
+        wait: WARM_WAIT,
+        yields: true,
+        ..slow::on_demand_budget(bytes, false)
+    }
+}
 
-/// How often, and how many times, a warm layout that found the engine
-/// busy tries again (about half a second in all).
-const BUSY_POLL: Duration = Duration::from_millis(20);
-const BUSY_TRIES: usize = 25;
+/// How a warm layout went.
+pub(in crate::ui::reader) enum Outcome {
+    Done(Layout),
+    /// The engine is the open conversation's now: try again later.
+    NotNow,
+    /// Too slow for a layout on demand: the message belongs in the slow
+    /// set.
+    TooSlow(romail_html::Error),
+    /// Broken (or a panic): not warmed.
+    Failed,
+}
 
 /// Whether warming may lay `prelaid` out again (its first layout was
 /// quick).
@@ -73,25 +91,86 @@ pub(in crate::ui::reader) fn warmable(prelaid: &Prelaid) -> bool {
     prelaid.elapsed <= SLOW_LAYOUT
 }
 
-/// One layout for warming, within [`WARM_BUDGET`]: `None` when it fails,
-/// panics, runs out of time or the engine stays busy. Runs on a background
-/// thread; while the engine is busy it waits on a timer, not on the engine.
-pub(in crate::ui::reader) async fn lay_out(
-    executor: &BackgroundExecutor,
+/// One warm layout ([`warm_budget`]). Blocking (background).
+pub(in crate::ui::reader) fn lay_out(
     prepared: &Prepared,
     width: f32,
     measure: &measure::GpuiMeasure,
-    image_size: &(dyn Fn(&str) -> Option<(f32, f32)> + Sync),
-) -> Option<Layout> {
-    for _ in 0..BUSY_TRIES {
-        match guarded(|| romail_html::layout(prepared, width, measure, image_size, WARM_BUDGET))? {
-            Ok(layout) => return Some(layout),
-            Err(romail_html::Error::Busy) => executor.timer(BUSY_POLL).await,
-            // Broken or too slow: opened, the reader decides.
-            Err(_) => return None,
-        }
+    image_size: &dyn Fn(&str) -> Option<(f32, f32)>,
+) -> Outcome {
+    let budget = warm_budget(prepared.html.len());
+    match guarded(|| romail_html::layout(prepared, width, measure, image_size, budget)) {
+        Some(Ok(layout)) => Outcome::Done(layout),
+        Some(Err(romail_html::Error::Busy | romail_html::Error::GaveWay)) => Outcome::NotNow,
+        Some(Err(error)) if error.is_too_slow() => Outcome::TooSlow(error),
+        _ => Outcome::Failed,
     }
-    None
+}
+
+/// What [`lay_out_thread`] found besides the layouts.
+#[derive(Default)]
+pub(in crate::ui::reader) struct ThreadLaid {
+    /// Messages too slow to lay out: for the slow set.
+    pub too_slow: Vec<(AccountId, MessageId, romail_html::Error)>,
+    /// The engine was wanted for the open conversation: the rest was not
+    /// laid out.
+    pub not_now: bool,
+}
+
+/// Lay out, as opening it would, the messages of `thread` that open as
+/// designed ([`super::prelay`]'s, at any size, and with a layout on
+/// demand's budget): into `thread.prelaid`. Messages in the slow set are
+/// left out. Blocking (background).
+pub(in crate::ui::reader) fn lay_out_thread(
+    thread: &mut LoadedThread,
+    prelay: &Prelay,
+) -> ThreadLaid {
+    let mut found = ThreadLaid::default();
+    let expanded = crate::ui::reader::default_expanded(&thread.detail);
+    let mut prelaid = Vec::with_capacity(thread.messages.len());
+    for ((display, entry), open) in thread
+        .messages
+        .iter()
+        .zip(&thread.detail.messages)
+        .zip(expanded)
+    {
+        let account = entry.message.account_id;
+        let id = &entry.message.id;
+        let html = display
+            .html
+            .as_ref()
+            .filter(|_| open && !found.not_now && !prelay.skip.contains(&slow::key(account, id)));
+        let Some(html) = html else {
+            prelaid.push(None);
+            continue;
+        };
+        let started = Instant::now();
+        let Some(prepared) = guarded(|| romail_html::prepare(html)).map(Arc::new) else {
+            prelaid.push(None);
+            continue;
+        };
+        prelaid.push(
+            match lay_out(&prepared, prelay.width, &prelay.measure, &|_| None) {
+                Outcome::Done(layout) => Some(Arc::new(Prelaid {
+                    prepared,
+                    layout: Arc::new(layout),
+                    width: prelay.width,
+                    elapsed: started.elapsed(),
+                })),
+                Outcome::NotNow => {
+                    found.not_now = true;
+                    None
+                }
+                Outcome::TooSlow(error) => {
+                    found.too_slow.push((account, id.clone(), error));
+                    None
+                }
+                Outcome::Failed => None,
+            },
+        );
+    }
+    thread.prelaid = prelaid;
+    found
 }
 
 /// `layout` darkened towards `palette`; `None` when that fails.
@@ -123,19 +202,16 @@ fn is_remote(src: &str) -> bool {
 /// spacer all stay at 2 px or less and are never fetched early. They load,
 /// as before, when the message is opened. Nothing when the probe fails or
 /// the page was slow to lay out. Blocking (background).
-pub(in crate::ui::reader) async fn early_remote(
-    executor: &BackgroundExecutor,
+pub(in crate::ui::reader) fn early_remote(
     prelaid: &Prelaid,
     measure: &measure::GpuiMeasure,
 ) -> HashSet<String> {
     if !warmable(prelaid) || !prelaid.layout.images.iter().any(|src| is_remote(src)) {
         return HashSet::new();
     }
-    let Some(probe) = lay_out(executor, &prelaid.prepared, prelaid.width, measure, &|_| {
+    let Outcome::Done(probe) = lay_out(&prelaid.prepared, prelaid.width, measure, &|_| {
         Some((1., 1.))
-    })
-    .await
-    else {
+    }) else {
         return HashSet::new();
     };
     let mut big = HashSet::new();
@@ -156,6 +232,21 @@ pub(in crate::ui::reader) async fn early_remote(
 }
 
 impl Reader {
+    /// Warming found `message` too slow to lay out: into the slow set, as
+    /// a layout on demand would have put it (it opens readable with the
+    /// note).
+    pub(in crate::ui::reader) fn warm_found_too_slow(
+        &mut self,
+        account: AccountId,
+        message: &MessageId,
+        error: &romail_html::Error,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.designed.slow.contains(&slow::key(account, message)) {
+            self.designed_too_slow_now(account, message, error, cx);
+        }
+    }
+
     /// Message `entry`'s document as warming made it ([`WarmDoc`]): laid
     /// out at its width with its images and, when it is darkened,
     /// darkened. It becomes the reader's as it is; the images warming left
