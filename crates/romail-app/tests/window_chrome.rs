@@ -318,6 +318,8 @@ fn the_canvas_header_tops_the_window(cx: &mut TestAppContext) {
     let compose = bounds(cx, "chrome-compose-icon").expect("the canvas's Compose");
     let title = bounds(cx, "canvas-title").expect("the canvas's title");
     assert!(show.right() <= compose.left() && compose.right() <= title.left());
+    // On one line with it: the title bar's, not the taller header's centre.
+    assert_eq!(compose.center().y, show.center().y);
 }
 
 /// Pressing the empty title bar (to drag the window) leaves the keyboard
