@@ -5193,7 +5193,7 @@ dependencies = [
 
 [[package]]
 name = "romail-ai"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "libc",
@@ -5210,7 +5210,7 @@ dependencies = [
 
 [[package]]
 name = "romail-app"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5250,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "romail-avatars"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5277,7 +5277,7 @@ dependencies = [
 
 [[package]]
 name = "romail-canvas"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5299,7 +5299,7 @@ dependencies = [
 
 [[package]]
 name = "romail-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "dirs 7.0.0",
@@ -5314,7 +5314,7 @@ dependencies = [
 
 [[package]]
 name = "romail-gmail"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5344,7 +5344,7 @@ dependencies = [
 
 [[package]]
 name = "romail-html"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "litehtml",
  "litehtml-sys",
@@ -5354,7 +5354,7 @@ dependencies = [
 
 [[package]]
 name = "romail-imap"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "romail-learn"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
@@ -5395,7 +5395,7 @@ dependencies = [
 
 [[package]]
 name = "romail-mcp"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5417,7 +5417,7 @@ dependencies = [
 
 [[package]]
 name = "romail-platform"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -5444,7 +5444,7 @@ dependencies = [
 
 [[package]]
 name = "romail-store"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "criterion",
  "parking_lot 0.13.0",
