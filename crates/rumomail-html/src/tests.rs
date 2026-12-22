@@ -1204,3 +1204,77 @@ fn growth_of_nested_tables() {
         eprintln!("{line}");
     }
 }
+
+/// The shape of a sign-in mail: a table as wide as its content allows,
+/// with the link printed in full.
+#[test]
+fn a_link_printed_in_full_wraps_instead_of_widening_the_mail() {
+    let url = format!(
+        "https://app.example/verify/{}?a=1&b=2&next=%2Fhome",
+        "Qa1vw%2Bq6RCzINaItXt0Kxq34suwnhIpSvdRicnAl8z9k".repeat(8)
+    );
+    let shown = url.replace('&', "&amp;");
+    let html = format!(
+        "<table width=\"100%\"><tr><td align=\"center\">\
+         <table style=\"max-width:600px\"><tr><td><p>Please confirm this was you.</p>\
+         <p>Paste this link:<br><a href=\"{shown}\">{shown}</a></p></td></tr></table>\
+         </td></tr></table>"
+    );
+    let layout = lay_out(&html, 500.);
+    assert_eq!(layout.scale, 1.);
+    let mut copied = String::new();
+    let mut lines: Vec<f32> = Vec::new();
+    let mut continued = false;
+    for item in &layout.items {
+        let Item::Text {
+            rect,
+            text,
+            link,
+            continues,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        assert!(rect.right() <= 500.5, "{text:?} at {rect:?}");
+        assert!(!text.contains(crate::words::CONTINUES));
+        if link.is_some() {
+            copied.push_str(text);
+            if lines.last() != Some(&rect.y) {
+                assert!(lines.is_empty() || continued);
+                lines.push(rect.y);
+            }
+            continued = *continues;
+        }
+    }
+    assert_eq!(copied, url);
+    assert!(!continued);
+    assert!(lines.len() > 3, "{lines:?}");
+    // Still one link, with its real target and a box per line.
+    assert_eq!(layout.links.len(), 1);
+    assert_eq!(layout.links[0].href, url);
+    assert_eq!(layout.links[0].rects.len(), lines.len());
+}
+
+#[test]
+fn only_very_long_words_are_cut() {
+    use crate::words::break_long_words;
+    let long = "x".repeat(60);
+    for same in [
+        "<p>Donaudampfschifffahrtsgesellschaft someone.long@mail.example</p>".to_owned(),
+        // One character each, however they are written.
+        format!("<p>{}</p>", "&nbsp;".repeat(30)),
+        // Not text, or not letters that stand alone.
+        format!("<a href=\"https://a.example/{long}\">x</a><!-- {long} -->"),
+        format!("<style>.{long}{{color:red}}</style>"),
+        format!("<p>{}</p>", "\u{633}\u{644}\u{627}\u{645}".repeat(20)),
+    ] {
+        assert_eq!(break_long_words(&same), same);
+    }
+    let cut = break_long_words(&format!("<b>{long}</b> &amp;{long}&#x27;"));
+    assert!(cut.contains("<wbr>"));
+    assert_eq!(
+        cut.replace(&format!("{}<wbr>", crate::words::CONTINUES), ""),
+        format!("<b>{long}</b> &amp;{long}&#x27;")
+    );
+}

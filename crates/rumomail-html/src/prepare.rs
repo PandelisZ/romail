@@ -41,6 +41,8 @@ pub fn prepare(html: &str) -> Prepared {
     // litehtml would give a row of one-word cells' spare width to its last
     // cell (`cells`).
     let sanitized = crate::cells::spread_cells(&sanitized);
+    // It would not wrap a link printed in full (`words`).
+    let sanitized = crate::words::break_long_words(&sanitized);
     let nonce = random_u32();
     let link_attribute = format!("{LINK_ATTRIBUTE}-{nonce:08x}");
     let image_marker = format!("#rumomail-link-{nonce:08x}-");

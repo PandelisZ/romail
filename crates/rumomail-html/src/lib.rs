@@ -7,7 +7,7 @@
 //! 1. [`prepare`]: litehtml's email preprocessing (charset decoding, the
 //!    sanitiser that drops scripts, frames, forms, plugins, stylesheet
 //!    links and `on*` handlers, legacy presentational attributes turned into
-//!    CSS), then every `<a href>` whose target passes [`link_target`] is
+//!    CSS), places to wrap very long words, then every `<a href>` whose target passes [`link_target`] is
 //!    tagged so its boxes can be found after layout.
 //! 2. [`layout`]: builds a litehtml document with a container that measures
 //!    text through the app's [`Measure`] (so glyph metrics match what the
@@ -40,6 +40,7 @@ mod container;
 pub mod dark;
 mod prepare;
 mod sanitize;
+mod words;
 
 pub use container::{FontKey, FontSpec, Measure, Metrics};
 pub use dark::{Darkened, Palette as DarkPalette, darken};
@@ -224,6 +225,9 @@ pub enum Item {
         color: Rgba,
         /// The link it is part of (index into [`Prepared::links`]).
         link: Option<u32>,
+        /// The next text item is the rest of the same word (a very long
+        /// word is cut so it can wrap).
+        continues: bool,
         clip: Option<Rect>,
     },
     Image {

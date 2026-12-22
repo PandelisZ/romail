@@ -4754,6 +4754,51 @@ fn text_dragged_over_in_the_page_is_selected_and_copied(cx: &mut TestAppContext)
     );
 }
 
+/// A link printed in full wraps in the page, and copies as one word.
+#[gpui::test]
+fn a_long_link_wraps_in_the_page_and_copies_whole(cx: &mut TestAppContext) {
+    let url = format!("https://app.example/verify/{}", "Qa1vw%2Bq6RCzI".repeat(40));
+    let html = format!(
+        "<table width=\"100%\"><tr><td align=\"center\"><table><tr><td>\
+         <p>Paste this link:<br><a href=\"{url}\">{url}</a></p>\
+         </td></tr></table></td></tr></table>"
+    );
+    let (fixture, _remote, _key, last, cx) = open_designed_with(&html, cx);
+    let reader = fixture.reader.clone();
+    set_reading(cx, |reading| reading.full_html = true);
+    let layout = reader.read_with(cx, |reader, _| reader.designed_layout(last).unwrap());
+    assert_eq!(layout.scale, 1.);
+    let pieces: Vec<_> = layout
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            rumomail_html::Item::Text {
+                rect,
+                link: Some(_),
+                ..
+            } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert!(pieces.iter().all(|rect| rect.right() <= layout.width + 0.5));
+    let (from, to) = (pieces[0], *pieces.last().unwrap());
+    assert!(to.y > from.y, "it wraps");
+    let start = designed_point(&reader, last, from.x + 0.5, from.y + from.height / 2., cx);
+    let end = designed_point(&reader, last, to.right() - 0.5, to.y + to.height / 2., cx);
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(
+        end,
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        reader.read_with(cx, |reader, _| reader.designed_selection(last)),
+        Some(url)
+    );
+}
+
 #[gpui::test]
 fn keys_keep_working_after_a_click_in_the_page(cx: &mut TestAppContext) {
     let long = format!(
