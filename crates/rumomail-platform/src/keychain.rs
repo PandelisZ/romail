@@ -105,7 +105,7 @@ impl KeychainSecretStore {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     fn service(&self) -> &str {
         self.keychain.service()
     }
