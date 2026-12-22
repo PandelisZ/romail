@@ -36,6 +36,7 @@ use crate::keymap::{
 use crate::state::{AppState, Mailbox};
 use crate::theme::{Theme, space, text};
 use crate::ui::a11y::Accessible as _;
+use crate::ui::channels::Purpose;
 use crate::ui::components::shortcut_hints::{Placement, ShortcutBadge};
 use crate::ui::components::{
     Avatar, Badge, BadgeTone, ContextMenu, Icon, IconName, ListRow, MenuItem, scroll,
@@ -51,7 +52,8 @@ use rumomail_core::labels::{LabelTreeNode, ReservedLabel, build_label_tree};
 use rumomail_core::query::{AccountScope, MailboxView};
 use rumomail_core::syncpolicy::BackfillPhase;
 use rumomail_core::{
-    AccountId, LabelId, SharedLabelId, SyncStatus, system_label_display_name, system_labels,
+    AccountId, ChannelId, LabelId, SharedLabelId, SyncStatus, system_label_display_name,
+    system_labels,
 };
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -106,6 +108,16 @@ pub enum SidebarRow {
         /// danger tone.
         alert: bool,
     },
+    /// A channel (`crate::ui::channels`).
+    Channel {
+        id: ChannelId,
+        title: SharedString,
+        unread: u32,
+        /// `#general`: cannot be deleted.
+        fallback: bool,
+    },
+    /// The other rows of the Channels section.
+    ChannelNote(ChannelNote),
     /// A shared label: one name and colour across accounts, one merged
     /// list. Baseline entry; the label-management owner adds the tree,
     /// context menus and the per-account breakdown.
@@ -168,6 +180,16 @@ pub enum SidebarRow {
     ShowHidden { count: usize, expanded: bool },
 }
 
+impl ChannelNote {
+    fn text(&self) -> String {
+        match self {
+            ChannelNote::SetUp => "Set up channels…".into(),
+            ChannelNote::New => "New channel…".into(),
+            ChannelNote::Paused(reason) => format!("Sorting paused, try again: {reason}"),
+        }
+    }
+}
+
 impl SidebarRow {
     /// What a screen reader says for the row: its name, what kind of entry
     /// it is where the name alone does not tell, and its count.
@@ -214,6 +236,10 @@ impl SidebarRow {
                 }
                 text.trim_end().to_owned()
             }
+            SidebarRow::Channel { title, unread, .. } => {
+                counted(format!("{title}, channel"), *unread, "unread")
+            }
+            SidebarRow::ChannelNote(note) => note.text(),
             SidebarRow::Shared { title, unread, .. } => {
                 counted(format!("{title}, shared label"), *unread, "unread")
             }
@@ -283,6 +309,16 @@ impl SidebarRow {
             text.into()
         }
     }
+}
+
+/// A row of the Channels section that is not a channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelNote {
+    /// Channels are not set up yet.
+    SetUp,
+    New,
+    /// New mail is not being sorted, and why. Activating it tries again.
+    Paused(SharedString),
 }
 
 /// Rows built beyond the visible ones, above and below.
@@ -397,6 +433,8 @@ pub enum SidebarEvent {
     OpenCanvas,
     /// A mailbox, view, label or account was chosen: the mail panes.
     ShowMail,
+    /// Open the channel dialog.
+    Channel(Purpose),
 }
 
 impl gpui::EventEmitter<SidebarEvent> for Sidebar {}
@@ -451,6 +489,12 @@ impl SidebarRow {
             SidebarRow::Scope { scope, .. } => RowId::Scope(*scope),
             SidebarRow::Mailbox { id, .. } => RowId::Mailbox(id),
             SidebarRow::View { view, .. } => RowId::View(*view),
+            SidebarRow::Channel { id, .. } => RowId::Channel(*id),
+            SidebarRow::ChannelNote(note) => RowId::ChannelNote(match note {
+                ChannelNote::SetUp => 0,
+                ChannelNote::New => 1,
+                ChannelNote::Paused(_) => 2,
+            }),
             SidebarRow::Shared { id, .. } => RowId::Shared(*id),
             SidebarRow::AccountGroup { account, .. } => RowId::Group(*account),
             SidebarRow::Label { account, id, .. } => RowId::Label(*account, id.clone()),
@@ -470,6 +514,8 @@ enum RowId {
     Scope(AccountScope),
     Mailbox(&'static str),
     View(SideView),
+    Channel(ChannelId),
+    ChannelNote(u8),
     Shared(rumomail_core::SharedLabelId),
     Group(AccountId),
     Label(AccountId, rumomail_core::LabelId),
@@ -680,6 +726,23 @@ impl Sidebar {
                 expanded: self.show_hidden,
             });
         }
+        if AppState::get(cx).config.channels.enabled {
+            rows.push(SidebarRow::Header("Channels".into()));
+            rows.extend(mailbox.channels().iter().map(|c| SidebarRow::Channel {
+                id: c.id,
+                title: c.name.clone().into(),
+                unread: c.threads_unread,
+                fallback: c.fallback,
+            }));
+            let backend = crate::integration::ui::backend(cx);
+            if let Some(problem) = backend.and_then(|b| b.channels.problem()) {
+                rows.push(SidebarRow::ChannelNote(ChannelNote::Paused(problem.into())));
+            }
+            rows.push(SidebarRow::ChannelNote(ChannelNote::New));
+        } else if !accounts.is_empty() && !layout::is_hidden(config, layout::CHANNELS) {
+            rows.push(SidebarRow::Header("Channels".into()));
+            rows.push(SidebarRow::ChannelNote(ChannelNote::SetUp));
+        }
         let unified = mailbox.scope() == AccountScope::All;
         let mut shared: Vec<SidebarRow> = mailbox
             .shared_labels()
@@ -867,7 +930,9 @@ impl Sidebar {
         let aux = self.views.read(cx).kind();
         let canvas = canvas_shown(cx);
         match row {
-            SidebarRow::Header(_) | SidebarRow::ShowHidden { .. } => false,
+            SidebarRow::Header(_) | SidebarRow::ShowHidden { .. } | SidebarRow::ChannelNote(_) => {
+                false
+            }
             SidebarRow::Canvas { .. } => canvas,
             // While the canvas is open, no mailbox or account is "where you
             // are".
@@ -881,6 +946,7 @@ impl Sidebar {
             SidebarRow::Mailbox { id, .. } => mailbox.current_label_id() == Some(id),
             SidebarRow::Label { id, .. } => mailbox.current_label_id() == Some(id.as_str()),
             SidebarRow::Folder { .. } | SidebarRow::AccountGroup { .. } => false,
+            SidebarRow::Channel { id, .. } => mailbox.query().view == MailboxView::Channel(*id),
             SidebarRow::Shared { id, .. } => mailbox.query().view == MailboxView::SharedLabel(*id),
         }
     }
@@ -1048,6 +1114,18 @@ impl Sidebar {
                 self.set_show_hidden(!self.show_hidden, cx);
                 return;
             }
+            SidebarRow::ChannelNote(note) => {
+                match note {
+                    ChannelNote::SetUp => cx.emit(SidebarEvent::Channel(Purpose::SetUp)),
+                    ChannelNote::New => cx.emit(SidebarEvent::Channel(Purpose::New)),
+                    ChannelNote::Paused(_) => {
+                        if let Some(backend) = crate::integration::ui::backend(cx) {
+                            backend.channels.retry();
+                        }
+                    }
+                }
+                return;
+            }
             SidebarRow::Folder { .. } | SidebarRow::AccountGroup { .. } => {}
             _ => cx.emit(SidebarEvent::ShowMail),
         }
@@ -1082,7 +1160,9 @@ impl Sidebar {
             | SidebarRow::ShowHidden { .. }
             | SidebarRow::Folder { .. }
             | SidebarRow::AccountGroup { .. }
+            | SidebarRow::ChannelNote(_)
             | SidebarRow::View { .. } => {}
+            SidebarRow::Channel { id, .. } => mailbox.go_to_channel(*id, cx),
             SidebarRow::Scope { scope, .. } => mailbox.set_scope(*scope, cx),
             SidebarRow::Mailbox { id, .. } => mailbox.go_to_label(id, cx),
             SidebarRow::Shared { id, .. } => mailbox.go_to_shared_label(*id, cx),
@@ -1447,6 +1527,60 @@ impl Sidebar {
                     }))
                 })
                 .into_any_element(),
+            SidebarRow::Channel { title, unread, .. } => base
+                .leading(Icon::new(IconName::Hash).color(if current {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(weight)
+                        .text_color(label_color)
+                        .child(title),
+                )
+                .when(unread > 0, |row| row.trailing(Badge::count(unread)))
+                .into_any_element(),
+            SidebarRow::ChannelNote(note) => {
+                let paused = matches!(note, ChannelNote::Paused(_));
+                let icon = match note {
+                    ChannelNote::SetUp => IconName::Hash,
+                    ChannelNote::New => IconName::Plus,
+                    ChannelNote::Paused(_) => IconName::Warning,
+                };
+                let reason: Option<SharedString> = match &note {
+                    ChannelNote::Paused(reason) => Some(reason.clone()),
+                    _ => None,
+                };
+                let text = match note {
+                    ChannelNote::Paused(_) => "Sorting paused. Try again".to_owned(),
+                    other => other.text(),
+                };
+                let row = base
+                    .leading(Icon::new(icon).color(if paused {
+                        theme.danger
+                    } else {
+                        theme.text_faint
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::SM)
+                            .text_color(theme.text_muted)
+                            .child(text),
+                    );
+                match reason {
+                    Some(reason) => div()
+                        .id(("channel-note", selectable_ix))
+                        .tooltip(crate::ui::components::tooltip::text(reason, None))
+                        .child(row)
+                        .into_any_element(),
+                    None => row.into_any_element(),
+                }
+            }
             SidebarRow::Shared {
                 title,
                 color,
@@ -1766,7 +1900,12 @@ pub fn mark_label_read(
     label: rumomail_core::LabelId,
     cx: &mut App,
 ) {
-    mark_read_in(mailbox, AccountScope::One(account), label, cx);
+    mark_read_in(
+        mailbox,
+        AccountScope::One(account),
+        MailboxView::Label(label),
+        cx,
+    );
 }
 
 /// Mark every unread conversation under a label read in `scope` (a
@@ -1774,7 +1913,7 @@ pub fn mark_label_read(
 pub fn mark_read_in(
     mailbox: &Entity<Mailbox>,
     scope: AccountScope,
-    label: rumomail_core::LabelId,
+    view: MailboxView,
     cx: &mut App,
 ) {
     let store = AppState::store(cx);
@@ -1782,8 +1921,7 @@ pub fn mark_read_in(
     cx.spawn(async move |cx| {
         let threads = cx
             .background_spawn(async move {
-                let query =
-                    rumomail_core::query::ThreadQuery::new(scope, MailboxView::Label(label));
+                let query = rumomail_core::query::ThreadQuery::new(scope, view);
                 store
                     .list_threads(&query, &rumomail_core::query::PageRequest::top(5_000))
                     .map(|page| {

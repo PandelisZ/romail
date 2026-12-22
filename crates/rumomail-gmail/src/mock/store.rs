@@ -570,7 +570,8 @@ impl Inner {
             | MailboxView::SharedLabel(_)
             | MailboxView::Reserved(_)
             | MailboxView::Contact(_)
-            | MailboxView::Waiting { .. } => None,
+            | MailboxView::Waiting { .. }
+            | MailboxView::Channel(_) => None,
         };
         let shared_view = match &query.view {
             MailboxView::SharedLabel(id) => match self.shared.iter().find(|s| s.id == *id) {

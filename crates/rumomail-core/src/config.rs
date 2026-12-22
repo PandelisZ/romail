@@ -824,6 +824,8 @@ pub struct AppConfig {
     pub heartbeat: crate::learn::HeartbeatConfig,
     /// `[learning]`: the activity log, automation and the Roder pass.
     pub learning: crate::learn::LearningConfig,
+    /// `[channels]`: sorting the Inbox into channels (`crate::channels`).
+    pub channels: crate::channels::ChannelsConfig,
     #[serde(skip)]
     pub paths: Paths,
     /// `rumomail --demo`: accounts come from the in-process mock Gmail server.

@@ -208,7 +208,7 @@ fn pick_message<'a>(detail: &'a ThreadDetail, note: &ActivityNote) -> Option<&'a
         .or_else(|| messages().max_by_key(|m| m.date))
 }
 
-fn contains_code(scanner: Option<&dyn OneTimeCodeScanner>, m: &Message) -> bool {
+pub(crate) fn contains_code(scanner: Option<&dyn OneTimeCodeScanner>, m: &Message) -> bool {
     let Some(scanner) = scanner else {
         return false;
     };

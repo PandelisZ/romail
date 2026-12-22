@@ -27,7 +27,9 @@ use rumomail_core::ai::{
     TriagePriority, TriageSuggestion,
 };
 use rumomail_core::backend::{LabelSpec, RemoteLabel};
+use rumomail_core::channels::{Channel, ChannelSpec, FiledBy};
 use rumomail_core::identity::Identity;
+use rumomail_core::ids::ChannelId;
 use rumomail_core::labels::{label_names_match, rename_plan, validate_label_name};
 use rumomail_core::mcp::McpAuditEntry;
 use rumomail_core::model::{LabelColor, LabelPrefs};
@@ -76,6 +78,7 @@ const UNSUPPORTED: &str = "not available with the in-memory demo provider";
 // Data
 // ---------------------------------------------------------------------------
 
+mod channels;
 mod crm;
 mod r3;
 
@@ -107,6 +110,7 @@ struct Data {
     r3: r3::Extra,
     /// The contacts CRM (`crm.rs`).
     crm: crm::Crm,
+    channels: channels::Channels,
     /// Sender identities besides the accounts' own addresses.
     identities: Vec<Identity>,
 }
@@ -363,6 +367,11 @@ impl Data {
                 self.matches_r3(thread, &query.view)
             }
             MailboxView::Label(label) => thread_in_label(thread, label.as_str()),
+            MailboxView::Channel(id) => {
+                let filed = self.channels.filed.get(&thread.summary.key);
+                filed.is_some_and(|(channel, _)| channel == id)
+                    && thread_in_label(thread, system_labels::INBOX)
+            }
             MailboxView::SharedLabel(id) => self
                 .shared
                 .iter()
@@ -403,6 +412,7 @@ impl Data {
             | MailboxView::SharedLabel(_)
             | MailboxView::Reserved(_)
             | MailboxView::Contact(_)
+            | MailboxView::Channel(_)
             | MailboxView::Waiting { .. } => None,
         };
         self.threads
@@ -772,6 +782,42 @@ impl MailStore for DemoProvider {
         }
         changes.labels_changed = vec![local_id.clone(), remote_id.clone()];
         Ok(changes)
+    }
+
+    fn list_channels(&self, scope: AccountScope) -> Result<Vec<Channel>> {
+        Ok(self.channels_in(scope))
+    }
+
+    fn ensure_starter_channels(&self) -> Result<bool> {
+        Ok(self.start_channels())
+    }
+
+    fn create_channel(&self, spec: &ChannelSpec) -> Result<Channel> {
+        self.new_channel(spec)
+    }
+
+    fn update_channel(&self, id: ChannelId, spec: &ChannelSpec) -> Result<Channel> {
+        self.edit_channel(id, spec)
+    }
+
+    fn delete_channel(&self, id: ChannelId) -> Result<Vec<ChangeSet>> {
+        Ok(self.remove_channel(id))
+    }
+
+    fn file_threads(
+        &self,
+        threads: &[(ThreadKey, ChannelId)],
+        by: FiledBy,
+    ) -> Result<Vec<ChangeSet>> {
+        Ok(self.file(threads, by))
+    }
+
+    fn channels_of(&self, threads: &[ThreadKey]) -> Result<Vec<(ThreadKey, ChannelId)>> {
+        let data = self.inner.data.lock();
+        Ok(threads
+            .iter()
+            .filter_map(|key| Some((key.clone(), data.channels.filed.get(key)?.0)))
+            .collect())
     }
 
     fn list_shared_labels(&self) -> Result<Vec<SharedLabel>> {
@@ -1762,6 +1808,11 @@ impl DemoProvider {
 impl MailService for DemoProvider {
     fn subscribe(&self) -> rumomail_core::async_channel::Receiver<ServiceEvent> {
         self.inner.bus.subscribe()
+    }
+
+    fn channels_changed(&self, changes: Vec<ChangeSet>) {
+        self.publish_changes(changes);
+        self.inner.bus.publish(ServiceEvent::ChannelsChanged);
     }
 
     fn contacts_changed(&self, emails: Vec<String>) {
@@ -3327,6 +3378,7 @@ fn canned_output(task: &AiTask) -> AiOutput {
             }
         }
         // The demo heartbeat has nothing to add to the deterministic pass.
+        AiTask::FileInChannels { .. } => AiOutput::Text { text: "{}".into() },
         AiTask::Heartbeat { .. } => AiOutput::Text {
             text: "NO_REPLY".to_owned(),
         },

@@ -32,12 +32,13 @@ pub fn parse_output(task: &AiTask, raw: &str) -> Result<AiOutput, ParseError> {
         return Err(ParseError::Empty);
     }
     match task {
-        // The heartbeat's and the suggestion feedback's answers are
-        // validated by `rumomail-learn`.
+        // The heartbeat's, the suggestion feedback's and the channel
+        // sorter's answers are validated by `rumomail-learn`.
         AiTask::Summarize { .. }
         | AiTask::Ask { .. }
         | AiTask::Heartbeat { .. }
-        | AiTask::SuggestionFeedback { .. } => Ok(AiOutput::Text {
+        | AiTask::SuggestionFeedback { .. }
+        | AiTask::FileInChannels { .. } => Ok(AiOutput::Text {
             text: text.to_string(),
         }),
         AiTask::Rewrite { .. } => {

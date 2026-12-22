@@ -84,6 +84,7 @@ pub enum PaletteTarget {
         id: LabelId,
     },
     SharedLabel(SharedLabelId),
+    Channel(rumomail_core::ChannelId),
     /// `None` is the unified view.
     Account(Option<AccountId>),
     Thread(ThreadKey),
@@ -535,6 +536,23 @@ impl CommandPalette {
             thread_scoped: false,
         });
 
+        if AppState::get(cx).config.channels.enabled {
+            for channel in mailbox.channels() {
+                items.push(PaletteItem {
+                    target: PaletteTarget::Channel(channel.id),
+                    // The icon is the `#`; without it here, `#news` ranks
+                    // a channel level with a label of the same name.
+                    title: channel.name.clone(),
+                    detail: "Channel".to_owned(),
+                    keys: String::new(),
+                    kind: Kind::Label,
+                    icon: IconName::Hash,
+                    color: None,
+                    recent: false,
+                    thread_scoped: false,
+                });
+            }
+        }
         // Shared labels, then labels per account.
         for shared in mailbox.shared_labels() {
             items.push(PaletteItem {
@@ -848,6 +866,12 @@ impl CommandPalette {
                 cx.emit(DismissEvent);
                 self.mailbox
                     .update(cx, |mailbox, cx| mailbox.go_to_shared_label(id, cx));
+                focus_list(window, cx);
+            }
+            PaletteTarget::Channel(id) => {
+                cx.emit(DismissEvent);
+                self.mailbox
+                    .update(cx, |mailbox, cx| mailbox.go_to_channel(id, cx));
                 focus_list(window, cx);
             }
             PaletteTarget::Account(account) => {

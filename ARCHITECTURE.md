@@ -2407,6 +2407,31 @@ New subsystems expose GPUI globals with an `install` function (canvas:
 `AppState` fields; the integrator calls them at startup and wires panes,
 overlays and menu items.
 
+### 21.8 Channels
+
+The Inbox sorted into rooms (`#general`, `#newsletters`, the user's own).
+Local to this Mac: filing writes no Gmail label and moves no mail.
+
+- **Membership.** `channel_threads` (store v12) says where a conversation is
+  filed, one channel at most; a channel *lists* the filed conversations that
+  are in the Inbox, through a pseudo-label `recompute_thread` maintains
+  (`MailboxView::Channel`). A reply stays where its conversation is.
+- **Sorting** (`rumomail_learn::channels`, run by
+  `integration::channels::ChannelSorter`). Level-triggered: file the recent
+  Inbox conversations that are in no channel, in batches, until none is left.
+  New mail, set-up, retry and restart are the same call. Failures back off
+  from one to 30 minutes and show as "Sorting paused" in the sidebar.
+- **The model** is `gpt-6-luna` with `reasoning = "none"` through Roder
+  (`[channels] model` overrides it). It sees each channel's name and
+  description, up to 12 conversations the user put there, and per mail the
+  sender, subject and snippet, fenced as untrusted. Mail with a one-time code
+  goes to `#general` unseen. An answer that names no offered channel counts
+  as `#general`.
+- **The user wins.** What the user files (`shift-c`) the sorter never moves,
+  and it is an example for the mail that follows.
+- **Opt-in** (`[channels] enabled`), because sorting sends mail headers and
+  snippets to the model provider. `--demo` sorts with a local stand-in.
+
 ## 22. Ownership for round 4
 
 One owner per file. Do not edit files you do not own; if you need a change

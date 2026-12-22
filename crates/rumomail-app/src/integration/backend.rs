@@ -19,6 +19,7 @@
 
 use super::SharedConfig;
 use super::canvas::{self as canvas_stack, CanvasHandle, DemoCanvas};
+use super::channels::{ChannelSorter, DemoSorter};
 use super::learning::LearningStack;
 use super::mcp::McpRuntime;
 use super::pipeline::{Pipeline, PlatformDeps};
@@ -673,6 +674,8 @@ pub struct Backend {
     pub mcp: Arc<McpRuntime>,
     /// The activity log, the heartbeat and what it learned.
     pub learning: Arc<LearningStack>,
+    /// Sorts new mail into channels.
+    pub channels: Arc<ChannelSorter>,
     pub demo: Option<Arc<Demo>>,
     /// Which canvas `--demo` shows (ignored outside the demo).
     pub demo_canvas: DemoCanvas,
@@ -705,6 +708,7 @@ impl Backend {
         parts: impl FnOnce(&AppConfig) -> BackendParts,
     ) -> Result<Backend> {
         config.demo = true;
+        config.channels.enabled = true;
         let threads = options.thread_count(rumomail_core::config::env::var);
         let demo = Demo::start(threads, options.code_after)?;
         demo.mock.configure(&mut config);
@@ -779,6 +783,17 @@ impl Backend {
             Arc::new(move || busy_ai.busy_within(Duration::from_secs(60))),
         ));
         pipeline.set_learning(learning.clone());
+        let channels = Arc::new(ChannelSorter::new(
+            store.clone(),
+            service_dyn.clone(),
+            scanner.clone(),
+            if demo_mode {
+                Arc::new(DemoSorter)
+            } else {
+                ai.clone()
+            },
+            shared.clone(),
+        ));
         let mcp = Arc::new(McpRuntime::new(
             service_dyn,
             shared.clone(),
@@ -794,6 +809,7 @@ impl Backend {
             pipeline,
             mcp,
             learning,
+            channels,
             demo,
             demo_canvas: DemoCanvas::default(),
             canvas: parking_lot::Mutex::new(None),
@@ -833,6 +849,9 @@ impl Backend {
             .spawn()
             .map_err(|e| Error::Internal(format!("cannot start the platform thread: {e}")))?;
         self.service.start()?;
+        self.channels
+            .spawn()
+            .map_err(|e| Error::Internal(format!("cannot start the channel sorter: {e}")))?;
         // The listener first: the canvas agent's endpoint has to be known
         // before the engine's schedule can start a briefing.
         self.mcp.apply();
@@ -1045,6 +1064,7 @@ impl Backend {
         self.service.reconfigure(config);
         self.ai.reconfigure(&config.ai);
         self.learning.reconfigure();
+        self.channels.retry();
         let canvas = self.canvas();
         if let Some(engine) = canvas.as_ref().and_then(CanvasHandle::engine)
             && let Err(error) =
@@ -1066,6 +1086,7 @@ impl Backend {
         }
         self.mcp.stop();
         self.pipeline.stop();
+        self.channels.stop();
         self.service.shutdown();
         if let Some(demo) = &self.demo {
             demo.mock.shutdown();

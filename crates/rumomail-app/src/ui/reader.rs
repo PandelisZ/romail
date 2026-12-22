@@ -2150,6 +2150,11 @@ impl Reader {
     // ---- pickers ----
 
     fn open_label_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == PickerKind::Channel && !AppState::get(cx).config.channels.enabled {
+            // Not set up yet: ask that first.
+            window.dispatch_action(Box::new(crate::keymap::NewChannel), cx);
+            return;
+        }
         let Some(thread) = self.thread.clone() else {
             return;
         };
@@ -4499,6 +4504,11 @@ impl Render for Reader {
                 .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
                     this.open_label_picker(PickerKind::Move, window, cx);
                 }))
+                .on_action(
+                    cx.listener(|this, _: &crate::keymap::MoveToChannel, window, cx| {
+                        this.open_label_picker(PickerKind::Channel, window, cx);
+                    }),
+                )
                 .w_full()
                 .flex_1()
                 .min_h_0()

@@ -33,6 +33,7 @@
 use crate::account::SyncCursor;
 use crate::backend::{RemoteLabel, RemoteMessage, RemoteThread};
 use crate::cancel::CancelToken;
+use crate::channels::{Channel, ChannelExample, ChannelSpec, FiledBy};
 use crate::contacts::{
     Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
 };
@@ -41,8 +42,8 @@ use crate::error::Result;
 use crate::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
 use crate::identity::{Identity, Me, RemoteIdentity};
 use crate::ids::{
-    AccountId, DraftId, FilterId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId,
-    ThreadId, ThreadKey,
+    AccountId, ChannelId, DraftId, FilterId, HistoryId, LabelId, MessageId, MutationId,
+    SharedLabelId, ThreadId, ThreadKey,
 };
 use crate::labels::ReservedLabel;
 use crate::mcp::McpAuditEntry;
@@ -336,6 +337,77 @@ pub trait MailStore: Send + Sync + 'static {
     fn unlink_shared_label(&self, id: SharedLabelId, account: AccountId) -> Result<bool> {
         let _ = (id, account);
         Err(Error::unimplemented("MailStore::unlink_shared_label"))
+    }
+
+    // ----- channels (see `crate::channels`) ----------------------------------
+
+    /// Every channel in sidebar order, with its Inbox counts in `scope`.
+    /// The default has none (stores without channels).
+    fn list_channels(&self, scope: AccountScope) -> Result<Vec<Channel>> {
+        let _ = scope;
+        Ok(Vec::new())
+    }
+
+    /// Create the starter channels if there is no channel yet. Returns
+    /// whether it did.
+    fn ensure_starter_channels(&self) -> Result<bool> {
+        Err(Error::unimplemented("MailStore::ensure_starter_channels"))
+    }
+
+    /// Create a channel at the end. The name is normalised
+    /// (`channels::normalize_name`); `Error::Invalid` if empty or taken.
+    fn create_channel(&self, spec: &ChannelSpec) -> Result<Channel> {
+        let _ = spec;
+        Err(Error::unimplemented("MailStore::create_channel"))
+    }
+
+    /// Change name and description. `Error::Invalid` for a bad or taken
+    /// name, or for renaming the fallback channel.
+    fn update_channel(&self, id: ChannelId, spec: &ChannelSpec) -> Result<Channel> {
+        let _ = (id, spec);
+        Err(Error::unimplemented("MailStore::update_channel"))
+    }
+
+    /// Delete a channel. Its mail stays in the Inbox, unfiled (it is sorted
+    /// again). `Error::Invalid` for the fallback channel. Returns the
+    /// threads it held.
+    fn delete_channel(&self, id: ChannelId) -> Result<Vec<ChangeSet>> {
+        let _ = id;
+        Err(Error::unimplemented("MailStore::delete_channel"))
+    }
+
+    /// File threads. `FiledBy::User` moves them and records them as examples
+    /// of the channel; `FiledBy::Sorter` never touches a thread that is
+    /// already filed. Threads that are gone are skipped, and so is a channel
+    /// that is gone when the sorter files (the user may delete one while it
+    /// works); the user gets `Error::NotFound`.
+    fn file_threads(
+        &self,
+        threads: &[(ThreadKey, ChannelId)],
+        by: FiledBy,
+    ) -> Result<Vec<ChangeSet>> {
+        let _ = (threads, by);
+        Err(Error::unimplemented("MailStore::file_threads"))
+    }
+
+    /// The channel of each thread that is filed.
+    fn channels_of(&self, threads: &[ThreadKey]) -> Result<Vec<(ThreadKey, ChannelId)>> {
+        let _ = threads;
+        Ok(Vec::new())
+    }
+
+    /// The unfiled threads among the newest `window` Inbox threads, newest
+    /// first, at most `limit`.
+    fn unfiled_threads(&self, window: usize, limit: usize) -> Result<Vec<ThreadKey>> {
+        let _ = (window, limit);
+        Ok(Vec::new())
+    }
+
+    /// What the user filed in each channel themselves, newest first, at most
+    /// `per_channel` each.
+    fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {
+        let _ = per_channel;
+        Ok(Vec::new())
     }
 
     // ----- MCP audit trail (see `crate::mcp`) --------------------------------

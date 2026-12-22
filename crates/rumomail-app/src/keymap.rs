@@ -138,6 +138,8 @@ actions!(
         // ---- labels, accounts ----
         ManageLabels,
         NewLabel,
+        /// The "New channel" dialog (or the one that sets channels up).
+        NewChannel,
         ManageSharedLabels,
         NewSharedLabel,
         EditAccountTag,
@@ -164,6 +166,8 @@ actions!(
         ToggleImportant,
         ApplyLabel,
         MoveTo,
+        /// `shift-c`: put the conversation in a channel (similar mail follows).
+        MoveToChannel,
         ToggleSelect,
         SelectAll,
         ClearSelection,
@@ -760,6 +764,13 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
         shortcut!("l", LIST_OR_READER, ApplyLabel, "Label…", Actions),
         shortcut!("v", LIST_OR_READER, MoveTo, "Move to…", Actions),
         shortcut!(
+            "shift-c",
+            LIST_OR_READER,
+            MoveToChannel,
+            "Move to channel…",
+            Actions
+        ),
+        shortcut!(
             "x",
             Some(context::THREAD_LIST),
             ToggleSelect,
@@ -931,6 +942,7 @@ pub fn palette_commands() -> Vec<Shortcut> {
     vec![
         shortcut!("", None, ManageSharedLabels, "Manage shared labels", Labels),
         shortcut!("", None, NewSharedLabel, "New shared label…", Labels),
+        shortcut!("", None, NewChannel, "New channel…", Labels),
         shortcut!("", None, EditAccountTag, "Edit account tag…", Labels),
         shortcut!("", None, AddAccount, "Add account…", Application),
         shortcut!(

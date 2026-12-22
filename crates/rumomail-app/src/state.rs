@@ -28,6 +28,7 @@ use crate::ui::components::motion::Flourish;
 use crate::ui::components::toast::{self, Toast};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use rumomail_core::ai::{AiEngine, AiStatus};
+use rumomail_core::channels::{Channel, ChannelSpec, FiledBy};
 use rumomail_core::config::AppConfig;
 use rumomail_core::identity::{Identity, Me};
 use rumomail_core::mutation::{ActionReceipt, MailAction};
@@ -36,8 +37,8 @@ use rumomail_core::service::{ContactBlock, MailService};
 use rumomail_core::shared::SharedLabel;
 use rumomail_core::store::{ChangeSet, MailStore};
 use rumomail_core::{
-    Account, AccountId, Label, LabelId, ServiceEvent, SharedLabelId, SyncPhase, SyncStatus,
-    ThreadKey, system_label_display_name, system_labels,
+    Account, AccountId, ChannelId, Label, LabelId, ServiceEvent, SharedLabelId, SyncPhase,
+    SyncStatus, ThreadKey, system_label_display_name, system_labels,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -138,6 +139,8 @@ pub enum MailboxEvent {
     LabelsChanged(AccountId),
     /// Shared labels (names, colours, links, counts) were reloaded.
     SharedLabelsChanged,
+    /// Channels (names, counts, whether sorting works) were reloaded.
+    ChannelsChanged,
     /// The list now shows a different query (label, search or scope).
     QueryChanged,
     /// A different thread (or none) is shown in the reader.
@@ -256,6 +259,8 @@ pub struct Mailbox {
     me: Me,
     labels: HashMap<AccountId, Vec<Label>>,
     shared_labels: Vec<SharedLabel>,
+    /// Sidebar order, with counts for the current scope.
+    channels: Vec<Channel>,
     query: ThreadQuery,
     open_thread: Option<ThreadKey>,
     cursor: Option<ThreadKey>,
@@ -270,6 +275,7 @@ pub struct Mailbox {
     _accounts_task: Task<()>,
     label_tasks: HashMap<AccountId, Task<()>>,
     _shared_task: Task<()>,
+    _channels_task: Task<()>,
     _event_pump: Task<()>,
     _ai_probe: Task<()>,
 }
@@ -287,6 +293,11 @@ enum UndoEntry {
     /// A18: "Block" on the contact card: the blocks it created and the
     /// conversations it moved to Trash.
     Block(ContactBlock),
+    /// Filed in the channel `title`; where the conversations were before.
+    Filed {
+        title: String,
+        before: Vec<(ThreadKey, ChannelId)>,
+    },
     /// "Block sender" (`B`) on several conversations at once: one step.
     Blocks(Vec<ContactBlock>),
 }
@@ -296,6 +307,7 @@ impl UndoEntry {
         match self {
             UndoEntry::Action(receipt, _) => receipt.description.clone(),
             UndoEntry::Block(block) => format!("Blocked {}", block.email),
+            UndoEntry::Filed { title, .. } => format!("Moved to {title}"),
             UndoEntry::Blocks(blocks) => format!("Blocked {} senders", blocks.len()),
         }
     }
@@ -342,6 +354,7 @@ impl Mailbox {
             me: Me::default(),
             labels: HashMap::new(),
             shared_labels: Vec::new(),
+            channels: Vec::new(),
             query: ThreadQuery::inbox(AccountScope::All),
             open_thread: None,
             contact_names: HashMap::new(),
@@ -358,6 +371,7 @@ impl Mailbox {
             _accounts_task: Task::ready(()),
             label_tasks: HashMap::new(),
             _shared_task: Task::ready(()),
+            _channels_task: Task::ready(()),
             _event_pump: event_pump,
             _ai_probe: ai_probe,
         };
@@ -369,11 +383,15 @@ impl Mailbox {
                 this.labels = first.labels;
                 this.sync = first.sync;
                 this.shared_labels = first.shared;
+                this.channels = first.channels;
                 this.set_identities(first.identities);
                 this.loading.accounts = false;
                 crate::startup::mark("accounts_loaded");
             }
-            None => this.reload_accounts(cx),
+            None => {
+                this.reload_accounts(cx);
+                this.reload_channels(cx);
+            }
         }
         this
     }
@@ -584,6 +602,106 @@ impl Mailbox {
         });
     }
 
+    /// Reload channels and their counts. Coalesced like
+    /// [`Self::reload_labels`].
+    pub fn reload_channels(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let scope = self.query.scope;
+        self._channels_task = cx.spawn(async move |this, cx| {
+            let channels = cx
+                .background_spawn(async move { store.list_channels(scope) })
+                .await;
+            this.update(cx, |this, cx| match channels {
+                Ok(channels) => {
+                    if let MailboxView::Channel(id) = this.query.view
+                        && !channels.iter().any(|c| c.id == id)
+                    {
+                        this.set_query(ThreadQuery::inbox(this.query.scope), cx);
+                    }
+                    if this.channels != channels {
+                        this.channels = channels;
+                        cx.emit(MailboxEvent::ChannelsChanged);
+                        cx.notify();
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "loading channels failed"),
+            })
+            .ok();
+        });
+    }
+
+    /// Channels in sidebar order, with their counts in the current scope.
+    pub fn channels(&self) -> &[Channel] {
+        &self.channels
+    }
+
+    pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    /// Put conversations in a channel (`shift-c`): an existing one, or a new
+    /// one of that name. The sorter then sends similar mail the same way.
+    pub fn file_in_channel(
+        &mut self,
+        threads: Vec<ThreadKey>,
+        channel: Result<ChannelId, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if threads.is_empty() {
+            return;
+        }
+        let (store, service) = (self.store.clone(), self.service.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let id = match channel {
+                        Ok(id) => id,
+                        Err(name) => {
+                            let spec = ChannelSpec {
+                                name,
+                                ..ChannelSpec::default()
+                            };
+                            service.create_channel(&spec)?.id
+                        }
+                    };
+                    let title = store
+                        .list_channels(AccountScope::All)?
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(Channel::title)
+                        .unwrap_or_default();
+                    let before = store.channels_of(&threads)?;
+                    let moves: Vec<_> = threads.into_iter().map(|key| (key, id)).collect();
+                    service.file_threads(&moves, FiledBy::User)?;
+                    Ok::<_, rumomail_core::Error>((title, before))
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok((title, before)) => {
+                    let toast = Toast::new(format!("In {title}. Similar mail will follow."));
+                    let undoable = !before.is_empty();
+                    if undoable {
+                        this.push_undo(UndoEntry::Filed { title, before });
+                    }
+                    this.set_selection(Vec::new(), cx);
+                    toast::show(
+                        if undoable {
+                            toast.action("Undo", "z", Box::new(Undo))
+                        } else {
+                            toast
+                        },
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    toast::show(Toast::error(error.to_string()), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Shared labels in sidebar order, with counts summed over their links.
     pub fn shared_labels(&self) -> &[SharedLabel] {
         &self.shared_labels
@@ -633,6 +751,7 @@ impl Mailbox {
             | MailboxView::SharedLabel(_)
             | MailboxView::Reserved(_)
             | MailboxView::Contact(_)
+            | MailboxView::Channel(_)
             | MailboxView::Waiting { .. } => None,
         }
     }
@@ -653,6 +772,9 @@ impl Mailbox {
                 .cloned()
                 .unwrap_or_else(|| email.clone()),
             MailboxView::Waiting { .. } => "Waiting".to_owned(),
+            MailboxView::Channel(id) => self
+                .channel(*id)
+                .map_or_else(|| "Channel".to_owned(), Channel::title),
         }
     }
 
@@ -679,7 +801,11 @@ impl Mailbox {
         if query == self.query {
             return;
         }
+        let rescoped = query.scope != self.query.scope;
         self.query = query;
+        if rescoped && !self.channels.is_empty() {
+            self.reload_channels(cx);
+        }
         self.cursor = None;
         self.open_thread = None;
         if !self.selection.is_empty() {
@@ -699,7 +825,11 @@ impl Mailbox {
         if query == self.query {
             return;
         }
+        let rescoped = query.scope != self.query.scope;
         self.query = query;
+        if rescoped && !self.channels.is_empty() {
+            self.reload_channels(cx);
+        }
         self.cursor = None;
         self.selection.clear();
         cx.emit(MailboxEvent::QueryChanged);
@@ -720,6 +850,14 @@ impl Mailbox {
     pub fn go_to_shared_label(&mut self, id: SharedLabelId, cx: &mut Context<Self>) {
         self.set_query(
             ThreadQuery::new(AccountScope::All, MailboxView::SharedLabel(id)),
+            cx,
+        );
+    }
+
+    /// Show a channel in the current scope.
+    pub fn go_to_channel(&mut self, id: ChannelId, cx: &mut Context<Self>) {
+        self.set_query(
+            ThreadQuery::new(self.query.scope, MailboxView::Channel(id)),
             cx,
         );
     }
@@ -753,6 +891,8 @@ impl Mailbox {
             MailboxView::Waiting { older_than_days } => MailboxView::Waiting {
                 older_than_days: *older_than_days,
             },
+            // A channel holds mail of every account.
+            MailboxView::Channel(id) => MailboxView::Channel(*id),
             MailboxView::Label(_) => MailboxView::inbox(),
         };
         self.set_query(ThreadQuery::new(scope, view), cx);
@@ -1061,13 +1201,16 @@ impl Mailbox {
             let description = entry.description();
             let restored = match &entry {
                 UndoEntry::Action(_, restored) => restored.clone(),
-                UndoEntry::Block(_) | UndoEntry::Blocks(_) => None,
+                UndoEntry::Block(_) | UndoEntry::Blocks(_) | UndoEntry::Filed { .. } => None,
             };
             let result = cx
                 .background_spawn(async move {
                     match &entry {
                         UndoEntry::Action(receipt, _) => service.undo(receipt),
                         UndoEntry::Block(block) => service.undo_block_contact(block),
+                        UndoEntry::Filed { before, .. } => {
+                            service.file_threads(before, FiledBy::User)
+                        }
                         UndoEntry::Blocks(blocks) => {
                             // Every one, even after a failure; the first
                             // failure is reported.
@@ -1183,6 +1326,12 @@ impl Mailbox {
                     self.reload_shared_labels(cx);
                 }
             }
+            ServiceEvent::ChannelsChanged => {
+                self.reload_channels(cx);
+                // Also when no channel changed: the sidebar shows whether
+                // sorting works.
+                cx.notify();
+            }
             ServiceEvent::SharedLabelsChanged { .. } => {
                 self.reload_shared_labels(cx);
             }
@@ -1206,6 +1355,9 @@ impl Mailbox {
                     && changes.threads_removed.contains(&open.thread_id)
                 {
                     self.set_open_thread(None, cx);
+                }
+                if !self.channels.is_empty() {
+                    self.reload_channels(cx);
                 }
                 cx.emit(MailboxEvent::ThreadsChanged(changes.clone()));
                 return;

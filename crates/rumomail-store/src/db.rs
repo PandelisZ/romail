@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -60,6 +60,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         sql: crate::schema::V11_IDENTITIES,
         then: Some(v11_delivered_to),
     },
+    // v12: channels and which conversation is in which.
+    sql(crate::schema::V12_CHANNELS),
 ];
 
 /// The Rust half of v11: `messages.delivered_json`, unless a rewound test

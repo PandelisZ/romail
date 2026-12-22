@@ -506,3 +506,35 @@ CREATE TABLE IF NOT EXISTS identities (
 
 CREATE INDEX IF NOT EXISTS identities_email ON identities (email);
 ";
+
+/// v12: channels (`rumomail_core::channels`).
+///
+/// * `channels`: `fallback` is 1 for exactly one row (`#general`).
+/// * `channel_threads`: the channel of a conversation. No foreign key to
+///   `threads`, so filing survives a full resync; the row goes when the
+///   server no longer has the conversation. `by_user` rows are the sorter's
+///   examples. The listed membership is the pseudo-label
+///   `write::channel_label` in `thread_labels`.
+///
+/// Idempotent (a test may rewind `user_version`).
+pub(crate) const V12_CHANNELS: &str = "
+CREATE TABLE IF NOT EXISTS channels (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    fallback    INTEGER NOT NULL DEFAULT 0,
+    position    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS channel_threads (
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    thread_id   TEXT NOT NULL,
+    channel_id  INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    by_user     INTEGER NOT NULL,
+    filed_at    INTEGER NOT NULL,
+    PRIMARY KEY (account_id, thread_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS channel_threads_channel
+    ON channel_threads (channel_id, by_user, filed_at);
+";

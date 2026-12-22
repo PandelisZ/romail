@@ -1732,6 +1732,15 @@ impl MailService for GmailService {
         self.inner.set_label_prefs_op(account, id, prefs)
     }
 
+    // ----- channels --------------------------------------------------------------------
+
+    fn channels_changed(&self, changes: Vec<ChangeSet>) {
+        for change in changes {
+            self.inner.publish_changes(change);
+        }
+        self.inner.publish(ServiceEvent::ChannelsChanged);
+    }
+
     // ----- shared labels ---------------------------------------------------------------
 
     fn create_shared_label(

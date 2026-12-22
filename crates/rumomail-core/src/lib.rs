@@ -40,6 +40,7 @@ pub mod ai;
 pub mod backend;
 pub mod cancel;
 pub mod canvas;
+pub mod channels;
 pub mod color;
 pub mod config;
 pub mod contacts;
@@ -77,8 +78,8 @@ pub use cancel::CancelToken;
 pub use error::{Error, Result};
 pub use event::{EventBus, ServiceEvent, SyncPhase, SyncStatus};
 pub use ids::{
-    AccountId, AttachmentId, DraftId, HistoryId, LabelId, MessageId, MutationId, SharedLabelId,
-    ThreadId, ThreadKey,
+    AccountId, AttachmentId, ChannelId, DraftId, HistoryId, LabelId, MessageId, MutationId,
+    SharedLabelId, ThreadId, ThreadKey,
 };
 pub use model::*;
 pub use time::Timestamp;

@@ -45,6 +45,7 @@ use crate::ui::a11y::{self, Announcer};
 use crate::ui::accounts::AddAccountFlow;
 use crate::ui::ai_panel::{AiCommand, AiPanel};
 use crate::ui::canvas::{CanvasView, CanvasViewEvent};
+use crate::ui::channels::{ChannelDialog, Purpose};
 use crate::ui::command_palette::CommandPalette;
 use crate::ui::components::modal::modal_layer;
 use crate::ui::components::motion::{self, slide::PaneSlide};
@@ -224,6 +225,8 @@ pub enum OverlayKind {
     McpConfirm,
     /// `cmd-p` (`ui::quick_prompt`).
     QuickPrompt,
+    /// Set up, make, edit or delete a channel (`ui::channels`).
+    Channel,
 }
 
 struct ActiveOverlay {
@@ -345,6 +348,9 @@ impl Shell {
                 |this, _, event: &SidebarEvent, window, cx| match event {
                     SidebarEvent::OpenCanvas => this.open_canvas(true, window, cx),
                     SidebarEvent::ShowMail => this.close_canvas(cx),
+                    SidebarEvent::Channel(purpose) => {
+                        this.open_channel_dialog(*purpose, window, cx)
+                    }
                 },
             ),
             cx.observe(&toasts, |_, _, cx| cx.notify()),
@@ -870,6 +876,22 @@ impl Shell {
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SearchBar::new(window, cx));
         self.open_overlay(OverlayKind::Search, ModalPlacement::Top, view, window, cx);
+    }
+
+    pub fn open_channel_dialog(
+        &mut self,
+        purpose: Purpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| ChannelDialog::new(purpose, window, cx));
+        self.open_overlay(
+            OverlayKind::Channel,
+            ModalPlacement::Center,
+            view,
+            window,
+            cx,
+        );
     }
 
     pub fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2349,6 +2371,17 @@ impl Render for Shell {
                     window,
                     cx,
                 );
+            }))
+            .on_action(cx.listener(|this, _: &km::MoveToChannel, window, cx| {
+                this.redirect_to_list(Box::new(km::MoveToChannel), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &km::NewChannel, window, cx| {
+                let purpose = if AppState::get(cx).config.channels.enabled {
+                    Purpose::New
+                } else {
+                    Purpose::SetUp
+                };
+                this.open_channel_dialog(purpose, window, cx);
             }))
             .on_action(cx.listener(|this, _: &km::ManageSharedLabels, window, cx| {
                 this.open_settings_at(

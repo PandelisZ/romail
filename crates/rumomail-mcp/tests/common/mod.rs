@@ -292,6 +292,7 @@ impl State {
                 system_labels::ALL_MAIL => !hidden,
                 other => !hidden && has(other),
             },
+            MailboxView::Channel(_) => false,
             MailboxView::Reserved(which) => self
                 .reserved(s.key.account_id, *which)
                 .is_some_and(|l| s.label_ids.contains(&l.id)),
