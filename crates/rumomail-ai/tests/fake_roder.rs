@@ -541,6 +541,34 @@ fn answer_text_after_a_completed_tool_call_is_discarded() {
 // ------------------------------------------------------------------ errors
 
 #[test]
+fn signing_in_runs_roders_login_and_reports_its_reason() {
+    let login = |script: &str| {
+        let fake = Fake::with_preamble(
+            &format!("if [ \"$2\" = login ]; then echo \"$@\" > \"$here/login.txt\"; {script}; fi"),
+            "",
+        );
+        (
+            RoderEngine::sign_in(&fake.config(), &CancelToken::new()),
+            fake.read("login.txt"),
+        )
+    };
+    assert_eq!(login("exit 0"), (Ok(()), "auth login codex\n".into()));
+    let (failed, _) =
+        login("echo 'Codex sign-in URL: https://x' >&2; echo 'Error: port in use' >&2; exit 1");
+    let reason = failed.unwrap_err();
+    assert!(reason.starts_with("port in use"), "{reason}");
+    assert!(!reason.contains("https://"), "{reason}");
+
+    // Cancelling stops the process, which would otherwise wait for the browser.
+    let fake = Fake::with_preamble("if [ \"$2\" = login ]; then sleep 60; fi", "");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let start = std::time::Instant::now();
+    assert!(RoderEngine::sign_in(&fake.config(), &cancel).is_err());
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn signed_out_roder_gives_a_sign_in_hint() {
     let fake = Fake::new(&format!(
         "cat '{FIXTURES}/auth_missing.jsonl'\n\
