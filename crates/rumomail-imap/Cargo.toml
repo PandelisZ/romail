@@ -45,6 +45,9 @@ uuid.workspace = true
 # Test CA + server certificate of the mock servers.
 rcgen = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [dev-dependencies]
 # Self dev-dependency: turns the `mock` feature on for this crate's own tests.
 rumomail-imap = { workspace = true, features = ["mock"] }

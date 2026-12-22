@@ -29,7 +29,13 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
     let litehtml_include = vendor_dir.join("include");
 
     // Gumbo (C99)
-    cc::Build::new()
+    let mut gumbo = cc::Build::new();
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        gumbo.include(gumbo_src.join("visualc/include")).std("c11");
+    } else {
+        gumbo.std("c99");
+    }
+    gumbo
         .cargo_metadata(false)
         .files(
             [
@@ -50,7 +56,6 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
         )
         .include(&gumbo_include)
         .include(&gumbo_private_include)
-        .std("c99")
         .warnings(false)
         .compile("gumbo");
 
@@ -150,12 +155,7 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
     println!("cargo:rustc-link-lib=static=litehtml_c");
     println!("cargo:rustc-link-lib=static=litehtml");
     println!("cargo:rustc-link-lib=static=gumbo");
-    // Link C++ standard library
-    if cfg!(target_os = "macos") {
-        println!("cargo:rustc-link-lib=c++");
-    } else {
-        println!("cargo:rustc-link-lib=stdc++");
-    }
+    link_cpp_runtime();
 
     println!("cargo:rerun-if-changed={}", vendor_dir.display());
 }
@@ -200,12 +200,20 @@ fn build_system(out_dir: &Path, csrc_dir: &Path) {
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=static=litehtml_c");
     println!("cargo:rustc-link-lib=static=litehtml");
-    // Link C++ standard library
-    if cfg!(target_os = "macos") {
-        println!("cargo:rustc-link-lib=c++");
-    } else {
-        println!("cargo:rustc-link-lib=stdc++");
+    link_cpp_runtime();
+}
+
+fn link_cpp_runtime() {
+    // MSVC object files specify their runtime libraries through linker directives.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        return;
     }
+    let library = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        "c++"
+    } else {
+        "stdc++"
+    };
+    println!("cargo:rustc-link-lib={library}");
 }
 
 /// Search include paths for a header file, return the directory containing it

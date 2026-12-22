@@ -3,12 +3,9 @@
 //! timeout and cancellation, and the failure type that carries the
 //! connection-error taxonomy.
 //!
-//! Waiting for the server costs no wake-ups: a read first sleeps in
-//! `poll(2)` on the socket **and** a wake-up pipe, so an idle connection
-//! (IMAP IDLE for 29 minutes) is woken only by the server, its own timeout,
-//! or a cancellation, which reaches the pipe through
-//! [`CancelToken::on_cancel`] (latency: one context switch, not a polling
-//! slice).
+//! Waiting for the server uses `poll` on Unix and `WSAPoll` on Windows. Both
+//! wait for the server socket and a local wake-up socket, so cancellation
+//! through [`CancelToken::on_cancel`] can interrupt an IMAP IDLE wait.
 //!
 //! There is no code path that authenticates over a plain stream and none
 //! that disables certificate verification: [`tls_config`] always builds a
@@ -23,9 +20,15 @@ use rumomail_core::{AccountId, CancelToken, Error};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, Read, Write};
+#[cfg(windows)]
+use std::net::UdpSocket as WakeSocket;
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as WakeSocket;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawSocket, RawSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -177,7 +180,13 @@ pub trait Wire: Read + Write + Send {
     fn shutdown(&mut self);
     /// The socket to sleep on in `poll(2)`; `None` falls back to short
     /// timed reads.
+    #[cfg(unix)]
     fn raw_fd(&self) -> Option<RawFd> {
+        None
+    }
+    /// The socket to sleep on in `WSAPoll` on Windows.
+    #[cfg(windows)]
+    fn raw_socket(&self) -> Option<RawSocket> {
         None
     }
     /// Whether a read can make progress without the socket becoming
@@ -203,8 +212,13 @@ impl Wire for TcpStream {
     fn shutdown(&mut self) {
         let _ = TcpStream::shutdown(self, std::net::Shutdown::Both);
     }
+    #[cfg(unix)]
     fn raw_fd(&self) -> Option<RawFd> {
         Some(self.as_raw_fd())
+    }
+    #[cfg(windows)]
+    fn raw_socket(&self) -> Option<RawSocket> {
+        Some(self.as_raw_socket())
     }
     fn into_tcp(self: Box<Self>) -> Option<TcpStream> {
         Some(*self)
@@ -222,8 +236,13 @@ macro_rules! tls_wire {
                 let _ = self.conn.complete_io(&mut self.sock);
                 let _ = self.sock.shutdown(std::net::Shutdown::Both);
             }
+            #[cfg(unix)]
             fn raw_fd(&self) -> Option<RawFd> {
                 Some(self.sock.as_raw_fd())
+            }
+            #[cfg(windows)]
+            fn raw_socket(&self) -> Option<RawSocket> {
+                Some(self.sock.as_raw_socket())
             }
             fn buffered(&mut self) -> bool {
                 if self.conn.wants_write() {
@@ -315,13 +334,22 @@ pub fn tls_handshake(
 /// The read end of a [`LineIo`]'s wake-up pipe and the handle that writes
 /// to it.
 struct WakePipe {
-    read: UnixStream,
-    write: Arc<UnixStream>,
+    read: WakeSocket,
+    write: Arc<WakeSocket>,
 }
 
 impl WakePipe {
     fn new() -> Option<Self> {
-        let (read, write) = UnixStream::pair().ok()?;
+        #[cfg(unix)]
+        let (read, write) = WakeSocket::pair().ok()?;
+        #[cfg(windows)]
+        let (read, write) = {
+            let read = WakeSocket::bind("127.0.0.1:0").ok()?;
+            let write = WakeSocket::bind("127.0.0.1:0").ok()?;
+            read.connect(write.local_addr().ok()?).ok()?;
+            write.connect(read.local_addr().ok()?).ok()?;
+            (read, write)
+        };
         read.set_nonblocking(true).ok()?;
         write.set_nonblocking(true).ok()?;
         Some(WakePipe {
@@ -332,7 +360,10 @@ impl WakePipe {
 
     fn drain(&self) {
         let mut sink = [0u8; 64];
+        #[cfg(unix)]
         while matches!((&self.read).read(&mut sink), Ok(n) if n > 0) {}
+        #[cfg(windows)]
+        while matches!(self.read.recv(&mut sink), Ok(n) if n > 0) {}
     }
 }
 
@@ -340,13 +371,16 @@ impl WakePipe {
 /// ends as if it had timed out (`poll_line` answers `None`). Clonable,
 /// cheap, callable from any thread; never blocks.
 #[derive(Clone)]
-pub struct Waker(Option<Arc<UnixStream>>);
+pub struct Waker(Option<Arc<WakeSocket>>);
 
 impl Waker {
     pub fn wake(&self) {
         if let Some(pipe) = &self.0 {
             // A full pipe already holds a pending wake-up.
+            #[cfg(unix)]
             let _ = (&**pipe).write(&[1]);
+            #[cfg(windows)]
+            let _ = pipe.send(&[1]);
         }
     }
 }
@@ -357,9 +391,19 @@ impl std::fmt::Debug for Waker {
     }
 }
 
+enum Ready {
+    /// The socket has data, an error or a hang-up: read it.
+    Socket,
+    /// The wake-up socket was written to.
+    Woken,
+    Timeout,
+}
+
 /// `poll(2)`, declared here rather than through a crate (one struct and one
 /// call; the values below are the same on macOS and Linux).
+#[cfg(unix)]
 mod sys {
+    use super::Ready;
     use std::os::fd::RawFd;
     use std::time::Duration;
 
@@ -377,14 +421,6 @@ mod sys {
 
     unsafe extern "C" {
         fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
-    }
-
-    pub enum Ready {
-        /// The socket has data, an error or a hang-up: read it.
-        Socket,
-        /// The wake-up pipe was written to.
-        Woken,
-        Timeout,
     }
 
     /// Sleep until `socket` or `wake` is readable, or `timeout` passes.
@@ -418,6 +454,45 @@ mod sys {
             return Ok(Ready::Timeout);
         }
         if wake.is_some() && fds[1].revents != 0 {
+            return Ok(Ready::Woken);
+        }
+        Ok(Ready::Socket)
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use super::{Duration, RawSocket, Ready, io};
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLRDNORM, WSAGetLastError, WSAPOLLFD, WSAPoll,
+    };
+
+    pub fn wait(
+        socket: RawSocket,
+        wake: Option<RawSocket>,
+        timeout: Duration,
+    ) -> io::Result<Ready> {
+        let entry = |fd| WSAPOLLFD {
+            fd,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        let mut sockets = [
+            entry(socket as usize),
+            entry(wake.unwrap_or_default() as usize),
+        ];
+        let count = if wake.is_some() { 2 } else { 1 };
+        let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+        // SAFETY: `sockets` contains `count` initialized entries for the live sockets.
+        let ready = unsafe { WSAPoll(sockets.as_mut_ptr(), count, ms) };
+        if ready < 0 {
+            // SAFETY: Read the Winsock error for the failed call on this thread.
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        }
+        if ready == 0 {
+            return Ok(Ready::Timeout);
+        }
+        if wake.is_some() && sockets[1].revents != 0 {
             return Ok(Ready::Woken);
         }
         Ok(Ready::Socket)
@@ -531,17 +606,24 @@ impl LineIo {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             // Sleep in the kernel until there is something to read.
-            if let Some(fd) = self.wire.raw_fd()
+            #[cfg(unix)]
+            let socket = self.wire.raw_fd();
+            #[cfg(windows)]
+            let socket = self.wire.raw_socket();
+            if let Some(socket) = socket
                 && !self.wire.buffered()
             {
                 if left.is_zero() {
                     self.count_wakeup();
                     return Ok(false);
                 }
+                #[cfg(unix)]
                 let wake = self.pipe.as_ref().map(|p| p.read.as_raw_fd());
-                match sys::wait(fd, wake, left).map_err(|e| classify_io(&e))? {
-                    sys::Ready::Socket => {}
-                    sys::Ready::Woken => {
+                #[cfg(windows)]
+                let wake = self.pipe.as_ref().map(|p| p.read.as_raw_socket());
+                match sys::wait(socket, wake, left).map_err(|e| classify_io(&e))? {
+                    Ready::Socket => {}
+                    Ready::Woken => {
                         if let Some(pipe) = &self.pipe {
                             pipe.drain();
                         }
@@ -551,7 +633,7 @@ impl LineIo {
                         }
                         continue;
                     }
-                    sys::Ready::Timeout => {
+                    Ready::Timeout => {
                         if Instant::now() >= deadline {
                             self.count_wakeup();
                             return Ok(false);
