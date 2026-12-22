@@ -1,5 +1,6 @@
 //! The litehtml container: text measured by the app, draw calls recorded.
 
+use crate::words::CONTINUES;
 use crate::{Item, LineStyle, MarkerShape, Radii, Rect, Repeat, Rgba, Side};
 use litehtml::{
     BackgroundLayer, BackgroundRepeat, BorderRadiuses, BorderStyle, Borders, Color, ConicGradient,
@@ -227,6 +228,7 @@ impl DocumentContainer for Recorder<'_> {
     fn delete_font(&mut self, _font: FontHandle) {}
 
     fn text_width(&self, text: &str, font: FontHandle) -> f32 {
+        let text = text.strip_suffix(CONTINUES).unwrap_or(text);
         match self.font(font) {
             Some(made) => self.measure.text_width(text, made.key),
             None => 0.,
@@ -244,6 +246,10 @@ impl DocumentContainer for Recorder<'_> {
         let Some(made) = self.font(font) else {
             return;
         };
+        let (text, continues) = match text.strip_suffix(CONTINUES) {
+            Some(text) => (text, true),
+            None => (text, false),
+        };
         if text.is_empty() || color.a == 0 {
             return;
         }
@@ -255,6 +261,7 @@ impl DocumentContainer for Recorder<'_> {
             font: made.key,
             color: rgba(color),
             link: made.link,
+            continues,
             clip: self.clip(),
         });
     }

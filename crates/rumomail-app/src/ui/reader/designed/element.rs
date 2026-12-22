@@ -66,8 +66,16 @@ impl ViewState {
         }
         let mut out = String::new();
         let mut last_line: Option<Rect> = None;
+        // A long word cut to wrap: its pieces join without a line break.
+        let mut within_word = false;
         for index in start.item..=end.item.min(layout.items.len().saturating_sub(1)) {
-            let Some(Item::Text { text, rect, .. }) = layout.items.get(index) else {
+            let Some(Item::Text {
+                text,
+                rect,
+                continues,
+                ..
+            }) = layout.items.get(index)
+            else {
                 continue;
             };
             let from = if index == start.item { start.offset } else { 0 };
@@ -81,10 +89,12 @@ impl ViewState {
             };
             if let Some(last) = last_line
                 && rect.y >= last.bottom() - 1.
+                && !within_word
             {
                 out.push('\n');
             }
             last_line = Some(*rect);
+            within_word = *continues;
             out.push_str(part);
         }
         let out = out
