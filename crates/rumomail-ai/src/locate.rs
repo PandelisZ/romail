@@ -3,7 +3,8 @@
 use rumomail_core::config::AiConfig;
 use std::path::{Path, PathBuf};
 
-/// Resolve the `roder` executable: the configured path if set, otherwise
+/// Resolve the `roder` executable: the configured path if set, otherwise the
+/// one built into RumoMail.app ([`bundled_roder`]), otherwise
 /// `~/.local/bin/roder` (where Roder's installer puts it), otherwise the
 /// first `roder` on `$PATH`. Returns `None` if nothing executable is found.
 ///
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub fn find_roder(config: &AiConfig) -> Option<PathBuf> {
     find_roder_in(
         config.roder_path.as_deref(),
+        bundled_roder(),
         std::env::home_dir().as_deref(),
         std::env::var_os("PATH")
             .as_deref()
@@ -21,9 +23,33 @@ pub fn find_roder(config: &AiConfig) -> Option<PathBuf> {
     )
 }
 
+/// The Roder release built into the bundle this process runs from
+/// (`Contents/Helpers/roder`, put there by `scripts/bundle.sh`).
+pub fn bundled_roder() -> Option<PathBuf> {
+    bundled_roder_of(&std::env::current_exe().ok()?)
+}
+
+fn bundled_roder_of(exe: &Path) -> Option<PathBuf> {
+    let exe = exe.canonicalize().ok()?;
+    let contents = exe.parent()?.parent()?;
+    let roder = contents.join("Helpers").join("roder");
+    (contents.file_name()? == "Contents" && is_executable(&roder)).then_some(roder)
+}
+
+/// What to type in a terminal to sign `binary` in to `provider`: a Roder
+/// inside RumoMail.app is not on the user's `$PATH`.
+pub fn login_command(binary: &Path, provider: &str) -> String {
+    if bundled_roder().as_deref() == Some(binary) {
+        format!("\"{}\" auth login {provider}", binary.display())
+    } else {
+        format!("roder auth login {provider}")
+    }
+}
+
 /// Testable core of [`find_roder`].
 pub fn find_roder_in(
     configured: Option<&Path>,
+    bundled: Option<PathBuf>,
     home: Option<&Path>,
     path_dirs: impl IntoIterator<Item = PathBuf>,
 ) -> Option<PathBuf> {
@@ -33,8 +59,9 @@ pub fn find_roder_in(
         return is_executable(explicit).then(|| explicit.to_path_buf());
     }
     let installer = home.map(|h| h.join(".local").join("bin").join("roder"));
-    installer
+    bundled
         .into_iter()
+        .chain(installer)
         .chain(path_dirs.into_iter().map(|dir| dir.join("roder")))
         .find(|candidate| is_executable(candidate))
 }
@@ -85,6 +112,7 @@ mod tests {
         // Only on PATH.
         let found = find_roder_in(
             None,
+            None,
             Some(&home),
             vec![dir.path().join("empty"), on_path_dir.clone()],
         );
@@ -92,13 +120,38 @@ mod tests {
 
         // Installer location wins over PATH.
         make_exe(&installer, true);
-        let found = find_roder_in(None, Some(&home), vec![on_path_dir.clone()]);
+        let found = find_roder_in(None, None, Some(&home), vec![on_path_dir.clone()]);
         assert_eq!(found.as_deref(), Some(installer.as_path()));
 
         // Explicit configuration wins over both.
         make_exe(&custom, true);
-        let found = find_roder_in(Some(&custom), Some(&home), vec![on_path_dir.clone()]);
+        let found = find_roder_in(Some(&custom), None, Some(&home), vec![on_path_dir.clone()]);
         assert_eq!(found.as_deref(), Some(custom.as_path()));
+    }
+
+    #[test]
+    fn the_roder_in_the_bundle_comes_before_an_installed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let exe = root.join("RumoMail.app/Contents/MacOS/rumomail");
+        let roder = root.join("RumoMail.app/Contents/Helpers/roder");
+        make_exe(&exe, true);
+        assert_eq!(bundled_roder_of(&exe), None);
+        make_exe(&roder, true);
+        assert_eq!(bundled_roder_of(&exe), Some(roder.clone()));
+        // Only a bundle has one.
+        let plain = root.join("target/release/rumomail");
+        make_exe(&plain, true);
+        make_exe(&root.join("target/Helpers/roder"), true);
+        assert_eq!(bundled_roder_of(&plain), None);
+
+        let home = root.join("home");
+        make_exe(&home.join(".local/bin/roder"), true);
+        let custom = root.join("custom/roder");
+        make_exe(&custom, true);
+        let find = |configured| find_roder_in(configured, Some(roder.clone()), Some(&home), []);
+        assert_eq!(find(None), Some(roder.clone()));
+        assert_eq!(find(Some(custom.as_path())), Some(custom.clone()));
     }
 
     #[test]
@@ -107,7 +160,10 @@ mod tests {
         let on_path_dir = dir.path().join("bin");
         make_exe(&on_path_dir.join("roder"), true);
         let missing = dir.path().join("nope/roder");
-        assert_eq!(find_roder_in(Some(&missing), None, vec![on_path_dir]), None);
+        assert_eq!(
+            find_roder_in(Some(&missing), None, None, vec![on_path_dir]),
+            None
+        );
     }
 
     #[test]
@@ -117,11 +173,14 @@ mod tests {
         let b = dir.path().join("b");
         make_exe(&a.join("roder"), false);
         std::fs::create_dir_all(b.join("roder")).unwrap();
-        assert_eq!(find_roder_in(None, None, vec![a.clone(), b.clone()]), None);
+        assert_eq!(
+            find_roder_in(None, None, None, vec![a.clone(), b.clone()]),
+            None
+        );
         let c = dir.path().join("c");
         make_exe(&c.join("roder"), true);
         assert_eq!(
-            find_roder_in(None, None, vec![a, b, c.clone()]),
+            find_roder_in(None, None, None, vec![a, b, c.clone()]),
             Some(c.join("roder"))
         );
     }
