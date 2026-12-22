@@ -6,6 +6,28 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.4.0</title>
+      <pubDate>Tue, 22 Dec 2026 15:48:15 GMT</pubDate>
+      <sparkle:version>174</sparkle:version>
+      <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;h3&gt;RumoMail 0.4.0&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;**Channels.** The sidebar sorts your Inbox into rooms such as #general and #newsletters. Make your own, add a few conversations, and similar mail follows as it arrives. Sorting uses `gpt-6-luna` through your own AI account.&lt;/li&gt;
+&lt;li&gt;**AI without installing anything.** Roder 0.7.51 now comes inside RumoMail on Apple silicon. Press ⌘J and choose *Sign in with ChatGPT*. If you already use Roder, your sign-in and settings carry over; a Roder path set in Settings still wins.&lt;/li&gt;
+&lt;li&gt;**Long links no longer push a message past the edge.** Mail that prints a full link, as sign-in emails often do, now wraps to the window. Copying the link still gives it whole.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The download is about 40 MB larger because of the built-in Roder.&lt;/p&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.4.0.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;b86d412691f0e2df2b8e0c8d579bac12e4b62627aae9ba00772b816dc009d2ae  RumoMail-0.4.0.zip&lt;/p&gt;
+&lt;p&gt;180d021489b76edf00a99a5c7be831f3e05b199b4f657e0d455d4625ef53a261  RumoMail-0.4.0.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.4.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.4.0/RumoMail-0.4.0.zip" length="66096417" type="application/octet-stream" sparkle:edSignature="3gBDZMxu0bRYRZkWL9iV6CD6cZ0DpZYkVPnuHoQJNl/mU6szEKi43K67QS4hESERYRutQQsidDH6EbY6CZ91AA==" />
+    </item>
+    <item>
       <title>Version 0.3.0</title>
       <pubDate>Mon, 21 Dec 2026 22:22:19 GMT</pubDate>
       <sparkle:version>168</sparkle:version>
