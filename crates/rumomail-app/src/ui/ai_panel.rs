@@ -229,7 +229,25 @@ pub struct AiPanel {
     draft_subscription: Option<Subscription>,
 
     checking: bool,
+    /// The running sign-in; cancelled when the panel goes away.
+    sign_in: Option<SignIn>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Cancels Roder's sign-in when dropped, so it stops listening for the browser.
+struct SignIn(rumomail_core::CancelToken);
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Whether the panel can do what `status` asks for: sign Roder in to the
+/// provider that needs nothing but the browser.
+fn can_sign_in(status: &AiStatus) -> bool {
+    matches!(status, AiStatus::Unavailable { message }
+        if message.contains(&format!("auth login {}`", rumomail_ai::SIGN_IN_PROVIDER)))
 }
 
 impl Focusable for AiPanel {
@@ -287,6 +305,7 @@ impl AiPanel {
             draft: None,
             draft_subscription: None,
             checking: false,
+            sign_in: None,
             _subscriptions: subscriptions,
         }
     }
@@ -865,6 +884,47 @@ impl AiPanel {
         cx.notify();
     }
 
+    /// Sign Roder in through the browser, then check again. A second call
+    /// cancels.
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.sign_in.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let config = AppState::get(cx).config.clone();
+        if config.demo {
+            return;
+        }
+        let cancel = rumomail_core::CancelToken::new();
+        self.sign_in = Some(SignIn(cancel.clone()));
+        self.notice = None;
+        cx.spawn(async move |this, cx| {
+            let token = cancel.clone();
+            let result = cx
+                .background_spawn(
+                    async move { rumomail_ai::RoderEngine::sign_in(&config.ai, &token) },
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                // Cancelled here, and perhaps started again since.
+                if cancel.is_cancelled() {
+                    return;
+                }
+                this.sign_in = None;
+                match result {
+                    Ok(()) => this.check_again(cx),
+                    Err(reason) => {
+                        this.state = AiRunState::Failed(format!("Could not sign in: {reason}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn on_input_event(
         &mut self,
         input: &Entity<TextInput>,
@@ -894,8 +954,8 @@ impl AiPanel {
         let (headline, detail) = unavailable_reason(status)?;
         let help = match status {
             AiStatus::Unavailable { .. } => Some(
-                "RumoMail uses the Roder CLI on this Mac for its AI features (roder.sh). \
-                 Mail works without it.",
+                "RumoMail uses Roder (roder.sh) on this Mac for its AI features. Mail works \
+                 without it.",
             ),
             _ => None,
         };
@@ -949,20 +1009,37 @@ impl AiPanel {
                     )
                 })
                 .child(
-                    div().flex().child(
-                        Button::new(
-                            "ai-check-again",
-                            if self.checking {
-                                "Checking…"
-                            } else {
-                                "Check again"
-                            },
-                        )
-                        .small()
-                        .disabled(self.checking)
-                        .key(display_keys("enter"))
-                        .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
-                    ),
+                    div()
+                        .flex()
+                        .gap(space::S2)
+                        .when(can_sign_in(status), |el| {
+                            el.child(
+                                Button::new(
+                                    "ai-sign-in",
+                                    if self.sign_in.is_some() {
+                                        "Cancel sign-in"
+                                    } else {
+                                        "Sign in with ChatGPT"
+                                    },
+                                )
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
+                            )
+                        })
+                        .child(
+                            Button::new(
+                                "ai-check-again",
+                                if self.checking {
+                                    "Checking…"
+                                } else {
+                                    "Check again"
+                                },
+                            )
+                            .small()
+                            .disabled(self.checking)
+                            .key(display_keys("enter"))
+                            .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1566,6 +1643,23 @@ mod tests {
             assert_eq!(headline, expected, "{message}");
             assert_eq!(detail, message, "the engine's own instruction is kept");
         }
+    }
+
+    #[test]
+    fn the_panel_offers_the_browser_sign_in_only_where_it_helps() {
+        let status = |message: &str| AiStatus::Unavailable {
+            message: message.to_owned(),
+        };
+        assert!(can_sign_in(&status(
+            "Roder 0.7.51 is installed but not signed in. Run \
+             `\"/Applications/RumoMail.app/Contents/Helpers/roder\" auth login codex` in a \
+             terminal, then try again."
+        )));
+        assert!(!can_sign_in(&status(
+            "Roder is not signed in. Run `roder auth login supergrok` in a terminal."
+        )));
+        assert!(!can_sign_in(&status("Roder is not installed.")));
+        assert!(!can_sign_in(&AiStatus::Disabled));
     }
 
     #[test]

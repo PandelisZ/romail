@@ -140,7 +140,7 @@ impl RoderInfo {
         let name = provider_name(provider);
         match self.signed_in {
             Some(true) => format!("Signed in with {name}"),
-            Some(false) => format!("{name}: signed out (run `roder auth login {provider}`)"),
+            Some(false) => format!("{name}: signed out"),
             None => format!("Uses {name}"),
         }
     }

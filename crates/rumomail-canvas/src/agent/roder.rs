@@ -338,6 +338,7 @@ pub fn sandbox_profile(
     protected: &[PathBuf],
     allowed: &[PathBuf],
     rumomail_code: &[PathBuf],
+    roder: &Path,
 ) -> String {
     let mut out = String::from("(version 1)\n(allow default)\n");
     for p in protected {
@@ -372,6 +373,17 @@ pub fn sandbox_profile(
             "(deny process-exec* file-read* (subpath {}))\n",
             sbpl_string(p)
         ));
+    }
+    // The Roder built into the bundle is the one program in there it may run.
+    if let Some(bundle) = rumomail_code.iter().find(|p| roder.starts_with(p)) {
+        out.push_str(&format!(
+            "(allow process-exec* file-read* (literal {}))\n(allow file-read-metadata",
+            sbpl_string(roder)
+        ));
+        for a in roder.ancestors().skip(1).filter(|a| a.starts_with(bundle)) {
+            out.push_str(&format!(" (literal {})", sbpl_string(a)));
+        }
+        out.push_str(")\n");
     }
     out.push_str("(deny process-exec* (literal \"/bin/launchctl\"))\n");
     if let Some(home) = std::env::home_dir() {
@@ -929,6 +941,7 @@ impl Proc {
                 &launch.protected,
                 &[root.clone(), dirs.root.clone()],
                 &rumomail_code_paths(),
+                roder,
             );
             let mut c = Command::new("/usr/bin/sandbox-exec");
             c.arg("-p").arg(profile).arg(roder);
@@ -1544,6 +1557,7 @@ enabled = true
                 "/Users/me/Library/Application Support/Romail/canvas/work\"s",
             )],
             &[PathBuf::from("/Applications/RumoMail.app")],
+            Path::new("/Users/me/.local/bin/roder"),
         );
         let deny = profile.find("(deny").unwrap();
         let allow = profile.rfind("(allow file-read*").unwrap();
@@ -1595,7 +1609,12 @@ enabled = true
         let ws = data.join("canvas").join("workspaces");
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(data.join("mail.db"), "secret").unwrap();
-        let profile = sandbox_profile(std::slice::from_ref(&data), std::slice::from_ref(&ws), &[]);
+        let profile = sandbox_profile(
+            std::slice::from_ref(&data),
+            std::slice::from_ref(&ws),
+            &[],
+            Path::new("/x/roder"),
+        );
         let run = |args: &[&str]| {
             Command::new(sbx)
                 .arg("-p")
@@ -1642,10 +1661,16 @@ enabled = true
         }
         let ws = root.join("ws");
         std::fs::create_dir_all(&ws).unwrap();
+        let roder = bundle.join("Contents/Helpers/roder");
+        std::fs::create_dir_all(roder.parent().unwrap()).unwrap();
+        // A compiled program, as Roder is: this test binary, listing itself.
+        // (macOS kills copies of its own programs.)
+        std::fs::copy(std::env::current_exe().unwrap(), &roder).unwrap();
         let profile = sandbox_profile(
             &[],
             std::slice::from_ref(&ws),
             std::slice::from_ref(&bundle),
+            &roder,
         );
         let run = |args: &[&str]| {
             Command::new(sbx)
@@ -1672,6 +1697,22 @@ enabled = true
         assert!(!cp.status.success(), "{cp:?}");
         assert!(!copy.join("Contents/MacOS/rumomail").exists());
         assert!(!run(&["/bin/launchctl", "list"]).status.success());
+        // The built-in Roder is the one exception, and resolves its path.
+        let builtin = run(&[roder.to_str().unwrap(), "--list"]);
+        assert!(
+            String::from_utf8_lossy(&builtin.stdout).contains("sandbox_profile_"),
+            "{builtin:?}"
+        );
+        assert!(
+            run(&["/bin/realpath", roder.to_str().unwrap()])
+                .status
+                .success()
+        );
+        assert!(
+            !run(&["/bin/ls", roder.parent().unwrap().to_str().unwrap()])
+                .status
+                .success()
+        );
         // Ordinary commands still work.
         let echo = run(&["/bin/echo", "still-works"]);
         assert!(echo.status.success(), "{echo:?}");

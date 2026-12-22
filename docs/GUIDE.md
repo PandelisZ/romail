@@ -59,9 +59,11 @@ Google Cloud project and give RumoMail its id and secret:
 
 ## AI with Roder
 
-Install [Roder](https://roder.sh) and sign it in to a model provider.
-RumoMail looks for the binary at `~/.local/bin/roder`, then on `$PATH`; set
-`[ai] roder_path` (or `RUMOMAIL_RODER_PATH`) for another place and `[ai] model`
+RumoMail.app comes with a [Roder](https://roder.sh) of its own (Apple silicon):
+press `cmd-j` and choose *Sign in with ChatGPT*. A Roder you already use shares
+its sign-in and settings in `~/.roder`. A build without one looks at
+`~/.local/bin/roder`, then on `$PATH`; set `[ai] roder_path` (or
+`RUMOMAIL_RODER_PATH`) to run another Roder, and `[ai] model`
 (or `RUMOMAIL_AI_MODEL`) to pick a model. `cmd-j` opens the panel; without
 Roder it explains what is missing.
 

@@ -6,13 +6,17 @@
 #                     [--arch <arm64|x86_64>] [--no-widget] [--skip-build]
 #                     [--no-layered-icon]
 #                     [--no-timestamp] [--register]
-#                     [--no-sparkle] [--feed-url <url>] [--ed-public-key <base64>]
+#                     [--no-roder] [--no-sparkle] [--feed-url <url>] [--ed-public-key <base64>]
 #
 # Produces <dir>/RumoMail.app (default dir: dist/) containing
 #   Contents/MacOS/rumomail            the app
 #   Contents/MacOS/rumomail-mcp        stdio bridge for MCP clients
 #   Contents/MacOS/rumomail-clipboard-watchdog   clears a copied one-time code
 #                                    if the app dies (see PLATFORM.md)
+#   Contents/Helpers/roder           the pinned Roder release for the AI
+#                                    features (scripts/roder/fetch-roder.sh),
+#                                    with Roder's own signature; arm64 only,
+#                                    skipped with --no-roder
 #   Contents/PlugIns/RumoMailWidget.appex        the WidgetKit extension
 #   Contents/Frameworks/libRumoMailWidgetBridge.dylib   widget reload bridge
 #   Contents/Frameworks/Sparkle.framework      the updater (vendor/sparkle,
@@ -61,6 +65,7 @@ LAYERED_ICON=1
 CARGO_BUILD=1
 REGISTER=0
 TIMESTAMP="--timestamp"
+RODER=1
 SPARKLE=1
 FEED_URL=""
 ED_PUBLIC_KEY=""
@@ -80,6 +85,7 @@ while [[ $# -gt 0 ]]; do
         --skip-build) CARGO_BUILD=0; shift ;;
         --no-timestamp) TIMESTAMP="--timestamp=none"; shift ;;
         --register) REGISTER=1; shift ;;
+        --no-roder) RODER=0; shift ;;
         --no-sparkle) SPARKLE=0; shift ;;
         --feed-url) FEED_URL="$2"; shift 2 ;;
         --ed-public-key) ED_PUBLIC_KEY="$2"; shift 2 ;;
@@ -117,6 +123,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/PlugIns"
 cp "$TARGET_DIR/rumomail" "$APP/Contents/MacOS/rumomail"
 cp "$TARGET_DIR/rumomail-mcp" "$APP/Contents/MacOS/rumomail-mcp"
 cp "$TARGET_DIR/rumomail-clipboard-watchdog" "$APP/Contents/MacOS/rumomail-clipboard-watchdog"
+RODER_NOTE="no Roder"
+if [[ "$RODER" == 1 ]]; then
+    if [[ "${ARCH:-$(uname -m)}" == arm64 ]]; then
+        mkdir -p "$APP/Contents/Helpers"
+        RODER_NOTE="$("$ROOT/scripts/roder/fetch-roder.sh" "$APP/Contents/Helpers/roder")"
+    else
+        echo "bundle.sh: Roder has no Intel Mac build; the bundle has none" >&2
+    fi
+fi
 
 # ---- 2. icon and bundled assets -----------------------------------------------------
 WORK="$(mktemp -d)"
@@ -293,6 +308,9 @@ codesign --verify --strict "$APP"
 for helper in rumomail-mcp rumomail-clipboard-watchdog; do
     codesign --verify --strict "$APP/Contents/MacOS/$helper"
 done
+if [[ -e "$APP/Contents/Helpers/roder" ]]; then
+    codesign --verify --strict "$APP/Contents/Helpers/roder"
+fi
 if [[ "$SPARKLE" == 1 ]]; then
     sparkle_verify "$APP"
 fi
@@ -313,5 +331,5 @@ fi
 
 SPARKLE_NOTE="no updater"
 [[ "$SPARKLE" == 1 ]] && SPARKLE_NOTE="Sparkle $(cat "$SPARKLE_VENDOR/VERSION"), feed $FEED_URL"
-echo "built $APP ($VERSION build $BUILD, signed with ${SIGN/#-/ad-hoc}, icon: $ICON_SOURCE, $SPARKLE_NOTE)"
+echo "built $APP ($VERSION build $BUILD, signed with ${SIGN/#-/ad-hoc}, icon: $ICON_SOURCE, $RODER_NOTE, $SPARKLE_NOTE)"
 du -sh "$APP" | awk '{print "size: " $1}'

@@ -5,7 +5,7 @@
 //! events into [`AiEvent`]s, enforces the tripwire, and always finishes the
 //! stream with exactly one terminal event.
 
-use crate::locate::find_roder;
+use crate::locate::{find_roder, login_command};
 use crate::parse::{self, ParseError};
 use crate::process::{self, Flow, RunEnd, RunSpec};
 use crate::prompt;
@@ -33,6 +33,11 @@ const LOGIN_PROVIDERS: &[&str] = &[
     "kimi-code",
     "roder-cloud",
 ];
+/// The provider [`RoderEngine::sign_in`] signs in to: the one whose sign-in
+/// happens in the browser alone (the others show a code in the terminal).
+pub const SIGN_IN_PROVIDER: &str = "codex";
+/// How long the user has to finish signing in.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Most threads accepted by one [`RoderEngine::triage_batch`] call.
 pub const MAX_TRIAGE_BATCH: usize = 25;
 
@@ -106,6 +111,26 @@ impl RoderEngine {
     /// The Roder binary this engine would run.
     pub fn roder_path(&self) -> Option<PathBuf> {
         find_roder(&self.inner.config)
+    }
+
+    /// Sign Roder in to [`SIGN_IN_PROVIDER`]: Roder opens the browser and
+    /// keeps the tokens itself. Blocking until the user is done, cancels or
+    /// five minutes pass.
+    pub fn sign_in(config: &AiConfig, cancel: &CancelToken) -> std::result::Result<(), String> {
+        let binary = find_roder(config).ok_or("Roder was not found.")?;
+        run_roder(
+            &binary,
+            &["auth", "login", SIGN_IN_PROVIDER],
+            RoderHome::from_env().as_ref(),
+            SIGN_IN_TIMEOUT,
+            cancel,
+        )
+        .map(drop)
+        // Roder prints the sign-in link before the reason.
+        .map_err(|e| match e.rsplit_once("Error: ") {
+            Some((_, reason)) => reason.trim().to_owned(),
+            None => e,
+        })
     }
 
     /// Run an arbitrary prompt in the sandbox and return the raw answer.
@@ -217,7 +242,7 @@ impl Inner {
         match &self.config.roder_path {
             Some(path) => format!(
                 "Roder was not found at the configured path {}. Fix the path in Settings, or \
-                 clear it to use ~/.local/bin/roder or your PATH.",
+                 clear it to use the Roder that comes with RumoMail.",
                 path.display()
             ),
             None => "Roder is not installed. Install it from https://roder.sh and sign in with \
@@ -269,8 +294,9 @@ impl Inner {
         {
             return AiStatus::Unavailable {
                 message: format!(
-                    "Roder {version} is installed but not signed in. Run `roder auth login \
-                     {provider}` in a terminal, then try again."
+                    "Roder {version} is installed but not signed in. Run `{}` in a terminal, \
+                     then try again.",
+                    login_command(&binary, &provider)
                 ),
             };
         }
@@ -408,6 +434,16 @@ fn probe(
     args: &[&str],
     home: Option<&RoderHome>,
 ) -> std::result::Result<String, String> {
+    run_roder(binary, args, home, PROBE_TIMEOUT, &CancelToken::new())
+}
+
+fn run_roder(
+    binary: &Path,
+    args: &[&str],
+    home: Option<&RoderHome>,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> std::result::Result<String, String> {
     let scratch = tempfile::Builder::new()
         .prefix("rumomail-ai-probe-")
         .tempdir()
@@ -430,10 +466,10 @@ fn probe(
         env,
         cwd: scratch_path,
         stdin: String::new(),
-        timeout: PROBE_TIMEOUT,
+        timeout,
     };
     let mut out = String::new();
-    let end = process::run(&spec, &CancelToken::new(), |line| {
+    let end = process::run(&spec, cancel, |line| {
         out.push_str(line);
         out.push('\n');
         Flow::Continue

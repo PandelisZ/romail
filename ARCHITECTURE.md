@@ -1288,8 +1288,11 @@ the *effective* keys.
 
 ## 12. Roder notes (for the AI crate)
 
-* Binary: `~/.local/bin/roder` (0.7.6 here). `rumomail_ai::find_roder` resolves
-  configured path → `~/.local/bin/roder` → `$PATH`.
+* Binary: the release pinned in `scripts/roder/fetch-roder.sh`, which
+  `scripts/bundle.sh` puts at `RumoMail.app/Contents/Helpers/roder`.
+  `rumomail_ai::find_roder` resolves configured path → the bundle's →
+  `~/.local/bin/roder` → `$PATH`. The Canvas sandbox denies the whole bundle
+  except that file.
 * `roder exec [OPTIONS] [PROMPT]`: `--json` (JSONL events on stdout),
   `--model <BACKEND/PROVIDER/ID>`, `--ephemeral`, `--skip-git-repo-check`,
   `--mode <MODE>` (policy mode), `--profile`, `--output-last-message <FILE>`,

@@ -62,7 +62,7 @@ pub mod prompt;
 pub mod protocol;
 pub mod sandbox;
 
-pub use engine::{EngineOptions, MAX_TRIAGE_BATCH, RawOutcome, RoderEngine};
-pub use locate::find_roder;
+pub use engine::{EngineOptions, MAX_TRIAGE_BATCH, RawOutcome, RoderEngine, SIGN_IN_PROVIDER};
+pub use locate::{bundled_roder, find_roder};
 pub use prompt::{Tone, reply_instructions};
 pub use sandbox::RoderHome;
