@@ -44,9 +44,11 @@ struct Run {
     /// Mail the user filed, newest first, to learn from.
     #[serde(default)]
     filed: Vec<Filed>,
-    /// Show this many of the newest in each channel instead of the most alike.
+    /// Show this many of the newest in each channel instead of the same senders'.
     newest: Option<usize>,
-    /// Most examples in a request.
+    /// Text of each example; the app's own limit when left out.
+    example_tokens: Option<usize>,
+    /// Most mails per channel a note is written from.
     #[serde(default = "forty")]
     examples: usize,
     /// In place of the app's guide.
@@ -176,14 +178,20 @@ fn sort(run: &Run, mail: &[Mail]) -> Result<Sorted, &'static str> {
                 })
                 .collect()
         }
-        None => choose_examples(&filed, &briefs, run.examples),
+        None => choose_examples(&filed, &briefs),
     };
     for ix in chosen {
         let (channel, mail) = &filed[ix];
         channels[channel.0 as usize].examples.push(mail.clone());
     }
     let limit = run.text_tokens.unwrap_or(TEXT_MAX_TOKENS);
-    let prompt = build_channel_sort(&channels, &briefs, run.guide.as_deref(), limit);
+    let prompt = build_channel_sort(
+        &channels,
+        &briefs,
+        run.guide.as_deref(),
+        limit,
+        run.example_tokens,
+    );
     let (call, text) = call(run, &prompt, mail.len());
     let text = text.unwrap_or_default();
     let json = text

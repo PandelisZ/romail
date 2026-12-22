@@ -36,10 +36,11 @@ const SCAN_BYTES: usize = 16 * 1024;
 const SCAN_OVERLAP: usize = 1024;
 /// How far back the user's own filing is searched, per channel.
 pub const EXAMPLES: usize = 100;
-/// The most examples in one request; [`choose_examples`] picks them.
-const EXAMPLES_SHOWN: usize = 40;
 /// Mail per channel its note is written from.
 const NOTE_EXAMPLES: usize = 25;
+/// The note of a channel without a description that no better note fits; the
+/// examples show whose mail it is. Shown to the user too.
+const PICKED_SENDERS: &str = "Only mail from the senders already put here, nothing else.";
 /// Longest note on a channel (characters).
 const NOTE_MAX_CHARS: usize = 400;
 /// Tries at a readable answer for one batch.
@@ -214,8 +215,9 @@ fn examples(sorter: &Sorter<'_>) -> Result<Vec<(ChannelId, MailBrief)>> {
     Ok(filed)
 }
 
-/// Write the channels' notes anew when the user filed mail since the last
-/// time. Without an answer the old notes stay, and the next batch tries again.
+/// Write the channels' notes anew when the user filed enough mail since the
+/// last time. Without an answer the old notes stay, and the next batch tries
+/// again.
 fn learn(
     sorter: &Sorter<'_>,
     channels: &mut [Channel],
@@ -224,32 +226,97 @@ fn learn(
     let Some(upto) = sorter.mail.channel_notes_due()? else {
         return Ok(());
     };
-    let mut notes = HashMap::new();
-    if !filed.is_empty() {
-        let briefs = channels
-            .iter()
-            .map(|c| {
-                let own = filed.iter().filter(|(id, _)| *id == c.id);
-                ChannelBrief {
-                    learned: String::new(),
-                    ..to_brief(c, own.map(|(_, m)| m.clone()).take(NOTE_EXAMPLES).collect())
-                }
-            })
-            .collect();
-        match run(sorter, AiTask::LearnChannels { channels: briefs }) {
-            Ok(text) => notes = parse_notes(&text, channels),
-            Err(error) => {
-                tracing::warn!(%error, "channels: could not learn from the user's filing");
-                return Ok(());
+    match write_notes(sorter, channels, filed) {
+        Ok(Some(notes)) => {
+            for channel in channels.iter_mut() {
+                channel.learned = notes.get(&channel.id).cloned().unwrap_or_default();
             }
         }
+        // Unreadable: the old notes stay until the user files more.
+        Ok(None) => tracing::warn!("channels: unreadable notes"),
+        Err(error) => {
+            tracing::warn!(%error, "channels: could not learn from the user's filing");
+            return Ok(());
+        }
     }
-    // Only channels the user filed mail in have something to learn from.
-    notes.retain(|id, _| filed.iter().any(|(channel, _)| channel == id));
-    for channel in channels.iter_mut() {
+    let learned = channels.iter().filter(|c| !c.learned.is_empty());
+    let notes: Vec<_> = learned.map(|c| (c.id, c.learned.clone())).collect();
+    (sorter.learn)(&notes, upto)
+}
+
+/// A note for each channel the user filed mail in; `None` when the answer
+/// cannot be read.
+fn write_notes(
+    sorter: &Sorter<'_>,
+    channels: &[Channel],
+    filed: &[(ChannelId, MailBrief)],
+) -> Result<Option<HashMap<ChannelId, String>>> {
+    let taught = |id: ChannelId| filed.iter().any(|(channel, _)| *channel == id);
+    if filed.is_empty() {
+        return Ok(Some(HashMap::new()));
+    }
+    let briefs = channels
+        .iter()
+        .map(|c| {
+            let own = filed.iter().filter(|(id, _)| *id == c.id);
+            ChannelBrief {
+                learned: String::new(),
+                ..to_brief(c, own.map(|(_, m)| m.clone()).take(NOTE_EXAMPLES).collect())
+            }
+        })
+        .collect();
+    let answer = run(sorter, AiTask::LearnChannels { channels: briefs })?;
+    let Some(mut notes) = parse_notes(&answer, channels) else {
+        return Ok(None);
+    };
+    notes.retain(|id, _| taught(*id));
+    for id in too_wide(sorter, channels, &notes)? {
+        notes.remove(&id);
+    }
+    // Nothing else says what belongs in it: without this the sorter would put
+    // all sorts of mail there.
+    for channel in channels {
+        if taught(channel.id) && channel.description.is_empty() {
+            notes
+                .entry(channel.id)
+                .or_insert_with(|| PICKED_SENDERS.to_owned());
+        }
+    }
+    Ok(Some(notes))
+}
+
+/// The channels whose new note takes much of the mail the user left in other
+/// channels: such a note ("business mail") is wider than what they meant.
+fn too_wide(
+    sorter: &Sorter<'_>,
+    channels: &[Channel],
+    notes: &HashMap<ChannelId, String>,
+) -> Result<Vec<ChannelId>> {
+    let (mut from, mut mail) = (Vec::new(), Vec::new());
+    for left in sorter.mail.channel_left_alone(BATCH)? {
+        if let Some(brief) = brief(sorter, &left.thread, None)? {
+            from.push(left.channel);
+            mail.push(brief);
+        }
+    }
+    if mail.is_empty() || notes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut noted = channels.to_vec();
+    for channel in &mut noted {
         channel.learned = notes.get(&channel.id).cloned().unwrap_or_default();
     }
-    (sorter.learn)(&notes.into_iter().collect::<Vec<_>>(), upto)
+    let answer = parse(&ask(sorter, &noted, &[], mail)?, channels).unwrap_or_default();
+    let mut taken: HashMap<ChannelId, usize> = HashMap::new();
+    for (number, channel) in answer {
+        let old = number.checked_sub(1).and_then(|ix| from.get(ix));
+        if old.is_some_and(|old| *old != channel) {
+            *taken.entry(channel).or_default() += 1;
+        }
+    }
+    let most = (from.len() / 4).max(1);
+    taken.retain(|_, count| *count > most);
+    Ok(taken.into_keys().collect())
 }
 
 fn to_brief(channel: &Channel, examples: Vec<MailBrief>) -> ChannelBrief {
@@ -268,7 +335,7 @@ fn ask(
     mail: Vec<MailBrief>,
 ) -> Result<String> {
     let mut examples: HashMap<ChannelId, Vec<MailBrief>> = HashMap::new();
-    for ix in choose_examples(filed, &mail, EXAMPLES_SHOWN) {
+    for ix in choose_examples(filed, &mail) {
         let (channel, brief) = &filed[ix];
         examples.entry(*channel).or_default().push(brief.clone());
     }
@@ -290,22 +357,18 @@ fn run(sorter: &Sorter<'_>, task: AiTask) -> Result<String> {
 }
 
 /// Channel to note, from `{"newsletters": "...", ...}`; what names no channel
-/// is left out.
-fn parse_notes(text: &str, channels: &[Channel]) -> HashMap<ChannelId, String> {
-    let json = text.find('{').zip(text.rfind('}'));
-    let json = json.and_then(|(from, to)| text.get(from..=to));
-    let map: HashMap<String, serde_json::Value> = json
-        .and_then(|json| serde_json::from_str(json).ok())
-        .unwrap_or_default();
-    map.iter()
-        .filter_map(|(name, note)| {
-            let name = normalize_name(name)?;
-            let channel = channels.iter().find(|c| c.name == name)?;
-            let note = note.as_str()?.split_whitespace().collect::<Vec<_>>();
-            let note: String = note.join(" ").chars().take(NOTE_MAX_CHARS).collect();
-            (!note.is_empty()).then_some((channel.id, note))
-        })
-        .collect()
+/// is left out. `None` when there is no JSON object.
+fn parse_notes(text: &str, channels: &[Channel]) -> Option<HashMap<ChannelId, String>> {
+    let json = text.get(text.find('{')?..=text.rfind('}')?)?;
+    let map: HashMap<String, serde_json::Value> = serde_json::from_str(json).ok()?;
+    let notes = map.iter().filter_map(|(name, note)| {
+        let name = normalize_name(name)?;
+        let channel = channels.iter().find(|c| c.name == name)?;
+        let note = note.as_str()?.split_whitespace().collect::<Vec<_>>();
+        let note: String = note.join(" ").chars().take(NOTE_MAX_CHARS).collect();
+        (!note.is_empty()).then_some((channel.id, note))
+    });
+    Some(notes.collect())
 }
 
 /// Mail number to channel, from `{"1": "newsletters", ...}`. Entries that
@@ -481,6 +544,37 @@ mod tests {
             .file_threads(&[(mine.clone(), b.id("general"))], FiledBy::Sorter)
             .unwrap();
         assert_eq!(b.channel(&mine).as_deref(), Some("trips"));
+    }
+
+    #[test]
+    fn a_note_that_takes_other_channels_mail_is_not_kept() {
+        let b = Box_::new();
+        let store = b.mail.store();
+        let desk = ChannelSpec {
+            name: "desk".into(),
+            description: String::new(),
+        };
+        let desk = store.create_channel(&desk).unwrap().id;
+        for (id, at) in [("t1", 10), ("t2", 11)] {
+            let left = b.add(id, "ada@work.com", "Report", at);
+            store
+                .file_threads(&[(left, b.id("general"))], FiledBy::Sorter)
+                .unwrap();
+        }
+        let mine = b.add("t3", "bob@work.com", "Lunch", 12);
+        store.file_threads(&[(mine, desk)], FiledBy::User).unwrap();
+        b.add("t4", "eve@else.com", "Hello", 20);
+        let ai = FakeAi::answering(r#"{"1": "desk", "2": "desk", "desk": "All work mail"}"#);
+        assert_eq!(b.sort(&ai).unwrap(), 1);
+        // The notes, the trial on what was left alone, the new mail.
+        assert_eq!(ai.requests.lock().len(), 3);
+        let note = |channels: &[ChannelBrief]| {
+            let desk = channels.iter().find(|c| c.name == "desk");
+            desk.unwrap().learned.clone()
+        };
+        let (tried, mail) = asked(&ai, 1);
+        assert_eq!((note(&tried).as_str(), mail.len()), ("All work mail", 2));
+        assert_eq!(note(&asked(&ai, 2).0), PICKED_SENDERS);
     }
 
     #[test]

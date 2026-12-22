@@ -14,7 +14,6 @@
 use crate::ids::{ChannelId, ThreadKey};
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 
 /// Longest channel name (characters).
 pub const NAME_MAX_CHARS: usize = 40;
@@ -205,75 +204,25 @@ pub fn normalize_name(name: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.to_owned())
 }
 
-/// Which of the mails the user filed help with this new mail: `filed` (newest
-/// first) by index, best first. For every new mail the most alike, by sender
-/// and by words few of the mails share, then the newest of each channel, so
-/// that every channel shows what it is for.
-pub fn choose_examples(
-    filed: &[(ChannelId, MailBrief)],
-    mail: &[MailBrief],
-    limit: usize,
-) -> Vec<usize> {
-    let words: Vec<HashSet<String>> = filed.iter().map(|(_, m)| topic_words(m)).collect();
-    let mut shared: HashMap<&str, usize> = HashMap::new();
-    for word in words.iter().flatten() {
-        *shared.entry(word).or_default() += 1;
-    }
-    let weight = |word: &str| {
-        let seen = shared.get(word).copied().unwrap_or(0);
-        ((1 + filed.len()) as f32 / (1 + seen) as f32).ln()
-    };
-    let total = |words: &HashSet<String>| words.iter().map(|w| weight(w)).sum::<f32>().max(1.0);
-    let totals: Vec<f32> = words.iter().map(total).collect();
-
-    // The best match of every mail comes before any second best.
-    let mut ranked: Vec<(usize, f32, usize)> = Vec::new();
-    for new in mail {
-        let new_words = topic_words(new);
-        let new_total = total(&new_words);
-        let mut alike: Vec<(f32, usize)> = filed
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, (_, old))| {
-                let common: f32 = words[ix].intersection(&new_words).map(|w| weight(w)).sum();
-                let score = common / (totals[ix] * new_total).sqrt() + same_sender(old, new);
-                (score >= ALIKE).then_some((score, ix))
-            })
-            .collect();
-        alike.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let best = alike.into_iter().take(ALIKE_PER_MAIL).enumerate();
-        ranked.extend(best.map(|(rank, (score, ix))| (rank, score, ix)));
-    }
-    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
-
-    let mut newest: HashMap<ChannelId, usize> = HashMap::new();
-    let newest = filed.iter().enumerate().filter_map(|(ix, (channel, _))| {
-        let count = newest.entry(*channel).or_default();
-        *count += 1;
-        (*count <= NEWEST_PER_CHANNEL).then_some(ix)
-    });
+/// Which of the mails the user filed (`filed`, newest first) to show with
+/// this new mail, by index: for each new mail the newest from its sender, or
+/// else from its sender's organisation. What the user means by a channel is in
+/// its note ([`ChannelBrief::learned`]); that leaves the senders they treat
+/// in a way of their own.
+pub fn choose_examples(filed: &[(ChannelId, MailBrief)], mail: &[MailBrief]) -> Vec<usize> {
     let mut chosen = Vec::new();
-    for ix in newest.chain(ranked.into_iter().map(|(_, _, ix)| ix)) {
-        if chosen.len() < limit && !chosen.contains(&ix) {
+    for new in mail {
+        let known = |least: f32| {
+            let mut old = filed.iter().map(|(_, old)| same_sender(old, new));
+            old.position(|alike| alike >= least)
+        };
+        if let Some(ix) = known(1.0).or_else(|| known(0.5))
+            && !chosen.contains(&ix)
+        {
             chosen.push(ix);
         }
     }
     chosen
-}
-
-/// How alike two mails must be, how many are taken for each new mail, and how
-/// many of a channel's newest are always shown.
-const ALIKE: f32 = 0.12;
-const ALIKE_PER_MAIL: usize = 3;
-const NEWEST_PER_CHANNEL: usize = 3;
-
-fn topic_words(mail: &MailBrief) -> HashSet<String> {
-    let text: String = mail.text.chars().take(400).collect();
-    format!("{} {text}", mail.subject)
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() > 2 && !w.chars().all(|c| c.is_numeric()))
-        .map(str::to_lowercase)
-        .collect()
 }
 
 /// 1 for the same address, a half for the same organisation's domain.

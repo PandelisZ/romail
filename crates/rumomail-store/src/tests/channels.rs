@@ -117,6 +117,7 @@ fn the_user_moves_mail_and_the_sorter_does_not() {
         .unwrap();
     assert_eq!(s.channel_notes_due().unwrap(), None);
     assert_eq!(channel(&s, "trips").learned, "Hotels");
+    assert!(s.channel_left_alone(5).unwrap().is_empty());
     assert_eq!(channel(&s, "general").learned, "");
     assert!(file(&t1, general, FiledBy::Sorter).unwrap().is_empty());
     assert_eq!(

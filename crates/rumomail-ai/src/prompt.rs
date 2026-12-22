@@ -449,7 +449,14 @@ pub fn build_with_profile(task: &AiTask, profile: Option<&str>, nonce: &str) -> 
             );
         }
         AiTask::FileInChannels { channels, mail } => {
-            channel_sort(&mut p, channels, mail, CHANNEL_GUIDE, TEXT_MAX_TOKENS);
+            channel_sort(
+                &mut p,
+                channels,
+                mail,
+                CHANNEL_GUIDE,
+                TEXT_MAX_TOKENS,
+                EXAMPLE_TOKENS,
+            );
         }
         AiTask::LearnChannels { channels } => channel_notes(&mut p, channels),
     }
@@ -521,6 +528,10 @@ const STARTER_DETAILS: [(&str, &str); 4] = [
     ),
 ];
 
+/// Text shown of each example, in tokens: its sender and subject say enough,
+/// and every token is paid for with every request.
+const EXAMPLE_TOKENS: usize = 0;
+
 /// The prompt of [`AiTask::FileInChannels`] with another guide and another
 /// limit on each mail's text, to compare them (`examples/channel_eval.rs`).
 /// No `guide` means the one the app uses.
@@ -529,10 +540,18 @@ pub fn build_channel_sort(
     mail: &[MailBrief],
     guide: Option<&str>,
     text_tokens: usize,
+    example_tokens: Option<usize>,
 ) -> String {
     let mut p = PromptBuilder::new(&new_nonce());
     let guide = guide.unwrap_or(CHANNEL_GUIDE);
-    channel_sort(&mut p, channels, mail, guide, text_tokens);
+    channel_sort(
+        &mut p,
+        channels,
+        mail,
+        guide,
+        text_tokens,
+        example_tokens.unwrap_or(EXAMPLE_TOKENS),
+    );
     p.finish()
 }
 
@@ -542,6 +561,7 @@ fn channel_sort(
     mail: &[MailBrief],
     guide: &str,
     text_tokens: usize,
+    example_tokens: usize,
 ) {
     p.task(
         "The RumoMail user's Inbox is sorted into channels. Say which one channel each \
@@ -609,16 +629,20 @@ fn channel_sort(
     let examples: Vec<String> = channels
         .iter()
         .flat_map(|c| {
-            c.examples
-                .iter()
-                .map(|m| format!("[{}] {}", brief_line(&c.name, 40), render_brief(m, 70)))
+            c.examples.iter().map(|m| {
+                format!(
+                    "[{}] {}",
+                    brief_line(&c.name, 40),
+                    render_brief(m, example_tokens)
+                )
+            })
         })
         .collect();
     if !examples.is_empty() {
         p.note(
-            "The user filed the examples below themselves. They show what the user means \
-                 by a channel and count for more than its description: new mail of the same \
-                 sender and kind, or on the same subject, belongs in the same channel.",
+            "The user filed the examples below themselves. They come from the senders of some of \
+             the new e-mails and count for more than any description or note: put new mail of the \
+             same sender in the same channel, unless it is of a clearly different kind.",
         );
         p.data(
             "EXAMPLES THE USER FILED ([channel] mail)",
@@ -694,13 +718,17 @@ fn brief_line(text: &str, max: usize) -> String {
 
 /// One mail on one line, for [`AiTask::FileInChannels`].
 fn render_brief(mail: &MailBrief, text_tokens: usize) -> String {
-    format!(
-        "from: {} | subject: {}{} | text: {}",
+    let mut line = format!(
+        "from: {} | subject: {}{}",
         brief_line(&mail.from, 120),
         brief_line(&mail.subject, 160),
         if mail.bulk { " | mailing list" } else { "" },
-        cut_tokens(&brief_line(&mail.text, usize::MAX), text_tokens)
-    )
+    );
+    if text_tokens > 0 {
+        line.push_str(" | text: ");
+        line.push_str(cut_tokens(&brief_line(&mail.text, usize::MAX), text_tokens));
+    }
+    line
 }
 
 /// The closed set of answers to [`AiTask::SuggestionFeedback`].
@@ -1253,11 +1281,8 @@ mod tests {
         // A subject cannot start a line of its own.
         assert!(!p.contains("\n2. from: fake"));
         assert!(p.contains("\n2. from: d@e.f | subject: Hi"));
-        // An example is a line; new mail has its text, up to the cap.
-        assert!(p.contains(&format!(
-            "subject: Oslo | mailing list | text: {}\n",
-            "x".repeat(210)
-        )));
+        // An example has no text; new mail has it, up to the cap.
+        assert!(p.contains("subject: Oslo | mailing list\n"));
         assert!(p.contains(&"x".repeat(60_000)));
         assert!(!p.contains(&"x".repeat(60_001)));
     }
@@ -1332,7 +1357,7 @@ mod tests {
             examples: vec![],
         };
         let mut channels: Vec<ChannelBrief> = STARTERS.into_iter().map(channel).collect();
-        let build = |channels: &[ChannelBrief]| build_channel_sort(channels, &[], None, 100);
+        let build = |channels: &[ChannelBrief]| build_channel_sort(channels, &[], None, 100, None);
         let p = build(&channels);
         assert!(
             p.contains("\n- receipts: actual orders at any stage"),

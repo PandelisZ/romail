@@ -275,8 +275,11 @@ pub(crate) fn unfiled_threads(
 pub(crate) fn channel_notes_due(conn: &Connection) -> R<Option<Timestamp>> {
     let newest: Option<i64> = conn
         .prepare_cached(
-            "SELECT MAX(filed_at) FROM channel_threads WHERE by_user = 1
-             AND filed_at > (SELECT COALESCE(MAX(learned_upto), 0) FROM channels)",
+            "SELECT CASE WHEN MAX(new > 0 AND new * 10 >= total) THEN MAX(newest) END FROM (
+                 SELECT MAX(filed_at) AS newest, COUNT(*) AS total,
+                        SUM(filed_at > (SELECT COALESCE(MAX(learned_upto), 0) FROM channels))
+                            AS new
+                 FROM channel_threads WHERE by_user = 1 GROUP BY channel_id)",
         )?
         .query_row([], |r| r.get(0))?;
     Ok(newest.map(Timestamp))
@@ -294,6 +297,20 @@ pub(crate) fn save_channel_notes(
         stmt.execute(params![id.0, note])?;
     }
     Ok(())
+}
+
+pub(crate) fn channel_left_alone(conn: &Connection, limit: usize) -> R<Vec<ChannelExample>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT account_id, thread_id, channel_id FROM channel_threads
+         WHERE by_user = 0 ORDER BY filed_at DESC, thread_id LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit as i64], |r| {
+        Ok(ChannelExample {
+            channel: ChannelId(r.get(2)?),
+            thread: key_at(r)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(crate) fn channel_examples(conn: &Connection, per_channel: usize) -> R<Vec<ChannelExample>> {

@@ -414,8 +414,9 @@ pub trait MailStore: Send + Sync + 'static {
         Err(Error::unimplemented("MailStore::unfile_sorted"))
     }
 
-    /// When the user last filed mail in a channel, if that was after the
-    /// channels' notes were written ([`Channel::learned`]).
+    /// When the user last filed mail in a channel, if the channels' notes
+    /// ([`Channel::learned`]) should be written again: some channel gained a
+    /// tenth of its mail (at least one) from the user since.
     fn channel_notes_due(&self) -> Result<Option<Timestamp>> {
         Ok(None)
     }
@@ -432,6 +433,13 @@ pub trait MailStore: Send + Sync + 'static {
     /// `per_channel` each.
     fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {
         let _ = per_channel;
+        Ok(Vec::new())
+    }
+
+    /// The conversations the sorter filed and the user left there, newest
+    /// first.
+    fn channel_left_alone(&self, limit: usize) -> Result<Vec<ChannelExample>> {
+        let _ = limit;
         Ok(Vec::new())
     }
 

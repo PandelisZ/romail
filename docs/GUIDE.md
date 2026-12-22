@@ -87,8 +87,8 @@ the mail already in your Inbox too. Right-click a channel and choose
 - Click the channel you are in once more to go to All Mail. The cog beside
   **Channels** has its settings; a click on a section's name folds it.
 - It learns from you. After you move mail, RumoMail works out what you mean by
-  each channel before it sorts the next mail, and looks for similar mail you
-  moved before. **Edit Channel…** shows what it learned.
+  each channel before it sorts the next mail, and looks up where you
+  put earlier mail from the same sender. **Edit Channel…** shows what it learned.
 - Channels live on this Mac. They add no Gmail labels, and archiving a
   conversation takes it out of its channel.
 

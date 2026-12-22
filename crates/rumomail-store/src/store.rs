@@ -208,6 +208,10 @@ impl MailStore for SqliteStore {
         self.write(|c| channels::save_channel_notes(c, notes, upto))
     }
 
+    fn channel_left_alone(&self, limit: usize) -> Result<Vec<ChannelExample>> {
+        self.read(|c| channels::channel_left_alone(c, limit))
+    }
+
     fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {
         self.read(|c| channels::channel_examples(c, per_channel))
     }
