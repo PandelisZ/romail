@@ -1,30 +1,49 @@
-//! Sorts a set of mail into channels the way the app does (same prompt, same
-//! engine), to score a model or a prompt against labels made by hand.
+//! Sorts a set of mail into channels with the app's prompt and engine, and
+//! counts tokens and time, to compare models, prompts and settings.
 //!
 //! ```text
-//! channel_eval <model> <reasoning> <batch size> < set.json > answers.json
+//! channel_eval < run.json > result.json
 //! ```
 //!
-//! `set.json` is `{"channels": [{name, description}], "mail": [{id, from_name,
-//! from_email, subject, text, mailing_list}]}`; the answers map a mail's id to
-//! a channel. It costs money and needs a signed-in Roder.
+//! See [`Run`] for the input. It costs money and needs a signed-in Roder.
 
-use rumomail_ai::RoderEngine;
-use rumomail_core::ai::{AiEngine, AiOutput, AiRequest, AiTask};
-use rumomail_core::channels::{ChannelBrief, MailBrief, mail_text, normalize_name};
+use rumomail_ai::prompt::build_channel_sort;
+use rumomail_ai::{RawOutcome, RoderEngine};
+use rumomail_core::CancelToken;
+use rumomail_core::channels::{
+    ChannelBrief, MailBrief, TEXT_MAX_TOKENS, mail_text, normalize_name,
+};
 use rumomail_core::config::AiConfig;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-type Failure = Box<dyn std::error::Error + Send + Sync>;
-
-/// How many batches are asked about at once.
-const AT_ONCE: usize = 4;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 #[derive(Deserialize)]
-struct Set {
+struct Run {
+    model: String,
+    reasoning: String,
+    /// Ask this instead of sorting mail; the answer is in `answer`.
+    ask: Option<String>,
+    #[serde(default)]
     channels: Vec<Named>,
+    #[serde(default)]
     mail: Vec<Mail>,
+    /// Mails per request.
+    #[serde(default = "one")]
+    batch: usize,
+    /// Requests at the same time.
+    #[serde(default = "one")]
+    at_once: usize,
+    /// In place of the app's guide.
+    guide: Option<String>,
+    /// Longest text of a mail; the app's own limit when left out.
+    text_tokens: Option<usize>,
+}
+
+const fn one() -> usize {
+    1
 }
 
 #[derive(Deserialize)]
@@ -43,41 +62,76 @@ struct Mail {
     mailing_list: bool,
 }
 
-fn sort(
-    set: &Set,
-    mail: &[Mail],
-    model: &str,
-    reasoning: &str,
-) -> Result<Vec<(String, String)>, Failure> {
-    let mut request = AiRequest::new(AiTask::FileInChannels {
-        channels: set
-            .channels
-            .iter()
-            .map(|c| ChannelBrief {
-                name: c.name.clone(),
-                description: c.description.clone(),
-                examples: vec![],
-            })
-            .collect(),
-        mail: mail
-            .iter()
-            .map(|m| MailBrief {
-                from: format!("{} <{}>", m.from_name, m.from_email),
-                subject: m.subject.clone(),
-                text: mail_text(&m.text),
-                bulk: m.mailing_list,
-            })
-            .collect(),
-    });
-    request.model = Some(model.to_owned());
-    request.reasoning = Some(reasoning.to_owned());
+#[derive(Serialize, Default)]
+struct Outcome {
+    /// Mail id to channel; mail without a usable answer is missing.
+    answers: BTreeMap<String, String>,
+    answer: Option<String>,
+    calls: Vec<Call>,
+}
+
+#[derive(Serialize)]
+struct Call {
+    mails: usize,
+    seconds: f64,
+    input: u64,
+    cached: u64,
+    output: u64,
+    error: Option<String>,
+}
+
+fn call(run: &Run, prompt: &str, mails: usize) -> (Call, Option<String>) {
     let engine = RoderEngine::new(AiConfig {
         enabled: true,
+        timeout_secs: 900,
         ..AiConfig::default()
     });
-    let AiOutput::Text { text } = engine.start(request)?.wait()? else {
-        return Err("unexpected answer".into());
+    let start = Instant::now();
+    let (outcome, usage) = engine.run_measured(
+        prompt,
+        Some(&run.model),
+        Some(&run.reasoning),
+        &CancelToken::new(),
+    );
+    let (answer, error) = match outcome {
+        RawOutcome::Answer(text) => (Some(text), None),
+        RawOutcome::Failed(why) => (None, Some(why)),
+        RawOutcome::Cancelled => (None, Some("cancelled".into())),
     };
+    let call = Call {
+        mails,
+        seconds: start.elapsed().as_secs_f64(),
+        input: usage.input_tokens,
+        cached: usage.cached_input_tokens,
+        output: usage.output_tokens,
+        error,
+    };
+    (call, answer)
+}
+
+fn sort(run: &Run, mail: &[Mail]) -> (Call, Vec<(String, String)>) {
+    let channels: Vec<ChannelBrief> = run
+        .channels
+        .iter()
+        .map(|c| ChannelBrief {
+            name: c.name.clone(),
+            description: c.description.clone(),
+            examples: vec![],
+        })
+        .collect();
+    let briefs: Vec<MailBrief> = mail
+        .iter()
+        .map(|m| MailBrief {
+            from: format!("{} <{}>", m.from_name, m.from_email),
+            subject: m.subject.clone(),
+            text: mail_text(&m.text),
+            bulk: m.mailing_list,
+        })
+        .collect();
+    let limit = run.text_tokens.unwrap_or(TEXT_MAX_TOKENS);
+    let prompt = build_channel_sort(&channels, &briefs, run.guide.as_deref(), limit);
+    let (call, text) = call(run, &prompt, mail.len());
+    let text = text.unwrap_or_default();
     let json = text
         .find('{')
         .zip(text.rfind('}'))
@@ -85,41 +139,46 @@ fn sort(
         .unwrap_or("{}");
     let answer: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(json).unwrap_or_default();
-    Ok(answer
+    let filed = answer
         .iter()
         .filter_map(|(number, name)| {
             let mail = mail.get(number.trim().parse::<usize>().ok()?.checked_sub(1)?)?;
             let name = normalize_name(name.as_str()?)?;
-            let known = set.channels.iter().any(|c| c.name == name);
+            let known = run.channels.iter().any(|c| c.name == name);
             known.then(|| (mail.id.clone(), name))
         })
-        .collect())
+        .collect();
+    (call, filed)
 }
 
-fn main() -> Result<(), Failure> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [model, reasoning, batch] = args.as_slice() else {
-        return Err("usage: channel_eval <model> <reasoning> <batch size> < set.json".into());
-    };
-    let batch: usize = batch.parse()?;
-    let set: Set = serde_json::from_reader(std::io::stdin())?;
-    let batches: Vec<&[Mail]> = set.mail.chunks(batch.max(1)).collect();
-    let mut answers = BTreeMap::new();
-    for group in batches.chunks(AT_ONCE) {
-        let sorted: Vec<Result<Vec<(String, String)>, Failure>> = std::thread::scope(|scope| {
-            let running: Vec<_> = group
-                .iter()
-                .map(|mail| scope.spawn(|| sort(&set, mail, model, reasoning)))
-                .collect();
-            running
-                .into_iter()
-                .map(|run| run.join().unwrap_or_else(|_| Err("a batch crashed".into())))
-                .collect()
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let run: Run = serde_json::from_reader(std::io::stdin())?;
+    let mut outcome = Outcome::default();
+    if let Some(prompt) = &run.ask {
+        let (call, answer) = call(&run, prompt, 0);
+        outcome.calls.push(call);
+        outcome.answer = answer;
+    } else {
+        let batches: Vec<&[Mail]> = run.mail.chunks(run.batch.max(1)).collect();
+        let next = AtomicUsize::new(0);
+        let sorted = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..run.at_once.max(1) {
+                scope.spawn(|| {
+                    while let Some(mail) = batches.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let done = sort(&run, mail);
+                        if let Ok(mut sorted) = sorted.lock() {
+                            sorted.push(done);
+                        }
+                    }
+                });
+            }
         });
-        for batch in sorted {
-            answers.extend(batch?);
+        for (call, filed) in sorted.into_inner()? {
+            outcome.calls.push(call);
+            outcome.answers.extend(filed);
         }
     }
-    serde_json::to_writer_pretty(std::io::stdout(), &answers)?;
+    serde_json::to_writer(std::io::stdout(), &outcome)?;
     Ok(())
 }

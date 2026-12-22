@@ -9,7 +9,7 @@ use crate::locate::{find_roder, login_command};
 use crate::parse::{self, ParseError};
 use crate::process::{self, Flow, RunEnd, RunSpec};
 use crate::prompt;
-use crate::protocol::{self, Phase, RoderEvent};
+use crate::protocol::{self, Phase, RoderEvent, Usage};
 use crate::sandbox::{RoderHome, Sandbox, SandboxOptions, exec_args};
 use rumomail_core::ai::{
     AiEngine, AiEvent, AiOutput, AiRequest, AiStatus, AiStream, AiTask, AiThread, TriageSuggestion,
@@ -146,7 +146,19 @@ impl RoderEngine {
         cancel: &CancelToken,
         on_event: impl FnMut(AiEvent),
     ) -> RawOutcome {
-        self.inner.run_raw(prompt, model, None, cancel, on_event)
+        self.inner.run_raw(prompt, model, None, cancel, on_event).0
+    }
+
+    /// Run a prompt like [`Self::run_raw`] at a given reasoning effort, and
+    /// say how many tokens it took. For measuring prompts and models.
+    pub fn run_measured(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        reasoning: Option<&str>,
+        cancel: &CancelToken,
+    ) -> (RawOutcome, Usage) {
+        self.inner.run_raw(prompt, model, reasoning, cancel, |_| {})
     }
 
     /// Triage several threads with one model call. Blocking: call from a
@@ -172,7 +184,7 @@ impl RoderEngine {
             )));
         }
         let prompt = prompt::build_triage_batch(threads, labels, &prompt::new_nonce());
-        match self.inner.run_raw(&prompt, model, None, cancel, |_| {}) {
+        match self.inner.run_raw(&prompt, model, None, cancel, |_| {}).0 {
             RawOutcome::Answer(text) => parse::parse_triage_batch(&text, threads.len(), labels)
                 .map_err(|e| Error::Ai(e.to_string())),
             RawOutcome::Cancelled => Err(Error::Cancelled),
@@ -311,13 +323,14 @@ impl Inner {
         emit: impl FnMut(AiEvent),
     ) -> AiEvent {
         let prompt = prompt::build_request(request);
-        match self.run_raw(
+        let (outcome, _) = self.run_raw(
             &prompt,
             request.model.as_deref(),
             request.reasoning.as_deref(),
             cancel,
             emit,
-        ) {
+        );
+        match outcome {
             RawOutcome::Answer(text) => finish(&request.task, &text),
             RawOutcome::Cancelled => AiEvent::Cancelled,
             RawOutcome::Failed(message) => AiEvent::Failed { message },
@@ -331,12 +344,13 @@ impl Inner {
         reasoning: Option<&str>,
         cancel: &CancelToken,
         mut emit: impl FnMut(AiEvent),
-    ) -> RawOutcome {
+    ) -> (RawOutcome, Usage) {
+        let none = Usage::default();
         if cancel.is_cancelled() {
-            return RawOutcome::Cancelled;
+            return (RawOutcome::Cancelled, none);
         }
         let Some(binary) = find_roder(&self.config) else {
-            return RawOutcome::Failed(self.missing_binary_message());
+            return (RawOutcome::Failed(self.missing_binary_message()), none);
         };
         let sandbox = match Sandbox::create(&SandboxOptions {
             roder_home: self.options.roder_home.clone(),
@@ -346,9 +360,8 @@ impl Inner {
         }) {
             Ok(sandbox) => sandbox,
             Err(err) => {
-                return RawOutcome::Failed(format!(
-                    "could not prepare the AI sandbox directory: {err}"
-                ));
+                let message = format!("could not prepare the AI sandbox directory: {err}");
+                return (RawOutcome::Failed(message), none);
             }
         };
         let model = model
@@ -380,19 +393,18 @@ impl Inner {
         let stray = sandbox.work_dir_entries();
         drop(sandbox);
 
+        let usage = collector.usage;
         let outcome = collector.outcome(end, self.timeout());
         if !stray.is_empty() && !matches!(outcome, RawOutcome::Cancelled) {
             tracing::error!(
                 files = stray.len(),
                 "Roder created files in its sandbox working directory"
             );
-            return RawOutcome::Failed(
-                "Blocked: the AI process wrote files, which RumoMail does not allow. The answer \
-                 was discarded."
-                    .to_string(),
-            );
+            let message = "Blocked: the AI process wrote files, which RumoMail does not allow. \
+                           The answer was discarded.";
+            return (RawOutcome::Failed(message.to_owned()), usage);
         }
-        outcome
+        (outcome, usage)
     }
 }
 
@@ -532,6 +544,7 @@ struct Collector {
     /// Deltas of the answer message currently streaming.
     current: String,
     turn_completed: bool,
+    usage: Usage,
     turn_failed: Option<String>,
     violation: Option<String>,
     bad_lines: usize,
@@ -603,7 +616,10 @@ impl Collector {
                 self.violation = Some(name);
                 actions.push(Action::Violation);
             }
-            RoderEvent::TurnCompleted => self.turn_completed = true,
+            RoderEvent::TurnCompleted { usage } => {
+                self.turn_completed = true;
+                self.usage = usage;
+            }
             RoderEvent::TurnFailed { message } => self.turn_failed = Some(message),
         }
         actions
