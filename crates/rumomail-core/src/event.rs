@@ -185,6 +185,9 @@ pub enum ServiceEvent {
     /// `MailStore::list_shared_labels`; a list showing an affected
     /// `MailboxView::SharedLabel` refreshes.
     SharedLabelsChanged { id: Option<SharedLabelId> },
+    /// Channels changed: created, edited, reordered, deleted, or mail was
+    /// filed in them. Re-read with `MailStore::list_channels`.
+    ChannelsChanged,
     /// CRM data, VIP, block, alias or suggestion visibility of these people
     /// changed (normalised addresses). Re-read with `MailStore::list_crm` /
     /// `get_contact_meta`.

@@ -22,6 +22,8 @@ use rumomail_core::system_labels;
 pub const CANVAS: &str = "canvas";
 /// The "All accounts" row.
 pub const ALL_ACCOUNTS: &str = "all_accounts";
+/// The offer to set channels up (`Hide` in its menu takes it away).
+pub const CHANNELS: &str = "channels";
 /// The Inbox: kept when a hand-edited config hides every mailbox.
 pub const INBOX: &str = "inbox";
 

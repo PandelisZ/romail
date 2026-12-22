@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rumomail_core::Error;
 use rumomail_core::backend::{RemoteLabel, RemoteMessage, RemoteThread};
 use rumomail_core::ids::{
-    AccountId, DraftId, HistoryId, LabelId, MessageId, MutationId, ThreadId, ThreadKey,
+    AccountId, ChannelId, DraftId, HistoryId, LabelId, MessageId, MutationId, ThreadId, ThreadKey,
 };
 use rumomail_core::model::{
     Address, Draft, LabelColor, LabelKind, MessageBody, NewAccount, SyncState, ThreadSummary,
@@ -220,6 +220,18 @@ fn check_invariants(store: &SqliteStore) {
                         .max_by_key(|((d, _), _)| *d);
                     if newest_real.is_some_and(|((_, l), mine)| *mine || l.iter().any(|x| x == "SENT")) {
                         membership.insert(crate::write::WAITING.to_owned());
+                    }
+                    let channel: Option<i64> = conn
+                        .query_row(
+                            "SELECT channel_id FROM channel_threads WHERE account_id = ?1 AND thread_id = ?2",
+                            rusqlite::params![key.0, key.1],
+                            |r| r.get(0),
+                        )
+                        .ok();
+                    if let Some(channel) = channel
+                        && membership.contains("INBOX")
+                    {
+                        membership.insert(crate::write::channel_label(ChannelId(channel)));
                     }
                     let considered: Vec<&(i64, Vec<String>)> = messages
                         .iter()
@@ -2869,6 +2881,7 @@ fn derived_data_stays_consistent_under_random_operations() {
 
 /// Account tags, label preferences and edits, shared labels, the MCP audit
 /// trail and the v3 migration.
+mod channels;
 mod crm;
 mod identities;
 mod round3;

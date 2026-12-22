@@ -21,11 +21,13 @@
 //!   uber.com as Rides").
 //! * [`existing`]: applying a new rule once to the matching mail the user
 //!   already has, undone together with the rule.
+//! * [`channels`]: sorting the Inbox into channels, a batch at a time.
 //! * [`stats`]: how often each rule fired, and whether it is paused.
 //! * [`fights`]: rules the user keeps reversing (the heartbeat asks to
 //!   stop them, and pauses them meanwhile).
 
 pub mod ai;
+pub mod channels;
 pub mod existing;
 pub mod feedback;
 pub mod fights;

@@ -7,7 +7,7 @@
 //! thread_id DESC)`, which is a total order, so keyset cursors are stable
 //! while mail arrives.
 
-use crate::ids::{AccountId, LabelId, SharedLabelId, ThreadId};
+use crate::ids::{AccountId, ChannelId, LabelId, SharedLabelId, ThreadId};
 use crate::model::{ThreadSummary, system_labels};
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,8 @@ pub enum MailboxView {
     /// it is the ordinary label-list query; `MemoryStore` applies the same
     /// rule.
     Waiting { older_than_days: u32 },
+    /// The Inbox conversations filed in a channel (see [`crate::channels`]).
+    Channel(ChannelId),
 }
 
 /// Default age for [`MailboxView::Waiting`].

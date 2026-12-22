@@ -22,6 +22,12 @@ use crate::text;
 /// never reported in `ChangeSet::labels_changed`.
 pub(crate) const WAITING: &str = "\u{1f}romail:waiting";
 
+/// The membership of a channel's Inbox conversations (like [`WAITING`],
+/// never a Gmail label).
+pub(crate) fn channel_label(id: rumomail_core::ids::ChannelId) -> String {
+    format!("\u{1f}romail:channel:{id}")
+}
+
 /// Collects what one write transaction touched and turns it into derived
 /// data plus a [`ChangeSet`] at the end ([`Tracker::finish`]).
 pub(crate) struct Tracker {
@@ -134,7 +140,7 @@ impl Tracker {
         changes.labels_changed = self
             .labels_changed
             .into_iter()
-            .filter(|l| l.as_str() != WAITING)
+            .filter(|l| !l.as_str().starts_with('\u{1f}'))
             .collect();
         changes.messages_added = self.added;
         Ok(changes)
@@ -1005,8 +1011,12 @@ pub(crate) fn recompute_thread(
         // The server no longer has the thread: nothing is left to wake or to
         // sort. (`clear_mailbox` does not come through here, which is how
         // wake times survive a full resync.)
-        conn.prepare_cached("DELETE FROM thread_local WHERE account_id = ?1 AND thread_id = ?2")?
+        for table in ["thread_local", "channel_threads"] {
+            conn.prepare_cached(&format!(
+                "DELETE FROM {table} WHERE account_id = ?1 AND thread_id = ?2"
+            ))?
             .execute(params![account.0, thread.as_str()])?;
+        }
         let Some(old) = old else {
             return Ok(Recomputed::Absent);
         };
@@ -1041,6 +1051,12 @@ pub(crate) fn recompute_thread(
         if mine {
             membership.insert(LabelId::new(WAITING));
         }
+    }
+    // A channel lists the Inbox conversations filed in it.
+    if membership.contains(&LabelId::new(system_labels::INBOX))
+        && let Some(channel) = crate::channels::channel_of(conn, account, thread.as_str())?
+    {
+        membership.insert(LabelId::new(channel_label(channel)));
     }
     let membership: Vec<LabelId> = membership.into_iter().collect();
 

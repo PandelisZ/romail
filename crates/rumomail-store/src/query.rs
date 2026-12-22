@@ -190,6 +190,12 @@ fn plan(conn: &Connection, query: &ThreadQuery) -> R<Plan> {
             since: None,
             until: Some(waiting_cutoff(Timestamp::now().0, *older_than_days)),
         },
+        MailboxView::Channel(id) => Source::Labels {
+            labels: vec![crate::write::channel_label(*id)],
+            filter: None,
+            since: None,
+            until: None,
+        },
     };
     Ok(Plan {
         scope: query.scope,

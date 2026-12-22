@@ -121,7 +121,7 @@ impl RoderEngine {
         cancel: &CancelToken,
         on_event: impl FnMut(AiEvent),
     ) -> RawOutcome {
-        self.inner.run_raw(prompt, model, cancel, on_event)
+        self.inner.run_raw(prompt, model, None, cancel, on_event)
     }
 
     /// Triage several threads with one model call. Blocking: call from a
@@ -147,7 +147,7 @@ impl RoderEngine {
             )));
         }
         let prompt = prompt::build_triage_batch(threads, labels, &prompt::new_nonce());
-        match self.inner.run_raw(&prompt, model, cancel, |_| {}) {
+        match self.inner.run_raw(&prompt, model, None, cancel, |_| {}) {
             RawOutcome::Answer(text) => parse::parse_triage_batch(&text, threads.len(), labels)
                 .map_err(|e| Error::Ai(e.to_string())),
             RawOutcome::Cancelled => Err(Error::Cancelled),
@@ -285,7 +285,13 @@ impl Inner {
         emit: impl FnMut(AiEvent),
     ) -> AiEvent {
         let prompt = prompt::build_request(request);
-        match self.run_raw(&prompt, request.model.as_deref(), cancel, emit) {
+        match self.run_raw(
+            &prompt,
+            request.model.as_deref(),
+            request.reasoning.as_deref(),
+            cancel,
+            emit,
+        ) {
             RawOutcome::Answer(text) => finish(&request.task, &text),
             RawOutcome::Cancelled => AiEvent::Cancelled,
             RawOutcome::Failed(message) => AiEvent::Failed { message },
@@ -296,6 +302,7 @@ impl Inner {
         &self,
         prompt: &str,
         model: Option<&str>,
+        reasoning: Option<&str>,
         cancel: &CancelToken,
         mut emit: impl FnMut(AiEvent),
     ) -> RawOutcome {
@@ -309,6 +316,7 @@ impl Inner {
             roder_home: self.options.roder_home.clone(),
             parent_dir: self.options.sandbox_parent.clone(),
             keep: self.options.keep_sandboxes,
+            reasoning: reasoning.map(str::to_owned),
         }) {
             Ok(sandbox) => sandbox,
             Err(err) => {

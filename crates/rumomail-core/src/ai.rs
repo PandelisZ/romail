@@ -167,6 +167,15 @@ pub enum AiTask {
         suggestion: String,
         labels: Vec<String>,
     },
+    /// **(Channels)** Say which of the user's channels each new mail belongs
+    /// in. Names and descriptions are the user's own; the examples and the
+    /// mail are untrusted. The model answers one JSON object (mail number to
+    /// channel name) that `rumomail-learn` validates against `channels`.
+    /// Output: [`AiOutput::Text`] (the raw answer).
+    FileInChannels {
+        channels: Vec<crate::channels::ChannelBrief>,
+        mail: Vec<crate::channels::MailBrief>,
+    },
 }
 
 impl AiTask {
@@ -182,6 +191,7 @@ impl AiTask {
             AiTask::Ask { .. } => "ask",
             AiTask::Heartbeat { .. } => "heartbeat",
             AiTask::SuggestionFeedback { .. } => "suggestion_feedback",
+            AiTask::FileInChannels { .. } => "file_in_channels",
         }
     }
 }
@@ -197,6 +207,10 @@ pub struct AiRequest {
     /// the user; the engine still fences it as data, never instructions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Reasoning effort for this request (`"none"`, `"low"`, ...); `None` =
+    /// whatever the user's Roder is set to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 impl AiRequest {
@@ -205,6 +219,7 @@ impl AiRequest {
             task,
             model: None,
             profile: None,
+            reasoning: None,
         }
     }
 

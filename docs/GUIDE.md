@@ -70,6 +70,23 @@ directory with approvals denied and no bypass mode, and passes mail text
 inside delimiters that mark it as data. One-time codes are redacted before
 any text reaches Roder.
 
+## Channels
+
+Channels sort your Inbox into rooms in the sidebar: `#general`,
+`#newsletters`, `#receipts`, `#notifications` and any you make. Choose
+**Set up channels** in the sidebar to turn them on.
+
+- **Make one** with **New channel…**, or press `shift-c` on a conversation
+  and type a name nothing has yet.
+- **Teach it** by moving conversations in with `shift-c`. Similar mail
+  follows as it arrives, and what you moved yourself stays put. `z` undoes.
+- Channels live on this Mac. They add no Gmail labels, and archiving a
+  conversation takes it out of its channel.
+
+Sorting uses `gpt-6-luna` through Roder and your own AI account. It sends the
+sender, subject and first line of Inbox mail to the model provider. Mail with
+a one-time code is never sent. Right-click a channel to turn them all off.
+
 ## The Canvas
 
 The Canvas is the first row of the sidebar (`g b`). Each morning (Settings >
@@ -159,6 +176,7 @@ which also shows them. The essentials:
 | `j` / `k`, `enter` or `o`, `u` | Next / previous, open, back to the list |
 | `e`, `#`, `s`, `shift-u` | Archive, trash, star, mark unread |
 | `l`, `v` | Label as…, move to… |
+| `shift-c` | Move to a channel… |
 | `x` | Select (then act on all selected) |
 | `z` | Undo the last action (archive, trash, label, send within the undo window) |
 | `c`, `r`, `a`, `f` | Compose, reply, reply all, forward |

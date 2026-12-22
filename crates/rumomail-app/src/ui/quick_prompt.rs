@@ -118,6 +118,7 @@ pub fn toggle(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
             OverlayKind::Composer
             | OverlayKind::Settings
             | OverlayKind::AddAccount
+            | OverlayKind::Channel
             | OverlayKind::McpConfirm,
         ) => return,
         _ => {}

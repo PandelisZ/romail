@@ -14,6 +14,7 @@ A reply from a friend can land between a receipt and fifty updates from a busy t
 
 - **Start with your mail already on screen.** RumoMail opens the inbox stored on your Mac. Archive a thread and it moves immediately. Gmail catches up in the background.
 - **Follow one project across accounts.** Give work and personal messages a shared label. Search downloaded mail offline, or search Gmail for older threads when you’re connected.
+- **Read your inbox in channels.** Newsletters, receipts and notifications each land in a channel of their own, like #newsletters. Make your own, put a few conversations in it, and similar mail follows. It’s off until you set it up, and sorting uses [Roder](https://roder.sh) with your own AI account.
 - **Decide what gets your attention.** Snooze a thread until you have the answer, mute a busy conversation or set quiet hours for individual accounts.
 - **Write now, send later.** Format a reply, schedule delivery and check the Outbox for anything that needs another try.
 

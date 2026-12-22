@@ -21,10 +21,11 @@
 //! places spring from where they were (instantly under Reduce Motion).
 
 use super::layout;
-use super::{Sidebar, SidebarRow, mark_read_in};
+use super::{ChannelNote, Sidebar, SidebarEvent, SidebarRow, mark_read_in};
 use crate::keymap::CustomizeSidebar;
 use crate::state::AppState;
 use crate::theme::{Theme, space, text};
+use crate::ui::channels::Purpose;
 use crate::ui::components::motion::{self, Animated, SpringConfig};
 use crate::ui::components::toast::{self, Toast};
 use crate::ui::components::{ContextMenu, IconName, MenuItem};
@@ -34,8 +35,8 @@ use gpui::{
     Point, Render, SharedString, Window, div, prelude::*, px,
 };
 use rumomail_core::backend::LabelSpec;
-use rumomail_core::query::AccountScope;
-use rumomail_core::{AccountId, LabelId, system_labels};
+use rumomail_core::query::{AccountScope, MailboxView};
+use rumomail_core::{AccountId, ChannelId, LabelId, system_labels};
 
 /// The menu entry (and palette command) that opens Settings › Sidebar.
 pub const CUSTOMISE: &str = "Customise Sidebar…";
@@ -87,6 +88,10 @@ pub enum Command {
     /// Hide the whole sidebar column (`cmd-ctrl-s` shows it again).
     HideSidebar,
     AccountSettings(AccountId),
+    EditChannel(ChannelId),
+    DeleteChannel(ChannelId),
+    /// Stop sorting and take the section away (what is filed is kept).
+    TurnOffChannels,
 }
 
 /// One entry of a row's menu (the model the menu is built from; the tests
@@ -330,6 +335,7 @@ impl Sidebar {
             } => layout::account_key(&self.mailbox.read(cx).account(*id)?.email),
             SidebarRow::Mailbox { id, .. } => layout::mailbox_key(id)?.to_owned(),
             SidebarRow::View { view, .. } => layout::view_key(*view).to_owned(),
+            SidebarRow::ChannelNote(ChannelNote::SetUp) => layout::CHANNELS.to_owned(),
             _ => return None,
         })
     }
@@ -355,6 +361,34 @@ impl Sidebar {
     /// The right-click menu of a row of the top part or the Mailboxes
     /// section; `None` separates groups. Empty for other rows.
     pub fn menu_entries(&self, row: &SidebarRow, cx: &App) -> Vec<Option<MenuEntry>> {
+        if let SidebarRow::Channel {
+            id,
+            unread,
+            fallback,
+            ..
+        } = row
+        {
+            return vec![
+                Some(MenuEntry::new("Open", Command::Open)),
+                Some(
+                    MenuEntry::new("Mark All as Read", Command::MarkAllRead)
+                        .icon(IconName::MailOpen)
+                        .enabled(*unread > 0),
+                ),
+                None,
+                Some(MenuEntry::new("Edit Channel…", Command::EditChannel(*id))),
+                Some(
+                    MenuEntry::new("Delete Channel…", Command::DeleteChannel(*id))
+                        .icon(IconName::Trash)
+                        .enabled(!fallback),
+                ),
+                None,
+                Some(MenuEntry::new(
+                    "Turn Off Channels",
+                    Command::TurnOffChannels,
+                )),
+            ];
+        }
         let Some(key) = self.row_key(row, cx) else {
             return Vec::new();
         };
@@ -364,6 +398,7 @@ impl Sidebar {
             | SidebarRow::Scope { title, .. }
             | SidebarRow::Mailbox { title, .. }
             | SidebarRow::View { title, .. } => title.to_string(),
+            SidebarRow::ChannelNote(_) => "Channels".to_owned(),
             _ => String::new(),
         };
         let keys = layout::go_to_action(&key).and_then(crate::keymap::display_keys_for);
@@ -510,10 +545,13 @@ impl Sidebar {
                 self.activate(row, cx);
             }
             Command::MarkAllRead => {
-                if let SidebarRow::Mailbox { id, .. } = row {
-                    let scope = self.mailbox.read(cx).scope();
-                    mark_read_in(&self.mailbox, scope, LabelId::new(*id), cx);
-                }
+                let view = match row {
+                    SidebarRow::Mailbox { id, .. } => MailboxView::label(id),
+                    SidebarRow::Channel { id, .. } => MailboxView::Channel(*id),
+                    _ => return,
+                };
+                let scope = self.mailbox.read(cx).scope();
+                mark_read_in(&self.mailbox, scope, view, cx);
             }
             Command::MoveUp | Command::MoveDown => {
                 if let Some(key) = key {
@@ -528,6 +566,20 @@ impl Sidebar {
                 }
             }
             Command::ShowHidden => self.set_show_hidden(true, cx),
+            Command::EditChannel(id) => cx.emit(SidebarEvent::Channel(Purpose::Edit(id))),
+            Command::DeleteChannel(id) => cx.emit(SidebarEvent::Channel(Purpose::Delete(id))),
+            Command::TurnOffChannels => {
+                prefs::update_config(cx, |c| c.channels.enabled = false);
+                self.mailbox.update(cx, |mailbox, cx| {
+                    if matches!(mailbox.query().view, MailboxView::Channel(_)) {
+                        mailbox.go_to_label(system_labels::INBOX, cx);
+                    }
+                });
+                toast::show(
+                    Toast::new("Channels are off. Set them up again in the sidebar."),
+                    cx,
+                );
+            }
             Command::Customise => window.dispatch_action(Box::new(CustomizeSidebar), cx),
             Command::HideSidebar => {
                 window.dispatch_action(Box::new(crate::keymap::ToggleSidebar), cx)
@@ -768,6 +820,8 @@ impl Sidebar {
                 | SidebarRow::Mailbox { .. }
                 | SidebarRow::View { .. }
                 | SidebarRow::Label { .. }
+                | SidebarRow::Channel { .. }
+                | SidebarRow::ChannelNote(ChannelNote::SetUp)
         );
         if !has_menu {
             return element;

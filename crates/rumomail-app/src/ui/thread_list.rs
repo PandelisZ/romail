@@ -1756,6 +1756,11 @@ impl ThreadList {
             item("Snooze…", IconName::Clock, Box::new(Snooze)),
             item("Label…", IconName::Tag, Box::new(ApplyLabel)),
             item("Move to…", IconName::MoveTo, Box::new(MoveTo)),
+            item(
+                "Move to Channel…",
+                IconName::Hash,
+                Box::new(crate::keymap::MoveToChannel),
+            ),
             if unread && !several {
                 item("Mark as Read", IconName::MailOpen, Box::new(MarkRead))
             } else {
@@ -2040,6 +2045,11 @@ impl ThreadList {
     // ---- label / move pickers ----
 
     fn open_label_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == PickerKind::Channel && !AppState::get(cx).config.channels.enabled {
+            // Not set up yet: ask that first.
+            window.dispatch_action(Box::new(crate::keymap::NewChannel), cx);
+            return;
+        }
         let targets = self.mailbox.read(cx).action_targets();
         if targets.is_empty() {
             toast::show(Toast::new("Select a conversation first"), cx);
@@ -3287,6 +3297,14 @@ impl ThreadList {
                         display_keys("m")
                     ),
                 ),
+                MailboxView::Channel(_) => (
+                    IconName::MailOpen,
+                    format!("Nothing in {}", mailbox.title()),
+                    format!(
+                        "Press {} on a conversation to put it here. Similar mail will follow.",
+                        display_keys("shift-c")
+                    ),
+                ),
                 MailboxView::Contact(email) => (
                     IconName::User,
                     format!("No conversations with {email}"),
@@ -3535,6 +3553,11 @@ impl Render for ThreadList {
                     .on_action(cx.listener(|this, _: &MoveTo, window, cx| {
                         this.open_label_picker(PickerKind::Move, window, cx);
                     }))
+                    .on_action(
+                        cx.listener(|this, _: &crate::keymap::MoveToChannel, window, cx| {
+                            this.open_label_picker(PickerKind::Channel, window, cx);
+                        }),
+                    )
                     .on_action(cx.listener(Self::snooze))
                     .on_action(cx.listener(Self::unsnooze))
                     .on_action(cx.listener(Self::toggle_mute))
@@ -3625,6 +3648,7 @@ fn sorted_by_date(view: &MailboxView) -> bool {
         | MailboxView::SharedLabel(_)
         | MailboxView::Reserved(_)
         | MailboxView::Contact(_)
+        | MailboxView::Channel(_)
         | MailboxView::Waiting { .. } => true,
     }
 }

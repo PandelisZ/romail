@@ -4,13 +4,15 @@
 use rumomail_core::Result;
 use rumomail_core::backend::RemoteLabel;
 use rumomail_core::cancel::CancelToken;
+use rumomail_core::channels::{Channel, ChannelExample, ChannelSpec, FiledBy};
 use rumomail_core::contacts::{
     Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
 };
 use rumomail_core::filters::{BlockedSender, Filter, RemoteFilter, VacationSettings};
 use rumomail_core::identity::{Identity, Me, RemoteIdentity};
 use rumomail_core::ids::{
-    AccountId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId, ThreadKey,
+    AccountId, ChannelId, DraftId, FilterId, LabelId, MessageId, MutationId, SharedLabelId,
+    ThreadKey,
 };
 use rumomail_core::mcp::McpAuditEntry;
 use rumomail_core::model::{
@@ -27,7 +29,8 @@ use rumomail_core::time::Timestamp;
 
 use crate::db::SqliteStore;
 use crate::{
-    accounts, audit, contacts, identities, local, mail, outbox, query, rules, shared, write,
+    accounts, audit, channels, contacts, identities, local, mail, outbox, query, rules, shared,
+    write,
 };
 
 impl SqliteStore {
@@ -151,6 +154,46 @@ impl MailStore for SqliteStore {
     }
 
     // ----- shared labels ---------------------------------------------------
+
+    fn list_channels(&self, scope: AccountScope) -> Result<Vec<Channel>> {
+        self.read(|c| channels::list_channels(c, scope))
+    }
+
+    fn ensure_starter_channels(&self) -> Result<bool> {
+        self.write(channels::ensure_starter_channels)
+    }
+
+    fn create_channel(&self, spec: &ChannelSpec) -> Result<Channel> {
+        self.write(|c| channels::create_channel(c, spec))
+    }
+
+    fn update_channel(&self, id: ChannelId, spec: &ChannelSpec) -> Result<Channel> {
+        self.write(|c| channels::update_channel(c, id, spec))
+    }
+
+    fn delete_channel(&self, id: ChannelId) -> Result<Vec<ChangeSet>> {
+        self.write(|c| channels::delete_channel(c, id))
+    }
+
+    fn file_threads(
+        &self,
+        threads: &[(ThreadKey, ChannelId)],
+        by: FiledBy,
+    ) -> Result<Vec<ChangeSet>> {
+        self.write(|c| channels::file_threads(c, threads, by))
+    }
+
+    fn channels_of(&self, threads: &[ThreadKey]) -> Result<Vec<(ThreadKey, ChannelId)>> {
+        self.read(|c| channels::channels_of(c, threads))
+    }
+
+    fn unfiled_threads(&self, window: usize, limit: usize) -> Result<Vec<ThreadKey>> {
+        self.read(|c| channels::unfiled_threads(c, window, limit))
+    }
+
+    fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {
+        self.read(|c| channels::channel_examples(c, per_channel))
+    }
 
     fn list_shared_labels(&self) -> Result<Vec<SharedLabel>> {
         self.read(shared::list_shared_labels)

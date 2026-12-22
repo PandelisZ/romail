@@ -22,6 +22,8 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
     Window, prelude::*,
 };
+use rumomail_core::channels::{Channel, normalize_name};
+use rumomail_core::ids::ChannelId;
 use rumomail_core::mutation::{LabelDelta, MailAction};
 use rumomail_core::query::MailboxView;
 use rumomail_core::shared::SharedLabel;
@@ -39,6 +41,8 @@ pub enum PickerKind {
     Label,
     /// `v`: move to a label, the Inbox, Trash or Spam.
     Move,
+    /// `shift-c`: put in a channel, or in a new one named by what is typed.
+    Channel,
 }
 
 /// What a row stands for.
@@ -49,6 +53,9 @@ pub enum Choice {
     Inbox,
     Trash,
     Spam,
+    Channel(ChannelId),
+    /// Create a channel of this name.
+    NewChannel(String),
 }
 
 /// A snapshot of what the picker needs from the mailbox (taken when it opens
@@ -58,6 +65,7 @@ pub struct LabelData {
     pub accounts: Vec<Account>,
     pub labels: HashMap<AccountId, Vec<Label>>,
     pub shared: Vec<SharedLabel>,
+    pub channels: Vec<Channel>,
 }
 
 impl LabelData {
@@ -70,6 +78,7 @@ impl LabelData {
                 .map(|account| (account.id, mailbox.labels(account.id).to_vec()))
                 .collect(),
             shared: mailbox.shared_labels().to_vec(),
+            channels: mailbox.channels().to_vec(),
         }
     }
 
@@ -107,6 +116,31 @@ fn mark_for(carrying: usize, applicable: usize, known: usize) -> Mark {
     }
 }
 
+/// The rows of the channel picker: every channel, then "Create #…" when
+/// `typed` names no channel yet.
+fn channel_entries(channels: &[Channel], typed: &str) -> Vec<(PickerItem, Choice)> {
+    let mut entries: Vec<(PickerItem, Choice)> = channels
+        .iter()
+        .map(|c| {
+            (
+                PickerItem::new(c.title(), "").icon(IconName::Hash),
+                Choice::Channel(c.id),
+            )
+        })
+        .collect();
+    if let Some(name) = normalize_name(typed)
+        && !channels.iter().any(|c| c.name == name)
+    {
+        entries.push((
+            PickerItem::new(format!("Create #{name}"), "")
+                .icon(IconName::Plus)
+                .always_listed(),
+            Choice::NewChannel(name),
+        ));
+    }
+    entries
+}
+
 /// The rows of a picker, in display order, with what each one stands for.
 /// `known` are the summaries of the targets that are at hand (the check
 /// column is computed from them).
@@ -116,11 +150,14 @@ pub fn build_entries(
     targets: &[ThreadKey],
     known: &[ThreadSummary],
 ) -> Vec<(PickerItem, Choice)> {
+    if kind == PickerKind::Channel {
+        return channel_entries(&data.channels, "");
+    }
     let groups = by_account(targets);
     let summary = |key: &ThreadKey| known.iter().find(|s| &s.key == key);
     let with_mark = |item: PickerItem, mark: Mark| match kind {
         PickerKind::Label => item.mark(mark),
-        PickerKind::Move => item,
+        PickerKind::Move | PickerKind::Channel => item,
     };
     let mut entries = Vec::new();
     if kind == PickerKind::Move {
@@ -290,6 +327,8 @@ pub fn plan(
                 MailAction::ModifyLabels { threads, delta }
             })
             .collect(),
+        // Channels are not labels: see `on_picker_event`.
+        (PickerKind::Channel, _) | (_, Choice::Channel(_) | Choice::NewChannel(_)) => Vec::new(),
         // The label picker never offers these rows.
         (PickerKind::Label, Choice::Inbox | Choice::Trash | Choice::Spam) => Vec::new(),
         (PickerKind::Move, Choice::Trash) => vec![MailAction::Trash {
@@ -402,6 +441,12 @@ impl LabelPicker {
             (PickerKind::Label, n) => format!("Label {n} conversations as…"),
             (PickerKind::Move, 1) => "Move to…".to_owned(),
             (PickerKind::Move, n) => format!("Move {n} conversations to…"),
+            (PickerKind::Channel, 1) => {
+                "Move to channel… (type a new name to create one)".to_owned()
+            }
+            (PickerKind::Channel, n) => {
+                format!("Move {n} conversations to channel… (type a new name to create one)")
+            }
         };
         let chip = super::picker::context_chip(
             &known.iter().map(|s| s.subject.clone()).collect::<Vec<_>>(),
@@ -422,7 +467,7 @@ impl LabelPicker {
                 PickerKind::Label => picker
                     .confirm_hint("apply or remove")
                     .stay_hint("apply and keep open"),
-                PickerKind::Move => picker.confirm_hint("move"),
+                PickerKind::Move | PickerKind::Channel => picker.confirm_hint("move"),
             }
         });
         let subscriptions = vec![
@@ -472,7 +517,10 @@ impl LabelPicker {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let data = LabelData::snapshot(self.mailbox.read(cx));
-        let entries = build_entries(self.kind, &data, &self.targets, &self.known);
+        let entries = match self.kind {
+            PickerKind::Channel => channel_entries(&data.channels, &self.picker.read(cx).query(cx)),
+            kind => build_entries(kind, &data, &self.targets, &self.known),
+        };
         let (items, choices): (Vec<PickerItem>, Vec<Choice>) = entries.into_iter().unzip();
         self.marks = items.iter().map(|item| item.mark).collect();
         self.choices = choices;
@@ -526,6 +574,7 @@ impl LabelPicker {
             }
             MailboxEvent::LabelsChanged(_)
             | MailboxEvent::SharedLabelsChanged
+            | MailboxEvent::ChannelsChanged
             | MailboxEvent::AccountsChanged => self.rebuild(cx),
             _ => {}
         }
@@ -538,11 +587,26 @@ impl LabelPicker {
         cx: &mut Context<Self>,
     ) {
         let PickerEvent::Chosen { index, .. } = event else {
+            if self.kind == PickerKind::Channel {
+                self.rebuild(cx);
+            }
             return;
         };
         let (Some(choice), Some(mark)) = (self.choices.get(*index), self.marks.get(*index)) else {
             return;
         };
+        let channel = match choice {
+            Choice::Channel(id) => Some(Ok(*id)),
+            Choice::NewChannel(name) => Some(Err(name.clone())),
+            _ => None,
+        };
+        if let Some(channel) = channel {
+            let targets = self.targets.clone();
+            self.mailbox.update(cx, |mailbox, cx| {
+                mailbox.file_in_channel(targets, channel, cx)
+            });
+            return;
+        }
         let data = LabelData::snapshot(self.mailbox.read(cx));
         let view = self.mailbox.read(cx).query().view.clone();
         let actions = plan(self.kind, choice, *mark, &self.targets, &data, &view);
@@ -657,6 +721,7 @@ mod tests {
                 (AccountId(2), vec![label(2, "L_fam", "Family")]),
             ]),
             shared: vec![shared],
+            channels: Vec::new(),
         }
     }
 

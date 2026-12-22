@@ -130,7 +130,11 @@ impl RoderHome {
 
 /// Build the hardened `config.toml` for the sandbox from the user's config
 /// text (`None` or unparsable: start from nothing).
-pub fn hardened_config(user_config: Option<&str>) -> String {
+///
+/// `reasoning` replaces the user's effort for this run. (Roder up to 0.7.49
+/// leaves `"none"` out of the request, so the provider's default applies
+/// there; later versions send it.)
+pub fn hardened_config(user_config: Option<&str>, reasoning: Option<&str>) -> String {
     let user: toml::Table = user_config
         .and_then(|text| text.parse().ok())
         .unwrap_or_default();
@@ -140,6 +144,9 @@ pub fn hardened_config(user_config: Option<&str>) -> String {
         if let Some(value) = user.get(*key) {
             out.insert((*key).to_string(), value.clone());
         }
+    }
+    if let Some(reasoning) = reasoning {
+        out.insert("reasoning".into(), reasoning.into());
     }
     out.insert("process_extensions".into(), toml::Value::Array(Vec::new()));
 
@@ -252,6 +259,8 @@ pub struct SandboxOptions {
     /// Leave the directory on disk when the sandbox is dropped (tests use
     /// this to inspect what a run left behind).
     pub keep: bool,
+    /// Reasoning effort of this run; `None` = the user's.
+    pub reasoning: Option<String>,
 }
 
 /// One request's throw-away directories. Deleted on drop.
@@ -287,7 +296,7 @@ impl Sandbox {
         let user_config = home.as_ref().and_then(RoderHome::read_user_config);
         write_private(
             &root_path.join("config").join("config.toml"),
-            hardened_config(user_config.as_deref()).as_bytes(),
+            hardened_config(user_config.as_deref(), options.reasoning.as_deref()).as_bytes(),
         )?;
 
         // Without a known data dir Roder finds no credentials and reports
@@ -458,8 +467,22 @@ mode = "live"
 "#;
 
     #[test]
+    fn a_request_can_set_its_own_reasoning() {
+        let effort = |user: Option<&str>, own| {
+            let t: toml::Table = hardened_config(user, own).parse().unwrap();
+            t.get("reasoning")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        };
+        let user = Some("reasoning = \"high\"");
+        assert_eq!(effort(user, None).as_deref(), Some("high"));
+        assert_eq!(effort(user, Some("none")).as_deref(), Some("none"));
+        assert_eq!(effort(None, Some("none")).as_deref(), Some("none"));
+    }
+
+    #[test]
     fn hardened_config_replaces_every_dangerous_setting() {
-        let text = hardened_config(Some(USER_CONFIG));
+        let text = hardened_config(Some(USER_CONFIG), None);
         let t: toml::Table = text.parse().expect("valid toml");
 
         // Model selection survives.
@@ -509,7 +532,7 @@ mode = "live"
     #[test]
     fn hardened_config_without_or_with_broken_user_config() {
         for input in [None, Some("this is = not [valid toml")] {
-            let t: toml::Table = hardened_config(input).parse().unwrap();
+            let t: toml::Table = hardened_config(input, None).parse().unwrap();
             assert_eq!(t["policy_modes"]["default"].as_str(), Some("default"));
             assert_eq!(t["tools"]["allowlist"][0].as_str(), Some(NO_TOOLS_SENTINEL));
             assert!(t.get("model").is_none());
@@ -643,6 +666,7 @@ mode = "live"
             roder_home: Some(RoderHome::at(parent.path().join("no-roder"))),
             parent_dir: Some(parent.path().join("boxes")),
             keep: true,
+            reasoning: None,
         })
         .unwrap();
         let root = sandbox.root().to_path_buf();
@@ -658,6 +682,7 @@ mode = "live"
             roder_home: Some(RoderHome::at(parent.path().join("no-roder"))),
             parent_dir: Some(parent.path().to_path_buf()),
             keep: true,
+            reasoning: None,
         };
         let leftover = Sandbox::create(&options).unwrap().root().to_path_buf();
         // Things that are not ours, or do not look like a sandbox.

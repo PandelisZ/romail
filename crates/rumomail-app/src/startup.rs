@@ -53,6 +53,7 @@ pub struct FirstAccounts {
     pub labels: HashMap<AccountId, Vec<Label>>,
     pub sync: HashMap<AccountId, SyncStatus>,
     pub shared: Vec<SharedLabel>,
+    pub channels: Vec<rumomail_core::channels::Channel>,
     pub identities: Vec<rumomail_core::identity::Identity>,
 }
 
@@ -130,12 +131,14 @@ pub fn prefetch_now(store: Arc<dyn MailStore>, service: Arc<dyn MailService>, ro
             sync.insert(account.id, service.sync_status(account.id));
         }
         let shared = store.list_shared_labels().unwrap_or_default();
+        let channels = store.list_channels(AccountScope::All).unwrap_or_default();
         let identities = store.list_identities(AccountScope::All).unwrap_or_default();
         Ok::<_, rumomail_core::Error>(FirstAccounts {
             accounts,
             labels,
             sync,
             shared,
+            channels,
             identities,
         })
     })();

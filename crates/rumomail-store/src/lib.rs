@@ -38,6 +38,7 @@
 mod accounts;
 mod audit;
 pub mod blob;
+mod channels;
 mod codec;
 mod contacts;
 pub mod db;

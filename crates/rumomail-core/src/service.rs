@@ -973,6 +973,61 @@ pub trait MailService: Send + Sync + 'static {
         ))
     }
 
+    // ----- channels (see `crate::channels`) ----------------------------------
+    //
+    // Reads go to the store. Channels are local to this Mac: nothing here
+    // writes to the mail server. Every method publishes `ChannelsChanged`
+    // (and `ThreadsChanged` for mail that moved).
+
+    /// Create the starter channels if there is no channel yet.
+    fn ensure_starter_channels(&self) -> Result<()> {
+        if self.store().ensure_starter_channels()? {
+            self.channels_changed(Vec::new());
+        }
+        Ok(())
+    }
+
+    fn create_channel(
+        &self,
+        spec: &crate::channels::ChannelSpec,
+    ) -> Result<crate::channels::Channel> {
+        let channel = self.store().create_channel(spec)?;
+        self.channels_changed(Vec::new());
+        Ok(channel)
+    }
+
+    fn update_channel(
+        &self,
+        id: crate::ids::ChannelId,
+        spec: &crate::channels::ChannelSpec,
+    ) -> Result<crate::channels::Channel> {
+        let channel = self.store().update_channel(id, spec)?;
+        self.channels_changed(Vec::new());
+        Ok(channel)
+    }
+
+    fn delete_channel(&self, id: crate::ids::ChannelId) -> Result<()> {
+        let changes = self.store().delete_channel(id)?;
+        self.channels_changed(changes);
+        Ok(())
+    }
+
+    fn file_threads(
+        &self,
+        threads: &[(ThreadKey, crate::ids::ChannelId)],
+        by: crate::channels::FiledBy,
+    ) -> Result<()> {
+        let changes = self.store().file_threads(threads, by)?;
+        self.channels_changed(changes);
+        Ok(())
+    }
+
+    /// Tell subscribers that channels changed. Services with an event bus
+    /// publish `ThreadsChanged` per change set, then `ChannelsChanged`.
+    fn channels_changed(&self, changes: Vec<crate::store::ChangeSet>) {
+        let _ = changes;
+    }
+
     // ----- composing -------------------------------------------------------
 
     /// A fresh blank draft (`local:` id, signature applied) stored locally.

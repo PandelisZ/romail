@@ -416,6 +416,7 @@ pub fn list_from_app_server(roder: &Path, options: &ListOptions) -> Result<Catal
         roder_home: options.roder_home.clone(),
         parent_dir: options.sandbox_parent.clone(),
         keep: false,
+        reasoning: None,
     })
     .map_err(|e| format!("could not prepare a sandbox: {e}"))?;
     let spec = RunSpec {
@@ -497,6 +498,16 @@ pub fn load_catalog(roder: Option<&Path>, home: Option<&RoderHome>) -> Catalog {
         catalog.apply_sign_ins(&signed_in_providers(home));
     }
     catalog
+}
+
+/// The model that sorts mail into channels: GPT-6 Luna, at the provider the
+/// user's Roder is set to when that one offers it, else at ChatGPT (codex).
+pub fn channel_sorter_model(provider: Option<&str>) -> String {
+    match provider {
+        Some("openrouter") => "roder/openrouter/openai/gpt-6-luna".into(),
+        Some(p @ ("openai" | "opencode" | "opencode-go")) => format!("roder/{p}/gpt-6-luna"),
+        _ => "roder/codex/gpt-6-luna".into(),
+    }
 }
 
 #[cfg(test)]
