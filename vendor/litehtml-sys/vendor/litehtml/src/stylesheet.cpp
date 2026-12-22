@@ -67,6 +67,9 @@ void css::parse_css_stylesheet(const Input& input, string baseurl, document::ptr
 	}
 }
 
+// The document and C wrapper call this template from other translation units.
+template void css::parse_css_stylesheet<string>(const string&, string, document::ptr, media_query_list_list::ptr, bool);
+
 // https://drafts.csswg.org/css-cascade-5/#at-import
 // `layer` and `supports` are not supported
 // @import [ <url> | <string> ] <media-query-list>?
