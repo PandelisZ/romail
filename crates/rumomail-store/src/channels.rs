@@ -151,21 +151,33 @@ pub(crate) fn delete_channel(conn: &Connection, id: ChannelId) -> R<Vec<ChangeSe
     if channel.fallback {
         return Err(Error::Invalid(format!("{} cannot be deleted.", channel.title())).into());
     }
-    let mut held: BTreeMap<AccountId, Vec<String>> = BTreeMap::new();
-    {
-        let mut stmt = conn.prepare_cached(
-            "SELECT account_id, thread_id FROM channel_threads WHERE channel_id = ?1",
-        )?;
-        let mut rows = stmt.query([id.0])?;
-        while let Some(row) = rows.next()? {
-            held.entry(AccountId(row.get(0)?))
-                .or_default()
-                .push(row.get(1)?);
-        }
-    }
-    conn.execute("DELETE FROM channel_threads WHERE channel_id = ?1", [id.0])?;
+    let held = unfile(conn, "channel_id = ?1", id.0)?;
     conn.execute("DELETE FROM channels WHERE id = ?1", [id.0])?;
     recompute(conn, held)
+}
+
+pub(crate) fn unfile_sorted(conn: &Connection) -> R<Vec<ChangeSet>> {
+    let held = unfile(conn, "by_user = ?1", 0)?;
+    recompute(conn, held)
+}
+
+/// Delete the filings `condition` (over `?1`) picks; the threads they held.
+fn unfile(
+    conn: &Connection,
+    condition: &'static str,
+    value: i64,
+) -> R<BTreeMap<AccountId, Vec<String>>> {
+    let mut held: BTreeMap<AccountId, Vec<String>> = BTreeMap::new();
+    let mut stmt = conn.prepare_cached(&format!(
+        "DELETE FROM channel_threads WHERE {condition} RETURNING account_id, thread_id"
+    ))?;
+    let mut rows = stmt.query([value])?;
+    while let Some(row) = rows.next()? {
+        held.entry(AccountId(row.get(0)?))
+            .or_default()
+            .push(row.get(1)?);
+    }
+    Ok(held)
 }
 
 pub(crate) fn file_threads(
@@ -231,18 +243,29 @@ fn key_at(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadKey> {
     ))
 }
 
-pub(crate) fn unfiled_threads(conn: &Connection, window: usize, limit: usize) -> R<Vec<ThreadKey>> {
+pub(crate) fn unfiled_threads(
+    conn: &Connection,
+    since: Option<Timestamp>,
+    window: Option<usize>,
+    limit: usize,
+) -> R<Vec<ThreadKey>> {
     let mut stmt = conn.prepare_cached(
         "SELECT i.account_id, i.thread_id FROM (
              SELECT account_id, thread_id, last_date FROM thread_labels
-             WHERE label_id = ?1 ORDER BY last_date DESC LIMIT ?2
+             WHERE label_id = ?1 AND last_date >= ?4 ORDER BY last_date DESC LIMIT ?2
          ) i
          WHERE NOT EXISTS (SELECT 1 FROM channel_threads c
                            WHERE c.account_id = i.account_id AND c.thread_id = i.thread_id)
          ORDER BY i.last_date DESC LIMIT ?3",
     )?;
     let rows = stmt.query_map(
-        params![system_labels::INBOX, window as i64, limit as i64],
+        params![
+            system_labels::INBOX,
+            // -1: no limit.
+            window.map_or(-1, |n| n as i64),
+            limit as i64,
+            since.map_or(i64::MIN, |t| t.0)
+        ],
         key_at,
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

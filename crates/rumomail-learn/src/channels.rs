@@ -6,26 +6,34 @@
 //! same call, repeated until it returns 0.
 //!
 //! The model sees, per conversation, the newest message somebody else sent:
-//! sender, subject and snippet, never a body. A message with a one-time code
-//! goes to the fallback channel without the model seeing it. The answer is
-//! untrusted: only a channel that was offered counts, anything else is the
-//! fallback.
+//! sender, subject and text (`rumomail_core::channels::mail_text`), or the
+//! snippet where the text may not be sent or cannot be had. A message with a
+//! one-time code goes to the fallback channel without the model seeing it.
+//! The answer is untrusted: only a channel that was offered counts, anything
+//! else is the fallback.
 
 use crate::recorder::contains_code;
 use rumomail_core::ai::{AiEngine, AiOutput, AiRequest, AiTask};
-use rumomail_core::channels::{Channel, ChannelBrief, MailBrief, normalize_name};
+use rumomail_core::channels::{
+    Channel, ChannelBrief, MailBrief, mail_text, normalize_name, tokens,
+};
 use rumomail_core::error::{Error, Result};
 use rumomail_core::ids::{ChannelId, ThreadKey};
 use rumomail_core::model::{Message, system_labels};
-use rumomail_core::otp::OneTimeCodeScanner;
+use rumomail_core::otp::{OneTimeCodeScanner, OtpInput};
 use rumomail_core::query::AccountScope;
 use rumomail_core::store::MailStore;
+use rumomail_core::time::Timestamp;
 use std::collections::HashMap;
 
-/// Only this many of the newest Inbox conversations are sorted.
-pub const WINDOW: usize = 200;
-/// Conversations per model call.
+/// Conversations per model call, unless their text is long.
 pub const BATCH: usize = 25;
+/// Text per model call, in [`tokens`]; one mail over it goes alone.
+const BATCH_TOKENS: usize = 60_000;
+/// The code scanner reads only the start of a long text, so it is given
+/// pieces of this many bytes, each repeating the end of the one before.
+const SCAN_BYTES: usize = 16 * 1024;
+const SCAN_OVERLAP: usize = 1024;
 /// Examples per channel in the prompt.
 pub const EXAMPLES: usize = 12;
 /// Tries at a readable answer for one batch.
@@ -34,12 +42,22 @@ const ATTEMPTS: usize = 2;
 /// Puts conversations in channels.
 pub type FileThreads<'a> = dyn Fn(&[(ThreadKey, ChannelId)]) -> Result<()> + 'a;
 
+/// Reads a message: its text as displayed (may be on the network), `None`
+/// when it cannot be had.
+pub type ReadText<'a> = dyn Fn(&Message) -> Option<String> + 'a;
+
 pub struct Sorter<'a> {
     pub mail: &'a dyn MailStore,
     pub scanner: &'a dyn OneTimeCodeScanner,
     pub engine: &'a dyn AiEngine,
     /// Roder model reference.
     pub model: String,
+    /// `None`: the user did not agree to send more than the snippet.
+    pub read: Option<&'a ReadText<'a>>,
+    /// Only conversations with mail since then.
+    pub since: Option<Timestamp>,
+    /// Only the newest so many Inbox conversations.
+    pub window: Option<usize>,
     /// File conversations as `FiledBy::Sorter`.
     pub file: &'a FileThreads<'a>,
 }
@@ -52,14 +70,20 @@ pub fn sort_batch(sorter: &Sorter<'_>) -> Result<usize> {
     let Some(fallback) = channels.iter().find(|c| c.fallback).map(|c| c.id) else {
         return Ok(0);
     };
-    let keys = sorter.mail.unfiled_threads(WINDOW, BATCH)?;
-    if keys.is_empty() {
-        return Ok(0);
-    }
-    let count = keys.len();
+    let keys = sorter
+        .mail
+        .unfiled_threads(sorter.since, sorter.window, BATCH)?;
+    let (mut count, mut size) = (0, 0);
     let (mut asked, mut briefs, mut direct) = (Vec::new(), Vec::new(), Vec::new());
     for key in keys {
-        match brief(sorter, &key)? {
+        let brief = brief(sorter, &key, sorter.read)?;
+        size += brief.as_ref().map_or(0, |b| tokens(&b.text));
+        if size > BATCH_TOKENS && !asked.is_empty() {
+            // Left for the next batch.
+            break;
+        }
+        count += 1;
+        match brief {
             Some(brief) if channels.len() > 1 => {
                 asked.push(key);
                 briefs.push(brief);
@@ -97,7 +121,11 @@ pub fn sort_batch(sorter: &Sorter<'_>) -> Result<usize> {
 
 /// What the model is told about a conversation; `None` when it carries a
 /// one-time code (or has no message).
-fn brief(sorter: &Sorter<'_>, key: &ThreadKey) -> Result<Option<MailBrief>> {
+fn brief(
+    sorter: &Sorter<'_>,
+    key: &ThreadKey,
+    read: Option<&ReadText<'_>>,
+) -> Result<Option<MailBrief>> {
     let Some(thread) = sorter.mail.get_thread(key)? else {
         return Ok(None);
     };
@@ -109,25 +137,61 @@ fn brief(sorter: &Sorter<'_>, key: &ThreadKey) -> Result<Option<MailBrief>> {
         .filter(|m| !m.has_label(system_labels::SENT) && !m.has_label(system_labels::DRAFT))
         .max_by_key(|m| m.date)
         .or_else(|| messages().max_by_key(|m| m.date));
-    Ok(newest.map(brief_of))
-}
-
-fn brief_of(m: &Message) -> MailBrief {
-    MailBrief {
+    let Some(m) = newest else {
+        return Ok(None);
+    };
+    let text = match read.and_then(|read| read(m)) {
+        Some(shown) => {
+            let text = mail_text(&shown);
+            // Before links are shortened, and then all that is sent.
+            if has_code(sorter.scanner, m, &shown) || has_code(sorter.scanner, m, &text) {
+                return Ok(None);
+            }
+            text
+        }
+        None => String::new(),
+    };
+    Ok(Some(MailBrief {
         from: match m.from.name.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => format!("{name} <{}>", m.from.email),
             _ => m.from.email.clone(),
         },
         subject: m.subject.clone(),
-        snippet: m.snippet.clone(),
+        text: if text.is_empty() {
+            m.snippet.clone()
+        } else {
+            text
+        },
         bulk: m.unsubscribe.is_some(),
+    }))
+}
+
+fn has_code(scanner: &dyn OneTimeCodeScanner, m: &Message, text: &str) -> bool {
+    let mut start = 0;
+    loop {
+        let end = text.floor_char_boundary(start + SCAN_BYTES);
+        let found = scanner.detect(&OtpInput {
+            from_name: m.from.name.as_deref(),
+            from_email: &m.from.email,
+            subject: &m.subject,
+            plain: Some(&text[start..end]),
+            html_text: None,
+            snippet: "",
+        });
+        if found.is_some() {
+            return true;
+        }
+        if end == text.len() {
+            return false;
+        }
+        start = text.floor_char_boundary(end - SCAN_OVERLAP);
     }
 }
 
 fn ask(sorter: &Sorter<'_>, channels: &[Channel], mail: Vec<MailBrief>) -> Result<String> {
     let mut examples: HashMap<ChannelId, Vec<MailBrief>> = HashMap::new();
     for example in sorter.mail.channel_examples(EXAMPLES)? {
-        if let Some(brief) = brief(sorter, &example.thread)? {
+        if let Some(brief) = brief(sorter, &example.thread, None)? {
             examples.entry(example.channel).or_default().push(brief);
         }
     }
@@ -196,12 +260,23 @@ mod tests {
             ThreadKey::new(self.account, thread)
         }
         fn sort(&self, ai: &FakeAi) -> Result<usize> {
+            self.sort_reading(ai, None, None)
+        }
+        fn sort_reading(
+            &self,
+            ai: &FakeAi,
+            read: Option<&ReadText<'_>>,
+            since: Option<Timestamp>,
+        ) -> Result<usize> {
             let store = self.mail.store();
             sort_batch(&Sorter {
                 mail: store.as_ref(),
                 scanner: &CodesInSubject,
                 engine: ai,
                 model: "roder/codex/gpt-6-luna".into(),
+                read,
+                since,
+                window: None,
                 file: &|threads| store.file_threads(threads, FiledBy::Sorter).map(|_| ()),
             })
         }
@@ -292,6 +367,104 @@ mod tests {
         assert_eq!(b.sort(&ai).unwrap(), 1);
         assert_eq!(b.channel(&coded).as_deref(), Some("general"));
         assert!(ai.requests.lock().is_empty());
+    }
+
+    #[test]
+    fn the_text_is_sent_when_the_user_agreed_and_long_mail_goes_in_small_batches() {
+        let b = Box_::new();
+        for i in 0..6 {
+            b.add(&format!("t{i}"), "ada@work.com", "Report", 10 + i);
+        }
+        let ai = FakeAi::answering(r#"{"1": "receipts"}"#);
+        let long = |_: &Message| Some("word ".repeat(100_000));
+        let mut sorted = Vec::new();
+        loop {
+            match b.sort_reading(&ai, Some(&long), None).unwrap() {
+                0 => break,
+                n => sorted.push(n),
+            }
+        }
+        // Three capped mails fill a request.
+        assert_eq!(sorted, [3, 3]);
+        for index in 0..2 {
+            let (_, mail) = asked(&ai, index);
+            assert!(mail.iter().map(|m| tokens(&m.text)).sum::<usize>() <= BATCH_TOKENS);
+            assert!(mail[0].text.starts_with("word word"));
+        }
+
+        // Not to be had: the snippet, as without the user's agreement.
+        b.add("t9", "ada@work.com", "Lunch?", 90);
+        b.sort_reading(&ai, Some(&|_| None), None).unwrap();
+        let (_, mail) = asked(&ai, 2);
+        assert!(!mail[0].text.contains("word"));
+    }
+
+    /// The real scanner reads only the start of a text.
+    struct CodesInTheStart;
+    impl OneTimeCodeScanner for CodesInTheStart {
+        fn detect(&self, input: &OtpInput<'_>) -> Option<rumomail_core::otp::OneTimeCode> {
+            let start: String = input.plain?.chars().take(24 * 1024).collect();
+            let subject = if start.contains("482913") { "code" } else { "" };
+            CodesInSubject.detect(&OtpInput {
+                subject,
+                ..OtpInput::default()
+            })
+        }
+    }
+
+    #[test]
+    fn a_code_anywhere_in_the_text_keeps_the_mail_here() {
+        let b = Box_::new();
+        let key = b.add("t1", "noreply@bank.com", "Hello", 10);
+        let ai = FakeAi::answering(r#"{"1": "receipts"}"#);
+        for before in [0, SCAN_BYTES - 3, 40_000] {
+            let text = format!("{}482913", "x".repeat(before));
+            assert!(has_code(
+                &CodesInTheStart,
+                &b.mail.store().get_thread(&key).unwrap().unwrap().messages[0].message,
+                &text
+            ));
+        }
+        let store = b.mail.store();
+        sort_batch(&Sorter {
+            mail: store.as_ref(),
+            scanner: &CodesInTheStart,
+            engine: ai.as_ref(),
+            model: String::new(),
+            read: Some(&|_| Some(format!("{}482913", "x ".repeat(20_000)))),
+            since: None,
+            window: None,
+            file: &|threads| store.file_threads(threads, FiledBy::Sorter).map(|_| ()),
+        })
+        .unwrap();
+        assert!(ai.requests.lock().is_empty());
+        assert_eq!(b.channel(&key).as_deref(), Some("general"));
+    }
+
+    #[test]
+    fn only_new_mail_or_everything_again_but_never_what_the_user_filed() {
+        let b = Box_::new();
+        let old = b.add("t1", "ada@work.com", "Old", 10);
+        let new = b.add("t2", "ada@work.com", "New", 20);
+        let mine = b.add("t3", "ada@work.com", "Mine", 30);
+        let store = b.mail.store();
+        store
+            .file_threads(&[(mine.clone(), b.id("receipts"))], FiledBy::User)
+            .unwrap();
+        let ai = FakeAi::answering("{}");
+        let since = Some(Timestamp(20));
+        assert_eq!(b.sort_reading(&ai, None, since).unwrap(), 1);
+        assert_eq!(b.channel(&new).as_deref(), Some("general"));
+        assert_eq!(b.channel(&old), None);
+
+        store.unfile_sorted().unwrap();
+        assert_eq!(b.channel(&new), None);
+        *ai.answer.lock() = Ok(r#"{"1": "newsletters", "2": "newsletters"}"#.into());
+        assert_eq!(b.sort(&ai).unwrap(), 2);
+        for key in [&old, &new] {
+            assert_eq!(b.channel(key).as_deref(), Some("newsletters"));
+        }
+        assert_eq!(b.channel(&mine).as_deref(), Some("receipts"));
     }
 
     #[test]

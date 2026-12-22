@@ -12,12 +12,16 @@
 //!   an example for the mail that follows.
 
 use crate::ids::{ChannelId, ThreadKey};
+use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Longest channel name (characters).
 pub const NAME_MAX_CHARS: usize = 40;
 /// Longest channel description (characters).
 pub const DESCRIPTION_MAX_CHARS: usize = 300;
+
+/// Most text of one mail the sorter is sent, in [`tokens`].
+pub const TEXT_MAX_TOKENS: usize = 20_000;
 
 /// The channel mail goes to when nothing else fits. It always exists.
 pub const GENERAL: &str = "general";
@@ -100,7 +104,8 @@ pub struct ChannelBrief {
 pub struct MailBrief {
     pub from: String,
     pub subject: String,
-    pub snippet: String,
+    /// Its text ([`mail_text`]), or only its first line.
+    pub text: String,
     /// It carries `List-Unsubscribe`.
     pub bulk: bool,
 }
@@ -110,11 +115,64 @@ pub struct MailBrief {
 #[serde(default)]
 pub struct ChannelsConfig {
     /// Sort the Inbox into channels. Off until the user sets channels up:
-    /// sorting sends the sender, subject and first line of new mail to the
-    /// model provider Roder is signed in to.
+    /// sorting sends the sender, subject and text of new mail to the model
+    /// provider Roder is signed in to.
     pub enabled: bool,
+    /// The user agreed to send the text. RumoMail 0.4.0 asked only for the
+    /// first line, which is all that is sent while this is off.
+    pub read_text: bool,
+    /// Sort only conversations with mail since then; `None` = all of the
+    /// Inbox (while `read_text` is off, only its newest conversations).
+    pub since: Option<Timestamp>,
     /// Roder model reference; `None` = `gpt-6-luna` at the user's provider.
     pub model: Option<String>,
+}
+
+/// About how many tokens `text` is, rather too many than too few: three ASCII
+/// characters, or one of any other script, to a token.
+pub fn tokens(text: &str) -> usize {
+    let ascii = text.bytes().filter(u8::is_ascii).count();
+    ascii.div_ceil(3) + text.chars().filter(|c| !c.is_ascii()).count()
+}
+
+/// The start of `text`, at most `max` [`tokens`] long.
+pub fn cut_tokens(text: &str, max: usize) -> &str {
+    let mut thirds = 0;
+    for (at, c) in text.char_indices() {
+        thirds += if c.is_ascii() { 1 } else { 3 };
+        if thirds > max * 3 {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+/// What the sorter is sent of a mail's plain text: no quoted replies, and of
+/// a web address only the site (the rest is long, says little and may sign
+/// somebody in); at most [`TEXT_MAX_TOKENS`].
+pub fn mail_text(plain: &str) -> String {
+    let mut out = String::new();
+    for line in plain.lines().filter(|l| !l.trim_start().starts_with('>')) {
+        let mut rest = line;
+        while let Some(at) = ["https://", "http://"]
+            .iter()
+            .filter_map(|scheme| rest.find(scheme))
+            .min()
+        {
+            let address = &rest[at..];
+            let end = address
+                .find(|c: char| c.is_whitespace() || "<>\"')]".contains(c))
+                .unwrap_or(address.len());
+            out.push_str(&rest[..at]);
+            let site = address[..end].split_once("://").map_or("", |(_, s)| s);
+            let site = site.split(['/', '?', '#']).next().unwrap_or_default();
+            out.push_str(site.rsplit('@').next().unwrap_or_default());
+            rest = &address[end..];
+        }
+        out.push_str(rest);
+        out.push('\n');
+    }
+    cut_tokens(out.trim(), TEXT_MAX_TOKENS).to_owned()
 }
 
 /// A name as channels spell it: lower case, words joined with `-`, no `#`.
@@ -164,7 +222,29 @@ mod tests {
     }
 
     #[test]
+    fn mail_text_leaves_out_quotes_and_link_addresses() {
+        assert_eq!(
+            mail_text(
+                "Sign in (https://me:pw@app.example/in?token=s3cret), or\n\
+                 http://news.example#top now.\n> quoted https://old.example/x\nBye\n"
+            ),
+            "Sign in (app.example), or\nnews.example now.\nBye"
+        );
+    }
+
+    #[test]
+    fn mail_text_is_capped() {
+        for text in ["word ".repeat(50_000), "\u{65e5}".repeat(50_000)] {
+            let cut = mail_text(&text);
+            assert!(tokens(&cut) <= TEXT_MAX_TOKENS);
+            assert!(tokens(&cut) > TEXT_MAX_TOKENS - 10);
+        }
+        assert_eq!(cut_tokens("short", 20), "short");
+    }
+
+    #[test]
     fn sorting_is_off_until_set_up() {
-        assert!(!crate::config::AppConfig::default().channels.enabled);
+        let config = crate::config::AppConfig::default().channels;
+        assert!(!config.enabled && !config.read_text);
     }
 }

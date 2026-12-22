@@ -16,6 +16,7 @@
 //! collapsed and bodies/threads are truncated to a budget.
 
 use rumomail_core::ai::{AiMessage, AiRequest, AiTask, AiThread, RewriteStyle};
+use rumomail_core::channels::{TEXT_MAX_TOKENS, cut_tokens};
 use rumomail_core::contacts::{PERSON_CONTEXT_MAX_TOTAL, PersonContext};
 use rumomail_core::model::Address;
 use rumomail_core::search::civil_from_days;
@@ -477,7 +478,7 @@ pub fn build_with_profile(task: &AiTask, profile: Option<&str>, nonce: &str) -> 
                 .flat_map(|c| {
                     c.examples
                         .iter()
-                        .map(|m| format!("[{}] {}", brief_line(&c.name, 40), render_brief(m)))
+                        .map(|m| format!("[{}] {}", brief_line(&c.name, 40), render_brief(m, 70)))
                 })
                 .collect();
             if !examples.is_empty() {
@@ -494,7 +495,7 @@ pub fn build_with_profile(task: &AiTask, profile: Option<&str>, nonce: &str) -> 
             let mail: Vec<String> = mail
                 .iter()
                 .enumerate()
-                .map(|(i, m)| format!("{}. {}", i + 1, render_brief(m)))
+                .map(|(i, m)| format!("{}. {}", i + 1, render_brief(m, TEXT_MAX_TOKENS)))
                 .collect();
             p.data("NEW E-MAILS", &mail.join("\n"));
             p.reminder(
@@ -515,13 +516,13 @@ fn brief_line(text: &str, max: usize) -> String {
 }
 
 /// One mail on one line, for [`AiTask::FileInChannels`].
-fn render_brief(mail: &rumomail_core::channels::MailBrief) -> String {
+fn render_brief(mail: &rumomail_core::channels::MailBrief, text_tokens: usize) -> String {
     format!(
-        "from: {} | subject: {} | text: {}{}",
+        "from: {} | subject: {}{} | text: {}",
         brief_line(&mail.from, 120),
         brief_line(&mail.subject, 160),
-        brief_line(&mail.snippet, 200),
-        if mail.bulk { " | mailing list" } else { "" }
+        if mail.bulk { " | mailing list" } else { "" },
+        cut_tokens(&brief_line(&mail.text, usize::MAX), text_tokens)
     )
 }
 
@@ -1042,7 +1043,7 @@ mod tests {
         let mail = |from: &str, subject: &str| MailBrief {
             from: from.into(),
             subject: subject.into(),
-            snippet: "x".repeat(900),
+            text: "x".repeat(90_000),
             bulk: true,
         };
         let task = AiTask::FileInChannels {
@@ -1073,7 +1074,13 @@ mod tests {
         // A subject cannot start a line of its own.
         assert!(!p.contains("\n2. from: fake"));
         assert!(p.contains("\n2. from: d@e.f | subject: Hi"));
-        assert!(!p.contains(&"x".repeat(201)));
+        // An example is a line; new mail has its text, up to the cap.
+        assert!(p.contains(&format!(
+            "subject: Oslo | mailing list | text: {}\n",
+            "x".repeat(210)
+        )));
+        assert!(p.contains(&"x".repeat(60_000)));
+        assert!(!p.contains(&"x".repeat(60_001)));
     }
 
     #[test]

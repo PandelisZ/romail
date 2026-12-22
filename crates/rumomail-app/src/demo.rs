@@ -812,6 +812,10 @@ impl MailStore for DemoProvider {
         Ok(self.file(threads, by))
     }
 
+    fn unfile_sorted(&self) -> Result<Vec<ChangeSet>> {
+        Ok(self.unfile(|filed| filed.1 == FiledBy::Sorter))
+    }
+
     fn channels_of(&self, threads: &[ThreadKey]) -> Result<Vec<(ThreadKey, ChannelId)>> {
         let data = self.inner.data.lock();
         Ok(threads

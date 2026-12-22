@@ -696,9 +696,23 @@ pub struct SidebarConfig {
     /// Entries left out of the sidebar. They stay reachable through their
     /// shortcuts, "Show hidden" and Settings › Sidebar.
     pub hidden: Vec<String>,
+    /// Sections folded to their header, by title in lower case.
+    pub folded: Vec<String>,
 }
 
 impl SidebarConfig {
+    pub fn is_folded(&self, section: &str) -> bool {
+        self.folded.iter().any(|s| *s == section.to_lowercase())
+    }
+
+    pub fn set_folded(&mut self, section: &str, folded: bool) {
+        let section = section.to_lowercase();
+        self.folded.retain(|s| *s != section);
+        if folded {
+            self.folded.push(section);
+        }
+    }
+
     pub fn is_hidden(&self, key: &str) -> bool {
         self.hidden.iter().any(|k| k == key)
     }

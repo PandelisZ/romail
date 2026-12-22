@@ -76,18 +76,24 @@ any text reaches Roder.
 
 Channels sort your Inbox into rooms in the sidebar: `#general`,
 `#newsletters`, `#receipts`, `#notifications` and any you make. Choose
-**Set up channels** in the sidebar to turn them on.
+**Set up channels** in the sidebar to turn them on, for new mail only or for
+the mail already in your Inbox too. Right-click a channel and choose
+**Sort Mail Again…** to choose again; what you moved yourself stays put.
 
 - **Make one** with **New channel…**, or press `shift-c` on a conversation
   and type a name nothing has yet.
 - **Teach it** by moving conversations in with `shift-c`. Similar mail
   follows as it arrives, and what you moved yourself stays put. `z` undoes.
+- Click the channel you are in once more to go to All Mail. The cog beside
+  **Channels** has its settings; a click on a section's name folds it.
 - Channels live on this Mac. They add no Gmail labels, and archiving a
   conversation takes it out of its channel.
 
 Sorting uses `gpt-6-luna` through Roder and your own AI account. It sends the
-sender, subject and first line of Inbox mail to the model provider. Mail with
-a one-time code is never sent. Right-click a channel to turn them all off.
+sender, subject and text of the Inbox mail it sorts to the model provider: at
+most 20,000 tokens of a message, without quoted replies, pictures, attachments
+or full link addresses. Mail RumoMail recognises as carrying a one-time code
+is not sent. Right-click a channel to turn them all off.
 
 ## The Canvas
 

@@ -1,9 +1,10 @@
 //! The channel dialog: set channels up, make or edit one, delete one.
 //! Opened by the sidebar's Channels section, `NewChannel` and the menus.
 
-use crate::keymap::{Cancel, Confirm, context, display_keys};
+use crate::keymap::{Cancel, Confirm, SelectNext, SelectPrev, context, display_keys};
 use crate::state::AppState;
-use crate::theme::{Theme, space, text};
+use crate::theme::{Theme, radius, space, text};
+use crate::ui::a11y::Accessible as _;
 use crate::ui::components::{Button, ModalFrame};
 use crate::ui::settings::prefs;
 use crate::ui::text_input::{TextField, TextInput, TextInputEvent};
@@ -13,11 +14,12 @@ use gpui::{
 };
 use rumomail_core::channels::{Channel, ChannelSpec};
 use rumomail_core::query::MailboxView;
-use rumomail_core::{ChannelId, Error};
+use rumomail_core::{ChannelId, Error, Timestamp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    /// Turn sorting on: says what is sent where, and asks.
+    /// Turn sorting on, or sort again: says what is sent where, and asks
+    /// for which mail.
     SetUp,
     New,
     Edit(ChannelId),
@@ -31,6 +33,8 @@ pub struct ChannelDialog {
     channel: Option<Channel>,
     name: Entity<TextInput>,
     about: Entity<TextInput>,
+    /// [`Purpose::SetUp`]: sort the mail that is there too.
+    existing: bool,
     error: Option<SharedString>,
     busy: bool,
     _subscriptions: Vec<Subscription>,
@@ -100,6 +104,7 @@ impl ChannelDialog {
             channel,
             name,
             about,
+            existing: false,
             error: None,
             busy: false,
             _subscriptions: subscriptions,
@@ -114,6 +119,16 @@ impl ChannelDialog {
         self.error.as_deref()
     }
 
+    /// Whether existing mail is to be sorted too.
+    pub fn existing(&self) -> bool {
+        self.existing
+    }
+
+    fn choose(&mut self, existing: bool, cx: &mut Context<Self>) {
+        self.existing = existing;
+        cx.notify();
+    }
+
     fn is_fallback(&self) -> bool {
         self.channel.as_ref().is_some_and(|c| c.fallback)
     }
@@ -125,6 +140,7 @@ impl ChannelDialog {
         self.busy = true;
         let service = AppState::service(cx);
         let purpose = self.purpose;
+        let existing = self.existing;
         let spec = ChannelSpec {
             name: self.name.read(cx).text().to_owned(),
             description: self.about.read(cx).text().to_owned(),
@@ -133,7 +149,13 @@ impl ChannelDialog {
             let result = cx
                 .background_spawn(async move {
                     match purpose {
-                        Purpose::SetUp => service.ensure_starter_channels().map(|()| None),
+                        Purpose::SetUp => service
+                            .ensure_starter_channels()
+                            .and_then(|()| match existing {
+                                true => service.unfile_sorted(),
+                                false => Ok(()),
+                            })
+                            .map(|()| None),
                         Purpose::New => service.create_channel(&spec).map(|c| Some(c.id)),
                         Purpose::Edit(id) => service.update_channel(id, &spec).map(|_| None),
                         Purpose::Delete(id) => service.delete_channel(id).map(|()| None),
@@ -145,7 +167,11 @@ impl ChannelDialog {
                 match result {
                     Ok(created) => {
                         if purpose == Purpose::SetUp {
-                            prefs::update_config(cx, |c| c.channels.enabled = true);
+                            prefs::update_config(cx, |c| {
+                                c.channels.enabled = true;
+                                c.channels.read_text = true;
+                                c.channels.since = (!existing).then(Timestamp::now);
+                            });
                         }
                         if let Some(id) = created {
                             let mailbox = AppState::mailbox(cx);
@@ -178,13 +204,14 @@ impl ChannelDialog {
         match self.purpose {
             Purpose::SetUp => (
                 "Sort your Inbox into channels".into(),
-                "New mail lands in channels like #newsletters and #receipts, and you can make your \
+                "Mail lands in channels like #newsletters and #receipts, and you can make your \
                  own. Your Inbox stays as it is, and nothing changes in your mail account.\n\n\
                  GPT-6 Luna does the sorting through Roder, with your own AI account. It is sent \
-                 the sender, subject and first line of recent and new Inbox mail, never whole \
-                 messages. Mail RumoMail recognises as carrying a one-time code is not sent."
+                 the sender, subject and text of the mail it sorts. Very long messages are cut, \
+                 and pictures, attachments and full link addresses are left out. Mail RumoMail \
+                 recognises as carrying a one-time code is not sent."
                     .into(),
-                "Set Up Channels",
+                "Sort Mail",
             ),
             Purpose::New => (
                 "New channel".into(),
@@ -209,6 +236,84 @@ impl ChannelDialog {
     }
 }
 
+/// The mail to sort: what is chosen, its name and what it means.
+const SCOPES: [(bool, &str, &str); 2] = [
+    (
+        false,
+        "New mail only",
+        "Mail already in your Inbox stays where it is.",
+    ),
+    (
+        true,
+        "Existing mail too",
+        "Sorts your whole Inbox again, except what you moved yourself. A large Inbox takes a \
+         while and uses more of your AI allowance.",
+    ),
+];
+
+impl ChannelDialog {
+    fn render_scopes(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .children(SCOPES.map(|(existing, name, about)| {
+                let active = self.existing == existing;
+                div()
+                    .a11y(
+                        ("channel-scope", usize::from(existing)),
+                        gpui::Role::RadioButton,
+                        format!("{name}. {about}"),
+                    )
+                    .aria_toggled(if active {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .flex()
+                    .gap(space::S2)
+                    .p(space::S3)
+                    .rounded(radius::LG)
+                    .border_1()
+                    .border_color(if active { theme.accent } else { theme.border })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(existing, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .mt(px(2.))
+                            .size(px(14.))
+                            .rounded(radius::FULL)
+                            .border_1()
+                            .border_color(if active {
+                                theme.accent
+                            } else {
+                                theme.text_faint
+                            })
+                            .when(active, |el| {
+                                el.child(div().size(px(8.)).rounded(radius::FULL).bg(theme.accent))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().text_color(theme.text).child(name))
+                            .child(
+                                div()
+                                    .text_size(text::SM)
+                                    .text_color(theme.text_muted)
+                                    .child(about),
+                            ),
+                    )
+            }))
+    }
+}
+
 impl Render for ChannelDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
@@ -224,6 +329,8 @@ impl Render for ChannelDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.choose(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.choose(false, cx)))
             .child(
                 ModalFrame::new()
                     .title(title)
@@ -241,6 +348,9 @@ impl Render for ChannelDialog {
                                         part.to_owned(),
                                     ))
                             }))
+                            .when(self.purpose == Purpose::SetUp, |el| {
+                                el.child(self.render_scopes(&theme, cx))
+                            })
                             .when(fields, |el| {
                                 el.child(TextField::new(&self.name).label("#"))
                                     .child(TextField::new(&self.about))

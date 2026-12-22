@@ -87,6 +87,8 @@ pub enum IconName {
     Moon,
     /// A channel.
     Hash,
+    /// A cog: the settings of one part of the window.
+    Gear,
 }
 
 impl IconName {
@@ -154,10 +156,11 @@ impl IconName {
             IconName::Sun => "Original colours",
             IconName::Moon => "Darkened",
             IconName::Hash => "Channel",
+            IconName::Gear => "Options",
         }
     }
 
-    pub const ALL: [IconName; 62] = [
+    pub const ALL: [IconName; 63] = [
         IconName::Inbox,
         IconName::Star,
         IconName::StarFilled,
@@ -220,6 +223,7 @@ impl IconName {
         IconName::Sun,
         IconName::Moon,
         IconName::Hash,
+        IconName::Gear,
     ];
 
     /// Asset path served by [`Assets`]; a `&'static str`, so building an icon
@@ -288,6 +292,7 @@ impl IconName {
             IconName::Sun => "icons/sun.svg",
             IconName::Moon => "icons/moon.svg",
             IconName::Hash => "icons/hash.svg",
+            IconName::Gear => "icons/gear.svg",
         }
     }
 
@@ -448,6 +453,10 @@ impl IconName {
             }
             IconName::Sun => {
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"#
+            }
+            // Lucide's settings cog.
+            IconName::Gear => {
+                r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
             }
             IconName::Hash => {
                 r#"<path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3 8 21"/><path d="m16 3-2 18"/>"#
@@ -637,6 +646,7 @@ mod tests {
                 Sun => 59,
                 Moon => 60,
                 Hash => 61,
+                Gear => 62,
             }
         }
         for (ix, name) in IconName::ALL.into_iter().enumerate() {

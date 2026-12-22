@@ -396,11 +396,22 @@ pub trait MailStore: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
-    /// The unfiled threads among the newest `window` Inbox threads, newest
-    /// first, at most `limit`.
-    fn unfiled_threads(&self, window: usize, limit: usize) -> Result<Vec<ThreadKey>> {
-        let _ = (window, limit);
+    /// The unfiled threads among the newest `window` Inbox threads (`None` =
+    /// all) with mail since `since`, newest first, at most `limit`.
+    fn unfiled_threads(
+        &self,
+        since: Option<Timestamp>,
+        window: Option<usize>,
+        limit: usize,
+    ) -> Result<Vec<ThreadKey>> {
+        let _ = (since, window, limit);
         Ok(Vec::new())
+    }
+
+    /// Take everything the sorter filed out of its channel, so that it is
+    /// sorted again. What the user filed stays.
+    fn unfile_sorted(&self) -> Result<Vec<ChangeSet>> {
+        Err(Error::unimplemented("MailStore::unfile_sorted"))
     }
 
     /// What the user filed in each channel themselves, newest first, at most

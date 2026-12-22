@@ -88,8 +88,11 @@ pub enum Command {
     /// Hide the whole sidebar column (`cmd-ctrl-s` shows it again).
     HideSidebar,
     AccountSettings(AccountId),
+    NewChannel,
     EditChannel(ChannelId),
     DeleteChannel(ChannelId),
+    /// Choose again which mail is sorted.
+    SortMail,
     /// Stop sorting and take the section away (what is filed is kept).
     TurnOffChannels,
 }
@@ -383,6 +386,21 @@ impl Sidebar {
                         .enabled(!fallback),
                 ),
                 None,
+                Some(MenuEntry::new("Sort Mail Again…", Command::SortMail)),
+                Some(MenuEntry::new(
+                    "Turn Off Channels",
+                    Command::TurnOffChannels,
+                )),
+            ];
+        }
+        if let SidebarRow::Header { title, .. } = row
+            && title == "Channels"
+            && AppState::get(cx).config.channels.enabled
+        {
+            return vec![
+                Some(MenuEntry::new("New Channel…", Command::NewChannel).icon(IconName::Plus)),
+                Some(MenuEntry::new("Sort Mail Again…", Command::SortMail)),
+                None,
                 Some(MenuEntry::new(
                     "Turn Off Channels",
                     Command::TurnOffChannels,
@@ -566,8 +584,10 @@ impl Sidebar {
                 }
             }
             Command::ShowHidden => self.set_show_hidden(true, cx),
+            Command::NewChannel => cx.emit(SidebarEvent::Channel(Purpose::New)),
             Command::EditChannel(id) => cx.emit(SidebarEvent::Channel(Purpose::Edit(id))),
             Command::DeleteChannel(id) => cx.emit(SidebarEvent::Channel(Purpose::Delete(id))),
+            Command::SortMail => cx.emit(SidebarEvent::Channel(Purpose::SetUp)),
             Command::TurnOffChannels => {
                 prefs::update_config(cx, |c| c.channels.enabled = false);
                 self.mailbox.update(cx, |mailbox, cx| {

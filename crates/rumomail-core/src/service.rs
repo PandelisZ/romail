@@ -1022,6 +1022,13 @@ pub trait MailService: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Have everything the user did not file themselves sorted again.
+    fn unfile_sorted(&self) -> Result<()> {
+        let changes = self.store().unfile_sorted()?;
+        self.channels_changed(changes);
+        Ok(())
+    }
+
     /// Tell subscribers that channels changed. Services with an event bus
     /// publish `ThreadsChanged` per change set, then `ChannelsChanged`.
     fn channels_changed(&self, changes: Vec<crate::store::ChangeSet>) {

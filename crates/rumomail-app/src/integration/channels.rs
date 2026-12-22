@@ -14,8 +14,8 @@ use rumomail_core::event::ServiceEvent;
 use rumomail_core::otp::OneTimeCodeScanner;
 use rumomail_core::service::MailService;
 use rumomail_core::store::MailStore;
-use rumomail_core::{CancelToken, Error, Result, async_channel};
-use rumomail_learn::channels::{Sorter, sort_batch};
+use rumomail_core::{CancelToken, Error, Message, Result, ThreadKey, async_channel};
+use rumomail_learn::channels::{ReadText, Sorter, sort_batch};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 /// Mail arrives in bursts: wait this long to sort it together.
 const DEBOUNCE: Duration = Duration::from_millis(1500);
+/// How much is sorted for a user RumoMail 0.4.0 asked, who chose neither all
+/// existing mail nor new mail only.
+const UNASKED_WINDOW: usize = 200;
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const LAST_RETRY: Duration = Duration::from_secs(30 * 60);
 
@@ -154,12 +157,16 @@ impl ChannelSorter {
             self.service.ensure_starter_channels()?;
         }
         while self.enabled() && !self.stop.load(Ordering::SeqCst) {
-            let model = self.config.read().channels.model.clone();
+            let config = self.config.read().channels.clone();
+            let read = |m: &Message| self.read_text(m);
             let sorted = sort_batch(&Sorter {
                 mail: self.store.as_ref(),
                 scanner: self.scanner.as_ref(),
                 engine: self.engine.as_ref(),
-                model: model.unwrap_or_else(default_model),
+                model: config.model.unwrap_or_else(default_model),
+                read: config.read_text.then_some(&read as &ReadText<'_>),
+                since: config.since,
+                window: (!config.read_text).then_some(UNASKED_WINDOW),
                 file: &|threads| self.service.file_threads(threads, FiledBy::Sorter),
             })?;
             if sorted == 0 {
@@ -167,6 +174,17 @@ impl ChannelSorter {
             }
         }
         Ok(())
+    }
+
+    /// A message as the reader shows it, downloaded if need be.
+    fn read_text(&self, m: &Message) -> Option<String> {
+        let cached = || self.store.get_body(m.account_id, &m.id).ok().flatten();
+        let body = cached().or_else(|| {
+            let key = ThreadKey::new(m.account_id, m.thread_id.clone());
+            self.service.load_thread(&key).ok()?;
+            cached()
+        })?;
+        Some(self.service.render_body(&body).to_plain_text())
     }
 
     fn enabled(&self) -> bool {

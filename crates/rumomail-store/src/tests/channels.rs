@@ -96,10 +96,13 @@ fn the_user_moves_mail_and_the_sorter_does_not() {
     );
     let (t1, t2) = (ThreadKey::new(a, "t1"), ThreadKey::new(a, "t2"));
     assert_eq!(
-        s.unfiled_threads(200, 10).unwrap(),
+        s.unfiled_threads(None, None, 10).unwrap(),
         [t2.clone(), t1.clone()]
     );
-    assert_eq!(s.unfiled_threads(1, 10).unwrap(), std::slice::from_ref(&t2));
+    assert_eq!(
+        s.unfiled_threads(None, Some(1), 10).unwrap(),
+        std::slice::from_ref(&t2)
+    );
     let general = channel(&s, "general").id;
     let trips = s.create_channel(&spec("# Trips")).unwrap();
     assert_eq!(trips.name, "trips");
@@ -119,7 +122,7 @@ fn the_user_moves_mail_and_the_sorter_does_not() {
 
     // Deleting a channel leaves its mail in the Inbox, to be sorted again.
     s.delete_channel(trips.id).unwrap();
-    assert_eq!(s.unfiled_threads(200, 10).unwrap(), [t2, t1.clone()]);
+    assert_eq!(s.unfiled_threads(None, None, 10).unwrap(), [t2, t1.clone()]);
     assert_eq!(
         s.count_threads(&ThreadQuery::inbox(AccountScope::All))
             .unwrap(),

@@ -187,8 +187,17 @@ impl MailStore for SqliteStore {
         self.read(|c| channels::channels_of(c, threads))
     }
 
-    fn unfiled_threads(&self, window: usize, limit: usize) -> Result<Vec<ThreadKey>> {
-        self.read(|c| channels::unfiled_threads(c, window, limit))
+    fn unfiled_threads(
+        &self,
+        since: Option<Timestamp>,
+        window: Option<usize>,
+        limit: usize,
+    ) -> Result<Vec<ThreadKey>> {
+        self.read(|c| channels::unfiled_threads(c, since, window, limit))
+    }
+
+    fn unfile_sorted(&self) -> Result<Vec<ChangeSet>> {
+        self.write(channels::unfile_sorted)
     }
 
     fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {

@@ -34,12 +34,12 @@ use crate::keymap::{
     SelectNext, SelectPrev, ShowContextMenu, context,
 };
 use crate::state::{AppState, Mailbox};
-use crate::theme::{Theme, space, text};
+use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::Accessible as _;
 use crate::ui::channels::Purpose;
 use crate::ui::components::shortcut_hints::{Placement, ShortcutBadge};
 use crate::ui::components::{
-    Avatar, Badge, BadgeTone, ContextMenu, Icon, IconName, ListRow, MenuItem, scroll,
+    Avatar, Badge, BadgeTone, ContextMenu, Icon, IconButton, IconName, ListRow, MenuItem, scroll,
 };
 use crate::ui::thread_list::views::{self, AuxKind, MailViews};
 use gpui::{
@@ -73,7 +73,9 @@ pub const MAILBOXES: [(&str, IconName); 7] = [
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarRow {
     /// Section title; not selectable.
-    Header(SharedString),
+    /// A section. While it is folded only the row on screen is listed under
+    /// it, and the header takes the keyboard cursor.
+    Header { title: SharedString, folded: bool },
     /// **(Round 4)** The Canvas, pinned above the accounts, with its badge
     /// ("3 need you").
     Canvas {
@@ -184,6 +186,7 @@ impl ChannelNote {
     fn text(&self) -> String {
         match self {
             ChannelNote::SetUp => "Set up channels…".into(),
+            ChannelNote::ReadText => "Improve sorting…".into(),
             ChannelNote::New => "New channel…".into(),
             ChannelNote::Paused(reason) => format!("Sorting paused, try again: {reason}"),
         }
@@ -202,7 +205,10 @@ impl SidebarRow {
             text
         }
         let text = match self {
-            SidebarRow::Header(title) => title.to_string(),
+            SidebarRow::Header { title, folded } => {
+                let state = if *folded { "collapsed" } else { "expanded" };
+                format!("{title}, {state}")
+            }
             SidebarRow::Canvas {
                 title,
                 badge,
@@ -316,6 +322,8 @@ impl SidebarRow {
 pub enum ChannelNote {
     /// Channels are not set up yet.
     SetUp,
+    /// The user agreed only to what RumoMail 0.4.0 sent (first lines).
+    ReadText,
     New,
     /// New mail is not being sorted, and why. Activating it tries again.
     Paused(SharedString),
@@ -478,13 +486,14 @@ pub fn toggle_sidebar(cx: &mut App) {
 
 impl SidebarRow {
     pub fn is_selectable(&self) -> bool {
-        !matches!(self, SidebarRow::Header(_))
+        !matches!(self, SidebarRow::Header { folded: false, .. })
     }
 
     /// What the row stands for, whatever its counts and position are.
     fn identity(&self) -> Option<RowId> {
         Some(match self {
-            SidebarRow::Header(_) => return None,
+            SidebarRow::Header { folded: false, .. } => return None,
+            SidebarRow::Header { title, .. } => RowId::Section(title.clone()),
             SidebarRow::Canvas { .. } => RowId::Canvas,
             SidebarRow::Scope { scope, .. } => RowId::Scope(*scope),
             SidebarRow::Mailbox { id, .. } => RowId::Mailbox(id),
@@ -494,6 +503,7 @@ impl SidebarRow {
                 ChannelNote::SetUp => 0,
                 ChannelNote::New => 1,
                 ChannelNote::Paused(_) => 2,
+                ChannelNote::ReadText => 3,
             }),
             SidebarRow::Shared { id, .. } => RowId::Shared(*id),
             SidebarRow::AccountGroup { account, .. } => RowId::Group(*account),
@@ -510,6 +520,7 @@ impl SidebarRow {
 /// are added, removed or recounted around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RowId {
+    Section(SharedString),
     Canvas,
     Scope(AccountScope),
     Mailbox(&'static str),
@@ -674,7 +685,11 @@ impl Sidebar {
                 unread: mailbox.inbox_unread(account.id),
             });
         }
-        rows.push(SidebarRow::Header("Mailboxes".into()));
+        let section = |title: &'static str| SidebarRow::Header {
+            title: title.into(),
+            folded: config.is_folded(title),
+        };
+        rows.push(section("Mailboxes"));
         // The system mailboxes and the views that are not labels (hidden
         // until later, waiting, held for later, not saved yet, who you
         // write to), in the user's order.
@@ -727,7 +742,7 @@ impl Sidebar {
             });
         }
         if AppState::get(cx).config.channels.enabled {
-            rows.push(SidebarRow::Header("Channels".into()));
+            rows.push(section("Channels"));
             rows.extend(mailbox.channels().iter().map(|c| SidebarRow::Channel {
                 id: c.id,
                 title: c.name.clone().into(),
@@ -738,9 +753,12 @@ impl Sidebar {
             if let Some(problem) = backend.and_then(|b| b.channels.problem()) {
                 rows.push(SidebarRow::ChannelNote(ChannelNote::Paused(problem.into())));
             }
+            if !AppState::get(cx).config.channels.read_text {
+                rows.push(SidebarRow::ChannelNote(ChannelNote::ReadText));
+            }
             rows.push(SidebarRow::ChannelNote(ChannelNote::New));
         } else if !accounts.is_empty() && !layout::is_hidden(config, layout::CHANNELS) {
-            rows.push(SidebarRow::Header("Channels".into()));
+            rows.push(section("Channels"));
             rows.push(SidebarRow::ChannelNote(ChannelNote::SetUp));
         }
         let unified = mailbox.scope() == AccountScope::All;
@@ -756,7 +774,7 @@ impl Sidebar {
             })
             .collect();
         if !shared.is_empty() {
-            rows.push(SidebarRow::Header("Shared labels".into()));
+            rows.push(section("Shared labels"));
             rows.append(&mut shared);
         }
         let mut labels: Vec<SidebarRow> = Vec::new();
@@ -891,9 +909,18 @@ impl Sidebar {
             }
         }
         if !labels.is_empty() {
-            rows.push(SidebarRow::Header("Labels".into()));
+            rows.push(section("Labels"));
             rows.append(&mut labels);
         }
+        let mut in_folded = false;
+        rows.retain(|row| match row {
+            SidebarRow::Header { folded, .. } => {
+                in_folded = *folded;
+                true
+            }
+            SidebarRow::ChannelNote(ChannelNote::Paused(_)) => true,
+            row => !in_folded || self.is_current(row, cx),
+        });
         rows
     }
 
@@ -930,9 +957,9 @@ impl Sidebar {
         let aux = self.views.read(cx).kind();
         let canvas = canvas_shown(cx);
         match row {
-            SidebarRow::Header(_) | SidebarRow::ShowHidden { .. } | SidebarRow::ChannelNote(_) => {
-                false
-            }
+            SidebarRow::Header { .. }
+            | SidebarRow::ShowHidden { .. }
+            | SidebarRow::ChannelNote(_) => false,
             SidebarRow::Canvas { .. } => canvas,
             // While the canvas is open, no mailbox or account is "where you
             // are".
@@ -1016,7 +1043,7 @@ impl Sidebar {
         }
         fn key(row: &SidebarRow) -> Key<'_> {
             match row {
-                SidebarRow::Header(title) => Key::Header(title),
+                SidebarRow::Header { title, .. } => Key::Header(title),
                 other => Key::Row(other.identity()),
             }
         }
@@ -1110,13 +1137,19 @@ impl Sidebar {
                 cx.emit(SidebarEvent::OpenCanvas);
                 return;
             }
+            SidebarRow::Header { folded, .. } => {
+                self.set_expanded(row, *folded, cx);
+                return;
+            }
             SidebarRow::ShowHidden { .. } => {
                 self.set_show_hidden(!self.show_hidden, cx);
                 return;
             }
             SidebarRow::ChannelNote(note) => {
                 match note {
-                    ChannelNote::SetUp => cx.emit(SidebarEvent::Channel(Purpose::SetUp)),
+                    ChannelNote::SetUp | ChannelNote::ReadText => {
+                        cx.emit(SidebarEvent::Channel(Purpose::SetUp))
+                    }
                     ChannelNote::New => cx.emit(SidebarEvent::Channel(Purpose::New)),
                     ChannelNote::Paused(_) => {
                         if let Some(backend) = crate::integration::ui::backend(cx) {
@@ -1129,7 +1162,11 @@ impl Sidebar {
             SidebarRow::Folder { .. } | SidebarRow::AccountGroup { .. } => {}
             _ => cx.emit(SidebarEvent::ShowMail),
         }
-        if let SidebarRow::Folder { expanded, .. } | SidebarRow::AccountGroup { expanded, .. } = row
+        if let SidebarRow::Folder { expanded, .. }
+        | SidebarRow::AccountGroup { expanded, .. }
+        | SidebarRow::Header {
+            folded: expanded, ..
+        } = row
         {
             self.set_expanded(row, !expanded, cx);
             return;
@@ -1155,7 +1192,7 @@ impl Sidebar {
             _ => MailViews::leave(cx),
         }
         self.mailbox.update(cx, |mailbox, cx| match row {
-            SidebarRow::Header(_)
+            SidebarRow::Header { .. }
             | SidebarRow::Canvas { .. }
             | SidebarRow::ShowHidden { .. }
             | SidebarRow::Folder { .. }
@@ -1183,6 +1220,17 @@ impl Sidebar {
 
     /// Expand or collapse a parent row; returns whether anything changed.
     pub fn set_expanded(&mut self, row: &SidebarRow, expand: bool, cx: &mut Context<Self>) -> bool {
+        if let SidebarRow::Header { title, folded } = row {
+            if *folded != expand {
+                return false;
+            }
+            let title = title.clone();
+            crate::ui::settings::prefs::update_config(cx, |c| {
+                c.sidebar.set_folded(&title, !expand);
+            });
+            cx.notify();
+            return true;
+        }
         if let SidebarRow::AccountGroup {
             account, expanded, ..
         } = row
@@ -1244,7 +1292,7 @@ impl Sidebar {
         let (account, depth) = match &row {
             SidebarRow::Label { account, depth, .. }
             | SidebarRow::Folder { account, depth, .. } => (*account, *depth),
-            _ => return,
+            _ => return self.fold_section_of(&row, cx),
         };
         let rows = self.selectable(cx);
         if depth == 0 {
@@ -1253,8 +1301,9 @@ impl Sidebar {
             let group = rows[..self.cursor.min(rows.len())].iter().rposition(
                 |r| matches!(r, SidebarRow::AccountGroup { account: a, .. } if *a == account),
             );
-            if let Some(group) = group {
-                self.move_cursor(group, cx);
+            match group {
+                Some(group) => self.move_cursor(group, cx),
+                None => self.fold_section_of(&row, cx),
             }
             return;
         }
@@ -1266,6 +1315,33 @@ impl Sidebar {
         });
         if let Some(parent) = parent {
             self.move_cursor(parent, cx);
+        }
+    }
+
+    /// `left` where there is nothing else to collapse: fold the section
+    /// `row` is in, and go to its header.
+    fn fold_section_of(&mut self, row: &SidebarRow, cx: &mut Context<Self>) {
+        let id = row.identity();
+        let mut rows = self.rows(cx);
+        let at = rows.iter().position(|r| r.identity() == id);
+        rows.truncate(at.unwrap_or(0));
+        let header = rows
+            .into_iter()
+            .rfind(|r| matches!(r, SidebarRow::Header { .. }));
+        let Some(header) = header else {
+            return;
+        };
+        self.set_expanded(&header, false, cx);
+        let SidebarRow::Header { title, .. } = header else {
+            return;
+        };
+        let target = Some(RowId::Section(title));
+        if let Some(ix) = self
+            .selectable(cx)
+            .iter()
+            .position(|r| r.identity() == target)
+        {
+            self.move_cursor(ix, cx);
         }
     }
 
@@ -1327,18 +1403,8 @@ impl Sidebar {
         let Some(row) = self.shown.get(ix).cloned() else {
             return div().into_any_element();
         };
-        if let SidebarRow::Header(title) = &row {
-            let theme = Theme::get(cx);
-            return div()
-                .a11y_heading(("sidebar-header", ix), 2, title.clone())
-                .px(space::S5)
-                .pt(space::S4)
-                .pb(space::S1)
-                .text_size(text::XS)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_faint)
-                .child(title.to_uppercase())
-                .into_any_element();
+        if let SidebarRow::Header { title, folded } = &row {
+            return self.render_header(ix, &row, title.clone(), *folded, cx);
         }
         let selectable_ix = self.shown_selectable.get(ix).copied().unwrap_or(0);
         let focused = self.focused;
@@ -1346,6 +1412,84 @@ impl Sidebar {
         div()
             .px(space::S2)
             .child(self.decorate(&row, element, selectable_ix, cx))
+            .into_any_element()
+    }
+
+    fn render_header(
+        &self,
+        ix: usize,
+        row: &SidebarRow,
+        title: SharedString,
+        folded: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::get(cx).clone();
+        let selectable_ix = self.shown_selectable.get(ix).copied().unwrap_or(0);
+        let on_cursor = folded && self.focused && selectable_ix == self.cursor;
+        let has_menu = !self.menu_entries(row, cx).is_empty();
+        let (toggled, for_menu, for_cog) = (row.clone(), row.clone(), row.clone());
+        div()
+            .px(space::S2)
+            .pt(space::S3)
+            .child(
+                div()
+                    .a11y_heading(("sidebar-header", ix), 2, title.clone())
+                    .aria_expanded(!folded)
+                    .debug_selector({
+                        let title = title.to_lowercase();
+                        move || format!("sidebar-section-{title}")
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(space::S1)
+                    .h(px(24.))
+                    .pl(space::S3)
+                    .pr(space::S1)
+                    .rounded(radius::MD)
+                    .when(on_cursor, |el| el.bg(theme.selection))
+                    .cursor_pointer()
+                    .text_size(text::XS)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_faint)
+                    .hover(|el| el.text_color(theme.text_muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_expanded(&toggled, folded, cx);
+                    }))
+                    .when(has_menu, |el| {
+                        el.on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_row_menu(&for_menu, event.position, window, cx);
+                            }),
+                        )
+                    })
+                    .child(title.to_uppercase())
+                    .child(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(12.))
+                        .color(theme.text_faint),
+                    )
+                    .child(div().flex_1())
+                    .when(has_menu, |el| {
+                        el.child(
+                            IconButton::new(("sidebar-section-settings", ix), IconName::Gear)
+                                .small()
+                                .label("Channel settings")
+                                .tooltip("Channel settings", None)
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_row_menu(&for_cog, event.position(), window, cx);
+                                    },
+                                )),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1402,11 +1546,18 @@ impl Sidebar {
                     this.cursor = selectable_ix;
                     this.cursor_row = row.identity();
                     window.focus(&this.focus_handle, cx);
+                    // A second click on the channel on screen lifts it.
+                    if matches!(row, SidebarRow::Channel { .. }) && this.is_current(&row, cx) {
+                        this.mailbox.update(cx, |mailbox, cx| {
+                            mailbox.go_to_label(system_labels::ALL_MAIL, cx)
+                        });
+                        return;
+                    }
                     this.activate(&row, cx);
                 }
             }));
         match row {
-            SidebarRow::Header(_) => div().into_any_element(),
+            SidebarRow::Header { .. } => div().into_any_element(),
             SidebarRow::Canvas { title, badge, .. } => base
                 .leading(crate::ui::canvas::sidebar_icon(current, cx))
                 .child(
@@ -1547,6 +1698,7 @@ impl Sidebar {
                 let paused = matches!(note, ChannelNote::Paused(_));
                 let icon = match note {
                     ChannelNote::SetUp => IconName::Hash,
+                    ChannelNote::ReadText => IconName::Sparkles,
                     ChannelNote::New => IconName::Plus,
                     ChannelNote::Paused(_) => IconName::Warning,
                 };
