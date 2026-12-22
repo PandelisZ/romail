@@ -1029,6 +1029,18 @@ pub trait MailService: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Save what the sorter learned about the channels
+    /// (`MailStore::save_channel_notes`).
+    fn save_channel_notes(
+        &self,
+        notes: &[(crate::ids::ChannelId, String)],
+        upto: crate::time::Timestamp,
+    ) -> Result<()> {
+        self.store().save_channel_notes(notes, upto)?;
+        self.channels_changed(Vec::new());
+        Ok(())
+    }
+
     /// Tell subscribers that channels changed. Services with an event bus
     /// publish `ThreadsChanged` per change set, then `ChannelsChanged`.
     fn channels_changed(&self, changes: Vec<crate::store::ChangeSet>) {

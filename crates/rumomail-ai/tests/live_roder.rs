@@ -635,6 +635,7 @@ fn live_channels_are_sorted_by_the_text() {
             .map(|(name, about)| ChannelBrief {
                 name: (*name).into(),
                 description: (*about).into(),
+                learned: String::new(),
                 examples: vec![],
             })
             .collect(),

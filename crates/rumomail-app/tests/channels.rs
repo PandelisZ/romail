@@ -439,8 +439,11 @@ fn new_mail_is_sorted_as_it_arrives() {
     );
     assert!(sorted_into(&code, "general"));
     for request in model.seen.lock().iter() {
-        let AiTask::FileInChannels { mail, .. } = &request.task else {
-            panic!("{request:?}");
+        let mail = match &request.task {
+            AiTask::FileInChannels { mail, .. } => mail,
+            // After the user moved mail.
+            AiTask::LearnChannels { .. } => continue,
+            other => panic!("{other:?}"),
         };
         assert!(
             mail.iter()

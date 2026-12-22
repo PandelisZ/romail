@@ -168,6 +168,7 @@ impl ChannelSorter {
                 since: config.since,
                 window: (!config.read_text).then_some(UNASKED_WINDOW),
                 file: &|threads| self.service.file_threads(threads, FiledBy::Sorter),
+                learn: &|notes, upto| self.service.save_channel_notes(notes, upto),
             })?;
             if sorted == 0 {
                 break;

@@ -21,6 +21,7 @@ impl Data {
             id: ChannelId(list.iter().map(|c| c.id.0).max().unwrap_or(0) + 1),
             name: name.to_owned(),
             description: description.to_owned(),
+            learned: String::new(),
             fallback: list.is_empty(),
             threads_total: 0,
             threads_unread: 0,

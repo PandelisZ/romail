@@ -109,7 +109,15 @@ fn the_user_moves_mail_and_the_sorter_does_not() {
 
     let file = |key: &ThreadKey, id, by| s.file_threads(&[(key.clone(), id)], by);
     file(&t1, general, FiledBy::Sorter).unwrap();
+    assert_eq!(s.channel_notes_due().unwrap(), None);
     file(&t1, trips.id, FiledBy::User).unwrap();
+    // The user filed something: the notes are due, once.
+    let upto = s.channel_notes_due().unwrap().expect("due");
+    s.save_channel_notes(&[(trips.id, "Hotels".into())], upto)
+        .unwrap();
+    assert_eq!(s.channel_notes_due().unwrap(), None);
+    assert_eq!(channel(&s, "trips").learned, "Hotels");
+    assert_eq!(channel(&s, "general").learned, "");
     assert!(file(&t1, general, FiledBy::Sorter).unwrap().is_empty());
     assert_eq!(
         s.channels_of(&[t1.clone(), t2.clone()]).unwrap(),

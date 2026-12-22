@@ -222,7 +222,15 @@ impl ChannelDialog {
             ),
             Purpose::Edit(_) => (
                 format!("Edit {title}"),
-                "The description tells the sorter what belongs here.".into(),
+                match self.channel.as_ref().map_or("", |c| &c.learned) {
+                    "" => "The description tells the sorter what belongs here. It also learns \
+                           from the mail you move here."
+                        .into(),
+                    learned => format!(
+                        "The description tells the sorter what belongs here.\n\n\
+                         Learned from the mail you moved here: {learned}"
+                    ),
+                },
                 "Save",
             ),
             Purpose::Delete(_) => (

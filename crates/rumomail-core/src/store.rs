@@ -414,6 +414,20 @@ pub trait MailStore: Send + Sync + 'static {
         Err(Error::unimplemented("MailStore::unfile_sorted"))
     }
 
+    /// When the user last filed mail in a channel, if that was after the
+    /// channels' notes were written ([`Channel::learned`]).
+    fn channel_notes_due(&self) -> Result<Option<Timestamp>> {
+        Ok(None)
+    }
+
+    /// Replace the notes of all channels with those given (none: empty).
+    /// `upto`: the filing they were written from, as
+    /// [`Self::channel_notes_due`] said.
+    fn save_channel_notes(&self, notes: &[(ChannelId, String)], upto: Timestamp) -> Result<()> {
+        let _ = (notes, upto);
+        Err(Error::unimplemented("MailStore::save_channel_notes"))
+    }
+
     /// What the user filed in each channel themselves, newest first, at most
     /// `per_channel` each.
     fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {

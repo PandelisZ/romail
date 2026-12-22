@@ -36,7 +36,7 @@ pub(crate) fn channel_of(
 pub(crate) fn list_channels(conn: &Connection, scope: AccountScope) -> R<Vec<Channel>> {
     let mut channels: Vec<Channel> = {
         let mut stmt = conn.prepare_cached(
-            "SELECT id, name, description, fallback FROM channels ORDER BY position, id",
+            "SELECT id, name, description, fallback, learned FROM channels ORDER BY position, id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Channel {
@@ -44,6 +44,7 @@ pub(crate) fn list_channels(conn: &Connection, scope: AccountScope) -> R<Vec<Cha
                 name: r.get(1)?,
                 description: r.get(2)?,
                 fallback: r.get(3)?,
+                learned: r.get(4)?,
                 threads_total: 0,
                 threads_unread: 0,
             })
@@ -269,6 +270,30 @@ pub(crate) fn unfiled_threads(
         key_at,
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn channel_notes_due(conn: &Connection) -> R<Option<Timestamp>> {
+    let newest: Option<i64> = conn
+        .prepare_cached(
+            "SELECT MAX(filed_at) FROM channel_threads WHERE by_user = 1
+             AND filed_at > (SELECT COALESCE(MAX(learned_upto), 0) FROM channels)",
+        )?
+        .query_row([], |r| r.get(0))?;
+    Ok(newest.map(Timestamp))
+}
+
+pub(crate) fn save_channel_notes(
+    conn: &Connection,
+    notes: &[(ChannelId, String)],
+    upto: Timestamp,
+) -> R<()> {
+    conn.prepare_cached("UPDATE channels SET learned = '', learned_upto = ?1")?
+        .execute([upto.0])?;
+    let mut stmt = conn.prepare_cached("UPDATE channels SET learned = ?2 WHERE id = ?1")?;
+    for (id, note) in notes {
+        stmt.execute(params![id.0, note])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn channel_examples(conn: &Connection, per_channel: usize) -> R<Vec<ChannelExample>> {

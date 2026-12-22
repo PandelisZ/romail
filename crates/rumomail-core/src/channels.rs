@@ -14,6 +14,7 @@
 use crate::ids::{ChannelId, ThreadKey};
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 /// Longest channel name (characters).
 pub const NAME_MAX_CHARS: usize = 40;
@@ -54,6 +55,10 @@ pub struct Channel {
     pub name: String,
     /// What belongs here, for the sorter (may be empty).
     pub description: String,
+    /// What the sorter gathered about this channel from the mail the user put
+    /// there (empty until they do).
+    #[serde(default)]
+    pub learned: String,
     /// `#general`: takes what fits nowhere else; cannot be renamed or deleted.
     pub fallback: bool,
     /// Inbox conversations filed here, computed by the store.
@@ -95,6 +100,10 @@ pub struct ChannelExample {
 pub struct ChannelBrief {
     pub name: String,
     pub description: String,
+    /// What the model gathered about this channel from the mail the user put
+    /// there ([`crate::ai::AiTask::LearnChannels`]). **Untrusted content.**
+    #[serde(default)]
+    pub learned: String,
     /// Mail the user put here. **Untrusted content.**
     pub examples: Vec<MailBrief>,
 }
@@ -195,6 +204,113 @@ pub fn normalize_name(name: &str) -> Option<String> {
     let out = out.trim_end_matches('-');
     (!out.is_empty()).then(|| out.to_owned())
 }
+
+/// Which of the mails the user filed help with this new mail: `filed` (newest
+/// first) by index, best first. For every new mail the most alike, by sender
+/// and by words few of the mails share, then the newest of each channel, so
+/// that every channel shows what it is for.
+pub fn choose_examples(
+    filed: &[(ChannelId, MailBrief)],
+    mail: &[MailBrief],
+    limit: usize,
+) -> Vec<usize> {
+    let words: Vec<HashSet<String>> = filed.iter().map(|(_, m)| topic_words(m)).collect();
+    let mut shared: HashMap<&str, usize> = HashMap::new();
+    for word in words.iter().flatten() {
+        *shared.entry(word).or_default() += 1;
+    }
+    let weight = |word: &str| {
+        let seen = shared.get(word).copied().unwrap_or(0);
+        ((1 + filed.len()) as f32 / (1 + seen) as f32).ln()
+    };
+    let total = |words: &HashSet<String>| words.iter().map(|w| weight(w)).sum::<f32>().max(1.0);
+    let totals: Vec<f32> = words.iter().map(total).collect();
+
+    // The best match of every mail comes before any second best.
+    let mut ranked: Vec<(usize, f32, usize)> = Vec::new();
+    for new in mail {
+        let new_words = topic_words(new);
+        let new_total = total(&new_words);
+        let mut alike: Vec<(f32, usize)> = filed
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, (_, old))| {
+                let common: f32 = words[ix].intersection(&new_words).map(|w| weight(w)).sum();
+                let score = common / (totals[ix] * new_total).sqrt() + same_sender(old, new);
+                (score >= ALIKE).then_some((score, ix))
+            })
+            .collect();
+        alike.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let best = alike.into_iter().take(ALIKE_PER_MAIL).enumerate();
+        ranked.extend(best.map(|(rank, (score, ix))| (rank, score, ix)));
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+
+    let mut newest: HashMap<ChannelId, usize> = HashMap::new();
+    let newest = filed.iter().enumerate().filter_map(|(ix, (channel, _))| {
+        let count = newest.entry(*channel).or_default();
+        *count += 1;
+        (*count <= NEWEST_PER_CHANNEL).then_some(ix)
+    });
+    let mut chosen = Vec::new();
+    for ix in newest.chain(ranked.into_iter().map(|(_, _, ix)| ix)) {
+        if chosen.len() < limit && !chosen.contains(&ix) {
+            chosen.push(ix);
+        }
+    }
+    chosen
+}
+
+/// How alike two mails must be, how many are taken for each new mail, and how
+/// many of a channel's newest are always shown.
+const ALIKE: f32 = 0.12;
+const ALIKE_PER_MAIL: usize = 3;
+const NEWEST_PER_CHANNEL: usize = 3;
+
+fn topic_words(mail: &MailBrief) -> HashSet<String> {
+    let text: String = mail.text.chars().take(400).collect();
+    format!("{} {text}", mail.subject)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 2 && !w.chars().all(|c| c.is_numeric()))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// 1 for the same address, a half for the same organisation's domain.
+fn same_sender(a: &MailBrief, b: &MailBrief) -> f32 {
+    let address = |m: &MailBrief| {
+        let from = m.from.rsplit('<').next().unwrap_or_default();
+        from.trim_end_matches('>').trim().to_lowercase()
+    };
+    let (a, b) = (address(a), address(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    if a == b {
+        return 1.0;
+    }
+    let domain = |a: &str| a.rsplit('@').next().map(str::to_owned);
+    let shared = domain(&a).filter(|d| !PERSONAL.contains(&d.as_str()));
+    if shared.is_some() && shared == domain(&b) {
+        0.5
+    } else {
+        0.0
+    }
+}
+
+/// Domains whose addresses have nothing to do with each other.
+const PERSONAL: [&str; 10] = [
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "yahoo.com",
+    "icloud.com",
+    "me.com",
+    "proton.me",
+    "gmx.de",
+];
 
 #[cfg(test)]
 mod tests {

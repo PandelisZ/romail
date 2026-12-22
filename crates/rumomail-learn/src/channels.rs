@@ -15,7 +15,7 @@
 use crate::recorder::contains_code;
 use rumomail_core::ai::{AiEngine, AiOutput, AiRequest, AiTask};
 use rumomail_core::channels::{
-    Channel, ChannelBrief, MailBrief, mail_text, normalize_name, tokens,
+    Channel, ChannelBrief, MailBrief, choose_examples, mail_text, normalize_name, tokens,
 };
 use rumomail_core::error::{Error, Result};
 use rumomail_core::ids::{ChannelId, ThreadKey};
@@ -34,13 +34,22 @@ const BATCH_TOKENS: usize = 60_000;
 /// pieces of this many bytes, each repeating the end of the one before.
 const SCAN_BYTES: usize = 16 * 1024;
 const SCAN_OVERLAP: usize = 1024;
-/// Examples per channel in the prompt.
-pub const EXAMPLES: usize = 12;
+/// How far back the user's own filing is searched, per channel.
+pub const EXAMPLES: usize = 100;
+/// The most examples in one request; [`choose_examples`] picks them.
+const EXAMPLES_SHOWN: usize = 40;
+/// Mail per channel its note is written from.
+const NOTE_EXAMPLES: usize = 25;
+/// Longest note on a channel (characters).
+const NOTE_MAX_CHARS: usize = 400;
 /// Tries at a readable answer for one batch.
 const ATTEMPTS: usize = 2;
 
 /// Puts conversations in channels.
 pub type FileThreads<'a> = dyn Fn(&[(ThreadKey, ChannelId)]) -> Result<()> + 'a;
+
+/// Saves the channels' notes, and up to which filing they were written.
+pub type SaveNotes<'a> = dyn Fn(&[(ChannelId, String)], Timestamp) -> Result<()> + 'a;
 
 /// Reads a message: its text as displayed (may be on the network), `None`
 /// when it cannot be had.
@@ -60,13 +69,16 @@ pub struct Sorter<'a> {
     pub window: Option<usize>,
     /// File conversations as `FiledBy::Sorter`.
     pub file: &'a FileThreads<'a>,
+    /// Keep what was learned about the channels
+    /// (`MailService::save_channel_notes`).
+    pub learn: &'a SaveNotes<'a>,
 }
 
 /// File the next batch; how many conversations it held (0 = all sorted).
 /// Blocking. After an `Err` nothing of the batch that needed the model is
 /// filed; call again later.
 pub fn sort_batch(sorter: &Sorter<'_>) -> Result<usize> {
-    let channels = sorter.mail.list_channels(AccountScope::All)?;
+    let mut channels = sorter.mail.list_channels(AccountScope::All)?;
     let Some(fallback) = channels.iter().find(|c| c.fallback).map(|c| c.id) else {
         return Ok(0);
     };
@@ -98,9 +110,11 @@ pub fn sort_batch(sorter: &Sorter<'_>) -> Result<usize> {
         return Ok(count);
     }
 
+    let filed = examples(sorter)?;
+    learn(sorter, &mut channels, &filed)?;
     let mut answer = None;
     for _ in 0..ATTEMPTS {
-        answer = parse(&ask(sorter, &channels, briefs.clone())?, &channels);
+        answer = parse(&ask(sorter, &channels, &filed, briefs.clone())?, &channels);
         if answer.is_some() {
             break;
         }
@@ -188,28 +202,110 @@ fn has_code(scanner: &dyn OneTimeCodeScanner, m: &Message, text: &str) -> bool {
     }
 }
 
-fn ask(sorter: &Sorter<'_>, channels: &[Channel], mail: Vec<MailBrief>) -> Result<String> {
-    let mut examples: HashMap<ChannelId, Vec<MailBrief>> = HashMap::new();
+/// The mail the user filed themselves, newest first in each channel. Mail with
+/// a one-time code is left out.
+fn examples(sorter: &Sorter<'_>) -> Result<Vec<(ChannelId, MailBrief)>> {
+    let mut filed = Vec::new();
     for example in sorter.mail.channel_examples(EXAMPLES)? {
         if let Some(brief) = brief(sorter, &example.thread, None)? {
-            examples.entry(example.channel).or_default().push(brief);
+            filed.push((example.channel, brief));
         }
+    }
+    Ok(filed)
+}
+
+/// Write the channels' notes anew when the user filed mail since the last
+/// time. Without an answer the old notes stay, and the next batch tries again.
+fn learn(
+    sorter: &Sorter<'_>,
+    channels: &mut [Channel],
+    filed: &[(ChannelId, MailBrief)],
+) -> Result<()> {
+    let Some(upto) = sorter.mail.channel_notes_due()? else {
+        return Ok(());
+    };
+    let mut notes = HashMap::new();
+    if !filed.is_empty() {
+        let briefs = channels
+            .iter()
+            .map(|c| {
+                let own = filed.iter().filter(|(id, _)| *id == c.id);
+                ChannelBrief {
+                    learned: String::new(),
+                    ..to_brief(c, own.map(|(_, m)| m.clone()).take(NOTE_EXAMPLES).collect())
+                }
+            })
+            .collect();
+        match run(sorter, AiTask::LearnChannels { channels: briefs }) {
+            Ok(text) => notes = parse_notes(&text, channels),
+            Err(error) => {
+                tracing::warn!(%error, "channels: could not learn from the user's filing");
+                return Ok(());
+            }
+        }
+    }
+    // Only channels the user filed mail in have something to learn from.
+    notes.retain(|id, _| filed.iter().any(|(channel, _)| channel == id));
+    for channel in channels.iter_mut() {
+        channel.learned = notes.get(&channel.id).cloned().unwrap_or_default();
+    }
+    (sorter.learn)(&notes.into_iter().collect::<Vec<_>>(), upto)
+}
+
+fn to_brief(channel: &Channel, examples: Vec<MailBrief>) -> ChannelBrief {
+    ChannelBrief {
+        name: channel.name.clone(),
+        description: channel.description.clone(),
+        learned: channel.learned.clone(),
+        examples,
+    }
+}
+
+fn ask(
+    sorter: &Sorter<'_>,
+    channels: &[Channel],
+    filed: &[(ChannelId, MailBrief)],
+    mail: Vec<MailBrief>,
+) -> Result<String> {
+    let mut examples: HashMap<ChannelId, Vec<MailBrief>> = HashMap::new();
+    for ix in choose_examples(filed, &mail, EXAMPLES_SHOWN) {
+        let (channel, brief) = &filed[ix];
+        examples.entry(*channel).or_default().push(brief.clone());
     }
     let channels = channels
         .iter()
-        .map(|c| ChannelBrief {
-            name: c.name.clone(),
-            description: c.description.clone(),
-            examples: examples.remove(&c.id).unwrap_or_default(),
-        })
+        .map(|c| to_brief(c, examples.remove(&c.id).unwrap_or_default()))
         .collect();
-    let mut request = AiRequest::new(AiTask::FileInChannels { channels, mail });
+    run(sorter, AiTask::FileInChannels { channels, mail })
+}
+
+fn run(sorter: &Sorter<'_>, task: AiTask) -> Result<String> {
+    let mut request = AiRequest::new(task);
     request.model = Some(sorter.model.clone());
     request.reasoning = Some("none".into());
     match sorter.engine.start(request)?.wait()? {
         AiOutput::Text { text } => Ok(text),
         _ => Err(Error::Ai("unexpected answer".into())),
     }
+}
+
+/// Channel to note, from `{"newsletters": "...", ...}`; what names no channel
+/// is left out.
+fn parse_notes(text: &str, channels: &[Channel]) -> HashMap<ChannelId, String> {
+    let json = text.find('{').zip(text.rfind('}'));
+    let json = json.and_then(|(from, to)| text.get(from..=to));
+    let map: HashMap<String, serde_json::Value> = json
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    map.iter()
+        .filter_map(|(name, note)| {
+            let name = normalize_name(name)?;
+            let channel = channels.iter().find(|c| c.name == name)?;
+            let note = note.as_str()?.split_whitespace().collect::<Vec<_>>();
+            let note: String = note.join(" ").chars().take(NOTE_MAX_CHARS).collect();
+            (!note.is_empty()).then_some((channel.id, note))
+        })
+        .collect()
 }
 
 /// Mail number to channel, from `{"1": "newsletters", ...}`. Entries that
@@ -278,6 +374,7 @@ mod tests {
                 since,
                 window: None,
                 file: &|threads| store.file_threads(threads, FiledBy::Sorter).map(|_| ()),
+                learn: &|notes, upto| store.save_channel_notes(notes, upto),
             })
         }
         fn channel(&self, key: &ThreadKey) -> Option<String> {
@@ -342,14 +439,41 @@ mod tests {
                 .unwrap();
         }
         let new = b.add("t3", "fly@air.com", "Your flight to Bergen", 20);
-        let ai = FakeAi::answering(r#"{"1": "trips"}"#);
+        // One answer for both questions: a note for #trips, and mail 1.
+        let ai = FakeAi::answering(
+            r##"{"1": "trips", "#Trips": " Flights\nand hotels ", "receipts": "?", "x": "y"}"##,
+        );
         assert_eq!(b.sort(&ai).unwrap(), 1);
         assert_eq!(b.channel(&new).as_deref(), Some("trips"));
-        let (channels, _) = asked(&ai, 0);
+        // First it learns, then it sorts with what it learned.
+        {
+            let requests = ai.requests.lock();
+            assert_eq!(requests.len(), 2);
+            let AiTask::LearnChannels { channels } = &requests[0].task else {
+                panic!("{:?}", requests[0].task);
+            };
+            let examples: usize = channels.iter().map(|c| c.examples.len()).sum();
+            assert_eq!(examples, 1, "the mail with a code is not shown");
+            assert_eq!(requests[0].reasoning.as_deref(), Some("none"));
+        }
+        let (channels, _) = asked(&ai, 1);
+        let learned = |name: &str| {
+            let all = b.mail.store().list_channels(AccountScope::All).unwrap();
+            all.into_iter().find(|c| c.name == name).unwrap().learned
+        };
+        assert_eq!(learned("trips"), "Flights and hotels");
+        // Nothing of the user's is in #receipts: nothing to learn from.
+        assert_eq!(learned("receipts"), "");
         let brief = channels.iter().find(|c| c.name == "trips").unwrap();
+        assert_eq!(brief.learned, "Flights and hotels");
         // The example with a code in it stays on this Mac.
         assert_eq!(brief.examples.len(), 1);
         assert_eq!(brief.examples[0].subject, "Your flight to Oslo");
+
+        // Not again until the user files more.
+        b.add("t4", "fly@air.com", "Your flight to Rome", 30);
+        b.sort(&ai).unwrap();
+        assert_eq!(ai.requests.lock().len(), 3);
 
         // The sorter cannot move it, whatever it says.
         b.mail
@@ -435,6 +559,7 @@ mod tests {
             since: None,
             window: None,
             file: &|threads| store.file_threads(threads, FiledBy::Sorter).map(|_| ()),
+            learn: &|_, _| Ok(()),
         })
         .unwrap();
         assert!(ai.requests.lock().is_empty());

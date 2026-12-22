@@ -7,13 +7,15 @@
 //!
 //! See [`Run`] for the input. It costs money and needs a signed-in Roder.
 
-use rumomail_ai::prompt::build_channel_sort;
+use rumomail_ai::prompt::{build, build_channel_sort};
 use rumomail_ai::{RawOutcome, RoderEngine};
 use rumomail_core::CancelToken;
+use rumomail_core::ai::AiTask;
 use rumomail_core::channels::{
-    ChannelBrief, MailBrief, TEXT_MAX_TOKENS, mail_text, normalize_name,
+    ChannelBrief, MailBrief, TEXT_MAX_TOKENS, choose_examples, mail_text, normalize_name,
 };
 use rumomail_core::config::AiConfig;
+use rumomail_core::ids::ChannelId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -30,12 +32,23 @@ struct Run {
     channels: Vec<Named>,
     #[serde(default)]
     mail: Vec<Mail>,
+    /// Write notes on the channels from `filed` instead; see `answer`.
+    #[serde(default)]
+    notes: bool,
     /// Mails per request.
     #[serde(default = "one")]
     batch: usize,
     /// Requests at the same time.
     #[serde(default = "one")]
     at_once: usize,
+    /// Mail the user filed, newest first, to learn from.
+    #[serde(default)]
+    filed: Vec<Filed>,
+    /// Show this many of the newest in each channel instead of the most alike.
+    newest: Option<usize>,
+    /// Most examples in a request.
+    #[serde(default = "forty")]
+    examples: usize,
     /// In place of the app's guide.
     guide: Option<String>,
     /// Longest text of a mail; the app's own limit when left out.
@@ -46,10 +59,22 @@ const fn one() -> usize {
     1
 }
 
+const fn forty() -> usize {
+    40
+}
+
+#[derive(Deserialize)]
+struct Filed {
+    channel: String,
+    mail: Mail,
+}
+
 #[derive(Deserialize)]
 struct Named {
     name: String,
     description: String,
+    #[serde(default)]
+    learned: String,
 }
 
 #[derive(Deserialize)]
@@ -109,25 +134,54 @@ fn call(run: &Run, prompt: &str, mails: usize) -> (Call, Option<String>) {
     (call, answer)
 }
 
-fn sort(run: &Run, mail: &[Mail]) -> (Call, Vec<(String, String)>) {
-    let channels: Vec<ChannelBrief> = run
+fn brief(m: &Mail) -> MailBrief {
+    MailBrief {
+        from: format!("{} <{}>", m.from_name, m.from_email),
+        subject: m.subject.clone(),
+        text: mail_text(&m.text),
+        bulk: m.mailing_list,
+    }
+}
+
+type Sorted = (Call, Vec<(String, String)>);
+
+fn sort(run: &Run, mail: &[Mail]) -> Result<Sorted, &'static str> {
+    let mut channels: Vec<ChannelBrief> = run
         .channels
         .iter()
         .map(|c| ChannelBrief {
             name: c.name.clone(),
             description: c.description.clone(),
+            learned: c.learned.clone(),
             examples: vec![],
         })
         .collect();
-    let briefs: Vec<MailBrief> = mail
-        .iter()
-        .map(|m| MailBrief {
-            from: format!("{} <{}>", m.from_name, m.from_email),
-            subject: m.subject.clone(),
-            text: mail_text(&m.text),
-            bulk: m.mailing_list,
-        })
-        .collect();
+    let briefs: Vec<MailBrief> = mail.iter().map(brief).collect();
+    let mut filed = Vec::new();
+    for f in &run.filed {
+        let channel = run.channels.iter().position(|c| c.name == f.channel);
+        filed.push((
+            ChannelId(channel.ok_or("mail filed in an unknown channel")? as i64),
+            brief(&f.mail),
+        ));
+    }
+    let chosen = match run.newest {
+        Some(most) => {
+            let mut count = BTreeMap::new();
+            (0..filed.len())
+                .filter(|ix| {
+                    let n = count.entry(filed[*ix].0.0).or_insert(0);
+                    *n += 1;
+                    *n <= most
+                })
+                .collect()
+        }
+        None => choose_examples(&filed, &briefs, run.examples),
+    };
+    for ix in chosen {
+        let (channel, mail) = &filed[ix];
+        channels[channel.0 as usize].examples.push(mail.clone());
+    }
     let limit = run.text_tokens.unwrap_or(TEXT_MAX_TOKENS);
     let prompt = build_channel_sort(&channels, &briefs, run.guide.as_deref(), limit);
     let (call, text) = call(run, &prompt, mail.len());
@@ -148,13 +202,27 @@ fn sort(run: &Run, mail: &[Mail]) -> (Call, Vec<(String, String)>) {
             known.then(|| (mail.id.clone(), name))
         })
         .collect();
-    (call, filed)
+    Ok((call, filed))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let run: Run = serde_json::from_reader(std::io::stdin())?;
     let mut outcome = Outcome::default();
-    if let Some(prompt) = &run.ask {
+    if run.notes {
+        let mut channels = Vec::new();
+        for c in &run.channels {
+            let filed = run.filed.iter().filter(|f| f.channel == c.name);
+            channels.push(ChannelBrief {
+                name: c.name.clone(),
+                description: c.description.clone(),
+                learned: String::new(),
+                examples: filed.map(|f| brief(&f.mail)).take(run.examples).collect(),
+            });
+        }
+        let (call, answer) = call(&run, &build(&AiTask::LearnChannels { channels }), 0);
+        outcome.calls.push(call);
+        outcome.answer = answer;
+    } else if let Some(prompt) = &run.ask {
         let (call, answer) = call(&run, prompt, 0);
         outcome.calls.push(call);
         outcome.answer = answer;
@@ -174,7 +242,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
         });
-        for (call, filed) in sorted.into_inner()? {
+        for done in sorted.into_inner()? {
+            let (call, filed) = done?;
             outcome.calls.push(call);
             outcome.answers.extend(filed);
         }

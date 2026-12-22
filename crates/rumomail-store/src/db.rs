@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -62,7 +62,27 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
     // v12: channels and which conversation is in which.
     sql(crate::schema::V12_CHANNELS),
+    // v13: what the sorter learned about each channel.
+    Migration {
+        sql: "",
+        then: Some(v13_channel_notes),
+    },
 ];
+
+/// v13: `channels.learned` (the note) and `learned_upto` (the newest filing by
+/// the user it was written from), unless a rewound test database has them.
+fn v13_channel_notes(conn: &Connection) -> R<()> {
+    let has_column: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('channels') WHERE name = 'learned'")?
+        .exists([])?;
+    if !has_column {
+        conn.execute_batch(
+            "ALTER TABLE channels ADD COLUMN learned TEXT NOT NULL DEFAULT '';
+             ALTER TABLE channels ADD COLUMN learned_upto INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
 
 /// The Rust half of v11: `messages.delivered_json`, unless a rewound test
 /// database already has it.

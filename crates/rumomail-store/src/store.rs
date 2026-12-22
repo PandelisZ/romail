@@ -200,6 +200,14 @@ impl MailStore for SqliteStore {
         self.write(channels::unfile_sorted)
     }
 
+    fn channel_notes_due(&self) -> Result<Option<Timestamp>> {
+        self.read(channels::channel_notes_due)
+    }
+
+    fn save_channel_notes(&self, notes: &[(ChannelId, String)], upto: Timestamp) -> Result<()> {
+        self.write(|c| channels::save_channel_notes(c, notes, upto))
+    }
+
     fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {
         self.read(|c| channels::channel_examples(c, per_channel))
     }
