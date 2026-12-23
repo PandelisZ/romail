@@ -47,7 +47,8 @@ crates/rumomail-gmail   OAuth, Gmail REST client, MIME, sync engine + outbox (ba
                       service facade, mock Gmail server
 crates/rumomail-imap    IMAP + SMTP backend (app password / XOAUTH2), own protocol layer,
                       mock IMAP + SMTP servers                                   (R3)
-crates/rumomail-ai      Roder integration (sandboxed process, streaming, cancellation)
+crates/rumomail-ai      Roder integration (prompts, streaming, cancellation)
+crates/rumomail-roder   RumoMail's Roder distribution: ChatGPT sign-in and model client, linked in
 crates/rumomail-mcp     built-in MCP server (loopback Streamable HTTP) + stdio bridge binary `rumomail-mcp`
 crates/rumomail-platform macOS integration: notifications, clipboard, notch popup, one-time-code
                       extractor, widget snapshot, Keychain secrets, rumomail:// plumbing
@@ -62,7 +63,7 @@ rumomail-app ──> rumomail-gmail ──> rumomail-core
      │              (dev: rumomail-store for tests)
      ├────────> rumomail-imap ───> rumomail-core   (dev: rumomail-gmail[mock], rumomail-store)   (R3)
      ├────────> rumomail-store ──> rumomail-core
-     ├────────> rumomail-ai ─────> rumomail-core
+     ├────────> rumomail-ai ─────> rumomail-roder ──> rumomail-core
      ├────────> rumomail-mcp ────> rumomail-core   (dev: rumomail-store, rumomail-gmail[mock], rmcp client)
      ├────────> rumomail-platform > rumomail-core
      └────────> rumomail-core
@@ -152,7 +153,9 @@ let ai: Arc<dyn AiEngine> = Arc::new(RoderEngine::new(config.ai.clone()));
 ## 2. Threading model (the async story)
 
 **Decision: no async runtime of our own. Blocking code on background threads,
-results delivered to GPUI.** There is no tokio. Three kinds of execution:
+results delivered to GPUI.** The one tokio runtime is a single thread inside
+`rumomail-roder`, for the Roder code linked in there; nothing else uses it, and
+callers of that crate block like anywhere else. Three kinds of execution:
 
 1. **UI thread** (GPUI foreground executor). Runs `render`, action handlers,
    and `cx.spawn` futures. It may only touch in-memory view state. It must

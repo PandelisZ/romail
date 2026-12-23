@@ -9,6 +9,16 @@ was seen in real output; where something comes only from the docs
 
 ## 1. Decision
 
+**ChatGPT models are asked in this process**, by the parts of Roder linked in
+through `crates/rumomail-roder` (since 0.5.0). No process, no agent prompt
+(about 5,000 tokens per request) and no tools; the connection stays open. Asked
+one mail at a time, the channel sorter took 0.8 s instead of 1.05 s. The rest
+of this section is about every other provider, and a Roder chosen in Settings.
+
+RumoMail's own rules and the task are the system prompt (`prompt::split`),
+word for word the same each time and sent under a constant cache key. OpenAI
+caches prompts from 1,024 tokens; the sorter's is usually shorter.
+
 **One sandboxed `roder exec --json` process per request**, prompt on stdin,
 JSONL events on stdout, cancellation by killing the process group.
 
@@ -168,8 +178,8 @@ Layers, each verified separately against the real binary:
    approved. A non-empty working directory after a run also fails the
    request.
 5. **Prompt layer** (`src/prompt.rs`): mail text only between
-   `<<<RUMOMAIL_UNTRUSTED_BEGIN <nonce>>>>` / `..._END <nonce>>>>` lines with a
-   per-request random nonce, look-alike markers defused, invisible/control
+   `<<<RUMOMAIL_UNTRUSTED_BEGIN>>>` / `..._END>>>` lines, which are
+   taken out of the mail text, invisible/control
    characters stripped, rules before the data and a reminder after it.
 
 Side effect worth having: `--ephemeral` does **not** stop Roder from writing

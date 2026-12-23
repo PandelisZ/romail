@@ -357,15 +357,15 @@ fn roder_is_invoked_sandboxed() {
     );
     assert!(!fake.read("config.toml").contains("bypass = \""));
 
-    // Prompt: mail text only between the nonce markers.
+    // Prompt: mail text only between the marker lines.
     let prompt = fake.read("stdin.txt");
     let begin = prompt
         .lines()
-        .position(|l| l.starts_with("<<<RUMOMAIL_UNTRUSTED_BEGIN "))
+        .position(|l| l == "<<<RUMOMAIL_UNTRUSTED_BEGIN>>>")
         .expect("begin marker");
     let end = prompt
         .lines()
-        .position(|l| l.starts_with("<<<RUMOMAIL_UNTRUSTED_END "))
+        .position(|l| l == "<<<RUMOMAIL_UNTRUSTED_END>>>")
         .expect("end marker");
     let body_line = prompt
         .lines()
