@@ -12,11 +12,11 @@
       <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <description>&lt;ul&gt;
-&lt;li&gt;**Channels learn from you.** Move mail into a channel and RumoMail works out what you mean by it, then sorts new mail the same way. **Edit Channel…** shows what it learned.&lt;/li&gt;
-&lt;li&gt;**Better, faster sorting.** The sorter now reads the text of a message, once you agree, instead of only its first line. New mail is sorted as soon as it arrives, usually in about a second.&lt;/li&gt;
-&lt;li&gt;**New mail only, or everything.** When you set up channels, choose whether to sort just new mail or the mail already in your Inbox too. **Sort Mail Again…** does it later.&lt;/li&gt;
-&lt;li&gt;**Roder is part of the app.** ChatGPT models are now asked from inside RumoMail instead of through a separate program. That is quicker, and each request is much smaller. Your sign-in carries over.&lt;/li&gt;
-&lt;li&gt;**A tidier sidebar.** Click a section&amp;#x27;s name to fold it. Channels has a settings cog, and clicking the channel you are in returns to All Mail.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Channels learn from you.&lt;/strong&gt; Move mail into a channel and RumoMail works out what you mean by it, then sorts new mail the same way. &lt;strong&gt;Edit Channel…&lt;/strong&gt; shows what it learned.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Better, faster sorting.&lt;/strong&gt; The sorter now reads the text of a message, once you agree, instead of only its first line. New mail is sorted as soon as it arrives, usually in about a second.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;New mail only, or everything.&lt;/strong&gt; When you set up channels, choose whether to sort just new mail or the mail already in your Inbox too. &lt;strong&gt;Sort Mail Again…&lt;/strong&gt; does it later.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Roder is part of the app.&lt;/strong&gt; ChatGPT models are now asked from inside RumoMail instead of through a separate program. That is quicker, and each request is much smaller. Your sign-in carries over.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A tidier sidebar.&lt;/strong&gt; Click a section&amp;#x27;s name to fold it. Channels has a settings cog, and clicking the channel you are in returns to All Mail.&lt;/li&gt;
 &lt;/ul&gt;
 &lt;h4&gt;Install&lt;/h4&gt;
 &lt;p&gt;Download RumoMail-0.5.0.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later.&lt;/p&gt;
@@ -35,9 +35,9 @@
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <description>&lt;h3&gt;RumoMail 0.4.0&lt;/h3&gt;
 &lt;ul&gt;
-&lt;li&gt;**Channels.** The sidebar sorts your Inbox into rooms such as #general and #newsletters. Make your own, add a few conversations, and similar mail follows as it arrives. Sorting uses `gpt-6-luna` through your own AI account.&lt;/li&gt;
-&lt;li&gt;**AI without installing anything.** Roder 0.7.51 now comes inside RumoMail on Apple silicon. Press ⌘J and choose *Sign in with ChatGPT*. If you already use Roder, your sign-in and settings carry over; a Roder path set in Settings still wins.&lt;/li&gt;
-&lt;li&gt;**Long links no longer push a message past the edge.** Mail that prints a full link, as sign-in emails often do, now wraps to the window. Copying the link still gives it whole.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Channels.&lt;/strong&gt; The sidebar sorts your Inbox into rooms such as #general and #newsletters. Make your own, add a few conversations, and similar mail follows as it arrives. Sorting uses &lt;code&gt;gpt-6-luna&lt;/code&gt; through your own AI account.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;AI without installing anything.&lt;/strong&gt; Roder 0.7.51 now comes inside RumoMail on Apple silicon. Press ⌘J and choose &lt;em&gt;Sign in with ChatGPT&lt;/em&gt;. If you already use Roder, your sign-in and settings carry over; a Roder path set in Settings still wins.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Long links no longer push a message past the edge.&lt;/strong&gt; Mail that prints a full link, as sign-in emails often do, now wraps to the window. Copying the link still gives it whole.&lt;/li&gt;
 &lt;/ul&gt;
 &lt;p&gt;The download is about 40 MB larger because of the built-in Roder.&lt;/p&gt;
 &lt;h4&gt;Install&lt;/h4&gt;
@@ -260,7 +260,7 @@
       <description>&lt;h3&gt;Romail 0.2.1&lt;/h3&gt;
 &lt;h4&gt;New&lt;/h4&gt;
 &lt;ul&gt;
-&lt;li&gt;**Model picker** in Settings › Assistant — a searchable list of every model Roder can use, grouped by provider with the ones you&amp;#x27;re signed in to first. Each model shows its context size and whether it supports reasoning. Type to filter (`op55` finds Opus 5.5), use the arrow keys and Enter to pick, or enter your own model reference.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Model picker&lt;/strong&gt; in Settings › Assistant — a searchable list of every model Roder can use, grouped by provider with the ones you&amp;#x27;re signed in to first. Each model shows its context size and whether it supports reasoning. Type to filter (&lt;code&gt;op55&lt;/code&gt; finds Opus 5.5), use the arrow keys and Enter to pick, or enter your own model reference.&lt;/li&gt;
 &lt;/ul&gt;
 &lt;h4&gt;Install&lt;/h4&gt;
 &lt;p&gt;Download Romail-0.2.1.dmg, open it and drag Romail to Applications. Requires macOS 14 or later.&lt;/p&gt;
@@ -280,11 +280,11 @@
       <description>&lt;h3&gt;Romail 0.2.0&lt;/h3&gt;
 &lt;h4&gt;New&lt;/h4&gt;
 &lt;ul&gt;
-&lt;li&gt;**Canvas** — a daily briefing page written by Roder: what needs you, what can wait, and everything it did on your behalf, with undo. It can act on your mail (archive, label, trash) and run shell commands in its own workspace.&lt;/li&gt;
-&lt;li&gt;**Profile pictures** in the conversation list, the reader and the contact card (looked up and cached; turn the list&amp;#x27;s off in Settings › General).&lt;/li&gt;
-&lt;li&gt;**VIP senders** always notify you. **Block** on the contact card sends a sender&amp;#x27;s mail to Trash on every account, with Undo.&lt;/li&gt;
-&lt;li&gt;**Links show where they really go** — tracking redirects (Google, Outlook SafeLinks, Proofpoint, LinkedIn, Slack and more) are unwrapped locally, labels stay on one line, and the link picker (`w`) can open the real destination.&lt;/li&gt;
-&lt;li&gt;**Smoother assistant** — answers flow in evenly with a soft fade and a breathing caret instead of arriving in bursts.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Canvas&lt;/strong&gt; — a daily briefing page written by Roder: what needs you, what can wait, and everything it did on your behalf, with undo. It can act on your mail (archive, label, trash) and run shell commands in its own workspace.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Profile pictures&lt;/strong&gt; in the conversation list, the reader and the contact card (looked up and cached; turn the list&amp;#x27;s off in Settings › General).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;VIP senders&lt;/strong&gt; always notify you. &lt;strong&gt;Block&lt;/strong&gt; on the contact card sends a sender&amp;#x27;s mail to Trash on every account, with Undo.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Links show where they really go&lt;/strong&gt; — tracking redirects (Google, Outlook SafeLinks, Proofpoint, LinkedIn, Slack and more) are unwrapped locally, labels stay on one line, and the link picker (&lt;code&gt;w&lt;/code&gt;) can open the real destination.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Smoother assistant&lt;/strong&gt; — answers flow in evenly with a soft fade and a breathing caret instead of arriving in bursts.&lt;/li&gt;
 &lt;li&gt;Glass animations for the command palette, toasts and panels; easier-to-read HTML mail with inline images.&lt;/li&gt;
 &lt;li&gt;Native Windows build (preview).&lt;/li&gt;
 &lt;/ul&gt;
