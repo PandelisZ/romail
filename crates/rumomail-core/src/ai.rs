@@ -38,6 +38,54 @@ pub struct AiThread {
     pub people: Vec<crate::contacts::PersonContext>,
 }
 
+/// Longest summary: a tweet.
+pub const SUMMARY_MAX_CHARS: usize = 280;
+
+/// A model's summary as it is shown, whatever the model made of the rules:
+/// running text without list marks, headings or emphasis, no longer than
+/// [`SUMMARY_MAX_CHARS`]. Works on a part of an answer too.
+pub fn tidy_summary(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let line = line.trim_start_matches(['#', '>', '•', '–', ' ']);
+        let line = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .unwrap_or(line);
+        for word in line.replace("**", "").replace('`', "").split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+    }
+    let out = match out.get(..8) {
+        Some(label) if label.eq_ignore_ascii_case("summary:") => out[8..].trim_start().to_owned(),
+        _ => out,
+    };
+    // The whole sentences that fit, else the words that do.
+    let Some((end, _)) = out.char_indices().nth(SUMMARY_MAX_CHARS) else {
+        return out;
+    };
+    let fits = &out[..end];
+    let sentence = fits
+        .match_indices(['.', '!', '?'])
+        .map(|(at, _)| at + 1)
+        .rfind(|at| out[*at..].starts_with(' '))
+        .filter(|at| *at > end / 2);
+    match sentence {
+        Some(at) => out[..at].to_owned(),
+        None => {
+            let fits = fits
+                .trim_end_matches(|c: char| !c.is_whitespace())
+                .trim_end();
+            let fits = fits.trim_end_matches([',', ';', ':']);
+            format!("{fits}…")
+        }
+    }
+}
+
 /// One message of an [`AiThread`]. **Untrusted content.**
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiMessage {
@@ -102,8 +150,13 @@ pub enum RewriteStyle {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "task", rename_all = "snake_case")]
 pub enum AiTask {
-    /// Bullet-point summary of a thread. Output: [`AiOutput::Text`].
-    Summarize { thread: AiThread },
+    /// What `me` needs to know of a thread, in a sentence or two of at most
+    /// [`SUMMARY_MAX_CHARS`]. Output: [`AiOutput::Text`].
+    Summarize {
+        thread: AiThread,
+        #[serde(default)]
+        me: Address,
+    },
     /// Draft a reply to the last message. `me` is the replying account;
     /// `instructions` is the user's optional guidance ("decline politely").
     /// Output: [`AiOutput::Draft`] (body only; no subject).
@@ -395,6 +448,23 @@ pub trait AiEngine: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_is_running_text_no_longer_than_a_tweet() {
+        let tidy = tidy_summary;
+        assert_eq!(
+            tidy("Summary: Mara needs the **final** logo by Friday."),
+            "Mara needs the final logo by Friday."
+        );
+        assert_eq!(tidy("- One thing.\n* Another.\n\n"), "One thing. Another.");
+        assert_eq!(tidy("It costs - 5 euros."), "It costs - 5 euros.");
+        let sentence = "The meeting is on Tuesday at ten in the big room. ";
+        let long = tidy(&sentence.repeat(20));
+        assert!(long.ends_with("room.") && long.chars().count() <= SUMMARY_MAX_CHARS);
+        let endless = tidy(&"größer ".repeat(100));
+        assert!(endless.ends_with("größer…") && endless.chars().count() <= SUMMARY_MAX_CHARS);
+        assert_eq!(tidy(" \n\n"), "");
+    }
 
     #[test]
     fn ai_thread_deserializes_without_people() {

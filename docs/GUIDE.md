@@ -81,6 +81,12 @@ A Roder you already use shares its sign-in and settings in `~/.roder`. A build w
 (or `RUMOMAIL_AI_MODEL`) to pick a model. `cmd-j` opens the panel; without
 Roder it explains what is missing.
 
+`cmd-shift-s` summarizes the open conversation: where it stands and what is
+left for you to do, in a sentence or two and never more than 280 characters.
+With ChatGPT or an OpenAI key it asks GPT-6.1 Terra, with Claude or an
+Anthropic key Claude Sonnet 5.6, because they are quick. If your account does
+not have that model, or you use another provider, your own model writes it.
+
 Mail is untrusted input. RumoMail runs `roder exec` in an empty temporary
 directory with approvals denied and no bypass mode, and passes mail text
 inside delimiters that mark it as data. One-time codes are redacted before

@@ -2,8 +2,8 @@
 //!
 //! [`Summaries`] is one shared entity (a GPUI global) that runs the requests
 //! and remembers the answers. [`SummaryBanner`] is the view of the summary
-//! of the open thread: a card that streams the text in, with refresh and
-//! dismiss. It renders nothing while the open thread has no summary, so it
+//! of the open thread: a sentence or two in a strip that fills as they come
+//! in, with refresh and dismiss. It renders nothing while the open thread has no summary, so it
 //! can sit permanently **at the top of the reader**; the AI panel mounts the
 //! same view at the top of its own column.
 
@@ -16,12 +16,15 @@ use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::Accessible as _;
 use crate::ui::components::{Icon, IconButton, IconName};
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, Global, Subscription, Window, div,
-    prelude::*, px,
+    App, AppContext as _, Context, Entity, Global, Pixels, Subscription, Window, div, prelude::*,
+    px,
 };
 use rumomail_core::ThreadKey;
-use rumomail_core::ai::{AiEvent, AiOutput, AiRequest, AiStatus, AiTask};
+use rumomail_core::ai::{AiEvent, AiOutput, AiRequest, AiStatus, AiTask, tidy_summary};
 use std::collections::HashMap;
+
+/// Line height of the text; the icons are centred on the first line.
+const LINE: Pixels = px(20.);
 
 /// Summaries kept in memory; the oldest are dropped beyond this.
 const MAX_KEPT: usize = 48;
@@ -127,6 +130,7 @@ impl Summaries {
         self.set(&key, AiRunState::Running, String::new());
         let mailbox = self.mailbox.read(cx);
         let (service, ai) = (mailbox.service(), mailbox.ai());
+        let me = context::me(mailbox.account(key.account_id));
         let guard = context::code_guard(cx);
         let profile = crate::ui::learn::profile(cx);
         let prepare_key = key.clone();
@@ -137,7 +141,7 @@ impl Summaries {
             move || {
                 let detail = service.load_thread(&prepare_key)?;
                 let thread = ai_thread(service.as_ref(), &detail, guard.as_ref());
-                Ok(AiRequest::new(AiTask::Summarize { thread }).with_profile(profile))
+                Ok(AiRequest::new(AiTask::Summarize { thread, me }).with_profile(profile))
             },
             move |this: &mut Self, event, cx| this.on_event(&event_key, event, cx),
         );
@@ -271,6 +275,8 @@ impl Render for SummaryBanner {
             return div();
         };
         let running = entry.state.is_running();
+        // Also while it comes in: no list marks that vanish at the end.
+        let text = tidy_summary(&entry.text);
         let (note, note_color) = match &entry.state {
             AiRunState::Running if entry.text.is_empty() => (
                 Some("Reading the conversation…".to_owned()),
@@ -287,90 +293,70 @@ impl Render for SummaryBanner {
                 .a11y(
                     "thread-summary",
                     gpui::Role::Note,
-                    match (&note, entry.text.is_empty()) {
+                    match (&note, text.is_empty()) {
                         (Some(note), true) => format!("Summary: {note}"),
-                        (Some(note), false) => format!("Summary: {} {note}", entry.text),
-                        (None, _) => format!("Summary: {}", entry.text),
+                        (Some(note), false) => format!("Summary: {text} {note}"),
+                        (None, _) => format!("Summary: {text}"),
                     },
                 )
                 .flex()
-                .flex_col()
-                .gap(space::S1_5)
-                .p(space::S3)
+                .items_start()
+                .gap(space::S2)
+                .py(space::S2)
+                .px(space::S3)
                 .rounded(radius::LG)
-                .border_1()
-                .border_color(theme.border)
                 .bg(theme.accent_subtle)
+                .text_size(text::BASE)
+                .line_height(LINE)
+                .child(
+                    div().flex().flex_none().items_center().h(LINE).child(
+                        Icon::new(IconName::Sparkles)
+                            .size(px(13.))
+                            .color(theme.accent),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.text)
+                        .when(!text.is_empty(), |el| el.child(text))
+                        .when_some(note, |el, note| {
+                            el.child(div().text_color(note_color).child(note))
+                        }),
+                )
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
-                        .justify_between()
-                        .gap(space::S2)
+                        .h(LINE)
+                        .gap(space::S0_5)
+                        .when(!running, |el| {
+                            el.child(
+                                IconButton::new("summary-refresh", IconName::Refresh)
+                                    .small()
+                                    .tooltip("Summarize again", Some(&display_keys("cmd-shift-s")))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let key = refresh_key.clone();
+                                        this.summaries.update(cx, |summaries, cx| {
+                                            summaries.summarize(key, cx);
+                                        });
+                                    })),
+                            )
+                        })
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S1_5)
-                                .child(
-                                    Icon::new(IconName::Sparkles)
-                                        .size(px(13.))
-                                        .color(theme.accent),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(text::SM)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(if running { "Summarizing…" } else { "Summary" }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S0_5)
-                                .when(!running, |el| {
-                                    el.child(
-                                        IconButton::new("summary-refresh", IconName::Refresh)
-                                            .small()
-                                            .tooltip(
-                                                "Summarize again",
-                                                Some(&display_keys("cmd-shift-s")),
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let key = refresh_key.clone();
-                                                this.summaries.update(cx, |summaries, cx| {
-                                                    summaries.summarize(key, cx);
-                                                });
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    IconButton::new("summary-dismiss", IconName::Close)
-                                        .small()
-                                        .tooltip(if running { "Stop" } else { "Hide" }, None)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let key = dismiss_key.clone();
-                                            this.summaries.update(cx, |summaries, cx| {
-                                                summaries.dismiss(&key, cx);
-                                            });
-                                        })),
-                                ),
+                            IconButton::new("summary-dismiss", IconName::Close)
+                                .small()
+                                .tooltip(if running { "Stop" } else { "Hide" }, None)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let key = dismiss_key.clone();
+                                    this.summaries.update(cx, |summaries, cx| {
+                                        summaries.dismiss(&key, cx);
+                                    });
+                                })),
                         ),
-                )
-                .when(!entry.text.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(text::BASE)
-                            .line_height(px(20.))
-                            .text_color(theme.text)
-                            .child(super::markdown::render(&entry.text, cx)),
-                    )
-                })
-                .when_some(note, |el, note| {
-                    el.child(div().text_size(text::SM).text_color(note_color).child(note))
-                }),
+                ),
         )
     }
 }

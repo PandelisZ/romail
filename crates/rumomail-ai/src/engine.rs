@@ -24,6 +24,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+const MODEL_REJECTED: &str = "Roder rejected the selected model";
+
+/// Whether a request failed because this account cannot use the model.
+fn model_refused(why: &str) -> bool {
+    why.contains(MODEL_REJECTED) || why.starts_with(claude::MODEL_REJECTED)
+}
 const NO_CLAUDE: &str = "Claude Code was not found on this computer. Install it from \
                          https://claude.com/claude-code, or choose another AI.";
 /// How long `roder --version` / `roder auth status` may take.
@@ -353,16 +359,30 @@ impl Inner {
         &self,
         request: &AiRequest,
         cancel: &CancelToken,
-        emit: impl FnMut(AiEvent),
+        mut emit: impl FnMut(AiEvent),
     ) -> AiEvent {
         let prompt = prompt::build_request(request);
-        let (outcome, _) = self.run_raw(
-            &prompt,
-            request.model.as_deref(),
-            request.reasoning.as_deref(),
-            cancel,
-            emit,
-        );
+        let (model, reasoning) = (request.model.as_deref(), request.reasoning.as_deref());
+        let quick = match request.task {
+            AiTask::Summarize { .. } if model.is_none() => {
+                let provider = self.provider(None);
+                crate::models::summary_model(provider.as_deref().unwrap_or(SIGN_IN_PROVIDER))
+            }
+            _ => None,
+        };
+        let mut outcome = None;
+        if let Some(quick) = quick {
+            let (done, _) = self.run_raw(&prompt, Some(&quick), Some("none"), cancel, &mut emit);
+            // Not in this account's plan: the user's own model then.
+            outcome = match done {
+                RawOutcome::Failed(why) if model_refused(&why) => None,
+                done => Some(done),
+            };
+        }
+        let outcome = match outcome {
+            Some(outcome) => outcome,
+            None => self.run_raw(&prompt, model, reasoning, cancel, emit).0,
+        };
         match outcome {
             RawOutcome::Answer(text) => finish(&request.task, &text),
             RawOutcome::Cancelled => AiEvent::Cancelled,
@@ -886,12 +906,12 @@ fn friendly_error(message: &str) -> String {
         )
     } else if lower.contains("model")
         && (lower.contains("not supported")
+            || lower.contains("does not exist")
+            || lower.contains("not have access")
             || lower.contains("invalid --model")
             || lower.contains("unknown model"))
     {
-        format!(
-            "Roder rejected the selected model. Check the AI model in Settings. (Roder said: {message})"
-        )
+        format!("{MODEL_REJECTED}. Check the AI model in Settings. (Roder said: {message})")
     } else if lower.contains("rate limit") || lower.contains("429") || lower.contains("quota") {
         format!(
             "The AI provider is rate-limiting requests. Wait a moment and try again. (Roder said: {message})"

@@ -3307,14 +3307,13 @@ fn thread_gist(thread: &AiThread) -> (String, String) {
 
 fn canned_output(task: &AiTask) -> AiOutput {
     match task {
-        AiTask::Summarize { thread } => {
+        AiTask::Summarize { thread, .. } => {
             let (people, last) = thread_gist(thread);
             AiOutput::Text {
                 text: format!(
-                    "- Conversation \"{}\" between {} ({} messages).\n- Latest message: {}\n- (Demo summary: the real one comes from Roder.)",
+                    "{} wrote about \"{}\": {} (A demo summary: the real one comes from your AI.)",
+                    if people.is_empty() { "Nobody" } else { &people },
                     thread.subject,
-                    if people.is_empty() { "nobody" } else { &people },
-                    thread.messages.len(),
                     if last.is_empty() { "(empty)" } else { &last },
                 ),
             }
@@ -4404,6 +4403,7 @@ mod tests {
         let stream = ai
             .start(AiRequest::new(AiTask::Summarize {
                 thread: thread.clone(),
+                me: Address::default(),
             }))
             .unwrap();
         let mut events = Vec::new();

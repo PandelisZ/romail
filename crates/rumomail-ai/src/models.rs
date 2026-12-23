@@ -511,6 +511,18 @@ pub fn sorter_for(provider: &str) -> String {
     }
 }
 
+/// The model that writes summaries for someone who uses `provider`, asked
+/// without reasoning: as good at it as the provider's best and much quicker.
+/// `None`: the user's own model.
+pub fn summary_model(provider: &str) -> Option<String> {
+    let id = match provider {
+        "codex" | "openai" => "gpt-6.1-terra",
+        "claude-code" | "anthropic" => "claude-sonnet-5-6",
+        _ => return None,
+    };
+    Some(reference(DEFAULT_BACKEND, provider, id))
+}
+
 /// What the sorter is called where the user agrees to it: model and company.
 pub fn sorter_name(reference: Option<&str>) -> (&'static str, &'static str) {
     match reference.and_then(parse_reference) {

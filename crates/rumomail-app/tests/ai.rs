@@ -60,7 +60,7 @@ fn the_summary_streams_into_the_card_and_can_be_stopped(cx: &mut TestAppContext)
         AiRunState::Running
     );
     let held = ai.last_held();
-    let AiTask::Summarize { thread: sent } = &held.request.task else {
+    let AiTask::Summarize { thread: sent, .. } = &held.request.task else {
         panic!("expected a summarize task, got {:?}", held.request.task);
     };
     assert_eq!(sent.subject, thread.subject);

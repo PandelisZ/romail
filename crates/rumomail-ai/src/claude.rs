@@ -362,6 +362,8 @@ fn tool(block: &Value) -> Option<String> {
         .map(|kind| block["name"].as_str().unwrap_or(kind).to_owned())
 }
 
+pub(crate) const MODEL_REJECTED: &str = "Claude Code cannot use the selected model";
+
 fn friendly(message: &str) -> String {
     let message: String = message
         .chars()
@@ -379,6 +381,8 @@ fn friendly(message: &str) -> String {
         signed_out()
     } else if lower.contains("limit") || lower.contains("429") {
         format!("Claude is limiting requests. Wait a moment and try again. (It said: {message})")
+    } else if lower.contains("issue with the selected model") {
+        format!("{MODEL_REJECTED}. Check the AI model in Settings. (It said: {message})")
     } else if message.trim().is_empty() {
         "Claude Code stopped without an answer. Try again.".into()
     } else {
@@ -445,6 +449,15 @@ mod tests {
             );
             assert!(matches!(end(reply), RawOutcome::Failed(m) if m.starts_with("Blocked")));
         }
+    }
+
+    #[test]
+    fn a_model_the_account_lacks_is_told_apart() {
+        // As Claude Code words it.
+        let said = "There's an issue with the selected model (claude-nope-9). It may not exist \
+                    or you may not have access to it. Run --model to pick a different model.";
+        assert!(friendly(said).starts_with(MODEL_REJECTED));
+        assert!(!friendly("Something else").starts_with(MODEL_REJECTED));
     }
 
     #[test]
