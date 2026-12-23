@@ -6,6 +6,28 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.5.0</title>
+      <pubDate>Wed, 23 Dec 2026 02:21:52 GMT</pubDate>
+      <sparkle:version>178</sparkle:version>
+      <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;ul&gt;
+&lt;li&gt;**Channels learn from you.** Move mail into a channel and RumoMail works out what you mean by it, then sorts new mail the same way. **Edit Channel…** shows what it learned.&lt;/li&gt;
+&lt;li&gt;**Better, faster sorting.** The sorter now reads the text of a message, once you agree, instead of only its first line. New mail is sorted as soon as it arrives, usually in about a second.&lt;/li&gt;
+&lt;li&gt;**New mail only, or everything.** When you set up channels, choose whether to sort just new mail or the mail already in your Inbox too. **Sort Mail Again…** does it later.&lt;/li&gt;
+&lt;li&gt;**Roder is part of the app.** ChatGPT models are now asked from inside RumoMail instead of through a separate program. That is quicker, and each request is much smaller. Your sign-in carries over.&lt;/li&gt;
+&lt;li&gt;**A tidier sidebar.** Click a section&amp;#x27;s name to fold it. Channels has a settings cog, and clicking the channel you are in returns to All Mail.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.5.0.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later.&lt;/p&gt;
+&lt;p&gt;RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;1679e696f9ce66b00da9e6e6ab1c2501dcda5fe183e4a585670001faa56b9c45  RumoMail-0.5.0.zip&lt;/p&gt;
+&lt;p&gt;950cac2b4445f0cbb6abc96957c28f479bb9623ea2d665ce1d8d88af07b8cb50  RumoMail-0.5.0.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.5.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.5.0/RumoMail-0.5.0.zip" length="67500647" type="application/octet-stream" sparkle:edSignature="dKnRBp5J0krTprG+yIvLMkBmRvI2Q7JnbrUeOTubK6HSNIZXF5RC5jObWQgxWDPw6bwJmjuifkjlpYXqmsZNDg==" />
+    </item>
+    <item>
       <title>Version 0.4.0</title>
       <pubDate>Tue, 22 Dec 2026 15:48:15 GMT</pubDate>
       <sparkle:version>174</sparkle:version>
