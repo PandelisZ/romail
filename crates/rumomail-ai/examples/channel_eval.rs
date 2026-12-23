@@ -38,6 +38,8 @@ struct Run {
     /// Mails per request.
     #[serde(default = "one")]
     batch: usize,
+    /// Another `roder` than the installed one.
+    roder: Option<std::path::PathBuf>,
     /// Requests at the same time.
     #[serde(default = "one")]
     at_once: usize,
@@ -111,6 +113,7 @@ fn call(run: &Run, prompt: &str, mails: usize) -> (Call, Option<String>) {
     let engine = RoderEngine::new(AiConfig {
         enabled: true,
         timeout_secs: 900,
+        roder_path: run.roder.clone(),
         ..AiConfig::default()
     });
     let start = Instant::now();

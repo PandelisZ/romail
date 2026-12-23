@@ -2,7 +2,7 @@
 //!
 //! One thread runs `rumomail_learn::channels::sort_batch` until every recent
 //! Inbox conversation is in a channel, then sleeps until mail or channels
-//! change. A failure (Roder missing, signed out, offline) is kept as
+//! change. New mail is sorted at once. A failure (Roder missing, signed out, offline) is kept as
 //! [`ChannelSorter::problem`] for the sidebar and tried again later: after a
 //! minute, then less and less often, or at once with [`ChannelSorter::retry`].
 
@@ -21,8 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Mail arrives in bursts: wait this long to sort it together.
-const DEBOUNCE: Duration = Duration::from_millis(1500);
 /// How much is sorted for a user RumoMail 0.4.0 asked, who chose neither all
 /// existing mail nor new mail only.
 const UNASKED_WINDOW: usize = 200;
@@ -124,14 +122,15 @@ impl ChannelSorter {
                 return;
             }
             match wake {
-                Ok(Wake::Changed) => {
-                    due = due.or_else(|| Some(Instant::now() + DEBOUNCE));
-                    continue;
-                }
-                Ok(Wake::Now) => {}
+                // After a failure, new mail waits for the next try.
+                Ok(Wake::Changed) if due.is_some() => continue,
+                Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
+            // One pass sees everything that changed until now. Mail that comes
+            // while it runs is sorted together in the next.
+            while rx.try_recv().is_ok() {}
             due = match self.sort() {
                 Ok(()) => {
                     failures = 0;
