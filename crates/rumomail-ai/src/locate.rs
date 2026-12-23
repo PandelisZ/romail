@@ -66,6 +66,44 @@ pub fn find_roder_in(
         .find(|candidate| is_executable(candidate))
 }
 
+/// A command line program of the user's: on the `PATH`, or where the usual
+/// installers put it.
+pub(crate) fn find_program(
+    name: &str,
+    path: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let on_path = path.map(std::env::split_paths).into_iter().flatten();
+    let in_home = home.into_iter().flat_map(|home| {
+        // The newest Node first, as far as names tell.
+        let mut node: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|version| version.path().join("bin"))
+            .collect();
+        node.sort();
+        [
+            ".local/bin",
+            ".claude/local",
+            ".npm-global/bin",
+            ".bun/bin",
+            ".volta/bin",
+        ]
+        .map(|dir| home.join(dir))
+        .into_iter()
+        .chain(node.into_iter().rev())
+    });
+    let shared = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    on_path
+        .chain(in_home)
+        .chain(shared)
+        // A relative entry would run whatever is in the current folder.
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
 fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;

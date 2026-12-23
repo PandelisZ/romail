@@ -43,7 +43,8 @@ pub mod summary;
 pub use run::AiRunState;
 
 use crate::keymap::{
-    AiCancel, Cancel, OpenSelected, SelectNext, SelectPrev, context as kctx, display_keys,
+    AiCancel, Cancel, ConnectAssistant, OpenSelected, SelectNext, SelectPrev, context as kctx,
+    display_keys,
 };
 use crate::state::{AppState, Mailbox, MailboxEvent};
 use crate::theme::{Theme, radius, space, text};
@@ -122,14 +123,23 @@ pub fn unavailable_reason(status: &AiStatus) -> Option<(&'static str, String)> {
         )),
         AiStatus::Unavailable { message } => {
             let lower = message.to_lowercase();
+            let claude = lower.contains("claude");
             let headline =
                 if lower.contains("sign") || lower.contains("auth") || lower.contains("log in") {
-                    "Roder is not signed in"
+                    if claude {
+                        "Claude Code is not signed in"
+                    } else {
+                        "Roder is not signed in"
+                    }
                 } else if lower.contains("install")
                     || lower.contains("not found")
                     || lower.contains("path")
                 {
-                    "Roder is not installed"
+                    if claude {
+                        "Claude Code is not installed"
+                    } else {
+                        "Roder is not installed"
+                    }
                 } else {
                     "The assistant is unavailable"
                 };
@@ -953,10 +963,9 @@ impl AiPanel {
         let theme = Theme::get(cx).clone();
         let (headline, detail) = unavailable_reason(status)?;
         let help = match status {
-            AiStatus::Unavailable { .. } => Some(
-                "RumoMail uses Roder (roder.sh) on this Mac for its AI features. Mail works \
-                 without it.",
-            ),
+            AiStatus::Unavailable { .. } => {
+                Some("Use your Claude or ChatGPT account, or an API key. Mail works without it.")
+            }
             _ => None,
         };
         Some(
@@ -1026,6 +1035,13 @@ impl AiPanel {
                                 .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
                             )
                         })
+                        .child(
+                            Button::new("ai-connect", "Choose your AI…")
+                                .small()
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ConnectAssistant), cx);
+                                }),
+                        )
                         .child(
                             Button::new(
                                 "ai-check-again",
@@ -1632,6 +1648,10 @@ mod tests {
             (
                 "Not signed in, run `roder auth login codex`",
                 "Roder is not signed in",
+            ),
+            (
+                "Claude Code is not signed in. Choose it again.",
+                "Claude Code is not signed in",
             ),
             ("roder exited with status 3", "The assistant is unavailable"),
         ];

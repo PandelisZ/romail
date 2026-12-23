@@ -179,6 +179,7 @@ pub enum RowId {
     /// The model picker filled from Roder (A21): opens a searchable list;
     /// `AiModel` is the reference as text.
     AiModelChoice,
+    AiConnect,
     AiRecheck,
     // ---- canvas agent (A21) ----
     CanvasEnabled,

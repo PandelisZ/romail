@@ -44,6 +44,7 @@ use crate::theme::{Theme, radius, space, text};
 use crate::ui::a11y::{self, Announcer};
 use crate::ui::accounts::AddAccountFlow;
 use crate::ui::ai_panel::{AiCommand, AiPanel};
+use crate::ui::assistant_setup::AssistantSetup;
 use crate::ui::canvas::{CanvasView, CanvasViewEvent};
 use crate::ui::channels::{ChannelDialog, Purpose};
 use crate::ui::command_palette::CommandPalette;
@@ -227,6 +228,8 @@ pub enum OverlayKind {
     QuickPrompt,
     /// Set up, make, edit or delete a channel (`ui::channels`).
     Channel,
+    /// Choose the AI RumoMail uses (`ui::assistant_setup`).
+    Assistant,
 }
 
 struct ActiveOverlay {
@@ -246,6 +249,7 @@ pub struct Shell {
     reader: Entity<Reader>,
     ai_panel: Entity<AiPanel>,
     onboarding: Entity<Onboarding>,
+    had_accounts: bool,
     sidebar_split: Entity<SplitState>,
     list_split: Entity<SplitState>,
     ai_split: Entity<SplitState>,
@@ -303,7 +307,7 @@ impl Shell {
         let thread_list = cx.new(ThreadList::new);
         let reader = cx.new(Reader::new);
         let ai_panel = cx.new(|cx| AiPanel::new(window, cx));
-        let onboarding = cx.new(Onboarding::new);
+        let onboarding = cx.new(|cx| Onboarding::new(window, cx));
 
         let split = |size: Option<f32>, default: gpui::Pixels, min: f32, max: f32| {
             SplitState::new(size.map_or(default, px), px(min), px(max))
@@ -408,6 +412,7 @@ impl Shell {
             reader,
             ai_panel,
             onboarding,
+            had_accounts: false,
             sidebar_split,
             list_split,
             ai_split,
@@ -887,6 +892,17 @@ impl Shell {
         let view = cx.new(|cx| ChannelDialog::new(purpose, window, cx));
         self.open_overlay(
             OverlayKind::Channel,
+            ModalPlacement::Center,
+            view,
+            window,
+            cx,
+        );
+    }
+
+    pub fn open_assistant_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| AssistantSetup::new(true, window, cx));
+        self.open_overlay(
+            OverlayKind::Assistant,
             ModalPlacement::Center,
             view,
             window,
@@ -1479,13 +1495,20 @@ impl Shell {
         // The last account went away while a mail pane had focus: move focus
         // to the onboarding screen so keys still have somewhere to go.
         if !self.has_accounts(cx) && self.overlay.is_none() {
-            let onboarding = self.onboarding.focus_handle(cx);
-            if !onboarding.is_focused(window) {
-                window.focus(&onboarding, cx);
+            let onboarding = self.onboarding.read(cx);
+            if !onboarding.has_focus(window, cx) {
+                window.focus(&onboarding.focus_handle(cx), cx);
             }
-        } else if self.has_accounts(cx) && self.onboarding.focus_handle(cx).is_focused(window) {
+        } else if self.has_accounts(cx) && self.onboarding.read(cx).has_focus(window, cx) {
             window.focus(&self.thread_list.focus_handle(cx), cx);
         }
+        // The first account: the welcome gives way to its mail.
+        let accounts = !self.mailbox.read(cx).accounts().is_empty();
+        if accounts && !std::mem::replace(&mut self.had_accounts, accounts) {
+            self.onboarding
+                .update(cx, |onboarding, cx| onboarding.leave(cx));
+        }
+        self.had_accounts = accounts;
         cx.notify();
     }
 
@@ -1906,6 +1929,7 @@ impl Shell {
                     .size_full()
                     .flex()
                     .flex_col()
+                    .bg(theme.background)
                     .child(crate::ui::chrome::header_row("onboarding-titlebar", cx))
                     .child(div().flex_1().min_h_0().child(self.onboarding.clone()))
                     .into_any_element()
@@ -2125,6 +2149,11 @@ impl Render for Shell {
             space::S3
         };
         let body = self.render_body(&shown, window, cx);
+        // Paint only: the mail under it can be used at once.
+        let leaving = self.onboarding.read(cx).is_leaving(cx).then(|| {
+            self.onboarding
+                .update(cx, |onboarding, cx| onboarding.render_leaving(window, cx))
+        });
         // The show / hide sidebar button, pinned beside the traffic lights
         // over whatever pane tops the window there (drawn after the panes,
         // so it is above them).
@@ -2194,6 +2223,9 @@ impl Render for Shell {
                 });
             }))
             .on_action(cx.listener(|this, _: &km::AddAccount, window, cx| {
+                if crate::integration::ui::backend(cx).is_some_and(|b| b.add_demo_accounts()) {
+                    return;
+                }
                 this.open_add_account(window, cx);
             }))
             // ---- composing ----
@@ -2375,6 +2407,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &km::MoveToChannel, window, cx| {
                 this.redirect_to_list(Box::new(km::MoveToChannel), window, cx);
             }))
+            .on_action(cx.listener(|this, _: &km::ConnectAssistant, window, cx| {
+                this.open_assistant_setup(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &km::NewChannel, window, cx| {
                 let purpose = if AppState::get(cx).config.channels.enabled {
                     Purpose::New
@@ -2500,6 +2535,7 @@ impl Render for Shell {
                     .child(body)
                     .children(sidebar_toggle),
             )
+            .children(leaving)
             .child(self.announcer.clone())
             .children(overlay)
             // The contact sheet: above any overlay (it opens from the

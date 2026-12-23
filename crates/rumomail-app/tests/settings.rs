@@ -4,15 +4,19 @@
 
 mod hang_guard;
 use gpui::{
-    AnyView, Context, Entity, Focusable, TestAppContext, VisualTestContext, Window, div,
+    AnyView, Context, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, Window, div,
     prelude::*, px,
 };
+use rumomail_ai::connect::Assistant;
 use rumomail_app::app::{self, LaunchOptions};
 use rumomail_app::demo::{DemoAi, DemoProvider};
+use rumomail_app::integration::connect::{self, Scripted};
 use rumomail_app::keymap;
 use rumomail_app::state::{AppState, Services};
 use rumomail_app::theme::{Theme, ThemeMode};
 use rumomail_app::ui::accounts::{self, AddAccountFlow, FlowState};
+use rumomail_app::ui::assistant_setup::Choice;
+use rumomail_app::ui::onboarding::{Onboarding, Step};
 use rumomail_app::ui::settings::prefs::{self, Density, McpHooks};
 use rumomail_app::ui::settings::rows::{Control, Row, RowId};
 use rumomail_app::ui::settings::{Page, Settings};
@@ -1097,9 +1101,9 @@ fn onboarding_leads_to_the_app_password_form(cx: &mut TestAppContext) {
     keys(cx, "right right right left");
     assert_eq!(overlay(&shell, cx), None);
 
-    // Enter adds an account: the address and app password form, with no
-    // OAuth client asked for.
-    keys(cx, "enter");
+    // Enter goes on, then adds an account: the address and app password
+    // form, with no OAuth client asked for.
+    keys(cx, "enter enter");
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::AddAccount));
     assert!(!config(cx).google.is_configured());
     assert!(!data_dir.join("config.toml").exists(), "nothing was saved");
@@ -1111,27 +1115,209 @@ fn onboarding_leads_to_the_app_password_form(cx: &mut TestAppContext) {
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::Settings));
 }
 
-#[gpui::test]
-fn the_onboarding_pages_turn_and_stop_at_the_ends(cx: &mut TestAppContext) {
-    use rumomail_app::ui::onboarding::{Onboarding, Step};
-    let provider = DemoProvider::empty();
-    install(&provider, cx, |_| {});
+fn open_onboarding(
+    connect: Scripted,
+    cx: &mut TestAppContext,
+) -> (Entity<Onboarding>, &mut VisualTestContext) {
+    install(&DemoProvider::empty(), cx, |config| {
+        config.ai.enabled = true
+    });
+    cx.update(|cx| connect::install(Arc::new(connect), cx));
     hang_guard::arm();
-    let (screen, cx) = cx.add_window_view(|_, cx| Onboarding::new(cx));
+    let (screen, cx) = cx.add_window_view(Onboarding::new);
     cx.update(|window, cx| window.focus(&screen.focus_handle(cx), cx));
     cx.run_until_parked();
-    let step = |cx: &mut VisualTestContext| screen.read_with(cx, |screen, _| screen.step());
-    assert_eq!(step(cx), Step::Welcome);
-    keys(cx, "left");
-    assert_eq!(step(cx), Step::Welcome);
+    (screen, cx)
+}
+
+fn step(screen: &Entity<Onboarding>, cx: &mut VisualTestContext) -> Step {
+    screen.read_with(cx, |screen, _| screen.step())
+}
+
+fn connected(screen: &Entity<Onboarding>, cx: &mut VisualTestContext) -> bool {
+    screen.read_with(cx, |screen, cx| {
+        screen.assistant().read(cx).connected().is_some()
+    })
+}
+
+#[gpui::test]
+fn the_onboarding_pages_turn_and_stop_at_the_ends(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(Scripted::default(), cx);
+    let before = config(cx);
+    for (key, expected) in [
+        ("left", Step::Welcome),
+        ("right", Step::Assistant),
+        // No channels without an AI to sort the mail.
+        ("tab", Step::Keyboard),
+        ("l", Step::Connect),
+        ("right", Step::Connect),
+        ("shift-tab", Step::Keyboard),
+        ("h", Step::Assistant),
+        ("left", Step::Welcome),
+    ] {
+        keys(cx, key);
+        assert_eq!(step(&screen, cx), expected, "after {key}");
+    }
+    let after = config(cx);
+    assert_eq!(after.ai, before.ai, "looking around changes nothing");
+    assert_eq!(after.channels, before.channels);
+}
+
+#[gpui::test]
+fn a_found_assistant_is_connected_with_enter_and_offers_channels(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(Scripted::default(), cx);
+    keys(cx, "enter");
+    keys(cx, "enter");
+    cx.run_until_parked();
+    assert!(connected(&screen, cx));
+    assert_eq!(step(&screen, cx), Step::Assistant, "its answer is shown");
+    let it = config(cx);
+    assert!(it.ai.enabled);
+    assert!(it.ai.model.is_some_and(|model| model.contains("claude")));
+
+    keys(cx, "enter");
+    assert_eq!(step(&screen, cx), Step::Channels);
+    assert!(!config(cx).channels.enabled, "nothing is sorted unasked");
+    // Up from "Not now": all of the Inbox, then new mail only.
+    keys(cx, "up");
+    let it = config(cx).channels;
+    assert!(it.enabled && it.read_text && it.since.is_none());
+    keys(cx, "up");
+    let it = config(cx).channels;
+    assert!(it.enabled && it.since.is_some());
+    keys(cx, "down down");
+    assert!(!config(cx).channels.enabled);
+    keys(cx, "enter");
+    assert_eq!(step(&screen, cx), Step::Keyboard);
+}
+
+#[gpui::test]
+fn an_assistant_that_fails_says_so_and_changes_nothing(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(
+        Scripted {
+            error: Some("The browser was closed.".into()),
+            ..Scripted::default()
+        },
+        cx,
+    );
+    let before = config(cx);
+    keys(cx, "enter");
+    keys(cx, "enter");
+    cx.run_until_parked();
+    assert!(!connected(&screen, cx));
+    let error = screen.read_with(cx, |screen, cx| {
+        screen.assistant().read(cx).error().map(|it| it.to_string())
+    });
+    assert!(error.is_some_and(|it| it.contains("The browser was closed.")));
+    assert_eq!(config(cx).ai, before.ai);
+    // And one can still go on.
     keys(cx, "right");
-    assert_eq!(step(cx), Step::Connect);
-    keys(cx, "tab");
-    assert_eq!(step(cx), Step::Keyboard);
-    keys(cx, "right");
-    assert_eq!(step(cx), Step::Keyboard);
-    keys(cx, "shift-tab h");
-    assert_eq!(step(cx), Step::Welcome);
+    assert_eq!(step(&screen, cx), Step::Keyboard);
+}
+
+#[gpui::test]
+fn a_sign_in_that_has_ended_leads_to_the_browser(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(
+        Scripted {
+            error: Some("Claude Code is not signed in.".into()),
+            ..Scripted::default()
+        },
+        cx,
+    );
+    let ready = |cx: &mut VisualTestContext| {
+        screen.read_with(cx, |screen, cx| {
+            let found = screen.assistant().read(cx).cards();
+            let claude = found.into_iter().find(|card| card.title == "Claude");
+            claude.map(|card| card.choice)
+        })
+    };
+    keys(cx, "enter");
+    let choice = |ready| {
+        Some(Choice::Account {
+            which: Assistant::Claude,
+            ready,
+        })
+    };
+    assert_eq!(ready(cx), choice(true));
+    keys(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(ready(cx), choice(false));
+    assert!(!connected(&screen, cx));
+}
+
+#[gpui::test]
+fn typing_an_api_key_turns_no_pages(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(Scripted::default(), cx);
+    keys(cx, "enter");
+    keys(cx, "down down enter");
+    cx.run_until_parked();
+    let form = |cx: &mut VisualTestContext| {
+        screen.read_with(cx, |screen, cx| {
+            screen.assistant().read(cx).form().is_some()
+        })
+    };
+    assert!(form(cx), "the third card asks for a key");
+    // Letters that turn pages elsewhere.
+    cx.simulate_input("hlj-key");
+    assert_eq!(step(&screen, cx), Step::Assistant);
+    assert!(form(cx));
+    keys(cx, "enter");
+    cx.run_until_parked();
+    assert!(connected(&screen, cx));
+    let saved = config(cx);
+    assert!(saved.ai.model.is_some_and(|model| model.contains("gemini")));
+    keys(cx, "enter");
+    assert_eq!(step(&screen, cx), Step::Channels, "the keyboard is back");
+}
+
+#[gpui::test]
+fn going_without_ai_turns_it_off(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(Scripted::default(), cx);
+    keys(cx, "enter");
+    settle(cx);
+    let at = cx
+        .debug_bounds("onboarding-no-ai-label")
+        .expect("Go without AI")
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    assert!(!config(cx).ai.enabled);
+    assert_eq!(step(&screen, cx), Step::Keyboard);
+}
+
+/// Let every animation of the screen run out.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..400 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        if !cx.update(|window, cx| {
+            let asked = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            asked > 0
+        }) {
+            return;
+        }
+    }
+    panic!("the screen never comes to rest");
+}
+
+#[gpui::test]
+fn every_page_comes_to_rest(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(Scripted::default(), cx);
+    settle(cx);
+    keys(cx, "enter");
+    settle(cx);
+    keys(cx, "enter");
+    cx.run_until_parked();
+    settle(cx);
+    for expected in [Step::Channels, Step::Keyboard, Step::Connect] {
+        keys(cx, "enter");
+        assert_eq!(step(&screen, cx), expected);
+        if expected == Step::Keyboard {
+            keys(cx, "j s e e e e");
+            assert_eq!(step(&screen, cx), expected, "practising stays here");
+        }
+        settle(cx);
+    }
 }
 
 // ---------------------------------------------------------------------------

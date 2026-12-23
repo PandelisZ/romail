@@ -1690,6 +1690,9 @@ impl Settings {
             (R::AiModel, V::Text(model)) => self.config(cx, |c| {
                 c.ai.model = Some(model.trim().to_owned()).filter(|m| !m.is_empty());
             }),
+            (R::AiConnect, V::Press) => {
+                window.dispatch_action(Box::new(crate::keymap::ConnectAssistant), cx);
+            }
             (R::AiRecheck, V::Press) => {
                 self.recheck_ai(cx);
                 self.load_roder_info(true, cx);

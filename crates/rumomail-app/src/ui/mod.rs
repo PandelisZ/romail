@@ -23,6 +23,7 @@
 pub mod a11y;
 pub mod accounts;
 pub mod ai_panel;
+pub mod assistant_setup;
 pub mod block;
 pub mod canvas;
 pub mod channels;

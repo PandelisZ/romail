@@ -12,6 +12,7 @@
 
 use super::shortcut_hints::{self, Placement};
 use super::{ClickHandler, Icon, IconName, KeyHint, tooltip};
+use crate::brand::Provider;
 use crate::theme::{Theme, radius, space, text};
 use gpui::{
     Action, App, ClickEvent, ElementId, FontWeight, IntoElement, RenderOnce, Role, SharedString,
@@ -45,6 +46,7 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
+    provider: Option<Provider>,
     style: ButtonStyle,
     size: ButtonSize,
     key: Option<SharedString>,
@@ -62,6 +64,7 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: None,
+            provider: None,
             style: ButtonStyle::default(),
             size: ButtonSize::default(),
             key: None,
@@ -94,6 +97,11 @@ impl Button {
     /// Leading icon.
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// Leading mark of the AI provider the button is for.
+    pub fn provider(mut self, provider: Option<Provider>) -> Self {
+        self.provider = provider;
         self
     }
     /// Trailing shortcut, in display form (`⌘↵`).
@@ -241,6 +249,9 @@ impl RenderOnce for Button {
             })
             // Icon, label and key hint share the button's centre line
             // (alignment rule): each is its own flex item, centred.
+            .when_some(self.provider, |el, provider| {
+                el.child(provider.mark(icon_size, theme))
+            })
             .when_some(self.icon, |el, icon| {
                 el.child(
                     div()

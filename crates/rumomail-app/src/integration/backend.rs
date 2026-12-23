@@ -119,6 +119,8 @@ pub struct DemoOptions {
     /// Deliver a sign-in code mail this long after the accounts are ready
     /// (shows the one-time-code flow without a second machine).
     pub code_after: Option<Duration>,
+    /// Start without accounts; they come with [`Backend::add_demo_accounts`].
+    pub first_run: bool,
 }
 
 impl DemoOptions {
@@ -689,7 +691,14 @@ pub struct Backend {
     secret_stores: Option<(Arc<dyn TokenStore>, Arc<dyn SecretStore>)>,
     started: AtomicBool,
     ready: AtomicBool,
+    /// A demo's first run waits here for its accounts.
+    first_run: parking_lot::Mutex<Option<FirstRun>>,
 }
+
+type FirstRun = (
+    std::sync::mpsc::Sender<()>,
+    Option<std::sync::mpsc::Receiver<()>>,
+);
 
 impl Backend {
     /// Open the database and build every handle. No network, no threads:
@@ -708,7 +717,7 @@ impl Backend {
         parts: impl FnOnce(&AppConfig) -> BackendParts,
     ) -> Result<Backend> {
         config.demo = true;
-        config.channels.enabled = true;
+        config.channels.enabled = !options.first_run;
         config.channels.read_text = true;
         let threads = options.thread_count(rumomail_core::config::env::var);
         let demo = Demo::start(threads, options.code_after)?;
@@ -727,7 +736,12 @@ impl Backend {
         let _ = std::fs::remove_dir_all(config.paths.memory_dir());
         let mut parts = parts(&config);
         parts.imap_trust = demo.imap.trust();
-        Self::open_with_demo(config, parts, Some(Arc::new(demo)))
+        let backend = Self::open_with_demo(config, parts, Some(Arc::new(demo)))?;
+        if options.first_run {
+            let (accounts, waiting) = std::sync::mpsc::channel();
+            *backend.first_run.lock() = Some((accounts, Some(waiting)));
+        }
+        Ok(backend)
     }
 
     fn open_with_demo(
@@ -819,6 +833,7 @@ impl Backend {
             secret_stores,
             started: AtomicBool::new(false),
             ready: AtomicBool::new(false),
+            first_run: parking_lot::Mutex::new(None),
         })
     }
 
@@ -857,6 +872,10 @@ impl Backend {
         // before the engine's schedule can start a briefing.
         self.mcp.apply();
         if let Some(demo) = &self.demo {
+            let waiting = self.first_run.lock().as_mut().and_then(|it| it.1.take());
+            if let Some(waiting) = waiting {
+                let _ = waiting.recv();
+            }
             demo.sign_in_all(&self.service)?;
             self.link_demo_shared_labels();
             demo.seed_features(&self.service);
@@ -909,6 +928,7 @@ impl Backend {
                 return;
             }
         };
+        self.load_ai_key(&self.config().ai);
         let mut read = 0usize;
         let mut refused = 0usize;
         let mut note = |result: Result<bool>| match result {
@@ -937,6 +957,34 @@ impl Backend {
             );
         }
         tracing::info!(read, refused, "keychain: secrets read at launch");
+    }
+
+    /// The API key of the AI chosen in `config`, if it uses one.
+    fn load_ai_key(&self, config: &AiConfig) {
+        if let Some((_, secrets)) = &self.secret_stores
+            && let Err(error) = rumomail_ai::connect::load_key(config, secrets.as_ref())
+        {
+            tracing::warn!(%error, "keychain: the AI key could not be read");
+        }
+    }
+
+    /// The accounts of a demo that started without them. `false` anywhere
+    /// else, and once they were asked for.
+    pub fn add_demo_accounts(&self) -> bool {
+        self.first_run
+            .lock()
+            .take()
+            .is_some_and(|(accounts, _)| accounts.send(()).is_ok())
+    }
+
+    /// What the "connect your AI" screens use.
+    pub fn connect(&self) -> Arc<dyn super::connect::Connect> {
+        match &self.secret_stores {
+            Some((_, secrets)) => Arc::new(super::connect::Native {
+                secrets: secrets.clone(),
+            }),
+            None => Arc::new(super::connect::Scripted::demo()),
+        }
     }
 
     fn wait_settled(&self, limit: Duration) {
@@ -1033,6 +1081,10 @@ impl Backend {
     /// account is in the middle of its first download. Automation
     /// (`--keys`, `--screenshot`) waits for this so it acts on a full list.
     pub fn is_settled(&self) -> bool {
+        // A first run has nothing to wait for but the user.
+        if self.first_run.lock().is_some() {
+            return true;
+        }
         use rumomail_core::SyncPhase;
         if !self.ready.load(Ordering::SeqCst) {
             return false;
@@ -1063,6 +1115,7 @@ impl Backend {
             current.demo = demo;
         }
         self.service.reconfigure(config);
+        self.load_ai_key(&config.ai);
         self.ai.reconfigure(&config.ai);
         self.learning.reconfigure();
         self.channels.retry();

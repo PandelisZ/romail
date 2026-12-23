@@ -43,7 +43,7 @@ Google Cloud project and give RumoMail its id and secret:
 4. *APIs & Services → Credentials → Create credentials → OAuth client ID*,
    application type **Desktop app**. Copy the client id and client secret.
 5. Give them to RumoMail in one of three ways:
-   - in the app: Settings (`cmd-,`) → Accounts, or the first-run screen;
+   - in the app: Settings (`cmd-,`) → Accounts, or *Advanced* in the add-account form;
    - in `~/Library/Application Support/Romail/config.toml`:
 
      ```toml
@@ -59,9 +59,23 @@ Google Cloud project and give RumoMail its id and secret:
 
 ## AI with Roder
 
-RumoMail.app comes with a [Roder](https://roder.sh) of its own (Apple silicon):
-press `cmd-j` and choose *Sign in with ChatGPT*. A Roder you already use shares
-its sign-in and settings in `~/.roder`. A build without one looks at
+The first-run screen, and later *Choose your AI…* in the command palette, in
+Settings › Assistant or in the assistant panel (`cmd-j`), connects one of:
+
+- **ChatGPT**, with your plan. If Codex is signed in on this computer that is
+  all it takes; otherwise you sign in through your browser.
+- **Claude**, through the Claude Code on this computer. RumoMail finds it and
+  its sign-in, and offers to sign in if there is none.
+- **Google Gemini**, **OpenAI**, **Anthropic**, **OpenRouter** or **xAI**, with
+  an API key. It is kept in the Keychain and handed only to the request that
+  needs it. The provider bills what you use.
+
+RumoMail says hello once to see that it answers, then uses it for the
+assistant and for sorting channels. The Canvas runs an agent that is never
+given an API key: with one, it keeps using ChatGPT if you are signed in there.
+
+RumoMail.app comes with a [Roder](https://roder.sh) of its own (Apple silicon).
+A Roder you already use shares its sign-in and settings in `~/.roder`. A build without one looks at
 `~/.local/bin/roder`, then on `$PATH`; set `[ai] roder_path` (or
 `RUMOMAIL_RODER_PATH`) to run another Roder, and `[ai] model`
 (or `RUMOMAIL_AI_MODEL`) to pick a model. `cmd-j` opens the panel; without
@@ -218,6 +232,8 @@ which also shows them. The essentials:
 cargo run --release -p rumomail-app -- --demo
 # or
 open dist/RumoMail.app --args --demo
+# from the welcome screen on; "Add your account" brings the sample accounts
+open dist/RumoMail.app --args --demo-first-run
 ```
 
 Demo mode starts a mock Gmail API server and a mock IMAP/SMTP server inside

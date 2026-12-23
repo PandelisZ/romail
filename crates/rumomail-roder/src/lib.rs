@@ -30,6 +30,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+pub mod codex;
+
 const BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 /// How often a running request looks whether it was cancelled.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
@@ -62,9 +64,10 @@ pub struct Ask<'a> {
     pub timeout: Duration,
 }
 
-/// Whether ChatGPT is signed in to.
+/// Whether ChatGPT is signed in to, by Roder's own sign-in or an adopted one
+/// ([`codex`]).
 pub fn signed_in() -> bool {
-    roder_codex_auth::Store::new().has_tokens()
+    codex::renew()
 }
 
 fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
@@ -186,6 +189,7 @@ async fn stream(
     usage: &mut Usage,
 ) -> anyhow::Result<String> {
     static TURN: AtomicU64 = AtomicU64::new(0);
+    codex::renew();
     let Some((token, account)) = roder_codex_auth::access_token().await? else {
         anyhow::bail!("codex auth is missing");
     };

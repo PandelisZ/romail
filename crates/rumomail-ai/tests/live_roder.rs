@@ -662,3 +662,27 @@ fn live_channels_are_sorted_by_the_text() {
     assert_eq!(answer["2"], "newsletters", "{text}");
     assert_eq!(answer["3"], "general", "{text}");
 }
+
+/// What the first run does with the accounts of this computer: find them,
+/// and hear a hello from each that is signed in.
+#[test]
+fn the_accounts_found_here_say_hello() {
+    use rumomail_ai::connect::{self, Assistant};
+    if !live() {
+        return;
+    }
+    let found = connect::find();
+    eprintln!("{found:?}");
+    let claude = found.claude.as_ref().is_some_and(|it| it.signed_in);
+    for (which, ready) in [
+        (Assistant::ChatGpt, found.chatgpt || found.codex_signed_in),
+        (Assistant::Claude, claude),
+    ] {
+        if ready {
+            let started = Instant::now();
+            let hello = connect::greet(which, &config(), &CancelToken::new());
+            eprintln!("{} in {:?}: {hello:?}", which.name(), started.elapsed());
+            assert!(hello.is_ok_and(|it| !it.trim().is_empty()));
+        }
+    }
+}

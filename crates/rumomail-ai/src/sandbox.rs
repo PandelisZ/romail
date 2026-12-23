@@ -313,6 +313,10 @@ impl Sandbox {
             restrict_dir(&dir)?;
         }
 
+        if options.roder_home.is_none() {
+            // Roder reads the ChatGPT sign-in from the folder itself.
+            rumomail_roder::codex::renew();
+        }
         let home = options.roder_home.clone().or_else(RoderHome::from_env);
         let user_config = home.as_ref().and_then(RoderHome::read_user_config);
         write_private(

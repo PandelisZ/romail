@@ -377,7 +377,7 @@ impl Mailbox {
         };
         // Start-up: the accounts were read while the window was being
         // created (`startup::prefetch`), so the first frame has them.
-        match crate::startup::take_accounts() {
+        match crate::startup::take_accounts(services.config.demo) {
             Some(first) => {
                 this.accounts = first.accounts;
                 this.labels = first.labels;

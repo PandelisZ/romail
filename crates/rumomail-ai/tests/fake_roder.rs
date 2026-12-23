@@ -387,11 +387,11 @@ fn model_selection_is_passed_through() {
     config.model = Some("roder/codex/configured".into());
     let engine = fake.engine_with(config);
     let mut request = summarize();
-    request.model = Some("roder/claude-code/haiku".into());
+    request.model = Some("roder/openrouter/haiku".into());
     engine.start(request).unwrap().wait().unwrap();
     let args = fake.read("args.txt");
     assert!(
-        args.contains("--model\nroder/claude-code/haiku\n-\n"),
+        args.contains("--model\nroder/openrouter/haiku\n-\n"),
         "{args}"
     );
 
@@ -650,7 +650,14 @@ fn missing_binary_is_reported_on_the_stream_and_in_status() {
         model: None,
         timeout_secs: 5,
     };
-    let engine = RoderEngine::new(config);
+    // Not this computer's own Roder, whatever it is set to.
+    let engine = RoderEngine::with_options(
+        config,
+        EngineOptions {
+            roder_home: Some(RoderHome::at(dir.path())),
+            ..EngineOptions::default()
+        },
+    );
     match engine.status() {
         AiStatus::Unavailable { message } => {
             assert!(

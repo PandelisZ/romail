@@ -23,6 +23,7 @@ pub mod avatars;
 pub mod backend;
 pub mod canvas;
 pub mod channels;
+pub mod connect;
 pub mod drafts;
 pub mod learning;
 pub mod mcp;

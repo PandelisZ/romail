@@ -208,15 +208,17 @@ pub fn take_prefs() -> Option<FirstPrefs> {
 }
 
 /// The prefetched accounts, once (and only when the read has finished).
-pub fn take_accounts() -> Option<FirstAccounts> {
-    // An empty cache (first run, demo mode) takes the ordinary path, with
-    // its loading state.
+///
+/// None at all is an answer too: the first run then starts with its own
+/// screen. Only a demo, whose accounts are on their way (`coming`), takes the
+/// ordinary path with its loading state.
+pub fn take_accounts(coming: bool) -> Option<FirstAccounts> {
     FIRST_LOAD
         .lock()
         .as_mut()?
         .accounts
         .take()
-        .filter(|first| !first.accounts.is_empty())
+        .filter(|first| !coming || !first.accounts.is_empty())
 }
 
 /// The prefetched first page, once, if it is for `query`.

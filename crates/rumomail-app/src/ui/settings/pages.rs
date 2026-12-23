@@ -1385,6 +1385,8 @@ impl Settings {
             ),
             Row::toggle(RowId::AiEnabled, "Use the assistant", config.ai.enabled),
             Row::info("Status", status),
+            Row::button(RowId::AiConnect, "Choose your AI…")
+                .help("ChatGPT, Claude, Gemini or an API key."),
             Row::menu(RowId::AiModelChoice, "Model", model, provider).help(model_help),
             Row::text(
                 RowId::AiModel,

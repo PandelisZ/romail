@@ -1,12 +1,14 @@
 //! [`RoderEngine`]: the [`AiEngine`] implementation.
 //!
 //! One request = one worker thread. A ChatGPT model is asked in this process,
-//! through `rumomail_roder`. For any other provider, or a Roder the user chose
+//! through `rumomail_roder`; a Claude Code model by [`crate::claude`]. For any other provider, or a Roder the user chose
 //! in Settings, the worker runs a sandboxed `roder exec --json` process (see
 //! [`crate::sandbox`]). The worker translates Roder's JSONL
 //! events into [`AiEvent`]s, enforces the tripwire, and always finishes the
 //! stream with exactly one terminal event.
 
+use crate::claude;
+use crate::connect;
 use crate::locate::{find_roder, login_command};
 use crate::parse::{self, ParseError};
 use crate::process::{self, Flow, RunEnd, RunSpec};
@@ -22,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+const NO_CLAUDE: &str = "Claude Code was not found on this computer. Install it from \
+                         https://claude.com/claude-code, or choose another AI.";
 /// How long `roder --version` / `roder auth status` may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Sandboxes older than this are leftovers of a killed process (the longest
@@ -273,6 +277,18 @@ impl Inner {
         if !self.config.enabled {
             return AiStatus::Disabled;
         }
+        if self.claude_model(None).is_some() {
+            let message = match claude::find() {
+                None => NO_CLAUDE.into(),
+                Some(program) if claude::signed_in(&program) => {
+                    return AiStatus::Available {
+                        version: rumomail_roder::VERSION.into(),
+                    };
+                }
+                Some(_) => claude::signed_out(),
+            };
+            return AiStatus::Unavailable { message };
+        }
         if self.linked_model(None).is_some() {
             let version = rumomail_roder::VERSION;
             return if rumomail_roder::signed_in() {
@@ -313,9 +329,9 @@ impl Inner {
         // Signed in? Only checkable for providers with a login flow;
         // API-key providers are verified by the first request.
         let home = self.roder_home();
-        let provider = home
-            .as_ref()
-            .and_then(RoderHome::configured_provider)
+        let provider = self
+            .provider(None)
+            .or_else(|| home.as_ref()?.configured_provider())
             .unwrap_or_else(|| "codex".to_string());
         if LOGIN_PROVIDERS.contains(&provider.as_str())
             && let Ok(out) = probe(&binary, &["auth", "status", &provider], home.as_ref())
@@ -354,25 +370,38 @@ impl Inner {
         }
     }
 
+    /// The model a request is for: its own, the one chosen in Settings, or
+    /// the one the user's Roder is set to.
+    fn reference(&self, model: Option<&str>) -> Option<String> {
+        model
+            .map(str::to_owned)
+            .or_else(|| self.config.model.clone())
+            .or_else(|| self.roder_home()?.model())
+    }
+
+    fn provider(&self, model: Option<&str>) -> Option<String> {
+        let reference = self.reference(model)?;
+        Some(crate::models::parse_reference(&reference)?.1.to_owned())
+    }
+
+    /// The model id, when Claude Code answers: never through Roder, which
+    /// would leave it its tools (see [`crate::claude`]).
+    fn claude_model(&self, model: Option<&str>) -> Option<String> {
+        let reference = self.reference(model)?;
+        let (_, provider, id) = crate::models::parse_reference(&reference)?;
+        (provider == claude::PROVIDER).then(|| id.to_owned())
+    }
+
     /// The model id, when the request goes through the Roder that is linked
     /// into the app: a ChatGPT model, and no other Roder chosen in Settings.
     fn linked_model(&self, model: Option<&str>) -> Option<String> {
         if self.config.roder_path.is_some() || self.options.roder_home.is_some() {
             return None;
         }
-        let user = RoderHome::from_env().and_then(|home| home.model());
-        let reference = model
-            .map(str::to_owned)
-            .or_else(|| self.config.model.clone())
-            .or(user)
-            .unwrap_or_else(|| {
-                let id = rumomail_roder::DEFAULT_MODEL;
-                crate::models::reference(
-                    crate::models::DEFAULT_BACKEND,
-                    rumomail_roder::PROVIDER,
-                    id,
-                )
-            });
+        let reference = self.reference(model).unwrap_or_else(|| {
+            let id = rumomail_roder::DEFAULT_MODEL;
+            crate::models::reference(crate::models::DEFAULT_BACKEND, rumomail_roder::PROVIDER, id)
+        });
         match crate::models::parse_reference(&reference)? {
             (crate::models::DEFAULT_BACKEND, rumomail_roder::PROVIDER, id) if id != "auto" => {
                 Some(id.to_owned())
@@ -430,6 +459,21 @@ impl Inner {
         if cancel.is_cancelled() {
             return (RawOutcome::Cancelled, none);
         }
+        if let Some(id) = self.claude_model(model) {
+            let Some(program) = claude::find() else {
+                return (RawOutcome::Failed(NO_CLAUDE.into()), none);
+            };
+            let (system, input) = prompt::split(prompt);
+            let ask = claude::Ask {
+                claude: &program,
+                model: &id,
+                system,
+                input,
+                reasoning,
+                timeout: self.timeout(),
+            };
+            return claude::ask(&ask, cancel, emit);
+        }
         if let Some(id) = self.linked_model(model) {
             return self.run_linked(prompt, &id, reasoning, cancel, emit);
         }
@@ -448,13 +492,18 @@ impl Inner {
                 return (RawOutcome::Failed(message), none);
             }
         };
+        let mut env = sandbox.env().to_vec();
+        // Only the key this request needs. It has no tools to read it with.
+        if let Some(provider) = self.provider(model) {
+            env.extend(connect::key_env(&provider));
+        }
         let model = model
             .map(str::to_string)
             .or_else(|| self.config.model.clone());
         let spec = RunSpec {
             program: binary,
             args: exec_args(model.as_deref()),
-            env: sandbox.env().to_vec(),
+            env,
             cwd: sandbox.work_dir(),
             stdin: prompt.to_string(),
             timeout: self.timeout(),
@@ -814,7 +863,17 @@ fn friendly_error(message: &str) -> String {
         .take(400)
         .collect();
     let lower = message.to_ascii_lowercase();
-    if lower.contains("auth is missing")
+    if [
+        "api key not valid",
+        "incorrect api key",
+        "invalid x-api-key",
+        "check openrouter_api_key",
+    ]
+    .iter()
+    .any(|sign| lower.contains(sign))
+    {
+        "The AI provider did not accept the API key. Enter it again in Settings.".into()
+    } else if lower.contains("auth is missing")
         || lower.contains("auth login")
         || lower.contains("not signed in")
         || lower.contains("signed out")

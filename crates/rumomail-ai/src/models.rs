@@ -500,6 +500,28 @@ pub fn load_catalog(roder: Option<&Path>, home: Option<&RoderHome>) -> Catalog {
     catalog
 }
 
+/// The model that sorts mail into channels for an AI chosen in RumoMail: the
+/// quick one of each provider.
+pub fn sorter_for(provider: &str) -> String {
+    match provider {
+        "claude-code" | "anthropic" => format!("roder/{provider}/claude-haiku-5-5"),
+        "gemini" => "roder/gemini/gemini-3.8-flash".into(),
+        "xai" | "supergrok" => format!("roder/{provider}/grok-4.7"),
+        other => channel_sorter_model(Some(other)),
+    }
+}
+
+/// What the sorter is called where the user agrees to it: model and company.
+pub fn sorter_name(reference: Option<&str>) -> (&'static str, &'static str) {
+    match reference.and_then(parse_reference) {
+        Some((_, "claude-code" | "anthropic", _)) => ("Claude Haiku 5.5", "Anthropic"),
+        Some((_, "gemini", _)) => ("Gemini 3.8 Flash", "Google"),
+        Some((_, "xai" | "supergrok", _)) => ("Grok 4.7", "xAI"),
+        Some((_, "openrouter", _)) => ("GPT-6 Luna", "OpenRouter"),
+        _ => ("GPT-6 Luna", "OpenAI"),
+    }
+}
+
 /// The model that sorts mail into channels: GPT-6 Luna, at the provider the
 /// user's Roder is set to when that one offers it, else at ChatGPT (codex).
 pub fn channel_sorter_model(provider: Option<&str>) -> String {
