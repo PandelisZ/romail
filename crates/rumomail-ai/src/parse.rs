@@ -38,7 +38,8 @@ pub fn parse_output(task: &AiTask, raw: &str) -> Result<AiOutput, ParseError> {
         | AiTask::Ask { .. }
         | AiTask::Heartbeat { .. }
         | AiTask::SuggestionFeedback { .. }
-        | AiTask::FileInChannels { .. } => Ok(AiOutput::Text {
+        | AiTask::FileInChannels { .. }
+        | AiTask::LearnChannels { .. } => Ok(AiOutput::Text {
             text: text.to_string(),
         }),
         AiTask::Rewrite { .. } => {

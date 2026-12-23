@@ -45,11 +45,29 @@ pub enum RoderEvent {
     /// The model tried to use a tool. `name` is the tool name if known.
     ToolActivity { name: String },
     /// The turn finished normally.
-    TurnCompleted,
+    TurnCompleted { usage: Usage },
     /// The turn failed; `message` is Roder's error text.
     TurnFailed { message: String },
     /// Valid JSON that carries nothing we need.
     Ignored,
+}
+
+/// Tokens one run used, as Roder counts them (Roder's own prompt included).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    /// The part of `input_tokens` the provider had cached.
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+fn parse_usage(usage: &Value) -> Usage {
+    let count = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0);
+    Usage {
+        input_tokens: count("input_tokens"),
+        cached_input_tokens: count("cached_input_tokens"),
+        output_tokens: count("output_tokens"),
+    }
 }
 
 /// Why a line could not be used.
@@ -73,7 +91,9 @@ pub fn parse_line(line: &str) -> Result<RoderEvent, ProtocolError> {
 
     Ok(match kind {
         "thread.started" | "turn.started" => RoderEvent::Started,
-        "turn.completed" => RoderEvent::TurnCompleted,
+        "turn.completed" => RoderEvent::TurnCompleted {
+            usage: obj.get("usage").map(parse_usage).unwrap_or_default(),
+        },
         "turn.failed" | "error" => RoderEvent::TurnFailed {
             message: error_message(obj.get("error").or_else(|| obj.get("message"))),
         },
@@ -215,7 +235,12 @@ mod tests {
         );
         assert_eq!(
             parse_line(r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#),
-            Ok(RoderEvent::TurnCompleted)
+            Ok(RoderEvent::TurnCompleted {
+                usage: Usage {
+                    input_tokens: 1,
+                    ..Usage::default()
+                }
+            })
         );
     }
 

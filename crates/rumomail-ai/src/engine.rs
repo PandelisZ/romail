@@ -1,7 +1,9 @@
 //! [`RoderEngine`]: the [`AiEngine`] implementation.
 //!
-//! One request = one worker thread = one sandboxed `roder exec --json`
-//! process (see [`crate::sandbox`]). The worker translates Roder's JSONL
+//! One request = one worker thread. A ChatGPT model is asked in this process,
+//! through `rumomail_roder`. For any other provider, or a Roder the user chose
+//! in Settings, the worker runs a sandboxed `roder exec --json` process (see
+//! [`crate::sandbox`]). The worker translates Roder's JSONL
 //! events into [`AiEvent`]s, enforces the tripwire, and always finishes the
 //! stream with exactly one terminal event.
 
@@ -9,7 +11,7 @@ use crate::locate::{find_roder, login_command};
 use crate::parse::{self, ParseError};
 use crate::process::{self, Flow, RunEnd, RunSpec};
 use crate::prompt;
-use crate::protocol::{self, Phase, RoderEvent};
+use crate::protocol::{self, Phase, RoderEvent, Usage};
 use crate::sandbox::{RoderHome, Sandbox, SandboxOptions, exec_args};
 use rumomail_core::ai::{
     AiEngine, AiEvent, AiOutput, AiRequest, AiStatus, AiStream, AiTask, AiThread, TriageSuggestion,
@@ -117,6 +119,9 @@ impl RoderEngine {
     /// keeps the tokens itself. Blocking until the user is done, cancels or
     /// five minutes pass.
     pub fn sign_in(config: &AiConfig, cancel: &CancelToken) -> std::result::Result<(), String> {
+        if config.roder_path.is_none() {
+            return rumomail_roder::sign_in(SIGN_IN_TIMEOUT, cancel);
+        }
         let binary = find_roder(config).ok_or("Roder was not found.")?;
         run_roder(
             &binary,
@@ -146,7 +151,19 @@ impl RoderEngine {
         cancel: &CancelToken,
         on_event: impl FnMut(AiEvent),
     ) -> RawOutcome {
-        self.inner.run_raw(prompt, model, None, cancel, on_event)
+        self.inner.run_raw(prompt, model, None, cancel, on_event).0
+    }
+
+    /// Run a prompt like [`Self::run_raw`] at a given reasoning effort, and
+    /// say how many tokens it took. For measuring prompts and models.
+    pub fn run_measured(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        reasoning: Option<&str>,
+        cancel: &CancelToken,
+    ) -> (RawOutcome, Usage) {
+        self.inner.run_raw(prompt, model, reasoning, cancel, |_| {})
     }
 
     /// Triage several threads with one model call. Blocking: call from a
@@ -171,8 +188,8 @@ impl RoderEngine {
                 "too many threads for one triage request (max {MAX_TRIAGE_BATCH})"
             )));
         }
-        let prompt = prompt::build_triage_batch(threads, labels, &prompt::new_nonce());
-        match self.inner.run_raw(&prompt, model, None, cancel, |_| {}) {
+        let prompt = prompt::build_triage_batch(threads, labels);
+        match self.inner.run_raw(&prompt, model, None, cancel, |_| {}).0 {
             RawOutcome::Answer(text) => parse::parse_triage_batch(&text, threads.len(), labels)
                 .map_err(|e| Error::Ai(e.to_string())),
             RawOutcome::Cancelled => Err(Error::Cancelled),
@@ -256,6 +273,18 @@ impl Inner {
         if !self.config.enabled {
             return AiStatus::Disabled;
         }
+        if self.linked_model(None).is_some() {
+            let version = rumomail_roder::VERSION;
+            return if rumomail_roder::signed_in() {
+                AiStatus::Available {
+                    version: version.into(),
+                }
+            } else {
+                AiStatus::Unavailable {
+                    message: linked_signed_out(),
+                }
+            };
+        }
         let Some(binary) = find_roder(&self.config) else {
             return AiStatus::Unavailable {
                 message: self.missing_binary_message(),
@@ -311,17 +340,82 @@ impl Inner {
         emit: impl FnMut(AiEvent),
     ) -> AiEvent {
         let prompt = prompt::build_request(request);
-        match self.run_raw(
+        let (outcome, _) = self.run_raw(
             &prompt,
             request.model.as_deref(),
             request.reasoning.as_deref(),
             cancel,
             emit,
-        ) {
+        );
+        match outcome {
             RawOutcome::Answer(text) => finish(&request.task, &text),
             RawOutcome::Cancelled => AiEvent::Cancelled,
             RawOutcome::Failed(message) => AiEvent::Failed { message },
         }
+    }
+
+    /// The model id, when the request goes through the Roder that is linked
+    /// into the app: a ChatGPT model, and no other Roder chosen in Settings.
+    fn linked_model(&self, model: Option<&str>) -> Option<String> {
+        if self.config.roder_path.is_some() || self.options.roder_home.is_some() {
+            return None;
+        }
+        let user = RoderHome::from_env().and_then(|home| home.model());
+        let reference = model
+            .map(str::to_owned)
+            .or_else(|| self.config.model.clone())
+            .or(user)
+            .unwrap_or_else(|| {
+                let id = rumomail_roder::DEFAULT_MODEL;
+                crate::models::reference(
+                    crate::models::DEFAULT_BACKEND,
+                    rumomail_roder::PROVIDER,
+                    id,
+                )
+            });
+        match crate::models::parse_reference(&reference)? {
+            (crate::models::DEFAULT_BACKEND, rumomail_roder::PROVIDER, id) if id != "auto" => {
+                Some(id.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn run_linked(
+        &self,
+        prompt: &str,
+        model: &str,
+        reasoning: Option<&str>,
+        cancel: &CancelToken,
+        mut emit: impl FnMut(AiEvent),
+    ) -> (RawOutcome, Usage) {
+        let (system, input) = prompt::split(prompt);
+        let own = RoderHome::from_env().and_then(|home| home.reasoning());
+        let ask = rumomail_roder::Ask {
+            model,
+            reasoning: reasoning.or(own.as_deref()),
+            system,
+            input,
+            timeout: self.timeout(),
+        };
+        emit(AiEvent::Started);
+        let (answer, usage) = rumomail_roder::ask(&ask, cancel, &mut |text| {
+            emit(AiEvent::Delta {
+                text: text.to_owned(),
+            });
+        });
+        let outcome = match answer {
+            Some(Ok(text)) => RawOutcome::Answer(text),
+            Some(Err(error)) if error.starts_with("Blocked:") => RawOutcome::Failed(error),
+            Some(Err(error)) => RawOutcome::Failed(friendly_error(&error)),
+            None => RawOutcome::Cancelled,
+        };
+        let usage = Usage {
+            input_tokens: usage.input,
+            cached_input_tokens: usage.cached,
+            output_tokens: usage.output,
+        };
+        (outcome, usage)
     }
 
     fn run_raw(
@@ -331,12 +425,16 @@ impl Inner {
         reasoning: Option<&str>,
         cancel: &CancelToken,
         mut emit: impl FnMut(AiEvent),
-    ) -> RawOutcome {
+    ) -> (RawOutcome, Usage) {
+        let none = Usage::default();
         if cancel.is_cancelled() {
-            return RawOutcome::Cancelled;
+            return (RawOutcome::Cancelled, none);
+        }
+        if let Some(id) = self.linked_model(model) {
+            return self.run_linked(prompt, &id, reasoning, cancel, emit);
         }
         let Some(binary) = find_roder(&self.config) else {
-            return RawOutcome::Failed(self.missing_binary_message());
+            return (RawOutcome::Failed(self.missing_binary_message()), none);
         };
         let sandbox = match Sandbox::create(&SandboxOptions {
             roder_home: self.options.roder_home.clone(),
@@ -346,9 +444,8 @@ impl Inner {
         }) {
             Ok(sandbox) => sandbox,
             Err(err) => {
-                return RawOutcome::Failed(format!(
-                    "could not prepare the AI sandbox directory: {err}"
-                ));
+                let message = format!("could not prepare the AI sandbox directory: {err}");
+                return (RawOutcome::Failed(message), none);
             }
         };
         let model = model
@@ -380,19 +477,18 @@ impl Inner {
         let stray = sandbox.work_dir_entries();
         drop(sandbox);
 
+        let usage = collector.usage;
         let outcome = collector.outcome(end, self.timeout());
         if !stray.is_empty() && !matches!(outcome, RawOutcome::Cancelled) {
             tracing::error!(
                 files = stray.len(),
                 "Roder created files in its sandbox working directory"
             );
-            return RawOutcome::Failed(
-                "Blocked: the AI process wrote files, which RumoMail does not allow. The answer \
-                 was discarded."
-                    .to_string(),
-            );
+            let message = "Blocked: the AI process wrote files, which RumoMail does not allow. \
+                           The answer was discarded.";
+            return (RawOutcome::Failed(message.to_owned()), usage);
         }
-        outcome
+        (outcome, usage)
     }
 }
 
@@ -532,6 +628,7 @@ struct Collector {
     /// Deltas of the answer message currently streaming.
     current: String,
     turn_completed: bool,
+    usage: Usage,
     turn_failed: Option<String>,
     violation: Option<String>,
     bad_lines: usize,
@@ -603,7 +700,10 @@ impl Collector {
                 self.violation = Some(name);
                 actions.push(Action::Violation);
             }
-            RoderEvent::TurnCompleted => self.turn_completed = true,
+            RoderEvent::TurnCompleted { usage } => {
+                self.turn_completed = true;
+                self.usage = usage;
+            }
             RoderEvent::TurnFailed { message } => self.turn_failed = Some(message),
         }
         actions
@@ -699,6 +799,14 @@ fn stderr_error(stderr: &str) -> Option<String> {
 }
 
 /// Map Roder's error text to something a mail user can act on.
+/// Names the command, which is how the app knows it can offer the sign-in.
+fn linked_signed_out() -> String {
+    format!(
+        "Roder is not signed in to ChatGPT. Sign in here, or run `roder auth login \
+         {SIGN_IN_PROVIDER}` in a terminal."
+    )
+}
+
 fn friendly_error(message: &str) -> String {
     let message: String = message
         .chars()
@@ -943,6 +1051,28 @@ mod tests {
         assert_eq!(stderr_error("warning: x\n\n"), None);
         assert!(friendly_error("HTTP 429 rate limit exceeded").contains("rate-limiting"));
         assert!(friendly_error("boom").starts_with("Roder reported an error: boom"));
+    }
+
+    #[test]
+    fn chatgpt_models_are_asked_in_process_and_others_by_the_roder_command() {
+        let engine = |path: Option<&str>| {
+            RoderEngine::new(AiConfig {
+                roder_path: path.map(PathBuf::from),
+                ..AiConfig::default()
+            })
+        };
+        let linked = |e: &RoderEngine, m: &str| e.inner.linked_model(Some(m));
+        let own = engine(None);
+        assert_eq!(
+            linked(&own, "roder/codex/gpt-6-luna").as_deref(),
+            Some("gpt-6-luna")
+        );
+        assert_eq!(linked(&own, "roder/openai/gpt-6-luna"), None);
+        assert_eq!(linked(&own, "roder/codex/auto"), None);
+        // The Roder chosen in Settings is the one that runs.
+        assert_eq!(linked(&engine(Some("/x")), "roder/codex/gpt-6-luna"), None);
+        // `rumomail_app::ui::ai_panel::can_sign_in` looks for this.
+        assert!(linked_signed_out().contains(&format!("auth login {SIGN_IN_PROVIDER}`")));
     }
 
     #[test]

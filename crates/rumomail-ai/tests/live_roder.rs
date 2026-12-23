@@ -610,3 +610,55 @@ fn live_app_server_lists_models() {
     assert!(!catalog.models.is_empty());
     assert!(catalog.default_model.is_some());
 }
+
+/// Channel sorting reads the text: the subjects say nothing, and one mail is
+/// as long as a mail may be.
+#[test]
+fn live_channels_are_sorted_by_the_text() {
+    if !live() {
+        return;
+    }
+    use rumomail_core::channels::{ChannelBrief, MailBrief, STARTERS, mail_text};
+    let mail = |from: &str, text: &str| MailBrief {
+        from: from.into(),
+        subject: "Hello".into(),
+        text: mail_text(text),
+        bulk: false,
+    };
+    let long = format!(
+        "This week in gardening, issue 41. {}",
+        "Prune roses in late winter, and feed the soil before the plant. ".repeat(3_000)
+    );
+    let mut request = AiRequest::new(AiTask::FileInChannels {
+        channels: STARTERS
+            .iter()
+            .map(|(name, about)| ChannelBrief {
+                name: (*name).into(),
+                description: (*about).into(),
+                learned: String::new(),
+                examples: vec![],
+            })
+            .collect(),
+        mail: vec![
+            mail(
+                "hello@shop.example",
+                "Thanks! Order 1182, two mugs. Total paid 24.00 EUR by card. Delivery on Friday.",
+            ),
+            mail("hello@garden.example", &long),
+            mail(
+                "Ada <ada@example.com>",
+                "Are you free for lunch on Tuesday? I would love to hear about the trip.",
+            ),
+        ],
+    });
+    request.model = Some("roder/codex/gpt-6-luna".into());
+    request.reasoning = Some("none".into());
+    let output = engine().start(request).unwrap().wait().unwrap();
+    let AiOutput::Text { text } = output else {
+        panic!("{output:?}");
+    };
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["1"], "receipts", "{text}");
+    assert_eq!(answer["2"], "newsletters", "{text}");
+    assert_eq!(answer["3"], "general", "{text}");
+}

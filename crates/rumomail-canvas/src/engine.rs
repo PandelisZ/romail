@@ -1213,7 +1213,7 @@ impl Inner {
             let mut state = self.state.lock();
             self.load_locked(&mut state, &info.doc)?
         };
-        let nonce = rumomail_ai::prompt::new_nonce();
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
         let now_label = self.now_label();
         let turn_prompt = match &info.kind {
             RunKind::Briefing { .. } => {

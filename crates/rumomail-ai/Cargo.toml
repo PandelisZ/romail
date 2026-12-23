@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rumomail-core.workspace = true
+rumomail-roder.workspace = true
 async-channel.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
@@ -21,4 +22,3 @@ toml.workspace = true
 libc = "0.2"
 thiserror.workspace = true
 tracing.workspace = true
-uuid.workspace = true

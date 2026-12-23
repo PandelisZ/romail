@@ -46,8 +46,8 @@
 //!
 //! ## Trust model in one paragraph
 //!
-//! Mail text is hostile input. It only ever appears between per-request
-//! nonce markers with an instruction not to obey it; the model is offered no
+//! Mail text is hostile input. It only ever appears between marker
+//! lines it cannot contain, with an instruction not to obey it; the model is offered no
 //! tools at all, approves nothing, and runs in an empty directory; any sign of
 //! tool use in the event stream kills the process and fails the request;
 //! and the answer is treated as untrusted text (validated JSON, a re-parsed

@@ -176,6 +176,13 @@ pub enum AiTask {
         channels: Vec<crate::channels::ChannelBrief>,
         mail: Vec<crate::channels::MailBrief>,
     },
+    /// **(Channels)** Say what the user means by each channel, from the mail
+    /// they put there (the examples, untrusted). The model answers one JSON
+    /// object (channel name to note) that `rumomail-learn` validates.
+    /// Output: [`AiOutput::Text`] (the raw answer).
+    LearnChannels {
+        channels: Vec<crate::channels::ChannelBrief>,
+    },
 }
 
 impl AiTask {
@@ -192,6 +199,7 @@ impl AiTask {
             AiTask::Heartbeat { .. } => "heartbeat",
             AiTask::SuggestionFeedback { .. } => "suggestion_feedback",
             AiTask::FileInChannels { .. } => "file_in_channels",
+            AiTask::LearnChannels { .. } => "learn_channels",
         }
     }
 }

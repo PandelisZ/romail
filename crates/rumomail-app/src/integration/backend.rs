@@ -709,6 +709,7 @@ impl Backend {
     ) -> Result<Backend> {
         config.demo = true;
         config.channels.enabled = true;
+        config.channels.read_text = true;
         let threads = options.thread_count(rumomail_core::config::env::var);
         let demo = Demo::start(threads, options.code_after)?;
         demo.mock.configure(&mut config);

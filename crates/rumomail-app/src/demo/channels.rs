@@ -21,6 +21,7 @@ impl Data {
             id: ChannelId(list.iter().map(|c| c.id.0).max().unwrap_or(0) + 1),
             name: name.to_owned(),
             description: description.to_owned(),
+            learned: String::new(),
             fallback: list.is_empty(),
             threads_total: 0,
             threads_unread: 0,
@@ -103,13 +104,20 @@ impl DemoProvider {
     }
 
     pub(super) fn remove_channel(&self, id: ChannelId) -> Vec<ChangeSet> {
+        {
+            let mut data = self.inner.data.lock();
+            data.channels.list.retain(|c| c.id != id || c.fallback);
+        }
+        self.unfile(|filed| filed.0 == id)
+    }
+
+    pub(super) fn unfile(&self, which: impl Fn(&(ChannelId, FiledBy)) -> bool) -> Vec<ChangeSet> {
         let mut data = self.inner.data.lock();
-        data.channels.list.retain(|c| c.id != id || c.fallback);
         let held: Vec<ThreadKey> = data
             .channels
             .filed
             .iter()
-            .filter(|(_, filed)| filed.0 == id)
+            .filter(|(_, filed)| which(filed))
             .map(|(key, _)| key.clone())
             .collect();
         for key in &held {

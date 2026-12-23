@@ -96,17 +96,29 @@ fn the_user_moves_mail_and_the_sorter_does_not() {
     );
     let (t1, t2) = (ThreadKey::new(a, "t1"), ThreadKey::new(a, "t2"));
     assert_eq!(
-        s.unfiled_threads(200, 10).unwrap(),
+        s.unfiled_threads(None, None, 10).unwrap(),
         [t2.clone(), t1.clone()]
     );
-    assert_eq!(s.unfiled_threads(1, 10).unwrap(), std::slice::from_ref(&t2));
+    assert_eq!(
+        s.unfiled_threads(None, Some(1), 10).unwrap(),
+        std::slice::from_ref(&t2)
+    );
     let general = channel(&s, "general").id;
     let trips = s.create_channel(&spec("# Trips")).unwrap();
     assert_eq!(trips.name, "trips");
 
     let file = |key: &ThreadKey, id, by| s.file_threads(&[(key.clone(), id)], by);
     file(&t1, general, FiledBy::Sorter).unwrap();
+    assert_eq!(s.channel_notes_due().unwrap(), None);
     file(&t1, trips.id, FiledBy::User).unwrap();
+    // The user filed something: the notes are due, once.
+    let upto = s.channel_notes_due().unwrap().expect("due");
+    s.save_channel_notes(&[(trips.id, "Hotels".into())], upto)
+        .unwrap();
+    assert_eq!(s.channel_notes_due().unwrap(), None);
+    assert_eq!(channel(&s, "trips").learned, "Hotels");
+    assert!(s.channel_left_alone(5).unwrap().is_empty());
+    assert_eq!(channel(&s, "general").learned, "");
     assert!(file(&t1, general, FiledBy::Sorter).unwrap().is_empty());
     assert_eq!(
         s.channels_of(&[t1.clone(), t2.clone()]).unwrap(),
@@ -119,7 +131,7 @@ fn the_user_moves_mail_and_the_sorter_does_not() {
 
     // Deleting a channel leaves its mail in the Inbox, to be sorted again.
     s.delete_channel(trips.id).unwrap();
-    assert_eq!(s.unfiled_threads(200, 10).unwrap(), [t2, t1.clone()]);
+    assert_eq!(s.unfiled_threads(None, None, 10).unwrap(), [t2, t1.clone()]);
     assert_eq!(
         s.count_threads(&ThreadQuery::inbox(AccountScope::All))
             .unwrap(),

@@ -126,6 +126,27 @@ impl RoderHome {
         let table: toml::Table = text.parse().ok()?;
         table.get("provider")?.as_str().map(str::to_string)
     }
+
+    fn setting(&self, key: &str) -> Option<String> {
+        let table: toml::Table = self.read_user_config()?.parse().ok()?;
+        table.get(key)?.as_str().map(str::to_owned)
+    }
+
+    /// The reference of the user's model, with the provider's in front when
+    /// the config names only the model.
+    pub fn model(&self) -> Option<String> {
+        let model = self.setting("model")?;
+        if crate::models::parse_reference(&model).is_some() {
+            return Some(model);
+        }
+        let provider = self.configured_provider()?;
+        Some(crate::models::reference("roder", &provider, &model))
+    }
+
+    /// The user's reasoning effort.
+    pub fn reasoning(&self) -> Option<String> {
+        self.setting("reasoning")
+    }
 }
 
 /// Build the hardened `config.toml` for the sandbox from the user's config

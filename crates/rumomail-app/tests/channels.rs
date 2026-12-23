@@ -30,6 +30,7 @@ fn open(
     let provider = DemoProvider::with_size(40);
     let mut services = Services::from_demo(&provider, DemoAi::instant());
     services.config.channels.enabled = enabled;
+    services.config.channels.read_text = enabled;
     if enabled {
         provider.service().ensure_starter_channels().unwrap();
     }
@@ -108,7 +109,9 @@ fn channels_are_off_until_the_user_sets_them_up(cx: &mut TestAppContext) {
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::Channel));
     keys(cx, "enter");
     assert_eq!(overlay(&shell, cx), None);
-    assert!(cx.read(|cx| AppState::get(cx).config.channels.enabled));
+    // New mail only, unless the user says otherwise.
+    let config = cx.read(|cx| AppState::get(cx).config.channels.clone());
+    assert!(config.enabled && config.read_text && config.since.is_some());
     assert_eq!(
         names(&shell, cx),
         [
@@ -119,6 +122,133 @@ fn channels_are_off_until_the_user_sets_them_up(cx: &mut TestAppContext) {
             "New"
         ]
     );
+}
+
+/// Who agreed to first lines only is asked before the text is sent; sorting
+/// existing mail again leaves what they moved themselves.
+#[gpui::test]
+fn existing_mail_can_be_sorted_again(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open(true, cx);
+    cx.update(|_, cx| {
+        rumomail_app::ui::settings::prefs::update_config(cx, |c| c.channels.read_text = false);
+    });
+    cx.run_until_parked();
+    let store = provider.store();
+    let query =
+        rumomail_core::query::ThreadQuery::new(AccountScope::All, MailboxView::label("INBOX"));
+    let page = store
+        .list_threads(&query, &rumomail_core::query::PageRequest::top(2))
+        .unwrap();
+    let id = store.list_channels(AccountScope::All).unwrap()[1].id;
+    let file = |ix: usize, by| {
+        let key = page.threads[ix].key.clone();
+        store.file_threads(&[(key.clone(), id)], by).unwrap();
+        key
+    };
+    let mine = file(0, FiledBy::User);
+    file(1, FiledBy::Sorter);
+
+    activate(
+        &shell,
+        |r| matches!(r, SidebarRow::ChannelNote(ChannelNote::ReadText)),
+        cx,
+    );
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Channel));
+    keys(cx, "down enter");
+    assert_eq!(overlay(&shell, cx), None);
+    let config = cx.read(|cx| AppState::get(cx).config.channels.clone());
+    assert!(config.read_text && config.since.is_none());
+    assert_eq!(listed(&provider, "newsletters"), [mine]);
+    assert!(!names(&shell, cx).contains(&"ReadText".to_owned()));
+}
+
+#[gpui::test]
+fn a_second_click_on_a_channel_goes_to_all_mail(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open(true, cx);
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let ix = sidebar.read_with(cx, |sidebar, cx| {
+        let rows = sidebar.rows(cx);
+        let mut rows = rows.iter().filter(|r| r.is_selectable());
+        rows.position(|r| matches!(r, SidebarRow::Channel { title, .. } if title == "general"))
+            .unwrap()
+    });
+    let selector: &'static str = format!("sidebar-entry-{ix}").leak();
+    let click = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(selector).expect("on screen").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx);
+    assert_eq!(title(&shell, cx), "#general");
+    // The keyboard only ever opens it.
+    keys(cx, "enter");
+    assert_eq!(title(&shell, cx), "#general");
+    click(cx);
+    assert_eq!(title(&shell, cx), "All Mail");
+    click(cx);
+    assert_eq!(title(&shell, cx), "#general");
+}
+
+#[gpui::test]
+fn sections_fold_and_the_channels_header_has_its_settings(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open(true, cx);
+    let sidebar = shell.read_with(cx, |shell, _| shell.sidebar().clone());
+    let header = |name: &'static str, cx: &mut VisualTestContext| {
+        activate(
+            &shell,
+            move |r| matches!(r, SidebarRow::Header { title, .. } if title == name),
+            cx,
+        )
+    };
+    let channels = names(&shell, cx);
+    let row = header("Channels", cx);
+    assert!(names(&shell, cx).is_empty());
+    assert!(cx.read(|cx| AppState::get(cx).config.sidebar.is_folded("Channels")));
+    let commands: Vec<Command> = sidebar.read_with(cx, |sidebar, cx| {
+        let entries = sidebar.menu_entries(&row, cx);
+        entries.into_iter().flatten().map(|e| e.command).collect()
+    });
+    assert_eq!(
+        commands,
+        [
+            Command::NewChannel,
+            Command::SortMail,
+            Command::TurnOffChannels
+        ]
+    );
+    header("Channels", cx);
+    assert_eq!(names(&shell, cx), channels);
+
+    // The mailbox on screen stays listed; `left` and `right` fold too.
+    let mailboxes = |cx: &mut VisualTestContext| {
+        let rows = sidebar.read_with(cx, |sidebar, cx| sidebar.rows(cx));
+        let of =
+            |r: &&SidebarRow| matches!(r, SidebarRow::Mailbox { .. } | SidebarRow::View { .. });
+        rows.iter().filter(of).count()
+    };
+    let all = mailboxes(cx);
+    header("Mailboxes", cx);
+    assert_eq!(mailboxes(cx), 1);
+    header("Mailboxes", cx);
+    assert_eq!(mailboxes(cx), all);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.focus_pane(Pane::Sidebar, window, cx)
+    });
+    cx.run_until_parked();
+    let inbox = sidebar.read_with(cx, |sidebar, cx| {
+        let rows = sidebar.rows(cx);
+        let mut rows = rows.iter().filter(|r| r.is_selectable());
+        rows.position(|r| matches!(r, SidebarRow::Mailbox { .. }))
+            .unwrap()
+    });
+    keys(cx, "home");
+    for _ in 0..inbox {
+        keys(cx, "down");
+    }
+    keys(cx, "left");
+    assert_eq!(mailboxes(cx), 1);
+    keys(cx, "right");
+    assert_eq!(mailboxes(cx), all);
 }
 
 #[gpui::test]
@@ -242,6 +372,7 @@ fn new_mail_is_sorted_as_it_arrives() {
     let model = Arc::new(Model::default());
     let config = app.backend.config.clone();
     config.write().channels.enabled = true;
+    config.write().channels.read_text = true;
     let sorter = Arc::new(ChannelSorter::new(
         app.backend.store.clone(),
         Arc::new(app.backend.service.clone()),
@@ -308,8 +439,11 @@ fn new_mail_is_sorted_as_it_arrives() {
     );
     assert!(sorted_into(&code, "general"));
     for request in model.seen.lock().iter() {
-        let AiTask::FileInChannels { mail, .. } = &request.task else {
-            panic!("{request:?}");
+        let mail = match &request.task {
+            AiTask::FileInChannels { mail, .. } => mail,
+            // After the user moved mail.
+            AiTask::LearnChannels { .. } => continue,
+            other => panic!("{other:?}"),
         };
         assert!(
             mail.iter()

@@ -396,17 +396,50 @@ pub trait MailStore: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
-    /// The unfiled threads among the newest `window` Inbox threads, newest
-    /// first, at most `limit`.
-    fn unfiled_threads(&self, window: usize, limit: usize) -> Result<Vec<ThreadKey>> {
-        let _ = (window, limit);
+    /// The unfiled threads among the newest `window` Inbox threads (`None` =
+    /// all) with mail since `since`, newest first, at most `limit`.
+    fn unfiled_threads(
+        &self,
+        since: Option<Timestamp>,
+        window: Option<usize>,
+        limit: usize,
+    ) -> Result<Vec<ThreadKey>> {
+        let _ = (since, window, limit);
         Ok(Vec::new())
+    }
+
+    /// Take everything the sorter filed out of its channel, so that it is
+    /// sorted again. What the user filed stays.
+    fn unfile_sorted(&self) -> Result<Vec<ChangeSet>> {
+        Err(Error::unimplemented("MailStore::unfile_sorted"))
+    }
+
+    /// When the user last filed mail in a channel, if the channels' notes
+    /// ([`Channel::learned`]) should be written again: some channel gained a
+    /// tenth of its mail (at least one) from the user since.
+    fn channel_notes_due(&self) -> Result<Option<Timestamp>> {
+        Ok(None)
+    }
+
+    /// Replace the notes of all channels with those given (none: empty).
+    /// `upto`: the filing they were written from, as
+    /// [`Self::channel_notes_due`] said.
+    fn save_channel_notes(&self, notes: &[(ChannelId, String)], upto: Timestamp) -> Result<()> {
+        let _ = (notes, upto);
+        Err(Error::unimplemented("MailStore::save_channel_notes"))
     }
 
     /// What the user filed in each channel themselves, newest first, at most
     /// `per_channel` each.
     fn channel_examples(&self, per_channel: usize) -> Result<Vec<ChannelExample>> {
         let _ = per_channel;
+        Ok(Vec::new())
+    }
+
+    /// The conversations the sorter filed and the user left there, newest
+    /// first.
+    fn channel_left_alone(&self, limit: usize) -> Result<Vec<ChannelExample>> {
+        let _ = limit;
         Ok(Vec::new())
     }
 
