@@ -86,6 +86,7 @@ jobs:
             bash -n "$script"
           done
           python3 -I -c "import ast; ast.parse(open('scripts/appcast/appcast.py').read())"
+          python3 scripts/appcast/test_appcast.py
 
   sparkle:
     name: vendored Sparkle matches upstream

@@ -255,7 +255,84 @@ pub const MARK_ASSET_PATH: &str = "brand/mark.svg";
 /// path. `None` for anything else, so the caller falls through to its own
 /// assets.
 pub fn asset(path: &str) -> Option<&'static [u8]> {
-    (path == MARK_ASSET_PATH).then_some(MARK_MONO_SVG.as_bytes())
+    if path == MARK_ASSET_PATH {
+        return Some(MARK_MONO_SVG.as_bytes());
+    }
+    Provider::ALL
+        .into_iter()
+        .find(|provider| provider.path() == path)
+        .map(Provider::svg)
+}
+
+// -------------------------------------------------------- other companies --
+
+/// The mark of an AI provider, for the card or button that connects it and
+/// nothing else (`assets/providers/README.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Provider {
+    Claude,
+    OpenAi,
+    Gemini,
+    Grok,
+    OpenRouter,
+}
+
+impl Provider {
+    pub const ALL: [Provider; 5] = [
+        Provider::Claude,
+        Provider::OpenAi,
+        Provider::Gemini,
+        Provider::Grok,
+        Provider::OpenRouter,
+    ];
+
+    /// The mark for a provider id of `rumomail_ai::connect`.
+    pub fn of(id: &str) -> Option<Provider> {
+        Some(match id {
+            "anthropic" | "claude-code" => Provider::Claude,
+            "openai" | "codex" => Provider::OpenAi,
+            "gemini" => Provider::Gemini,
+            "xai" | "supergrok" => Provider::Grok,
+            "openrouter" => Provider::OpenRouter,
+            _ => return None,
+        })
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Provider::Claude => "providers/claude.svg",
+            Provider::OpenAi => "providers/openai.svg",
+            Provider::Gemini => "providers/gemini.svg",
+            Provider::Grok => "providers/grok.svg",
+            Provider::OpenRouter => "providers/openrouter.svg",
+        }
+    }
+
+    fn svg(self) -> &'static [u8] {
+        match self {
+            Provider::Claude => asset!("providers/claude.svg"),
+            Provider::OpenAi => asset!("providers/openai.svg"),
+            Provider::Gemini => asset!("providers/gemini.svg"),
+            Provider::Grok => asset!("providers/grok.svg"),
+            Provider::OpenRouter => asset!("providers/openrouter.svg"),
+        }
+    }
+
+    /// The mark in its own colour; those that are black or white follow the
+    /// text.
+    pub fn mark(self, size: Pixels, theme: &crate::theme::Theme) -> gpui::Svg {
+        let color = match self {
+            Provider::Claude => gpui::rgb(0xd97757).into(),
+            Provider::Gemini => gpui::rgb(0x3186ff).into(),
+            Provider::OpenRouter => gpui::rgb(0x6566f1).into(),
+            Provider::OpenAi | Provider::Grok => theme.text,
+        };
+        gpui::svg()
+            .path(self.path())
+            .flex_none()
+            .size(size)
+            .text_color(color)
+    }
 }
 
 /// The colour mark (the closed orange envelope), vector, for 14 pt and up.
@@ -325,6 +402,45 @@ pub fn app_icon(dark: bool, points: f32, scale_factor: f32) -> Arc<Image> {
         (true, true) => asset!("app-icon/app-icon-dark-256.webp"),
     };
     shared(bytes, ImageFormat::WEBP)
+}
+
+// ---------------------------------------------------- the paper envelope --
+
+/// The app icon's envelope in layers, for the first run: cut from the same
+/// paper (`assets/scripts/onboarding-envelope.sh`). The same in both modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Envelope {
+    /// The inside, behind the letter.
+    Back,
+    /// The front, below the V.
+    Pocket,
+    /// The flap while it is shut.
+    Flap,
+    /// The flap's inner side, while it is open.
+    Lining,
+    /// What the shut flap throws on the pocket.
+    Shadow,
+}
+
+impl Envelope {
+    pub const ALL: [Envelope; 5] = [
+        Envelope::Back,
+        Envelope::Pocket,
+        Envelope::Flap,
+        Envelope::Lining,
+        Envelope::Shadow,
+    ];
+
+    pub fn image(self) -> Arc<Image> {
+        let bytes = match self {
+            Envelope::Back => asset!("onboarding/back.webp"),
+            Envelope::Pocket => asset!("onboarding/pocket.webp"),
+            Envelope::Flap => asset!("onboarding/flap.webp"),
+            Envelope::Lining => asset!("onboarding/lining.webp"),
+            Envelope::Shadow => asset!("onboarding/shadow.webp"),
+        };
+        shared(bytes, ImageFormat::WEBP)
+    }
 }
 
 // ------------------------------------------------------------------- cache --
@@ -399,6 +515,28 @@ mod tests {
                     "{} (dark: {dark}) is art on a transparent ground",
                     it.stem()
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_provider_has_its_own_mark() {
+        for provider in &rumomail_ai::connect::KEY_PROVIDERS {
+            let mark = Provider::of(provider.id).expect(provider.id);
+            let svg = std::str::from_utf8(asset(mark.path()).unwrap()).unwrap();
+            assert!(svg.starts_with("<svg"), "{mark:?}");
+        }
+        assert_eq!(Provider::of("someone-else"), None);
+    }
+
+    #[test]
+    fn every_layer_of_the_envelope_is_cut_out() {
+        for layer in Envelope::ALL {
+            let image = layer.image();
+            let (w, h) = decoded_size(&image);
+            assert!(w > h && w >= 280, "{layer:?}: {w} x {h}");
+            if layer != Envelope::Shadow {
+                assert!(has_transparent_and_opaque_pixels(&image), "{layer:?}");
             }
         }
     }

@@ -5,7 +5,9 @@
 //! re-parses with the shared query parser, and triage JSON is checked field
 //! by field with labels restricted to the ones that were offered.
 
-use rumomail_core::ai::{AiOutput, AiTask, TriageAction, TriagePriority, TriageSuggestion};
+use rumomail_core::ai::{
+    AiOutput, AiTask, TriageAction, TriagePriority, TriageSuggestion, tidy_summary,
+};
 use rumomail_core::search::SearchQuery;
 use serde_json::Value;
 
@@ -32,10 +34,13 @@ pub fn parse_output(task: &AiTask, raw: &str) -> Result<AiOutput, ParseError> {
         return Err(ParseError::Empty);
     }
     match task {
+        AiTask::Summarize { .. } => match tidy_summary(strip_code_fence(text)) {
+            text if text.is_empty() => Err(ParseError::Empty),
+            text => Ok(AiOutput::Text { text }),
+        },
         // The heartbeat's, the suggestion feedback's and the channel
         // sorter's answers are validated by `rumomail-learn`.
-        AiTask::Summarize { .. }
-        | AiTask::Ask { .. }
+        AiTask::Ask { .. }
         | AiTask::Heartbeat { .. }
         | AiTask::SuggestionFeedback { .. }
         | AiTask::FileInChannels { .. }
@@ -323,11 +328,12 @@ mod tests {
     fn text_tasks_are_trimmed_and_empty_is_an_error() {
         let t = AiTask::Summarize {
             thread: AiThread::default(),
+            me: Default::default(),
         };
         assert_eq!(
-            parse_output(&t, "\n- a\n- b\n\n"),
+            parse_output(&t, "\n- One.\n- **Two.**\n\n"),
             Ok(AiOutput::Text {
-                text: "- a\n- b".into()
+                text: "One. Two.".into()
             })
         );
         assert_eq!(parse_output(&t, "  \n "), Err(ParseError::Empty));

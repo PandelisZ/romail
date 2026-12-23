@@ -429,6 +429,18 @@ pub struct CanvasEngine {
     inner: Arc<Inner>,
 }
 
+/// The Assistant's settings with the agent's own model, when it has one.
+fn agent_ai(
+    ai: &rumomail_core::config::AiConfig,
+    config: &CanvasConfig,
+) -> rumomail_core::config::AiConfig {
+    let mut ai = ai.clone();
+    if config.model.is_some() {
+        ai.model = config.model.clone();
+    }
+    ai
+}
+
 impl CanvasEngine {
     /// Open the store (creating `canvas/`), sweep stale runtime dirs, mark
     /// runs left behind by a crash as failed, prune old briefings, and start
@@ -443,7 +455,7 @@ impl CanvasEngine {
         crate::agent::roder::sweep_runtime(&paths.runtime);
         let roder = Arc::new(RoderAppServer::new(RoderLaunch {
             roder: None,
-            ai: deps.ai.clone(),
+            ai: agent_ai(&deps.ai, &config),
             root: paths.workspaces.clone(),
             runtime_dir: paths.runtime.clone(),
             roder_home: None,
@@ -2324,9 +2336,16 @@ impl Canvas for CanvasEngine {
 
     fn set_config(&self, config: CanvasConfig) -> Result<()> {
         let web_search = config.web_search;
+        let model = config.model.clone();
         *self.inner.config.lock() = config;
         if let Some(roder) = &self.inner.roder {
-            roder.reconfigure(|l| l.web_search = web_search);
+            roder.reconfigure(|l| {
+                l.web_search = web_search;
+                // Whether the agent is signed in is asked of its own model.
+                if model.is_some() {
+                    l.ai.model = model;
+                }
+            });
         }
         self.inner.wake_schedule();
         Ok(())

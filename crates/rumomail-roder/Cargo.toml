@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 rumomail-core.workspace = true
 anyhow = "1"
+base64.workspace = true
 futures.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
@@ -24,3 +25,6 @@ roder-api.workspace = true
 roder-codex-auth.workspace = true
 # The model client.
 roder-ext-openai-responses.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

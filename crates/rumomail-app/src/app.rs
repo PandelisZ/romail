@@ -46,6 +46,8 @@ Options:
                          RUMOMAIL_DEMO_THREADS)
   --demo-code-after <S>  In demo mode, deliver a sign-in code mail S seconds
                          after start-up (shows the one-time-code popup)
+  --demo-first-run       Demo mode from the very start: the welcome screen, then
+                         the sample accounts once an account is added
   --mcp                  Turn the built-in MCP server on for this run
   --data-dir <DIR>       Store the database, attachments and UI state in DIR
   --light | --dark       Force light or dark appearance (default: follow system)
@@ -100,6 +102,8 @@ pub struct LaunchOptions {
     pub demo_threads: Option<usize>,
     /// Deliver a code mail this many seconds after start (`--demo-code-after`).
     pub demo_code_after: Option<u64>,
+    /// The demo starts without accounts (`--demo-first-run`).
+    pub demo_first_run: bool,
     /// Enable the MCP server for this run (`--mcp`).
     pub mcp: bool,
     /// `rumomail://` links given on the command line.
@@ -137,6 +141,8 @@ fn parse_keystroke(key: &str) -> Option<Keystroke> {
 /// `--keys` token that holds ⌘ (Ctrl on Windows) until the hold-⌘ shortcut
 /// badges are up, for screenshots of them.
 const HOLD_PRIMARY: &str = "hold-cmd";
+/// The `--keys` entry that waits a second.
+const WAIT: &str = "wait";
 
 fn parse_keys(value: &str) -> Result<Vec<String>, String> {
     value
@@ -212,6 +218,10 @@ impl LaunchOptions {
                     })?);
                 }
                 "--demo" => options.demo = true,
+                "--demo-first-run" => {
+                    options.demo = true;
+                    options.demo_first_run = true;
+                }
                 "-h" | "--help" => options.help = true,
                 "--dark" => options.dark = Some(true),
                 "--light" => options.dark = Some(false),
@@ -301,6 +311,7 @@ fn open_backend_with(
         let demo = DemoOptions {
             threads: options.demo_threads,
             code_after: options.demo_code_after.map(Duration::from_secs),
+            first_run: options.demo_first_run,
         };
         let mut backend = Backend::open_demo(config, &demo, move |cfg| {
             BackendParts::native_with(cfg, events, notifier)
@@ -762,6 +773,10 @@ fn automate(
                 window
                     .update(cx, |_, window, cx| window.draw(cx).clear(cx))
                     .ok();
+                continue;
+            }
+            if key == WAIT {
+                pause(1000).await;
                 continue;
             }
             let Some(keystroke) = parse_keystroke(&keymap::platform_keys(&key)) else {

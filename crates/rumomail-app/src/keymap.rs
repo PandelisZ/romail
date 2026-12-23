@@ -138,6 +138,8 @@ actions!(
         // ---- labels, accounts ----
         ManageLabels,
         NewLabel,
+        /// Choose the AI that RumoMail uses.
+        ConnectAssistant,
         /// The "New channel" dialog (or the one that sets channels up).
         NewChannel,
         ManageSharedLabels,
@@ -945,6 +947,7 @@ pub fn palette_commands() -> Vec<Shortcut> {
         shortcut!("", None, NewChannel, "New channel…", Labels),
         shortcut!("", None, EditAccountTag, "Edit account tag…", Labels),
         shortcut!("", None, AddAccount, "Add account…", Application),
+        shortcut!("", None, ConnectAssistant, "Choose your AI…", Ai),
         shortcut!(
             "",
             None,

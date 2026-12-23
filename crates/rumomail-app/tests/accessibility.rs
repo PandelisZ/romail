@@ -868,17 +868,24 @@ fn the_first_run_screen_reads_its_step(cx: &mut TestAppContext) {
     );
     cx.simulate_accessibility_activation();
     let first = tree(cx);
-    let (welcome, _) = first.expect(Role::Group, "Welcome, step 1 of 3");
+    let (welcome, _) = first.expect(Role::Group, "Welcome, step 1 of 4");
     assert_eq!(
         first.focus, welcome,
         "the step is read when the window opens"
     );
     assert_eq!(first.all(Role::Heading).len(), 1);
-    assert!(first.has(Role::Button, "Add your account"));
-    let (first, next) = node(cx, Role::Button, "Next");
+    assert!(first.has(Role::Button, "Go straight to my account"));
+    let (first, next) = node(cx, Role::Button, "Get started");
     press(cx, &first, next);
-    let second = tree(cx);
-    second.expect(Role::Group, "Welcome, step 2 of 3");
-    assert!(second.text().contains("app password"));
-    assert!(!second.text().to_lowercase().contains("oauth"));
+    let assistant = tree(cx);
+    assistant.expect(Role::Group, "Welcome, step 2 of 4");
+    assistant.expect(Role::Button, "Claude. ");
+    assert!(assistant.has(Role::Button, "Go without AI"));
+    let (dots, last) = node(cx, Role::Button, "Step 4: ");
+    press(cx, &dots, last);
+    let account = tree(cx);
+    account.expect(Role::Group, "Welcome, step 4 of 4");
+    assert!(account.has(Role::Button, "Add your account"));
+    assert!(account.text().contains("app password"));
+    assert!(!account.text().to_lowercase().contains("oauth"));
 }

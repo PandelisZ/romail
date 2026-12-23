@@ -195,7 +195,9 @@ impl ChannelDialog {
     }
 
     /// Title, explanation and the button that does it.
-    fn wording(&self) -> (String, String, &'static str) {
+    fn wording(&self, cx: &App) -> (String, String, &'static str) {
+        let model = AppState::get(cx).config.channels.model.clone();
+        let (model, company) = rumomail_ai::models::sorter_name(model.as_deref());
         let title = self
             .channel
             .as_ref()
@@ -204,13 +206,13 @@ impl ChannelDialog {
         match self.purpose {
             Purpose::SetUp => (
                 "Sort your Inbox into channels".into(),
-                "Mail lands in channels like #newsletters and #receipts, and you can make your \
+                format!(
+                    "Mail lands in channels like #newsletters and #receipts, and you can make your \
                  own. Your Inbox stays as it is, and nothing changes in your mail account.\n\n\
-                 GPT-6 Luna does the sorting through Roder, with your own AI account. It is sent \
-                 the sender, subject and text of the mail it sorts. Very long messages are cut, \
+                 {model} does the sorting with your own AI account. {company} is sent the sender, subject and text of the mail it sorts. Very long messages are cut, \
                  and pictures, attachments and full link addresses are left out. Mail RumoMail \
                  recognises as carrying a one-time code is not sent."
-                    .into(),
+                ),
                 "Sort Mail",
             ),
             Purpose::New => (
@@ -325,7 +327,7 @@ impl ChannelDialog {
 impl Render for ChannelDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
-        let (title, explanation, verb) = self.wording();
+        let (title, explanation, verb) = self.wording(cx);
         let fields = matches!(self.purpose, Purpose::New | Purpose::Edit(_));
         let confirm = Button::new("channel-confirm", verb)
             .key(display_keys("enter"))

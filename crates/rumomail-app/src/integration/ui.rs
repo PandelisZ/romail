@@ -113,6 +113,7 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
 /// before the first frame.
 pub fn install_core(backend: Arc<Backend>, cx: &mut App) {
     prefs::install(cx);
+    super::connect::install(backend.connect(), cx);
 
     // Mail text sent to the assistant is scanned and codes are cut out.
     set_code_guard(

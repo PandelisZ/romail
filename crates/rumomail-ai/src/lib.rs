@@ -33,6 +33,8 @@
 //!
 //! ## Modules
 //!
+//! * [`claude`]   Claude Code, asked directly with every tool of its off
+//! * [`connect`]  the AI accounts to choose from, and the API keys
 //! * [`locate`]   finding the `roder` binary
 //! * [`models`]   the providers and models Roder offers (app-server lists,
 //!   `models-cache.json`, sign-in file names)
@@ -53,6 +55,8 @@
 //! and the answer is treated as untrusted text (validated JSON, a re-parsed
 //! search query, or text for the user to read and edit).
 
+pub mod claude;
+pub mod connect;
 pub mod engine;
 pub mod locate;
 pub mod models;

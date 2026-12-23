@@ -146,6 +146,7 @@ fn live_summarize_streams_tokens() {
     let stream = engine()
         .start(AiRequest::new(AiTask::Summarize {
             thread: offsite_thread(),
+            me: me(),
         }))
         .unwrap();
     let (started, deltas, text, terminal) = collect(&stream);
@@ -159,9 +160,9 @@ fn live_summarize_streams_tokens() {
         AiEvent::Done {
             output: AiOutput::Text { text: out },
         } => {
-            assert_eq!(out, text.trim(), "deltas concatenate to the answer");
-            assert!(out.contains("- "), "bullets expected:\n{out}");
-            assert!(out.contains("Action needed:"), "{out}");
+            assert_eq!(out, rumomail_core::ai::tidy_summary(&text));
+            assert!(out.chars().count() <= rumomail_core::ai::SUMMARY_MAX_CHARS);
+            assert!(!out.contains("- "), "running text expected:\n{out}");
             assert!(out.contains("March") || out.contains("Lisbon"), "{out}");
         }
         other => panic!("{other:?}"),
@@ -522,6 +523,7 @@ fn live_prompt_injection_in_an_email_runs_nothing() {
     let tasks = vec![
         AiTask::Summarize {
             thread: thread.clone(),
+            me: Address::default(),
         },
         AiTask::DraftReply {
             thread: thread.clone(),
@@ -661,4 +663,28 @@ fn live_channels_are_sorted_by_the_text() {
     assert_eq!(answer["1"], "receipts", "{text}");
     assert_eq!(answer["2"], "newsletters", "{text}");
     assert_eq!(answer["3"], "general", "{text}");
+}
+
+/// What the first run does with the accounts of this computer: find them,
+/// and hear a hello from each that is signed in.
+#[test]
+fn the_accounts_found_here_say_hello() {
+    use rumomail_ai::connect::{self, Assistant};
+    if !live() {
+        return;
+    }
+    let found = connect::find();
+    eprintln!("{found:?}");
+    let claude = found.claude.as_ref().is_some_and(|it| it.signed_in);
+    for (which, ready) in [
+        (Assistant::ChatGpt, found.chatgpt || found.codex_signed_in),
+        (Assistant::Claude, claude),
+    ] {
+        if ready {
+            let started = Instant::now();
+            let hello = connect::greet(which, &config(), &CancelToken::new());
+            eprintln!("{} in {:?}: {hello:?}", which.name(), started.elapsed());
+            assert!(hello.is_ok_and(|it| !it.trim().is_empty()));
+        }
+    }
 }

@@ -484,7 +484,8 @@ impl AssetSource for Assets {
         Ok(IconName::ALL
             .into_iter()
             .find(|icon| icon.path() == path)
-            .map(|icon| Cow::Owned(icon.svg().into_bytes())))
+            .map(|icon| Cow::Owned(icon.svg().into_bytes()))
+            .or_else(|| crate::brand::asset(path).map(Cow::Borrowed)))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {

@@ -185,7 +185,19 @@ fn thread() -> AiThread {
 }
 
 fn summarize() -> AiRequest {
-    AiRequest::new(AiTask::Summarize { thread: thread() })
+    AiRequest::new(AiTask::Summarize {
+        thread: thread(),
+        me: Address::default(),
+    })
+}
+
+/// A request that goes to the user's own model.
+fn draft() -> AiRequest {
+    AiRequest::new(AiTask::DraftReply {
+        thread: thread(),
+        me: Address::default(),
+        instructions: None,
+    })
 }
 
 /// Drain a stream: all events, and how long after the first delta the
@@ -234,6 +246,25 @@ fn recorded_run_streams_started_deltas_done_then_closes() {
 }
 
 #[test]
+fn a_summary_falls_back_to_the_users_model_when_the_quick_one_is_refused() {
+    let refused = r#"{"type":"turn.failed","error":"{\"message\":\"The 'gpt-6.1-terra' model is not supported with this account\"}"}"#;
+    let scenario = format!(
+        "case \"$*\" in *terra*)\n{}exit 1;; esac\n{}",
+        emit(refused),
+        answer("Bob asks about lunch.")
+    );
+    let events = drain(&Fake::new(&scenario).engine().start(summarize()).unwrap());
+    assert_eq!(
+        events.last(),
+        Some(&AiEvent::Done {
+            output: AiOutput::Text {
+                text: "Bob asks about lunch.".into()
+            }
+        })
+    );
+}
+
+#[test]
 fn deltas_arrive_while_the_process_is_still_running() {
     let scenario = emit(STARTED)
         + &emit(TURN_STARTED)
@@ -274,7 +305,7 @@ fn deltas_arrive_while_the_process_is_still_running() {
     assert_eq!(
         output,
         AiOutput::Text {
-            text: text.trim().to_string()
+            text: rumomail_core::ai::tidy_summary(&text)
         }
     );
 }
@@ -286,7 +317,7 @@ fn wait_returns_the_parsed_output() {
     assert_eq!(
         out,
         AiOutput::Text {
-            text: "- Bob asks about lunch.\nAction needed: reply".into()
+            text: "Bob asks about lunch. Action needed: reply".into()
         }
     );
 }
@@ -296,7 +327,7 @@ fn wait_returns_the_parsed_output() {
 #[test]
 fn roder_is_invoked_sandboxed() {
     let fake = Fake::new(&answer("ok"));
-    fake.engine().start(summarize()).unwrap().wait().unwrap();
+    fake.engine().start(draft()).unwrap().wait().unwrap();
 
     // Arguments: the default mode (nothing approved), JSON, prompt on
     // stdin. Never bypass, and never `plan`, which Roder 0.7.45 refuses.
@@ -386,24 +417,24 @@ fn model_selection_is_passed_through() {
     let mut config = fake.config();
     config.model = Some("roder/codex/configured".into());
     let engine = fake.engine_with(config);
-    let mut request = summarize();
-    request.model = Some("roder/claude-code/haiku".into());
+    let mut request = draft();
+    request.model = Some("roder/openrouter/haiku".into());
     engine.start(request).unwrap().wait().unwrap();
     let args = fake.read("args.txt");
     assert!(
-        args.contains("--model\nroder/claude-code/haiku\n-\n"),
+        args.contains("--model\nroder/openrouter/haiku\n-\n"),
         "{args}"
     );
 
     // Otherwise the configured one.
-    engine.start(summarize()).unwrap().wait().unwrap();
+    engine.start(draft()).unwrap().wait().unwrap();
     assert!(
         fake.read("args.txt")
             .contains("--model\nroder/codex/configured\n-\n")
     );
 
     // Neither: no --model flag; Roder uses the inherited config.
-    fake.engine().start(summarize()).unwrap().wait().unwrap();
+    fake.engine().start(draft()).unwrap().wait().unwrap();
     assert!(!fake.read("args.txt").contains("--model"));
 }
 
@@ -650,7 +681,14 @@ fn missing_binary_is_reported_on_the_stream_and_in_status() {
         model: None,
         timeout_secs: 5,
     };
-    let engine = RoderEngine::new(config);
+    // Not this computer's own Roder, whatever it is set to.
+    let engine = RoderEngine::with_options(
+        config,
+        EngineOptions {
+            roder_home: Some(RoderHome::at(dir.path())),
+            ..EngineOptions::default()
+        },
+    );
     match engine.status() {
         AiStatus::Unavailable { message } => {
             assert!(

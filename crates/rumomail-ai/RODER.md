@@ -15,6 +15,25 @@ through `crates/rumomail-roder` (since 0.5.0). No process, no agent prompt
 one mail at a time, the channel sorter took 0.8 s instead of 1.05 s. The rest
 of this section is about every other provider, and a Roder chosen in Settings.
 
+**Claude Code is asked directly** (`src/claude.rs`), not through Roder's
+`claude-code` provider. When a request offers no tools, as RumoMail's never do,
+Roder 0.7.51 leaves out the option that turns Claude Code's own tools off, and
+the user's hooks and settings are loaded with it (about 33,000 tokens).
+RumoMail runs `claude -p` with no tools, no MCP servers, no settings and an
+environment without API keys, and stops at once if Claude Code reports having
+any tool: 663 tokens for a one-word answer, 1.8 s in all.
+
+**A Codex signed in to ChatGPT is used as it is** (`rumomail-roder`'s
+`codex.rs`), once the user picks ChatGPT and Roder has no sign-in of its own.
+Its access token is copied to Roder's sign-in folder, with the newer one
+whenever Codex has renewed it. The refresh token is not: it works once, and
+using it would sign the user out of Codex. If Codex has not run for about ten
+days the token ends and RumoMail offers to sign in with the browser. A Codex
+that keeps its sign-in in the Keychain is not read.
+
+API keys (`src/connect.rs`) live in the Keychain and in memory, and reach
+`roder exec` as the one environment variable of the provider asked.
+
 RumoMail's own rules and the task are the system prompt (`prompt::split`),
 word for word the same each time and sent under a constant cache key. OpenAI
 caches prompts from 1,024 tokens; the sorter's is usually shorter.

@@ -9,7 +9,7 @@
         [--pub-date "RFC 2822 date"]
 
 --notes-file is a small Markdown file (headings "#"/"##"/"###", "- " bullets,
-paragraphs); it becomes the item's <description> HTML, which Sparkle shows
+paragraphs, **bold**, *italic*, `code` and https links); it becomes the item's <description> HTML, which Sparkle shows
 in its update window. Everything is HTML-escaped; no raw HTML passes
 through.
 
@@ -24,6 +24,7 @@ import argparse
 import email.utils
 import html
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -50,26 +51,48 @@ def build_key(item):
     return parts
 
 
+def inline(text):
+    """**bold**, *italic*, `code` and [text](https://...) in one block."""
+    # Code first, and set aside: nothing inside it is markup.
+    code = []
+
+    def keep(match):
+        code.append("<code>%s</code>" % match.group(1))
+        return "\0%d\0" % (len(code) - 1)
+
+    text = html.escape(text.replace("\0", ""))
+    text = re.sub(r"`([^`]+)`", keep, text)
+    text = re.sub(r"\[([^\]]+)\]\((https://[^\s)]+)\)", r'<a href="\2">\1</a>', text)
+    text = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"(?<![\w*])\*(?=[^\s*])([^*]+?)(?<=\S)\*(?![\w*])", r"<em>\1</em>", text)
+    return re.sub("\0(\\d+)\0", lambda match: code[int(match.group(1))], text)
+
+
 def markdown_to_html(text):
-    out, in_list = [], False
+    # Blocks of [tag, text]; a line that starts none goes on with the last.
+    blocks, open_block = [], False
     for raw in text.splitlines():
-        line = raw.rstrip()
-        bullet = line.lstrip().startswith(("- ", "* "))
-        if in_list and not bullet:
-            out.append("</ul>")
-            in_list = False
-        if not line.strip():
-            continue
-        if bullet:
-            if not in_list:
-                out.append("<ul>")
-                in_list = True
-            out.append("<li>%s</li>" % html.escape(line.lstrip()[2:].strip()))
-        elif line.startswith("#"):
+        line = raw.strip()
+        if not line:
+            open_block = False
+        elif line.startswith(("- ", "* ")):
+            blocks.append(["li", line[2:].strip()])
+            open_block = True
+        elif re.match(r"#+ ", line):
             level = min(len(line) - len(line.lstrip("#")) + 1, 4)
-            out.append("<h%d>%s</h%d>" % (level, html.escape(line.lstrip("#").strip()), level))
+            blocks.append(["h%d" % level, line.lstrip("#").strip()])
+            open_block = False
+        elif open_block:
+            blocks[-1][1] += " " + line
         else:
-            out.append("<p>%s</p>" % html.escape(line.strip()))
+            blocks.append(["p", line])
+            open_block = True
+    out, in_list = [], False
+    for tag, content in blocks:
+        if (tag == "li") != in_list:
+            in_list = not in_list
+            out.append("<ul>" if in_list else "</ul>")
+        out.append("<%s>%s</%s>" % (tag, inline(content), tag))
     if in_list:
         out.append("</ul>")
     return "\n".join(out)
