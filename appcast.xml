@@ -6,6 +6,26 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.6.0</title>
+      <pubDate>Wed, 23 Dec 2026 15:52:54 GMT</pubDate>
+      <sparkle:version>181</sparkle:version>
+      <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;A proper welcome.&lt;/strong&gt; The first start now shows you around: it connects an AI, sets up channels and lets you try the keyboard shortcuts on practice mail.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Choose your AI.&lt;/strong&gt; Use your ChatGPT plan, the Claude Code on your computer, or an API key for Gemini, OpenAI, Anthropic, OpenRouter or xAI. RumoMail finds a signed-in Codex or Claude Code by itself. Change it any time with &lt;strong&gt;Choose your AI…&lt;/strong&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Summaries as short as a tweet.&lt;/strong&gt; One or two plain sentences: where the conversation stands and what is left for you to do. No bullet points, and much quicker. Press &lt;code&gt;cmd-shift-s&lt;/code&gt; on a conversation.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Safer with Claude.&lt;/strong&gt; RumoMail now asks Claude Code directly, with all of its tools switched off. Before, Claude Code could keep its own tools while it read your mail. If you use Claude, please update.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Readable update notes.&lt;/strong&gt; Bold text, code and links in this window now look the way they should.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.6.0.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later. RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;46f878698143edbb079a80b3915c8807b09eb074a0a69f7b584ced5a8dc9296c  RumoMail-0.6.0.zip a8d28b655689ec70f73db2b9629d9c93d865e25e46a815460a8494ac7a566f44  RumoMail-0.6.0.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.6.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.6.0/RumoMail-0.6.0.zip" length="67869939" type="application/octet-stream" sparkle:edSignature="54rz+ZIjezd0/2OKsrel5hntKOQYxb8gFA3LyVdmZKZdkLIFa7sYxfAwjXRjuZYH+Sfivh5KlTaAIPRM54EODg==" />
+    </item>
+    <item>
       <title>Version 0.5.0</title>
       <pubDate>Wed, 23 Dec 2026 02:21:52 GMT</pubDate>
       <sparkle:version>178</sparkle:version>
