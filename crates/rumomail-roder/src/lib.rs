@@ -39,7 +39,7 @@ const BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// The Roder release this is made of.
-pub const VERSION: &str = "0.7.61";
+pub const VERSION: &str = "0.7.76";
 /// The provider served here; its id in Roder's model references.
 pub const PROVIDER: &str = PROVIDER_CODEX;
 /// The model Roder asks when none was chosen.
@@ -306,6 +306,6 @@ mod tests {
         let ours = manifest
             .matches(&format!("tag = \"roder/v{VERSION}\""))
             .count();
-        assert_eq!((tags, ours), (3, 3));
+        assert_eq!((tags, ours), (4, 4));
     }
 }
