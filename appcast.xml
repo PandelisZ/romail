@@ -13,7 +13,7 @@
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <description>&lt;ul&gt;
 &lt;li&gt;&lt;strong&gt;Claude sorts your channels with Haiku.&lt;/strong&gt; If you use Claude, Claude Haiku now sorts your mail into channels, so nothing needs a ChatGPT plan. The text of the mail it sorts goes to Anthropic instead of OpenAI.&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;OpenRouter sorts with Gemini Decision 2.&lt;/strong&gt; It is a small model made only for choosing: about half a second for ten mails, and more often right than the model before it. The text of the mail it sorts goes to Google through OpenRouter, and only to services that keep nothing of it.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;OpenRouter sorts with Gemini Decision 2.&lt;/strong&gt; It is a small model made only for choosing: about half a second for ten mails. The text of the mail it sorts goes to Google through OpenRouter, and only to services that keep nothing of it.&lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;Already on OpenRouter?&lt;/strong&gt; Open &lt;strong&gt;Choose your AI…&lt;/strong&gt; and pick OpenRouter again to switch to it. Until then your channels are sorted as before.&lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;A clearer message when an API key stops working.&lt;/strong&gt; It now tells you to enter the key again in Settings.&lt;/li&gt;
 &lt;/ul&gt;

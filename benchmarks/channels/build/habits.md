@@ -1,0 +1,8 @@
+- scene: everything about events, meetups, hackathons and conferences, whether invitation, ticket, reminder or feedback request.
+- runway: anything about the company's money: investors and fundraising, cap table, bank, cards, payouts, invoices and receipts from software and cloud suppliers, trials ending, failed payments.
+- shipyard: anything about building software: code hosting, builds, deployments, errors, uptime, site audits, developer platform notices, and newsletters or release notes meant for developers.
+- pile: cold sales and outreach nobody asked for, and any promotion or discount from a shop or app.
+- receipts: only private spending: rides, food, travel, shopping, laundry, deliveries.
+- newsletters: things to read that are not for developers and not a promotion.
+- notifications: automated notices from apps and services that fit none of the above, calendar notices included.
+- general: people writing to the owner, and anything else.
