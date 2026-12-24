@@ -1,7 +1,8 @@
 //! [`RoderEngine`]: the [`AiEngine`] implementation.
 //!
 //! One request = one worker thread. A ChatGPT model is asked in this process,
-//! through `rumomail_roder`; a Claude Code model by [`crate::claude`]. For any other provider, or a Roder the user chose
+//! through `rumomail_roder`, and so is a decisions model at OpenRouter, which
+//! only sorts mail; a Claude Code model by [`crate::claude`]. For any other provider, or a Roder the user chose
 //! in Settings, the worker runs a sandboxed `roder exec --json` process (see
 //! [`crate::sandbox`]). The worker translates Roder's JSONL
 //! events into [`AiEvent`]s, enforces the tripwire, and always finishes the
@@ -18,8 +19,10 @@ use crate::sandbox::{RoderHome, Sandbox, SandboxOptions, exec_args};
 use rumomail_core::ai::{
     AiEngine, AiEvent, AiOutput, AiRequest, AiStatus, AiStream, AiTask, AiThread, TriageSuggestion,
 };
+use rumomail_core::channels::{ChannelBrief, MailBrief};
 use rumomail_core::config::AiConfig;
 use rumomail_core::{CancelToken, Error, Result};
+use rumomail_roder::decisions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,6 +68,8 @@ pub struct EngineOptions {
     pub sandbox_parent: Option<PathBuf>,
     /// Do not delete sandboxes after a run (tests inspect them).
     pub keep_sandboxes: bool,
+    /// Ask decisions models here instead of at OpenRouter.
+    pub decisions_url: Option<String>,
 }
 
 /// Built-in AI through the local Roder CLI.
@@ -174,6 +179,18 @@ impl RoderEngine {
         cancel: &CancelToken,
     ) -> (RawOutcome, Usage) {
         self.inner.run_raw(prompt, model, reasoning, cancel, |_| {})
+    }
+
+    /// Sort mail with a decisions model, and say how many tokens it took.
+    /// `None` when `model` is none, or its key is missing. For measuring.
+    pub fn sort_measured(
+        &self,
+        channels: &[ChannelBrief],
+        mail: &[MailBrief],
+        model: &str,
+        cancel: &CancelToken,
+    ) -> Option<(RawOutcome, Usage)> {
+        self.inner.decide(channels, mail, Some(model), cancel)
     }
 
     /// Triage several threads with one model call. Blocking: call from a
@@ -361,8 +378,20 @@ impl Inner {
         cancel: &CancelToken,
         mut emit: impl FnMut(AiEvent),
     ) -> AiEvent {
+        let (mut model, reasoning) = (request.model.as_deref(), request.reasoning.as_deref());
+        if let AiTask::FileInChannels { channels, mail } = &request.task
+            && let Some((outcome, _)) = self.decide(channels, mail, model, cancel)
+        {
+            return terminal(&request.task, outcome);
+        }
+        // A decisions model can't write, and Roder can't ask one.
+        if self
+            .reference(model)
+            .is_some_and(|reference| crate::models::decision_model(&reference).is_some())
+        {
+            model = Some(crate::models::OPENROUTER_TEXT_MODEL);
+        }
         let prompt = prompt::build_request(request);
-        let (model, reasoning) = (request.model.as_deref(), request.reasoning.as_deref());
         let quick = match request.task {
             AiTask::Summarize { .. } if model.is_none() => {
                 let provider = self.provider(None);
@@ -383,11 +412,43 @@ impl Inner {
             Some(outcome) => outcome,
             None => self.run_raw(&prompt, model, reasoning, cancel, emit).0,
         };
-        match outcome {
-            RawOutcome::Answer(text) => finish(&request.task, &text),
-            RawOutcome::Cancelled => AiEvent::Cancelled,
-            RawOutcome::Failed(message) => AiEvent::Failed { message },
-        }
+        terminal(&request.task, outcome)
+    }
+
+    /// Sort mail with a decisions model; `None` when the model is none, or
+    /// there is no key here to ask it with. The answer looks like a text
+    /// model's: mail number to channel.
+    fn decide(
+        &self,
+        channels: &[ChannelBrief],
+        mail: &[MailBrief],
+        model: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Option<(RawOutcome, Usage)> {
+        let reference = self.reference(model)?;
+        let (id, _) = crate::models::decision_model(&reference)?;
+        let service = decisions::Service {
+            model: id,
+            key: connect::key("openrouter")?,
+            base_url: self.options.decisions_url.clone(),
+            timeout: self.timeout(),
+        };
+        let requests = prompt::channel_decisions(channels, mail);
+        let (chosen, usage) = decisions::choose(&service, requests, cancel);
+        let outcome = match chosen {
+            Some(Ok(chosen)) if chosen.is_empty() && !mail.is_empty() => {
+                RawOutcome::Failed("The model did not sort any of the mail.".into())
+            }
+            Some(Ok(chosen)) => RawOutcome::Answer(serde_json::json!(chosen).to_string()),
+            Some(Err(error)) => RawOutcome::Failed(friendly_error(&error)),
+            None => RawOutcome::Cancelled,
+        };
+        let usage = Usage {
+            input_tokens: usage.input,
+            cached_input_tokens: usage.cached,
+            output_tokens: usage.output,
+        };
+        Some((outcome, usage))
     }
 
     /// The model a request is for: its own, the one chosen in Settings, or
@@ -558,6 +619,14 @@ impl Inner {
             return (RawOutcome::Failed(message.to_owned()), usage);
         }
         (outcome, usage)
+    }
+}
+
+fn terminal(task: &AiTask, outcome: RawOutcome) -> AiEvent {
+    match outcome {
+        RawOutcome::Answer(text) => finish(task, &text),
+        RawOutcome::Cancelled => AiEvent::Cancelled,
+        RawOutcome::Failed(message) => AiEvent::Failed { message },
     }
 }
 
@@ -888,6 +957,7 @@ fn friendly_error(message: &str) -> String {
         "incorrect api key",
         "invalid x-api-key",
         "check openrouter_api_key",
+        "openrouter decisions error 401",
     ]
     .iter()
     .any(|sign| lower.contains(sign))

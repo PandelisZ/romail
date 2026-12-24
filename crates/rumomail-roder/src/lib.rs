@@ -1,6 +1,7 @@
 //! RumoMail's distribution of Roder: the parts the app needs, linked in.
 //!
-//! It holds the ChatGPT sign-in and the model client, and no agent, tools,
+//! It holds the ChatGPT sign-in, the model client and the client for decisions
+//! models ([`decisions`]), and no agent, tools,
 //! shell, extensions or thread store. (The Canvas agent, which does run
 //! commands, stays a `roder app-server` in a sandbox of its own.)
 //!
@@ -31,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub mod codex;
+pub mod decisions;
 
 const BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 /// How often a running request looks whether it was cancelled.

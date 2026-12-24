@@ -508,7 +508,7 @@ pub fn sorter_for(provider: &str) -> String {
         "claude-code" | "anthropic" => format!("roder/{provider}/claude-haiku-5-5"),
         "gemini" => "roder/gemini/gemini-3.8-flash".into(),
         "xai" | "supergrok" => format!("roder/{provider}/grok-4.7"),
-        "openrouter" => "roder/openrouter/openai/gpt-6-luna".into(),
+        "openrouter" => reference(DEFAULT_BACKEND, provider, DECISION_MODELS[0].0),
         "openai" | "opencode" | "opencode-go" => format!("roder/{provider}/gpt-6-luna"),
         _ => "roder/codex/gpt-6-luna".into(),
     }
@@ -559,8 +559,30 @@ pub fn summary_model(provider: &str) -> Option<String> {
     Some(reference(DEFAULT_BACKEND, provider, id))
 }
 
+/// Decisions models at OpenRouter: they choose between options and write
+/// nothing. All have endpoints that keep nothing of a request. The first sorts
+/// mail for OpenRouter users: the most accurate of 13 (`examples/channel_eval.rs`).
+const DECISION_MODELS: [(&str, &str); 3] = [
+    ("google/gemini-decision-2", "Gemini Decision 2"),
+    ("typesafe/jev-1.16", "Jev 1.16"),
+    ("cloudflare/clef-2", "Clef 2"),
+];
+
+/// What OpenRouter users' notes on channels are written with.
+pub(crate) const OPENROUTER_TEXT_MODEL: &str = "roder/openrouter/openai/gpt-6-luna";
+
+/// The name of the decisions model `reference` is, if it is one.
+pub(crate) fn decision_model(reference: &str) -> Option<(&str, &'static str)> {
+    let (_, provider, id) = parse_reference(reference)?;
+    let (_, name) = DECISION_MODELS.iter().find(|(model, _)| *model == id)?;
+    (provider == "openrouter").then_some((id, *name))
+}
+
 /// What the sorter is called where the user agrees to it: model and company.
 pub fn sorter_name(reference: Option<&str>) -> (&'static str, &'static str) {
+    if let Some((_, name)) = reference.and_then(decision_model) {
+        return (name, "OpenRouter");
+    }
     match reference.and_then(parse_reference) {
         Some((_, "claude-code" | "anthropic", _)) => ("Claude Haiku 5.5", "Anthropic"),
         Some((_, "gemini", _)) => ("Gemini 3.8 Flash", "Google"),
@@ -592,6 +614,14 @@ mod tests {
             Some("roder/anthropic/claude-sonnet-5-6".into()),
         );
         assert_eq!(sorter(&config), "roder/anthropic/claude-haiku-5-5");
+
+        set_model(&mut config, Some("roder/openrouter/any/model".into()));
+        let openrouter = sorter(&config);
+        assert_eq!(openrouter, "roder/openrouter/google/gemini-decision-2");
+        assert_eq!(
+            sorter_name(Some(&openrouter)),
+            ("Gemini Decision 2", "OpenRouter")
+        );
 
         // RumoMail 0.6.0 wrote the sorter down: it follows all the same.
         config.ai.model = Some("roder/codex/gpt-6.3-astra".into());

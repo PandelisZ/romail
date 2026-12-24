@@ -205,6 +205,17 @@ pub(crate) fn key_env(provider: &str) -> Option<(OsString, OsString)> {
     Some((provider.env.into(), key.into()))
 }
 
+/// The key of `provider` that was added here, or the environment's.
+pub(crate) fn key(provider: &str) -> Option<String> {
+    let provider = KeyProvider::get(provider)?;
+    let added = KEYS.read().get(provider.id).cloned();
+    added.or_else(|| {
+        std::env::var(provider.env)
+            .ok()
+            .filter(|key| !key.is_empty())
+    })
+}
+
 /// Read the key `config`'s model needs, if it needs one and it was not read
 /// yet. Other keys are left alone: each read may ask the user.
 pub fn load_key(config: &AiConfig, secrets: &dyn SecretStore) -> Result<()> {

@@ -89,6 +89,7 @@ cat > "$here/stdin.txt"
                 roder_home: Some(RoderHome::at(self.path().join("home"))),
                 sandbox_parent: Some(self.path().join("boxes")),
                 keep_sandboxes: false,
+                ..EngineOptions::default()
             },
         )
     }
@@ -243,6 +244,22 @@ fn recorded_run_streams_started_deltas_done_then_closes() {
         ]
     );
     assert!(stream.events.is_closed());
+}
+
+/// A decisions model sorts mail, but the notes on channels must be written.
+#[test]
+fn what_a_decisions_model_can_not_do_goes_to_a_text_model() {
+    let fake = Fake::new(&answer("{}"));
+    let mut request = AiRequest::new(AiTask::LearnChannels {
+        channels: Vec::new(),
+    });
+    request.model = Some("roder/openrouter/google/gemini-decision-2".into());
+    drain(&fake.engine().start(request).unwrap());
+    let args = fake.read("args.txt");
+    assert!(
+        args.contains("roder/openrouter/openai/gpt-6-luna"),
+        "{args}"
+    );
 }
 
 #[test]

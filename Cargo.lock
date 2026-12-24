@@ -5243,8 +5243,8 @@ dependencies = [
 
 [[package]]
 name = "roder-api"
-version = "0.5.17"
-source = "git+https://github.com/RoderAI/roder.git?tag=roder%2Fv0.7.61#0392c6aafad4c86ad4720202211a1ca9b3879e63"
+version = "0.5.19"
+source = "git+https://github.com/RoderAI/roder.git?rev=a0692dcc02d8b8c7d9447a298882cb511af5dcbf#a0692dcc02d8b8c7d9447a298882cb511af5dcbf"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5261,7 +5261,7 @@ dependencies = [
 [[package]]
 name = "roder-codex-auth"
 version = "0.2.3"
-source = "git+https://github.com/RoderAI/roder.git?tag=roder%2Fv0.7.61#0392c6aafad4c86ad4720202211a1ca9b3879e63"
+source = "git+https://github.com/RoderAI/roder.git?rev=a0692dcc02d8b8c7d9447a298882cb511af5dcbf#a0692dcc02d8b8c7d9447a298882cb511af5dcbf"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5276,9 +5276,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "roder-ext-decisions"
+version = "0.1.0"
+source = "git+https://github.com/RoderAI/roder.git?rev=a0692dcc02d8b8c7d9447a298882cb511af5dcbf#a0692dcc02d8b8c7d9447a298882cb511af5dcbf"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "roder-api",
+ "roder-http-kit",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "roder-ext-openai-responses"
 version = "0.4.9"
-source = "git+https://github.com/RoderAI/roder.git?tag=roder%2Fv0.7.61#0392c6aafad4c86ad4720202211a1ca9b3879e63"
+source = "git+https://github.com/RoderAI/roder.git?rev=a0692dcc02d8b8c7d9447a298882cb511af5dcbf#a0692dcc02d8b8c7d9447a298882cb511af5dcbf"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5302,7 +5316,7 @@ dependencies = [
 [[package]]
 name = "roder-http-kit"
 version = "0.1.3"
-source = "git+https://github.com/RoderAI/roder.git?tag=roder%2Fv0.7.61#0392c6aafad4c86ad4720202211a1ca9b3879e63"
+source = "git+https://github.com/RoderAI/roder.git?rev=a0692dcc02d8b8c7d9447a298882cb511af5dcbf#a0692dcc02d8b8c7d9447a298882cb511af5dcbf"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5597,6 +5611,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "roder-api",
  "roder-codex-auth",
+ "roder-ext-decisions",
  "roder-ext-openai-responses",
  "rumomail-core",
  "serde_json",

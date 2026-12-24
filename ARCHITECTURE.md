@@ -2428,9 +2428,14 @@ Local to this Mac: filing writes no Gmail label and moves no mail.
   New mail, set-up, retry and restart are the same call. Failures back off
   from one to 30 minutes and show as "Sorting paused" in the sidebar.
 - **The model** is the quick one of the AI in use, with `reasoning = "none"`:
-  Claude Haiku 5.5 with Claude, `gpt-6-luna` with ChatGPT
-  (`rumomail_ai::models::sorter`; `[channels] model` overrides it). It sees each channel's name and
-  description, up to 12 conversations the user put there, and per mail the
+  Claude Haiku 5.5 with Claude, `gpt-6-luna` with ChatGPT, Gemini Decision 2
+  with OpenRouter (`rumomail_ai::models::sorter`; `[channels] model` overrides
+  it). The last is a decisions model: it answers one choice question per mail,
+  ten mails to a request, through Roder's `roder-ext-decisions` linked into
+  `rumomail-roder`, and only at endpoints with zero data retention. It can't
+  write, so the notes on channels come from `gpt-6-luna` there. The sorter
+  sees each channel's name and description, up to 12 conversations the user
+  put there, and per mail the
   sender, subject and snippet, fenced as untrusted. Mail with a one-time code
   goes to `#general` unseen. An answer that names no offered channel counts
   as `#general`.

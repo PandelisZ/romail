@@ -23,6 +23,8 @@ tokio.workspace = true
 roder-api.workspace = true
 # The ChatGPT sign-in, shared with the `roder` command (`~/.roder/auth`).
 roder-codex-auth.workspace = true
+# Decisions models, at OpenRouter.
+roder-ext-decisions.workspace = true
 # The model client.
 roder-ext-openai-responses.workspace = true
 
