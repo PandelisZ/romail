@@ -6,6 +6,25 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.6.1</title>
+      <pubDate>Thu, 24 Dec 2026 15:41:56 GMT</pubDate>
+      <sparkle:version>184</sparkle:version>
+      <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Claude sorts your channels with Haiku.&lt;/strong&gt; If you use Claude, Claude Haiku now sorts your mail into channels, so nothing needs a ChatGPT plan. The text of the mail it sorts goes to Anthropic instead of OpenAI.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;OpenRouter sorts with Gemini Decision 2.&lt;/strong&gt; It is a small model made only for choosing: about half a second for ten mails, and more often right than the model before it. The text of the mail it sorts goes to Google through OpenRouter, and only to services that keep nothing of it.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Already on OpenRouter?&lt;/strong&gt; Open &lt;strong&gt;Choose your AI…&lt;/strong&gt; and pick OpenRouter again to switch to it. Until then your channels are sorted as before.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A clearer message when an API key stops working.&lt;/strong&gt; It now tells you to enter the key again in Settings.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.6.1.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later. RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;67c1e8a3df244a0fe9fd3313fa8e01866a3b3c41d12627f40241f913de623cc2  RumoMail-0.6.1.zip baf5f7c156f681f4e35cd7c7a65b27137711bbea8366c45402d05ba7012c51d9  RumoMail-0.6.1.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.6.1</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.6.1/RumoMail-0.6.1.zip" length="67900858" type="application/octet-stream" sparkle:edSignature="L97Huu9OfnITyCNTZwCvcT30p/UEhv9aFyKnEQ8lDCiXvlVRrOzvbZ9mDGWIlcxulcYvRflDl9V/SAXDiKSxDA==" />
+    </item>
+    <item>
       <title>Version 0.6.0</title>
       <pubDate>Wed, 23 Dec 2026 15:52:54 GMT</pubDate>
       <sparkle:version>181</sparkle:version>
