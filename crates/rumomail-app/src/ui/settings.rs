@@ -802,9 +802,10 @@ impl Settings {
     ) {
         use assistant::Choice;
         match choice {
-            Choice::Default => self.config(cx, |c| c.ai.model = None),
+            Choice::Default => self.config(cx, |c| rumomail_ai::models::set_model(c, None)),
             Choice::Model(reference) | Choice::Custom(reference) => self.config(cx, |c| {
-                c.ai.model = Some(reference.trim().to_owned()).filter(|m| !m.is_empty());
+                let model = Some(reference.trim().to_owned()).filter(|m| !m.is_empty());
+                rumomail_ai::models::set_model(c, model);
             }),
             Choice::CustomPrompt => {
                 // Type the reference: what was typed in the picker, or the
@@ -1688,7 +1689,8 @@ impl Settings {
                 c.ai.roder_path = (!path.is_empty()).then(|| PathBuf::from(path));
             }),
             (R::AiModel, V::Text(model)) => self.config(cx, |c| {
-                c.ai.model = Some(model.trim().to_owned()).filter(|m| !m.is_empty());
+                let model = Some(model.trim().to_owned()).filter(|m| !m.is_empty());
+                rumomail_ai::models::set_model(c, model);
             }),
             (R::AiConnect, V::Press) => {
                 window.dispatch_action(Box::new(crate::keymap::ConnectAssistant), cx);

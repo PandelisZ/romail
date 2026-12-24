@@ -196,8 +196,8 @@ impl ChannelDialog {
 
     /// Title, explanation and the button that does it.
     fn wording(&self, cx: &App) -> (String, String, &'static str) {
-        let model = AppState::get(cx).config.channels.model.clone();
-        let (model, company) = rumomail_ai::models::sorter_name(model.as_deref());
+        let model = rumomail_ai::models::sorter(&AppState::get(cx).config);
+        let (model, company) = rumomail_ai::models::sorter_name(Some(&model));
         let title = self
             .channel
             .as_ref()

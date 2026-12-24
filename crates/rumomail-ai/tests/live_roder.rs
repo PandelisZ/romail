@@ -54,6 +54,7 @@ fn inspectable_engine(parent: &Path) -> RoderEngine {
             roder_home: None,
             sandbox_parent: Some(parent.to_path_buf()),
             keep_sandboxes: true,
+            ..EngineOptions::default()
         },
     )
 }

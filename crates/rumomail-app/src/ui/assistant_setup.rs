@@ -159,7 +159,8 @@ pub fn choose(config: &mut AppConfig, which: Assistant) {
     }
     config.ai.enabled = true;
     config.ai.model = Some(which.model());
-    config.channels.model = Some(which.sorter());
+    // Its quick model sorts: `models::sorter`.
+    config.channels.model = None;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1070,7 +1071,8 @@ mod tests {
         choose(&mut config, Assistant::Claude);
         assert_eq!(config.ai.model, Some(Assistant::Claude.model()));
         assert_eq!(config.canvas.model, Some(Assistant::Claude.model()));
-        assert_eq!(config.channels.model, Some(Assistant::Claude.sorter()));
+        let sorter = rumomail_ai::models::sorter(&config);
+        assert_eq!(sorter, "roder/claude-code/claude-haiku-5-5");
         assert!(!config.channels.enabled, "sorting is asked for by itself");
 
         // The Canvas agent has a shell and gets no key.

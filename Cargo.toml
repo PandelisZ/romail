@@ -79,11 +79,12 @@ webpki-roots = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # Roder (github.com/RoderAI/roder), linked in through RumoMail's distribution
-# of it, `crates/rumomail-roder`. To upgrade, set all three tags. They need
+# of it, `crates/rumomail-roder`. To upgrade, set all four tags. They need
 # tokio; that crate keeps one small runtime and nothing else runs on it.
-roder-api = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.61" }
-roder-codex-auth = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.61" }
-roder-ext-openai-responses = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.61" }
+roder-api = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.76" }
+roder-codex-auth = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.76" }
+roder-ext-decisions = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.76" }
+roder-ext-openai-responses = { git = "https://github.com/RoderAI/roder.git", tag = "roder/v0.7.76" }
 
 # ---- mail -------------------------------------------------------------------
 # `full_encoding` (encoding_rs): legacy charsets such as ISO-2022-JP,

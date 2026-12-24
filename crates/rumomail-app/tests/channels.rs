@@ -373,6 +373,8 @@ fn new_mail_is_sorted_as_it_arrives() {
     let config = app.backend.config.clone();
     config.write().channels.enabled = true;
     config.write().channels.read_text = true;
+    // Claude, chosen in Settings: its quick model sorts.
+    config.write().ai.model = Some("roder/claude-code/claude-sonnet-5-6".into());
     let sorter = Arc::new(ChannelSorter::new(
         app.backend.store.clone(),
         Arc::new(app.backend.service.clone()),
@@ -450,7 +452,10 @@ fn new_mail_is_sorted_as_it_arrives() {
                 .all(|m| !m.subject.contains("verification code"))
         );
         assert_eq!(request.reasoning.as_deref(), Some("none"));
-        assert!(request.model.as_deref().unwrap().ends_with("gpt-6-luna"));
+        assert_eq!(
+            request.model.as_deref(),
+            Some("roder/claude-code/claude-haiku-5-5")
+        );
     }
 
     model.down.store(true, Ordering::SeqCst);

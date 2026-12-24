@@ -8,6 +8,7 @@
 //! See [`Run`] for the input. It costs money and needs a signed-in Roder.
 
 use rumomail_ai::prompt::{build, build_channel_sort};
+use rumomail_ai::protocol::Usage;
 use rumomail_ai::{RawOutcome, RoderEngine};
 use rumomail_core::CancelToken;
 use rumomail_core::ai::AiTask;
@@ -109,20 +110,31 @@ struct Call {
     error: Option<String>,
 }
 
-fn call(run: &Run, prompt: &str, mails: usize) -> (Call, Option<String>) {
-    let engine = RoderEngine::new(AiConfig {
+fn engine(run: &Run) -> RoderEngine {
+    RoderEngine::new(AiConfig {
         enabled: true,
         timeout_secs: 900,
         roder_path: run.roder.clone(),
         ..AiConfig::default()
-    });
+    })
+}
+
+fn call(run: &Run, prompt: &str, mails: usize) -> (Call, Option<String>) {
     let start = Instant::now();
-    let (outcome, usage) = engine.run_measured(
+    let done = engine(run).run_measured(
         prompt,
         Some(&run.model),
         Some(&run.reasoning),
         &CancelToken::new(),
     );
+    measured(done, start, mails)
+}
+
+fn measured(
+    (outcome, usage): (RawOutcome, Usage),
+    start: Instant,
+    mails: usize,
+) -> (Call, Option<String>) {
     let (answer, error) = match outcome {
         RawOutcome::Answer(text) => (Some(text), None),
         RawOutcome::Failed(why) => (None, Some(why)),
@@ -188,14 +200,23 @@ fn sort(run: &Run, mail: &[Mail]) -> Result<Sorted, &'static str> {
         channels[channel.0 as usize].examples.push(mail.clone());
     }
     let limit = run.text_tokens.unwrap_or(TEXT_MAX_TOKENS);
-    let prompt = build_channel_sort(
-        &channels,
-        &briefs,
-        run.guide.as_deref(),
-        limit,
-        run.example_tokens,
-    );
-    let (call, text) = call(run, &prompt, mail.len());
+    let engine = engine(run);
+    let start = Instant::now();
+    // As the app does it; `guide` and the limits are for text models.
+    let decided = engine.sort_measured(&channels, &briefs, &run.model, &CancelToken::new());
+    let (call, text) = match decided {
+        Some(done) => measured(done, start, mail.len()),
+        None => {
+            let prompt = build_channel_sort(
+                &channels,
+                &briefs,
+                run.guide.as_deref(),
+                limit,
+                run.example_tokens,
+            );
+            call(run, &prompt, mail.len())
+        }
+    };
     let text = text.unwrap_or_default();
     let json = text
         .find('{')
