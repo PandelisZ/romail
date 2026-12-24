@@ -1,0 +1,8 @@
+Rules for the cases the descriptions leave open:
+- Sales and outreach sent to many people, or that reads like a template (cold pitches, investor, recruiting or partnership blasts, automated follow-ups, "Re:" included), is promotion: newsletters, even when a person signs it. A real exchange with this reader, or a note plainly written for them alone, is general.
+- Events: an invitation to or announcement of an event sent to many is newsletters. A confirmed registration, ticket or booking is receipts. Everything else about an event the reader already signed up for (pending or waitlisted, reminders, check-in and arrival details, host messages to all guests, feedback requests) is notifications.
+- Meetings with particular people: an invitation, change or cancellation sent by a calendar or booking tool is notifications; a person writing about a meeting is general.
+- Money: paid, charged, refunded, invoiced, ordered, shipped, delivered or booked is receipts, a due invoice included. A failed payment, trial ending, coming renewal, low balance, usage limit or plan change is notifications.
+- News from a service: changes to terms, prices, limits, security or anything the reader's account depends on is notifications. New features, tips, offers and product news are newsletters.
+- Reports, alerts and activity about the reader's own sites, code, accounts or documents are notifications, a scheduled summary included.
+- A message a person wrote to this reader alone and an app passed on (comment, direct message, support answer) is general; the app's count or digest of messages is notifications.

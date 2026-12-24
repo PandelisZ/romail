@@ -1,0 +1,5252 @@
+{
+ "47a73b039f": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally writing to Alex about an export bug"
+ },
+ "4273f9b3c8": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly event digest sent to many subscribers"
+ },
+ "1b74fedbd9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to a mailing list"
+ },
+ "ded5bc71c4": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal catch-up letter from a friend"
+ },
+ "e7d928fa40": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Colleague's note written to Alex, passed on by the helpdesk app"
+ },
+ "9def72d4bc": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal follow-up after a meeting with Alex"
+ },
+ "cad9354bd6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Housing co-op's monthly newsletter"
+ },
+ "1ff59055b3": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing to say she can't make a call"
+ },
+ "866789a474": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool's automatic RSVP acceptance notice"
+ },
+ "41986e7292": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool's automatic meeting cancellation notice"
+ },
+ "8f7c2cbffe": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips from a service"
+ },
+ "eeae7ab1d2": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Shop's monthly journal promoting a gift guide"
+ },
+ "a863d8583a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Curated weekly link issue with unsubscribe link, sent to subscribers"
+ },
+ "3cc9190bb1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated production error alert; the quoted colleague reply doesn't change what it is"
+ },
+ "65a8326ca5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated error alert about the reader's production app"
+ },
+ "62b25a7bd9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled app digest of counts for the reader's account"
+ },
+ "d6d48c4ad0": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated confirmation of a scheduled interview slot from a booking desk"
+ },
+ "28c23a9784": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue of links for subscribers"
+ },
+ "29c1803ef0": {
+  "channel": "general",
+  "also": [],
+  "why": "Author personally answering the reader's question"
+ },
+ "afc9d4b762": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product news newsletter"
+ },
+ "aed87972a1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security notice that an API key was created on the account"
+ },
+ "002a228595": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to many people through a mailing list"
+ },
+ "8dfe5cbad1": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed event ticket booking with an order number"
+ },
+ "5b58c945d1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a friend"
+ },
+ "29fea4fdf6": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a colleague sharing a checklist and tool comparison"
+ },
+ "516eebb14e": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Guest-post partnership outreach pitch, reads like a template sent to many"
+ },
+ "f7d3c57102": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security alert about a package in reader's projects"
+ },
+ "818ba4ff6f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips mailing from a service, promotional content"
+ },
+ "cfdf4fd8e8": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Generic 'Dear Sir or Madam' acquisition pitch sent to many"
+ },
+ "33f82f154b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Store promotion announcing pre-orders and discount"
+ },
+ "2ba2e59353": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security advisory about reader's own projects"
+ },
+ "5f917751a8": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "App notice of a code review comment on reader's PR"
+ },
+ "24cca29d2d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account verification notice the reader's bank account depends on"
+ },
+ "ce1a368811": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Invoice for freelance work with amount due"
+ },
+ "7c5b8b1a26": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Points-expiry email mainly pushing shopping offers"
+ },
+ "c636b5c860": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent's personal answer to reader's ticket"
+ },
+ "a2af3a48f3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host's follow-up to all guests of an attended event, with feedback request"
+ },
+ "e97338d5f3": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Bank confirms a payment was made"
+ },
+ "0d214f70da": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for a subscription renewal charge"
+ },
+ "f109fa338e": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a friend about cancelled trip plans"
+ },
+ "ae9870b71e": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated notice that the account statement is ready"
+ },
+ "972ff7518b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional gift guide sent to a mailing list"
+ },
+ "bdc382f937": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend"
+ },
+ "c180250818": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice for the reader's account"
+ },
+ "4ae55d40b2": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you from a contact after a call"
+ },
+ "273040929c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Change to account fees and terms"
+ },
+ "f7354bd27e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product pre-order promotion sent to a list"
+ },
+ "712504f43d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Monthly invoice with the charge to the card"
+ },
+ "11cc9727b9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales pitch with STOP opt-out, sent to many"
+ },
+ "a5c6b1fa4a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed train booking with amount paid"
+ },
+ "16a1b24b2a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers sent to a mailing list of past guests"
+ },
+ "034be1a332": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking for approval on a forwarded quote"
+ },
+ "45b6566ebd": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated reminder for a booked assessment"
+ },
+ "3beb5ef584": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security alert about the account's two-step verification"
+ },
+ "9cb36e8457": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated review request following a delivered order"
+ },
+ "6923ead1ef": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Invoice due for work, written personally by the designer"
+ },
+ "fb811deb6c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal question from a friend"
+ },
+ "84c4acf316": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product feature news from a service"
+ },
+ "7422fd5f3e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Error alert about the reader's own production code"
+ },
+ "2969df1865": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Webinar invitation sent to a list of founders"
+ },
+ "de5fd02bd1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Mailing-list interview issue from a journal, sent to subscribers"
+ },
+ "923f1497b8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Spend limit reached on the reader's project, a usage-limit alert"
+ },
+ "1353c741ac": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirms the invoice payment was received, so it's a receipt"
+ },
+ "b88015c222": {
+  "channel": "notifications",
+  "also": [],
+  "why": "API deprecation that the reader's account depends on, a service change"
+ },
+ "7205e94995": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Parcel delivery confirmation for an order"
+ },
+ "4ba330255f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Declined card payment counts as a failed payment"
+ },
+ "338d16a78c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you note written to the reader"
+ },
+ "99cbeef6e8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated repository invitation sent by an app"
+ },
+ "f27f77111d": {
+  "channel": "general",
+  "also": [],
+  "why": "A person asking the reader directly about a call"
+ },
+ "eaf283c5a9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Bank alert about a declined card purchase"
+ },
+ "f67bfd6762": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly events digest sent to many people"
+ },
+ "3188a7f5d1": {
+  "channel": "general",
+  "also": [],
+  "why": "Front-desk staff member personally answering the reader's message"
+ },
+ "77c3884c5f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product launch promotion sent to customers with marketing consent"
+ },
+ "5545f7c968": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice cancelling a meeting"
+ },
+ "1855627f59": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled summary of the reader's own calendar"
+ },
+ "909df05051": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event ticket promotion sent to a news list"
+ },
+ "6c996cc2c1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales pitch with unsubscribe link"
+ },
+ "d2f4d14448": {
+  "channel": "general",
+  "also": [],
+  "why": "Housing officer personally replying to the reader's question"
+ },
+ "b29fc2800d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmation that the reader's money transfer was sent"
+ },
+ "72dc0633cc": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Declined card payment alert is a failed payment"
+ },
+ "d8d938ad58": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host's message to all guests of a workshop the reader joined"
+ },
+ "c0d405ad22": {
+  "channel": "general",
+  "also": [],
+  "why": "A person wrote directly to report a bug"
+ },
+ "90cfcc5b89": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request from a contact for an invoice copy"
+ },
+ "699074f14d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Quarterly fund letter sent to a founders' mailing list"
+ },
+ "4f7fce7bad": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool RSVP acceptance for a meeting"
+ },
+ "d16bc8f023": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed event registration with ticket number"
+ },
+ "36f2a6c931": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Due invoice with amount and reference, sent in answer to reader's request"
+ },
+ "f33b49b75a": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Account mail-preference settings change needing confirmation"
+ },
+ "02d084005d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly newsletter essay issue"
+ },
+ "45bf8f410f": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Due invoice from freelancer, with personal warm note"
+ },
+ "7ccc72eafa": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Subscription renewal charged, receipt"
+ },
+ "12f115b5b9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event ticket promotion sent to many, early-bird deadline"
+ },
+ "1bea89becd": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service maintenance window affecting account"
+ },
+ "fb11445f54": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Confirmation of changed subscription preferences on account"
+ },
+ "f90223ee57": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation with paid total"
+ },
+ "2d1a1cd1fb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account loyalty points expiry alert"
+ },
+ "16a5ba3c70": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Paid subscription offer with founding-member discount sent to readers."
+ },
+ "4037aa5b93": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Promotional price-drop alert on saved item; a sales offer."
+ },
+ "c0291cc9cc": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Discount offer for premium subscription, promotional mail."
+ },
+ "a431525191": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated recruiting shortlist blast with unsubscribe link."
+ },
+ "c3b32f1814": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice of a new meeting booking."
+ },
+ "523e015d58": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Investor cohort blast sent to many founders."
+ },
+ "9c51065140": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Sponsored newsletter issue promoting knives."
+ },
+ "d335075a19": {
+  "channel": "notifications",
+  "also": [],
+  "why": "API deprecation affecting the reader's account usage."
+ },
+ "4a57051582": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about unusual payment on reader's account."
+ },
+ "ebd4b4d634": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply in an ongoing work exchange."
+ },
+ "78cf67a93d": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal investor decision letter written for the reader."
+ },
+ "1931309a77": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Generic cold outreach pitch asking for a conversation."
+ },
+ "370a40434e": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer replying personally in a real work thread"
+ },
+ "9c5c2ad34c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by an investor contact for Alex"
+ },
+ "3d40e2a83e": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Ride receipt showing fare charged to card"
+ },
+ "6ef3f85472": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Mass promotion of early bird conference tickets"
+ },
+ "05297646c8": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product feature update; quoted support thread is old"
+ },
+ "f3317320e0": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking to be reimbursed"
+ },
+ "c1a1a51e48": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally asking Alex a product question"
+ },
+ "e5f2b6b3b7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Regular newsletter issue sent to subscribers"
+ },
+ "9b73ad67aa": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction email from a contact"
+ },
+ "6f485aaafe": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated repository invitation from code platform"
+ },
+ "1c73e90ea0": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales follow-up offering free audit"
+ },
+ "5f1fd9cbc8": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Support agent personally asking about Alex's order"
+ },
+ "33a0dd6c44": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a friend about meeting tonight"
+ },
+ "727ac12699": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal notice, not yet charged"
+ },
+ "a81aa182f1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed journal gift guide newsletter"
+ },
+ "00ef16ceb9": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment receipt for subscription"
+ },
+ "4f9ca0ab57": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing to reader personally about meeting"
+ },
+ "8800acafe6": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Bulk customer satisfaction survey sent to a survey list"
+ },
+ "070e9e48f4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional sale announcement"
+ },
+ "6bbc15be56": {
+  "channel": "general",
+  "also": [],
+  "why": "Real work exchange with the reader"
+ },
+ "2ae719f133": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Incoming payment received confirmation with receipt"
+ },
+ "4bd649e895": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event ticket sales announcement to many"
+ },
+ "bc81035824": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales follow-up sequence"
+ },
+ "ad5a8ec2c9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled performance report on reader's own project"
+ },
+ "79b8d94097": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Dana personally wrote about moving their call; the booking tool only delivered it"
+ },
+ "42309e4e22": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit alert about the reader's build minutes"
+ },
+ "5b07942d7a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed flight booking"
+ },
+ "6b7dc5dd33": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed renewal payment"
+ },
+ "71f1dfef75": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional discount offer sent to a list"
+ },
+ "9fe4983293": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal notice"
+ },
+ "b998c06f58": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Recruiting blast sent to many, uses a template"
+ },
+ "0f50639ba8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about a new API key on the reader's project"
+ },
+ "8520727b68": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a friend about a hike"
+ },
+ "e404360d6d": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Mass product survey with an incentive, sent to a mailing list"
+ },
+ "1e67bf271d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "API retirement affects the reader's account integrations"
+ },
+ "b88121f9ce": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague wrote a personal note to the reader"
+ },
+ "9313acd617": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly link digest sent to subscribers"
+ },
+ "6200107c28": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated host dashboard alert about pending guest requests"
+ },
+ "68f3cd04f6": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Back-in-stock alert the reader requested, sent by the shop"
+ },
+ "ae2960fbdd": {
+  "channel": "general",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Personal invitation to speak, referencing their conversation at the dinner"
+ },
+ "843df8d6de": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account security alert about a password change"
+ },
+ "46527b7064": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal follow-up note from a collaborator"
+ },
+ "b3ec68b675": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Recruiting sales blast sent to many companies"
+ },
+ "0cfefc58e7": {
+  "channel": "general",
+  "also": [],
+  "why": "Real group thread with colleagues asking Alex directly"
+ },
+ "6aa146d277": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Waitlist status for an event the reader signed up for"
+ },
+ "39b285cc2f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Check-in reminder for a trip already booked"
+ },
+ "0aa89640c2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that the reader's requested export is ready"
+ },
+ "56047d68a5": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product launch promotion sent to a mailing list"
+ },
+ "ed8cc99c37": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly money notes digest with rates and tips, sent to subscribers"
+ },
+ "c1bdd687d7": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for a paid subscription renewal"
+ },
+ "0e71ea6740": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated price-drop alert for an item on the reader's wish list"
+ },
+ "1172fdf99c": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "A person's pull request comment passed on by the app"
+ },
+ "dff14e0c80": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Templated recruiting outreach from an agency desk"
+ },
+ "848d10b01c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request written for this reader to join a panel"
+ },
+ "c56c2bccdf": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirms a paid membership renewal with amount and card"
+ },
+ "559c05e99d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to a mailing list"
+ },
+ "381cf4970d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated build failure alert for the reader's project"
+ },
+ "52bab5a8d0": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a contact to the reader"
+ },
+ "eb963fac26": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Automated sales follow-up bump on a cold pitch"
+ },
+ "f007893643": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product research survey sent to many users"
+ },
+ "37334b2f2f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a writer to the reader's own note"
+ },
+ "60382562cf": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally writing to reader about an import bug"
+ },
+ "af6d8e646c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal invitation written for Alex, referencing his talk"
+ },
+ "88b1f93178": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated recruiting sales follow-up sent to many"
+ },
+ "48f049e5a5": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague forwarding a template with a personal note"
+ },
+ "5009cb8930": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated schedule change for an existing booking"
+ },
+ "9a95d6ac3a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Flight booking receipt with total paid"
+ },
+ "4f3c29b14a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid event ticket receipt"
+ },
+ "8af9932a81": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Friend personally asking reader to repay split cost"
+ },
+ "86f07658cc": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction from a friend"
+ },
+ "e8da58f893": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Terms of service change affecting reader's account"
+ },
+ "f0f2326a4d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional mass offer for a free audit"
+ },
+ "5104fa7697": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host's date change for an event the reader holds tickets for"
+ },
+ "ebcc5a0914": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Venue change for a ticketed event the reader is attending"
+ },
+ "c15b0bd502": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated alert that the spending limit was reached; services paused"
+ },
+ "539b58b1d6": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Bank confirms a payment sent from the account"
+ },
+ "c68c0ef472": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a friend suggesting coffee"
+ },
+ "6a0f815100": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Fraud security alert asking to confirm held payments"
+ },
+ "9769100da5": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Staff member personally asks reader a question about their order"
+ },
+ "a1cddd2408": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague's comment written to reader, passed on by app"
+ },
+ "e5e9523312": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated deploy report about reader's own project"
+ },
+ "baf5dc7f5a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed paid event booking"
+ },
+ "ab62f2d6a6": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Booking cancellation with refund issued"
+ },
+ "16fd106cd7": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Invoice for insurance premium due; due invoices are receipts"
+ },
+ "1eb95ce3c2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlist status for an event the reader asked to join"
+ },
+ "bfd0c1738f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated confirmation of a subscription preference change"
+ },
+ "e25085f694": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool reminder for a meeting"
+ },
+ "11b252558c": {
+  "channel": "general",
+  "also": [],
+  "why": "Real personal exchange with a designer"
+ },
+ "2212a226f7": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold acquisition outreach with tracked outreach links, a template pitch"
+ },
+ "81c80091af": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal charge notice"
+ },
+ "df3830c843": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed newsletter issue with sponsor"
+ },
+ "b789f92594": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend"
+ },
+ "8887e898ca": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account compliance requirement the account depends on"
+ },
+ "86db5e9b83": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing in a group thread the reader belongs to"
+ },
+ "7daaae6f1a": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal catch-up letter from a friend"
+ },
+ "42af4850a8": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Confirmation that a payment was received, in a real exchange"
+ },
+ "9518beced8": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed, paid booking for a class"
+ },
+ "ad779fef02": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Template guest-post and link-building pitch sent to many"
+ },
+ "8edb7cce79": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order shipped with tracking details"
+ },
+ "53f9ac9a40": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Automated outreach sequence follow-up, sales template"
+ },
+ "ef2bb96335": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Mass guest-article solicitation from a mailing list"
+ },
+ "1bc50af7d3": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Fee and terms change affecting reader's account; reply ignores his question"
+ },
+ "5c4918547e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "New product feature announcement, promotional"
+ },
+ "73015f98e6": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Staff member wrote personally to reader about their arrival"
+ },
+ "ca2ec65f18": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Delivery status update for a placed order"
+ },
+ "1745b9d770": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Promotional discount offer sent via list, despite reply format"
+ },
+ "db1998b660": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Loyalty account status and points rules changed"
+ },
+ "1f829d628d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Year-in-review newsletter issue"
+ },
+ "6de5e6a58d": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying in a real group thread the reader belongs to"
+ },
+ "62b1481a83": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Guest's personal note to host, passed on by booking app"
+ },
+ "7361304c07": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Club desk writing to reader personally about child's results collection"
+ },
+ "d9bcb7e2e3": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague asking reader for feedback on plan"
+ },
+ "2855e5b227": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Post-event follow-up with feedback request to attendees"
+ },
+ "cef205b17f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit warning for reader's account"
+ },
+ "82ebe370d2": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply to reader's question"
+ },
+ "8a0bb546f3": {
+  "channel": "general",
+  "also": [],
+  "why": "Person proposing meeting times to reader"
+ },
+ "9b5f90afde": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about unusual card payment"
+ },
+ "3ff3b715bf": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Meeting invitation sent by calendar tool"
+ },
+ "9380befb77": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend's casual personal message about trip"
+ },
+ "a03d15f206": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund processed for return"
+ },
+ "57c621ed69": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled weekly report about the reader's own org services"
+ },
+ "74db1b2bb0": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event listings sent to many subscribers"
+ },
+ "a79c9752fb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host update sent to all guests of an event already booked"
+ },
+ "0aead17339": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that an account document is ready"
+ },
+ "3202866250": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service maintenance notice affecting the reader's account"
+ },
+ "45ab72ac49": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Bank marketing promotion for new product"
+ },
+ "b9be1050d3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Check-in reminder for an existing flight booking"
+ },
+ "665606df47": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that payroll tax form is available"
+ },
+ "dd691276c6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Billing discount offer is a promotion, not a plan change"
+ },
+ "c86ee1a431": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Sponsored newsletter issue sent to subscribers"
+ },
+ "db82940508": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent's personal answer to the reader's question"
+ },
+ "8fe2f98a9d": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "App-sent workspace invitation on a colleague's behalf"
+ },
+ "2aaf1a800f": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Host message to all guests of an event already joined"
+ },
+ "b0c258e767": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery status for a placed order"
+ },
+ "6d587f38d3": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply continuing a real exchange with the reader"
+ },
+ "e6c1e29124": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice from a service"
+ },
+ "51ae9f0589": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally writing to request repayment of a loan"
+ },
+ "7c25a7cd6d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Sponsored newsletter issue sent to subscribers"
+ },
+ "f0aa230c44": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking reader to review a draft"
+ },
+ "5810f065ba": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund issued for a return"
+ },
+ "f91c1660b7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional offer for paid subscription"
+ },
+ "d0951f4f2b": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Personal note from guest passed on by booking app"
+ },
+ "b0fb3af908": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Invoice for work done, due for payment"
+ },
+ "70baf745e1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly link digest newsletter"
+ },
+ "920b341f1b": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery confirmation for the reader's order"
+ },
+ "7e63bb0062": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from contact about invoice question"
+ },
+ "090258fae2": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Restock alert the reader requested, but promotional in nature"
+ },
+ "481166ec80": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated low balance alert from bank"
+ },
+ "6a7c8150ef": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice of new meeting booking"
+ },
+ "9e98b3ea24": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated investor outreach sent to many, with unsubscribe"
+ },
+ "bcb1dfaa49": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed paid event ticket"
+ },
+ "9c6f622026": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Periodic research newsletter to founder list"
+ },
+ "61ffb75f30": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend"
+ },
+ "1310750f63": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips mailing"
+ },
+ "9fa9ced3f5": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking reader a question about their order"
+ },
+ "ecd47dbdcf": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Personal note to reader about plan limit change"
+ },
+ "fc4b0ddc73": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Comment a colleague wrote to the reader, passed on by the task app."
+ },
+ "aa970cb853": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security alert about a new sign-in."
+ },
+ "157db64717": {
+  "channel": "general",
+  "also": [],
+  "why": "A real reply from a person in an ongoing exchange."
+ },
+ "d3e77200ba": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice for the reader's account."
+ },
+ "e007fb732a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Spending limit reached alert for the account, even though a person signed it."
+ },
+ "34012cc2b1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a friend cancelling dinner."
+ },
+ "b658d53106": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written for the reader."
+ },
+ "ca36d5e865": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales follow-up with tracking links."
+ },
+ "963d60100d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed booking with the fee paid."
+ },
+ "d44358991f": {
+  "channel": "general",
+  "also": [],
+  "why": "A colleague personally asking to be paid back for expenses."
+ },
+ "c9e5bdabdc": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security notice about a new API key."
+ },
+ "c36eca218d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Storage usage limit alert for the reader's database."
+ },
+ "019922b91c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service change the account depends on: API deprecation affecting reader's project"
+ },
+ "78a18bedd7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly link digest sent to subscribers"
+ },
+ "0813f176c6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice is a notification per money rules"
+ },
+ "b555068d9b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Terms and privacy changes to service are notifications"
+ },
+ "4095b6b4e7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers event announcement sent to many"
+ },
+ "cee305ddc0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace invitation from app"
+ },
+ "7af8bb8dae": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated export-ready notice from app"
+ },
+ "89b8c623fa": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled report on reader's own site; quoted thread is old"
+ },
+ "934183962a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated recruiting blast with tracking links, promotion"
+ },
+ "5210913e56": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Incident postmortem about service affecting reader's org"
+ },
+ "8bec5e96be": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Low balance alert is a notification"
+ },
+ "0fcbc55565": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a colleague asking for feedback"
+ },
+ "aa54197a17": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Meeting invitation sent automatically by a calendar tool"
+ },
+ "caa929e44f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a friend"
+ },
+ "a0b2b7e65a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Due invoice for completed work"
+ },
+ "bd056276c5": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Webinar announcement sent to a mailing list"
+ },
+ "8334c3c9aa": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor following up on a real meeting with reader"
+ },
+ "83efc8a101": {
+  "channel": "general",
+  "also": [],
+  "why": "Coordinator writing to reader personally about closing signatures"
+ },
+ "f3fd22d021": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled agenda summary from a calendar app"
+ },
+ "1d833e430b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue sent to subscribers"
+ },
+ "f1673e9e41": {
+  "channel": "general",
+  "also": [],
+  "why": "Person forwarding a grant round with her own note"
+ },
+ "0e70d9dd1c": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold outreach pitch for services, template-like"
+ },
+ "5bb0c56fca": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product news digest with new features"
+ },
+ "a6f51608ae": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed payment notice from service"
+ },
+ "a764670649": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Meeting invitation sent by a scheduling tool on Maya's behalf."
+ },
+ "f0d8bf82da": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation written by a friend to Alex."
+ },
+ "c9785ff8e9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated post-stay feedback survey from the hotel."
+ },
+ "ef48dfecc2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account preference confirmation request from a service."
+ },
+ "a6fd5cdf4d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Conference ticket promotion sent to many."
+ },
+ "6cc456633e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation blast; quoted thread doesn't involve the reader."
+ },
+ "cc0f755e52": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service maintenance notice affecting the reader's account."
+ },
+ "43ff87eb7e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional early-bird ticket offer sent to many."
+ },
+ "ca0917be09": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Changes to plan limits and prices on reader's subscription."
+ },
+ "dee45304ac": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host message to all guests of an RSVPd event."
+ },
+ "bd76155686": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written specifically for Alex and Simone."
+ },
+ "525119614c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled performance report on reader's own project."
+ },
+ "be13630404": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Airline's automated schedule change to an existing booking"
+ },
+ "e942fd28d3": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation with paid total"
+ },
+ "ce5ebf77ef": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security activity alert on reader's repository"
+ },
+ "4bacf87862": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a friend about plans"
+ },
+ "c17fd7f1eb": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Co-op letter to members about bin rota; no better channel"
+ },
+ "8c6fe0aac3": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product release notes and changelog"
+ },
+ "e1d0623438": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Colleague's PR comment written to reader, passed on by app"
+ },
+ "bf06071022": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold outreach follow-up sent to many"
+ },
+ "bdafd1e284": {
+  "channel": "notifications",
+  "also": [],
+  "why": "API shutdown the reader's account depends on"
+ },
+ "19efb0e5f2": {
+  "channel": "general",
+  "also": [],
+  "why": "Friends' reply thread about lunch plans"
+ },
+ "10526889dd": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Newsletter's subscription frequency preference request"
+ },
+ "0700b985ee": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account security notice of password change"
+ },
+ "0d1317c8e9": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally asking Alex to repay taxi money"
+ },
+ "fcb1e4c1c2": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Template acquisition outreach addressed 'Sir or Madam', a cold pitch"
+ },
+ "f8dfe5f519": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated schedule change notice for an existing booking"
+ },
+ "f1576eb86b": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund issued for cancelled booking"
+ },
+ "733da6746b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product release notes about new features, sent to subscribers"
+ },
+ "bfe0e677cc": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlist status for an event the reader signed up for"
+ },
+ "7556072fa8": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Investor outreach blast sent to many founders"
+ },
+ "ebc018723f": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmation that a payment was received, with receipt"
+ },
+ "128f3867c6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Regular newsletter issue with articles"
+ },
+ "3da2e6b833": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "App-generated workspace invitation, colleague's note passed along"
+ },
+ "2f6b3255dc": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague replying in a real thread Alex started"
+ },
+ "6001eeef4d": {
+  "channel": "general",
+  "also": [],
+  "why": "Person forwarding a quote asking Alex's opinion"
+ },
+ "4cc6673966": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product changelog and feature news sent to opted-in users"
+ },
+ "1b42f180c5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Fund admin's automated notice of a cap table change to a holding"
+ },
+ "79f8ac1b49": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed, paid hotel booking"
+ },
+ "e3c2374ebd": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor writing personally to Alex to ask for figures"
+ },
+ "9a27d0bb10": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague forwarded a notice and asked Alex to confirm"
+ },
+ "20fc926691": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduling tool's notice that a meeting was rescheduled"
+ },
+ "afe12513b0": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Marketing reminder about expiring reward points, pushing redemption"
+ },
+ "41f742f13e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about a new sign-in to the account"
+ },
+ "5ac9fd79be": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Incident report on service affecting the reader's own project"
+ },
+ "cf7e08341b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold sales partnership pitch from a template"
+ },
+ "4b2c29cc16": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about a new sign-in to the account"
+ },
+ "da4c4a0ea4": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Change to account terms and fees, written as a templated notice"
+ },
+ "6e945af31f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit warning for reader's workspace"
+ },
+ "d4b99db48e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional sale to mailing list"
+ },
+ "44ea84efd9": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Status change affecting reader's account benefits"
+ },
+ "56f22ea670": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated appointment reminder"
+ },
+ "ec8ad13ab9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Deployment alert about reader's own app"
+ },
+ "133651e486": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid ticket receipt"
+ },
+ "6d984594a4": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from colleague asking for feedback"
+ },
+ "2a21d08661": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Real exchange with seller about the reader's order"
+ },
+ "b40f859808": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Booking cancellation and refund"
+ },
+ "b1a6f79531": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Host's personal message relayed by app"
+ },
+ "f9b146df6e": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold recruiting outreach, template-like"
+ },
+ "7bd3f68f2a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product promotion newsletter"
+ },
+ "2bf2a4fd1d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Developer newsletter issue with articles and unsubscribe link."
+ },
+ "12c5726b36": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation with items, total and payment."
+ },
+ "d25361745e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Opt-in technical newsletter issue sent to subscribers."
+ },
+ "ee7c08b7eb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated bank notice that an account tax document is ready."
+ },
+ "540923698e": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague replying personally in an ongoing exchange about broken links."
+ },
+ "9dc2c2a625": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional offer for paid newsletter subscription."
+ },
+ "6f8588775c": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for a paid membership renewal."
+ },
+ "86704eed16": {
+  "channel": "notifications",
+  "also": [],
+  "why": "App's automated digest of unread counts and due tasks."
+ },
+ "dd57c5c98d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Mass sales pitch offering free audit pilot."
+ },
+ "25ac4cb6a5": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Templated recruiting follow-up bump, cold outreach despite personal signature."
+ },
+ "67296492c0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled uptime report about reader's own service."
+ },
+ "7aa7b06a76": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally to change weekend plans; refund is incidental."
+ },
+ "3054bd6eb5": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated investor outreach blast with marketing links, signed by a person."
+ },
+ "8045a38da2": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal update written by a friend directly to Alex."
+ },
+ "062bf7fc15": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend to Alex."
+ },
+ "79cb2e6ac7": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Repairs desk replying in Alex's own request thread about his report."
+ },
+ "00f2d12540": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Mass customer satisfaction survey from a service, with an incentive offer."
+ },
+ "18ae55cbdb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice that a meeting was accepted."
+ },
+ "c6db9b4c7e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Retailer gift guide promotion sent to subscribers."
+ },
+ "7a5c7e8d59": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Templated unsolicited domain purchase offer, cold outreach."
+ },
+ "5e97ece749": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Publication's year-in-review sent to all subscribers."
+ },
+ "beaebc5dda": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter's annual review issue sent to subscribers."
+ },
+ "9f1a87c8b0": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment receipt for monthly Team plan."
+ },
+ "a39f4e702e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product news announcing a new feature."
+ },
+ "8e2796708a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter year-in-review sent to subscribers"
+ },
+ "f99590bdf7": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Insurance premium invoice due; due invoice counts as receipts"
+ },
+ "7c20977a10": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool reminder about upcoming meeting"
+ },
+ "9207b45d4c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to mailing list"
+ },
+ "58c99d5769": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment receipt for yearly plan"
+ },
+ "04d50e065c": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting reader to dinner"
+ },
+ "8ba78c70b3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit warning from service"
+ },
+ "7290185de8": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing to reader proposing meeting times"
+ },
+ "31ae2c3265": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Incident report affecting reader's own service"
+ },
+ "65f81371ec": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated partnership outreach with sponsored placement pitch"
+ },
+ "71de5c04ad": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from friend about changed plans"
+ },
+ "95f1ef78c7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Error alert about reader's own code"
+ },
+ "46a994477d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated repository collaboration invitation from service"
+ },
+ "0ed9ba4756": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlisted for event reader signed up for"
+ },
+ "c65867c1f8": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally recommending a shop, written for reader"
+ },
+ "464018b3a2": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "PR comment activity on watched repo, sent to watchers"
+ },
+ "08c48285aa": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from Ana sharing an essay"
+ },
+ "2f4528d075": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Subscription renewal receipt, payment made"
+ },
+ "fe854225e9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security advisory about reader's own project"
+ },
+ "45768013fa": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host arrival details to all guests of event"
+ },
+ "9e1a45b6a3": {
+  "channel": "general",
+  "also": [],
+  "why": "Real personal exchange with Wilmer"
+ },
+ "e14ef3e6f4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Store sale promotion"
+ },
+ "d6522425a8": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Invoice for charged annual renewal"
+ },
+ "87cd0cacc8": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about Saturday plans"
+ },
+ "8725b5e01a": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request from a client asking Alex to fix a widget"
+ },
+ "314ea8af2b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated scheduled summary of the reader's own calendar"
+ },
+ "74c92e4638": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product release notes and new features sent to the mailing list"
+ },
+ "5f99278d4c": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Shipping notice for the reader's order"
+ },
+ "921ee261ff": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Maintenance notice sent to all residents about a service outage"
+ },
+ "6f7c42e361": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Bulk survey invitation from a service's research team"
+ },
+ "9884f82ade": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated notice that the account statement is available"
+ },
+ "659be2e45c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed renewal payment is a billing alert"
+ },
+ "21fe3b8d3a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit warning for the reader's account"
+ },
+ "9c3c8cd410": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Mailing-list release notes; the quoted thread is just appended"
+ },
+ "05b4523c02": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal update written by Vera to Alex"
+ },
+ "1cea43bc38": {
+  "channel": "general",
+  "also": [],
+  "why": "Collaborator writing to the project group about review notes"
+ },
+ "eacb10bf96": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Airline fare sale promotion sent to many subscribers"
+ },
+ "fab41a7f0c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice for the reader's account"
+ },
+ "acd17c60b1": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer personally writing to Alex in an ongoing handoff exchange"
+ },
+ "5f05ed55a4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Pull request comment activity on the reader's repository"
+ },
+ "4d377fb96e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter's yearly review issue sent to subscribers"
+ },
+ "55fb20da54": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Wish list price drop is a sales promotion"
+ },
+ "46c8dc62ee": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product release notes, product news"
+ },
+ "dda6a61c96": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Club committee notice to members about changed pool hours"
+ },
+ "14ab318160": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Discount offer to switch plans is a promotion"
+ },
+ "69e1e8ef6f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product feature news despite quoted feedback"
+ },
+ "6e52e44b20": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly links letter sent to subscribers"
+ },
+ "4a57e1b7ad": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally forwarding a tender opportunity to Alex"
+ },
+ "591f45c9ab": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Request to confirm the reader's subscription frequency settings; account-related notice"
+ },
+ "f4acff3b16": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated sales follow-up sequence from an outreach agency"
+ },
+ "31f4b1864d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Annual plan renewal charged with invoice details"
+ },
+ "02c14c5a41": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue with an essay"
+ },
+ "c890bc63ea": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated scheduled maintenance notice for a service used"
+ },
+ "f3d5162ac5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Changes to plan prices and limits affecting the account"
+ },
+ "eb9d321092": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated notice that the account statement is available"
+ },
+ "2ebe7f4ecf": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Contractor's invoice due, within a real exchange"
+ },
+ "fd9c2e52a0": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional offer to switch to yearly billing"
+ },
+ "ebf369385e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Bank account action required to avoid limits; account alert"
+ },
+ "38c08b426e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold recruiting pitch, templated outreach"
+ },
+ "136531ab04": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Contractor's invoice due for testing work"
+ },
+ "976bd4a239": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated price alert on reader's own wish list item, but essentially an offer"
+ },
+ "ddbf40faa6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Post-event feedback and materials for event reader attended"
+ },
+ "44e7ffa104": {
+  "channel": "general",
+  "also": [],
+  "why": "Author personally replying to reader's own note"
+ },
+ "9a5760000b": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid ticket receipt"
+ },
+ "8b8bd61b51": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Delivery status update for reader's order"
+ },
+ "3ff82e4ed6": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a friend"
+ },
+ "8e235e1e85": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally rescheduling dinner"
+ },
+ "2543f7168c": {
+  "channel": "general",
+  "also": [],
+  "why": "Collaborator asking reader a direct work question"
+ },
+ "72edb4009d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool meeting cancellation"
+ },
+ "c74d73d3ed": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that reader's requested export is ready"
+ },
+ "21d044c103": {
+  "channel": "notifications",
+  "also": [],
+  "why": "CI build failure alert for reader's project"
+ },
+ "24d9125e3b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Pending event request status, not confirmed"
+ },
+ "01b7d37c3f": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Due invoice for November services; quoted thread is just history."
+ },
+ "662137f08b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Arrival details for an event the reader already signed up for."
+ },
+ "024faa79ff": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly event roundup sent to a mailing list."
+ },
+ "bb89eb0a9f": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking reader for reimbursement; footer is boilerplate."
+ },
+ "104598b259": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated failed build alert for reader's own project."
+ },
+ "0e25d7ac78": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service notice that the reader's requested export is ready."
+ },
+ "914ae326ed": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated monthly account statement available for reader's account."
+ },
+ "b508b27b5a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Editorial newsletter issue with interview link."
+ },
+ "051c249967": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Personal-toned update sent via blog mailer with unsubscribe and tracking."
+ },
+ "391f7af7de": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product news about new features."
+ },
+ "c73ab29eaa": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid invoice for December plan."
+ },
+ "af60ebd31a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Conference ticket promotion sent to many."
+ },
+ "ea074ccd32": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold sales pitch for a free audit sent to many recipients"
+ },
+ "43c660c55d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security notice about an account password change"
+ },
+ "4e02240921": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Arrival and check-in details for an event the reader already has a ticket for"
+ },
+ "290cab5062": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security notice about an account password change"
+ },
+ "fa9b1631fa": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Feedback request and slides after an event the reader attended"
+ },
+ "d4c04159de": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about the reader's own repository dependency"
+ },
+ "1448c5f3a8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "App's digest of the reader's unread messages and tasks"
+ },
+ "ff345d32cc": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Investor firm's periodic newsletter issue sent to subscribers"
+ },
+ "37fa0a7bac": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated review request after an order, with a discount incentive"
+ },
+ "41bffcb89a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Fund intake announcement blasted to founders on a contact list"
+ },
+ "c2a58f5217": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold investor outreach that reads like a template, not a real exchange"
+ },
+ "a14077d62d": {
+  "channel": "general",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Ongoing thread that the reader personally replied to; a real exchange"
+ },
+ "b824bfaf38": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated build failure alert about reader's own project"
+ },
+ "fbe5d750ab": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation with payment total"
+ },
+ "7750855d3c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal invitation written to Alex to speak, asking direct reply"
+ },
+ "acfd45a6f5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service terms and privacy changes affecting the account"
+ },
+ "11ae675dc6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal notice, not yet charged"
+ },
+ "b99f9e3043": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague's comment written to Alex, passed on by app"
+ },
+ "28980d43b7": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated repository invitation from tool, includes short personal note"
+ },
+ "7d7ecba4c1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a friend sharing an article"
+ },
+ "759720dcc9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue sent to subscribers; quoted thread is old"
+ },
+ "27f9bd06b0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed payment notice"
+ },
+ "f7b0cf00cd": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Account compliance requirement that the account depends on"
+ },
+ "333065e869": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about new API key on reader's account"
+ },
+ "ad8334ad94": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Essay newsletter issue; the quoted reader thread doesn't change what it is"
+ },
+ "04872637e7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales outreach with tracking links and an opt-out"
+ },
+ "82f7e6ef04": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery confirmation for a paid order"
+ },
+ "f7dbbf9f26": {
+  "channel": "general",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Personal update from a friend that mentions their Lisbon talk, sent through a mailing tool"
+ },
+ "4ba6dc5cce": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly company newsletter issue"
+ },
+ "84a98adcf4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Unsolicited cold pitch for an audit service"
+ },
+ "e29bddc7d8": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing directly to suggest coffee or a call"
+ },
+ "8695f7db4f": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Monthly invoice already charged to the card"
+ },
+ "7394f3fbca": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Webinar invitation sent to many people"
+ },
+ "e4091f6d95": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Terms and DPA changes affecting the reader's account"
+ },
+ "00207c77cc": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Webinar announcement sent to many people"
+ },
+ "e89cc8a00b": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor's personal follow-up after a real meeting with the reader"
+ },
+ "5e6a2f741b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool notice that a meeting was cancelled"
+ },
+ "50550f8150": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Service announcing changes to booking page settings the account uses"
+ },
+ "aeb252710a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Bank product news announcing a new feature, sent to many"
+ },
+ "e96ef7f3a9": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent's personal answer to the reader's ticket"
+ },
+ "5dd6f88902": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying in a real exchange about an invoice draft"
+ },
+ "6f5d966f96": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally asking reader to review her plan"
+ },
+ "c934a3ab19": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool's automated meeting reminder"
+ },
+ "dd8b927386": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool notice of an invitee declining"
+ },
+ "9dbfe514cb": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request for feedback written to reader; footer irrelevant"
+ },
+ "cd15705405": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid invoice charged to card"
+ },
+ "144e02ddcd": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly link digest newsletter"
+ },
+ "b874f1740b": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor's operations person writing reader for monthly numbers"
+ },
+ "5ce33ad4b7": {
+  "channel": "general",
+  "also": [],
+  "why": "Vera personally asks Alex to reimburse a hotel charge; a real exchange"
+ },
+ "3b30cbf322": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal quick request from a colleague for a design export"
+ },
+ "a3d441ab3b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated new-device sign-in security alert for reader's account"
+ },
+ "00f3a1e2e9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice of a rescheduled meeting"
+ },
+ "73747d8927": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Guest's note written to reader, passed on by booking app"
+ },
+ "ef9a71074f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional discount offer for yearly billing"
+ },
+ "99bba75e46": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated post-flight feedback request; quoted thread is old"
+ },
+ "93d04c48f6": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Guest's personal note to host relayed by booking app"
+ },
+ "ae4e853d44": {
+  "channel": "general",
+  "also": [],
+  "why": "Editor personally replies to Alex's note about the essay"
+ },
+ "67c98c9ab1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a friend to Alex"
+ },
+ "5a0f449cd1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "App digest counting unread messages and tasks"
+ },
+ "02e377f2c3": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Recruiting agency bulk sales blast"
+ },
+ "6646a9d869": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid ticket receipt with charge and VAT invoice"
+ },
+ "d687000874": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled summary report about reader's own support account"
+ },
+ "4ca3d96895": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app invitation to a workspace"
+ },
+ "4cf477417b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice of a new meeting booking"
+ },
+ "a972de5638": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmation of completed money transfer with receipt"
+ },
+ "84fa4892a4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Pending event request status, not yet confirmed"
+ },
+ "1148c44e68": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event ticket promotion sent to many"
+ },
+ "c8ff9c400f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips email from a service"
+ },
+ "0b137170b1": {
+  "channel": "general",
+  "also": [],
+  "why": "Person's comment addressed to Alex, passed on by app"
+ },
+ "d146d0928e": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated incident report about service reader depends on"
+ },
+ "9ea1d394f3": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Partnership outreach follow-up bump, sales pitch"
+ },
+ "f5687a030f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated cap table change notice about reader's company"
+ },
+ "dfedadb4bd": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal follow-up from a client about yesterday's meeting"
+ },
+ "4b891259c3": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event announcement and ticket push sent to past attendees"
+ },
+ "2ffae85852": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Partnership cold pitch sent because company is publicly listed"
+ },
+ "da178752b0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Spending limit reached on reader's account"
+ },
+ "bd204cea10": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Journal issue sent to subscribers"
+ },
+ "266d20e563": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service plan price and limit changes affecting the account"
+ },
+ "9ffdd86a24": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled weekly report about reader's own form"
+ },
+ "9dd9e4fe1f": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor personally replying to the reader about their round"
+ },
+ "4e4c8a5723": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Cancellation notice for a session the reader signed up for"
+ },
+ "b15d9e8704": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Hotel staff member personally writing about reader's arrival"
+ },
+ "ae4e0bd392": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated outreach with tracking links and campaign footer"
+ },
+ "6c9077595e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated deploy alert for reader's own project"
+ },
+ "cd13e4199f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated partnership pitch with a bump follow-up; it's unsolicited sales outreach"
+ },
+ "0d226c7e57": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold sales outreach that opens with flattery, from an outreach firm"
+ },
+ "a8d2c3a21d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled activity summary of the reader's own workspace"
+ },
+ "d964496364": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Discount offer on a subscription sent to a list"
+ },
+ "d5861dbb54": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Loyalty account status change notice, also lists perks in promotional style"
+ },
+ "7aa1fcd9e8": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting reader to dinner"
+ },
+ "841e53f900": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Storage usage limit warning for reader's account"
+ },
+ "54b1a9cf0e": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Fund administrator writing personally about reader's company closing documents"
+ },
+ "d9f72e84e2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host message to all ticket holders about rescheduled event"
+ },
+ "ff0e49c0be": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Investor outreach follow-up after reader declined; templated pitch"
+ },
+ "d60a050d05": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed newsletter issue with interview"
+ },
+ "8f7f047196": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated post-flight feedback request"
+ },
+ "34186c7c41": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers sent to many for a conference: event announcement."
+ },
+ "81034e8462": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product news update with new feature; plan table may signal price change."
+ },
+ "52d2fb675b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly market digest from a finance research list."
+ },
+ "2b71f1b220": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Arrival and check-in details for an event the reader signed up for."
+ },
+ "b251d3b41f": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Back-in-stock shop promotion with product prices and shop link."
+ },
+ "f68536ed8b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Sponsored newsletter issue promoting a vendor handbook."
+ },
+ "7c2dbb032c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "VC outreach blast sent from public directory list: promotion."
+ },
+ "c4e17f0036": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Bank confirmation of completed payment, proof of payment."
+ },
+ "620a7e4dd9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Low balance alert on reader's account."
+ },
+ "67bc11e199": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled weekly agenda summary of reader's own calendar."
+ },
+ "95007ab9ca": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Year-in-review editorial newsletter sent to subscribers."
+ },
+ "68e59e39ee": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a colleague reporting a bug to the reader."
+ },
+ "ed8dd3ad1b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Sponsored newsletter issue promoting a hosting product"
+ },
+ "fc65b0d1a1": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Recruiting outreach that reads like a template, so it counts as promotion"
+ },
+ "bd0db8a726": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated deployment notice about the reader's own project"
+ },
+ "63b8213d0e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed newsletter interview issue"
+ },
+ "e2b646ecb4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product feature news"
+ },
+ "f9f53a8a3d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Incident report on the service, naming effects on the reader's jobs"
+ },
+ "b5dfd89bbb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Planned maintenance affecting a service the reader uses"
+ },
+ "6128c26f96": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a person about scheduling a meeting"
+ },
+ "a2e2709dfe": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly developer newsletter with product news"
+ },
+ "02af5758f1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers for an event, sent to many"
+ },
+ "ea895e73e7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Essay newsletter issue"
+ },
+ "0a0b461f7b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional tips email from a product"
+ },
+ "08102cf21f": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Restock promotion sent to the shop's mailing list"
+ },
+ "0ccb5d9b02": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid receipt for a seat upgrade"
+ },
+ "8805b9b3a2": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund processed for a returned order"
+ },
+ "2bbc0e9b2d": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally sharing an article with the reader"
+ },
+ "6690e50fa3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled summary of the reader's own store stats"
+ },
+ "730aa33b79": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Reminder that the reader's account points are expiring, though it pushes shopping"
+ },
+ "bf8d94e155": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool telling the reader a meeting was booked"
+ },
+ "00577a3783": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking the reader for feedback and a budget decision"
+ },
+ "baf6c456c9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Reminder and arrival details for an event the reader signed up for"
+ },
+ "a7db5881af": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Quarterly investor letter sent to a list"
+ },
+ "0b0d48d618": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid event ticket receipt"
+ },
+ "d0630ac388": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for a paid plan upgrade"
+ },
+ "2983f8a4fa": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Meeting invitation sent through a calendar tool"
+ },
+ "5ef6ba9afb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Pending event registration status for an event the reader applied to"
+ },
+ "a248ca87a4": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asks reader to check stock counts"
+ },
+ "c9b672932b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a friend"
+ },
+ "c096b3b35b": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Housing co-op notice to residents about desk hours; fits no other channel"
+ },
+ "d40ebf8e2f": {
+  "channel": "general",
+  "also": [],
+  "why": "Real exchange with the reader about meeting notes"
+ },
+ "33de65b4b4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to a mailing list"
+ },
+ "6f9e7f6258": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice that a meeting was rescheduled"
+ },
+ "1826ea0768": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request from a contact"
+ },
+ "f3937cd2c8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled activity summary of the reader's own tasks"
+ },
+ "3f58fa39c2": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying in an ongoing bug report thread"
+ },
+ "5909d4dea0": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you note written by a person to the reader"
+ },
+ "71b6ced7dc": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel stay receipt with total charged"
+ },
+ "bf70619370": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated reminder for an already booked physio session"
+ },
+ "90d424b96e": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Arrival and entry details for an event reader is registered for"
+ },
+ "ec53dc7c87": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service maintenance notice affecting reader's account availability"
+ },
+ "f1515df550": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool meeting cancellation"
+ },
+ "fd7ffca897": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice from service"
+ },
+ "a0251933ce": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Conference call for speakers sent to a mailing list"
+ },
+ "7be870aeaa": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a person about their meeting"
+ },
+ "e645872427": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product news about new features"
+ },
+ "4a9abc8b40": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product pre-order promotion"
+ },
+ "da1cb25166": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Loyalty points expiry about reader's account, but promotional tone"
+ },
+ "fe90bdb2cd": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed weekly link digest sent to a list"
+ },
+ "f5382214e5": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment received into account, money transaction record"
+ },
+ "d106a5b133": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Investor outreach bump follow-up, template-style pitch"
+ },
+ "485cc5c6f7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Retail gift guide promotion to opted-in list"
+ },
+ "521b504243": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to many recipients"
+ },
+ "e852dbe627": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers announcement to mailing list"
+ },
+ "36444c9f4e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal notice, not yet charged"
+ },
+ "82c862dbd9": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed, paid course booking"
+ },
+ "73cc2cb5f4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about reader's own projects"
+ },
+ "9ffeb2ada1": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid ticket receipt for event"
+ },
+ "dbaf80bcee": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit alert on reader's project"
+ },
+ "2ebba4d141": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product release notes and new features"
+ },
+ "e803cde665": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Delivery status of the reader's parcel order"
+ },
+ "b06b4a4967": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated low balance alert counts as notifications"
+ },
+ "17899789c8": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing directly to Alex asking for numbers"
+ },
+ "ecde916ad8": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated sales follow-up about an acquisition pitch"
+ },
+ "dafce71b28": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid train ticket receipt"
+ },
+ "4547f716f7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product news and feature changelog"
+ },
+ "67105890c2": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Account document ready, an automated notice from the service"
+ },
+ "7e2c2944e6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated repository invitation from the app"
+ },
+ "c942306d38": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed lodging booking"
+ },
+ "1ccd21d31f": {
+  "channel": "general",
+  "also": [],
+  "why": "Real group exchange among people, including the reader"
+ },
+ "a3d5691afe": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Quarterly letter sent to an investor mailing list"
+ },
+ "508c4bd426": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled weekly calendar summary from a tool"
+ },
+ "c87440ed66": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from author answering reader's own question."
+ },
+ "6a6c7dc765": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "VC fund's periodic market newsletter sent to subscribers."
+ },
+ "74dd574b44": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional early-bird ticket push sent to past attendees."
+ },
+ "e02ee2b241": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlisted for event reader requested; status notice."
+ },
+ "e07cca3c16": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Pending host approval for event request; automated status."
+ },
+ "6afb5dc458": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Invoice for services due; money invoiced counts as receipt."
+ },
+ "fc136b51e0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated deployment alert about reader's own service."
+ },
+ "f6c79994c6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated recruiting outreach blast, promotional."
+ },
+ "64c960c36b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Event request awaiting host approval; automated pending status."
+ },
+ "8fe4db96d9": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally proposing coffee meeting."
+ },
+ "a833943da3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "CI build failure alert for reader's code."
+ },
+ "4c7ca4a9f7": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for charged subscription renewal."
+ },
+ "d2493e6c9b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend; footer boilerplate irrelevant"
+ },
+ "1e034d9b79": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers broadcast to a mailing list, event announcement"
+ },
+ "8163d75221": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Service change to opening hours members depend on"
+ },
+ "6598b5e042": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Account points expiry reminder, though promotional in tone"
+ },
+ "0b73345b5b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated investor outreach blast with unsubscribe link"
+ },
+ "782adcc0dc": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking reader to schedule a call"
+ },
+ "c3baa3a411": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally writing to reader reporting a bug"
+ },
+ "6e66e44323": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool notice of declined meeting invitation"
+ },
+ "6b67f9f08a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled report about reader's own projects"
+ },
+ "51bd5d8a5b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply in a real exchange with the reader"
+ },
+ "e91c8c3b57": {
+  "channel": "general",
+  "also": [],
+  "why": "Collaborator asking reader for feedback on draft"
+ },
+ "ecec0e4c54": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Terms of service changes affecting reader's account"
+ },
+ "89ff96c163": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice that an invitee accepted a meeting"
+ },
+ "e30128673e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Webinar invitation sent to many from a directory list"
+ },
+ "a9d69d508f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal follow-up written to Alex after meeting in person"
+ },
+ "3dad3e5d7a": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally forwarding an article to Alex"
+ },
+ "a7b0b492a2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service announces plan limit and price changes affecting account"
+ },
+ "ecc9bbce48": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Facility outage notice affecting service and bookings"
+ },
+ "42a46d8e65": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Declined card payment alert"
+ },
+ "196e57315b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host message to all guests of event already joined"
+ },
+ "c7642bf0f4": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor writing specifically after real conversation with Alex"
+ },
+ "890aa489c4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool meeting reminder"
+ },
+ "13a98fc4e3": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Discount offer to switch billing, promotional"
+ },
+ "267a5ca758": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold partnership pitch, template outreach"
+ },
+ "9512989981": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to a mailing list"
+ },
+ "503f45aaab": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Date change for an event the reader registered for"
+ },
+ "de439dfbec": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional discount offer to switch plans"
+ },
+ "e21f545f42": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit alert about the reader's build quota"
+ },
+ "88805d75f4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Year-in-review newsletter sent to subscribers"
+ },
+ "e95571f8e0": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from membership office to reader's message"
+ },
+ "76969e46e1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product feature news"
+ },
+ "5cb9943e18": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Due invoice from contractor"
+ },
+ "9ca807764d": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally requesting numbers from reader"
+ },
+ "79abe3a2a8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app workspace invitation notice"
+ },
+ "834da99bc3": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal invitation written specifically to reader"
+ },
+ "e075ff9d21": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Person writing to reader alone requesting decision on order"
+ },
+ "c267600080": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Service notice to members about facility closure affecting their use"
+ },
+ "be25750a75": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal follow-up written to Alex after meeting, proposing coffee"
+ },
+ "be68e6ffee": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Arrival and entry details for an event already ticketed"
+ },
+ "c0c153d638": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Call for speakers sent to mailing list community"
+ },
+ "5005990913": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Person personally asking Alex to repay money owed"
+ },
+ "a419ea621c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Discount promotion for paid newsletter edition"
+ },
+ "8623024c28": {
+  "channel": "notifications",
+  "also": [
+   "general",
+   "receipts"
+  ],
+  "why": "Arrival details for an existing hotel booking from front desk"
+ },
+ "04a8cb22ed": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated review request after delivered order"
+ },
+ "896fc15b3b": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing directly to Alex about a problem"
+ },
+ "51006d7fae": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to many via mailing list"
+ },
+ "a6ff58a96a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Mass investor outreach blast to founders"
+ },
+ "1775c11f4c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Trial ending notice for reader's workspace"
+ },
+ "8df89afdb6": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Club notice of changed opening hours that members depend on"
+ },
+ "315e01585b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated offer of a free pilot sent to many"
+ },
+ "9fbdd0c4a2": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold sales introduction from an advisory firm, a pitch"
+ },
+ "bf8af4ee9d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Investor outreach blast with unsubscribe link"
+ },
+ "f4a04ed4b7": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you note after a meeting"
+ },
+ "3bc8d978d9": {
+  "channel": "general",
+  "also": [],
+  "why": "Person sharing an article written for the reader"
+ },
+ "fb7db8cbdc": {
+  "channel": "general",
+  "also": [],
+  "why": "Real reply from a collaborator about handoff work"
+ },
+ "78f084b4b5": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Quarterly fund update mailed to all limited partners"
+ },
+ "c8a8b9bc6a": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend"
+ },
+ "18d52ef855": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed newsletter interview"
+ },
+ "8a6e8ff9d6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotion of early-bird event ticket prices"
+ },
+ "c994cb850b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Account notice: missing documents needed or account goes on hold"
+ },
+ "add8f497a7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Card security alert about a blocked unusual payment"
+ },
+ "deddfdf06f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "App's digest count of unread messages and tasks"
+ },
+ "559eb4256d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed class booking"
+ },
+ "3c71c494f1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security advisory naming the reader's own affected projects"
+ },
+ "57837de7d3": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated notice that an account statement is available"
+ },
+ "65a0a972d5": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue with technical tips"
+ },
+ "f7eff9db43": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a friend"
+ },
+ "961865547c": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "App-generated repository invitation, with a short personal note"
+ },
+ "0eb650c90f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal news from a friend"
+ },
+ "d951d62f96": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host message to all guests of a registered event"
+ },
+ "198a40e698": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event listings sent to many subscribers"
+ },
+ "dfa5815b38": {
+  "channel": "general",
+  "also": [],
+  "why": "Fund administrator writing personally to the reader about their cap table"
+ },
+ "f150186f8a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated build failure alert about reader's code"
+ },
+ "5dc9ec77b7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service notice that the reader's personal report is ready"
+ },
+ "d7d0e611c7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Maintenance window affecting a service the reader uses"
+ },
+ "f692bcf334": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply to the reader's own question about group rates"
+ },
+ "dd50b868b6": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally forwarded an article with a note"
+ },
+ "da8350d717": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment received into account, with receipt"
+ },
+ "7e5bbecfb3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Event request pending host approval"
+ },
+ "d8331c53cc": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written to the reader"
+ },
+ "556011a101": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed event registration with ticket"
+ },
+ "15f3f4e021": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent personally answering the reader's question"
+ },
+ "67d8813050": {
+  "channel": "notifications",
+  "also": [],
+  "why": "App-sent workspace invitation notice"
+ },
+ "2528b7bb5a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmation that a wire payment was received"
+ },
+ "8a69598afc": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking Alex about quote tiers"
+ },
+ "ee7fe06962": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally sharing a link for Alex's problem"
+ },
+ "15ae269733": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmation that investment payment wire was received"
+ },
+ "bd4fbbec4a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Invoice for work, payment due"
+ },
+ "e241c20bbc": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Conference ticket promotion sent to all account holders"
+ },
+ "527f8dac76": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Person's comment addressed to Alex, relayed by app"
+ },
+ "fbbf5ce51d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Membership renewal paid, receipt included"
+ },
+ "d12aad7228": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply in a real exchange with Alex"
+ },
+ "b8df678228": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Hosting provider incident notice affecting reader's service"
+ },
+ "b213bfbc49": {
+  "channel": "general",
+  "also": [],
+  "why": "Collaborator replying personally about copy edits"
+ },
+ "d4f1c08fad": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated recruiter follow-ups after Alex declined"
+ },
+ "c76ad6c04b": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Activity on pull request in reader's repository"
+ },
+ "720c97db8f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a consultant sharing an audit for Alex"
+ },
+ "c08aa2e820": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional discount offer to switch plans"
+ },
+ "18ba72091d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Statement with charges due counts as a due invoice"
+ },
+ "d72852d896": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Arrival details for an event already booked"
+ },
+ "7321681083": {
+  "channel": "general",
+  "also": [],
+  "why": "Real personal exchange with the reader about a panel"
+ },
+ "5b4b75009e": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated account notice that a tax document is available"
+ },
+ "9952b5de08": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter interview content"
+ },
+ "ac0925fc9a": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Loyalty status change on reader's account, sent as marketing"
+ },
+ "8f48429648": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that requested export is ready"
+ },
+ "0e5398cabe": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal decision letter written to Alex alone"
+ },
+ "a66fb17e75": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Fare promotion sent to many"
+ },
+ "43877c0264": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue"
+ },
+ "06f25a0212": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Numbered market-notes issue sent to a list"
+ },
+ "2b041f7686": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold acquisition pitch sent to many"
+ },
+ "fe649c8a96": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Unsolicited business development pitch, signed but template outreach"
+ },
+ "41d72ecf17": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Market notes round-up sent to subscribers"
+ },
+ "d0e741075a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment transfer executed confirmation"
+ },
+ "83fa6bc2d0": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Service notice of changed hours affecting reader's appointments"
+ },
+ "a673dcfd9e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Shop sale promotion"
+ },
+ "90eca396c7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to many founders"
+ },
+ "74099875fe": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Restock product promotion"
+ },
+ "c68a7826d4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed hotel booking with total"
+ },
+ "b08d9f4ef5": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Booking cancelled with refund issued"
+ },
+ "81089635f6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Terms and privacy changes affecting account"
+ },
+ "6c28507e45": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written specifically for Alex, with details from their conversation."
+ },
+ "89530be810": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue with an essay and a list of tools."
+ },
+ "a202b01ba7": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a friend in an ongoing exchange."
+ },
+ "6b084a0baf": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Monthly hosting invoice with an amount; a due invoice counts as receipts."
+ },
+ "7cd489f435": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order shipped, with tracking and amount paid."
+ },
+ "2d2472f950": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly digest counting the reader's unread messages and tasks."
+ },
+ "6ec7ec9391": {
+  "channel": "general",
+  "also": [],
+  "why": "Membership coordinator personally answering Alex's question."
+ },
+ "5d1c30d968": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about a suspicious payment held on the reader's card."
+ },
+ "8333dd1a29": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Customer survey with a prize draw, sent to the whole customer base."
+ },
+ "6a930424dc": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Host application pending approval, not yet confirmed."
+ },
+ "61c824511d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated platform change alert for a train the reader already booked."
+ },
+ "1f97e80e3c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Meeting invitation sent by a calendar tool."
+ },
+ "0463b84d81": {
+  "channel": "general",
+  "also": [],
+  "why": "Partner personally writing Alex about their investment decision"
+ },
+ "1a5de92154": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing directly about a sync problem"
+ },
+ "55ebdedcb9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated guest-post outreach with tracking links and unsubscribe"
+ },
+ "fc3833c575": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event promotion sent to a mailing list"
+ },
+ "2d4bf63ab5": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid lodging receipt"
+ },
+ "02361d0662": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague forwarded grant call with a personal note"
+ },
+ "eb37b5048a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Sponsored newsletter issue promoting a product"
+ },
+ "dd8f4861f7": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment receipt for annual plan"
+ },
+ "29db98647c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated repository invite from a service"
+ },
+ "fd988d5f5d": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague's personal note about hosting plans"
+ },
+ "bb79cd282b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal invitation to Alex to speak on a panel"
+ },
+ "34f98cdcf4": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold sales outreach with a templated personal touch"
+ },
+ "163bc84c5e": {
+  "channel": "general",
+  "also": [],
+  "why": "Support specialist's personal answer to the reader's question"
+ },
+ "e9371e0c78": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Venue change for an event the reader holds a ticket for"
+ },
+ "f9f04d9750": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Library's monthly programme newsletter sent to subscribers"
+ },
+ "fb03ffe03d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekend sale promotion sent to a mailing list"
+ },
+ "c8ac57a320": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated error alert about the reader's production service"
+ },
+ "530857faea": {
+  "channel": "notifications",
+  "also": [
+   "newsletters",
+   "general"
+  ],
+  "why": "Club's notice of a facility shut-off affecting members"
+ },
+ "43d375aa35": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Membership renewal charged, receipt provided"
+ },
+ "e2dabb3e28": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool reporting a new meeting booking"
+ },
+ "16e27b2dea": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent's personal reply to the reader's ticket"
+ },
+ "6596bf9e4b": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Loyalty account status and points balance update"
+ },
+ "680861b719": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Free trial ending notice, despite sales-heavy content"
+ },
+ "48895ab24e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "API retirement affecting the reader's projects"
+ },
+ "8774eb74de": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally cancelling dinner plans and proposing a new date."
+ },
+ "c861247f25": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor writing personally to Alex about signing round documents."
+ },
+ "3e61ef2d87": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated schedule change for a booked journey; not a booking confirmation."
+ },
+ "de807a47e1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated deploy report about the reader's own project."
+ },
+ "7f505fae36": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated cold sales follow-up sent from a public directory listing."
+ },
+ "38f347d40d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service API deprecation that affects the reader's account usage."
+ },
+ "81fabd0323": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated clinic notice saying results are ready; no-reply message."
+ },
+ "22491451cc": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal dinner invitation from a friend."
+ },
+ "6c736f26e9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit warning about the plan, even though a person signs it."
+ },
+ "a721a6cd59": {
+  "channel": "general",
+  "also": [],
+  "why": "Real reply in an exchange with the reader about an invoice."
+ },
+ "1ee1afa4d5": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Support agent asking the reader personally about their order."
+ },
+ "20c107de52": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional offer for a paid newsletter subscription sent to a list."
+ },
+ "f66494ae86": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated error-tracking alert about the reader's production app"
+ },
+ "3e54e5c255": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product feature announcements to subscribers"
+ },
+ "d7eaaa043b": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated confirmation of the reader's subscription preference change"
+ },
+ "246670984b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a person proposing a meeting"
+ },
+ "7abba0e6c3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Post-event slides and feedback request for an attended event"
+ },
+ "cd72804b62": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid ticket receipt for a workshop"
+ },
+ "d1d343f1e9": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking to reschedule a call; disclaimer is just signature"
+ },
+ "fed2db1f6c": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally writing to the reader about a sync bug"
+ },
+ "34a4ded40b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool cancellation of a meeting"
+ },
+ "3c52e81b03": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Administrative notice about reader's shareholding record update"
+ },
+ "a0e5dafc61": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated review request following a past order"
+ },
+ "8bf2b1a16a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly digest of events sent to subscribers"
+ },
+ "00fc24dfcd": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlisted for an event the reader signed up for"
+ },
+ "628e69e5ba": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security alert about a new sign-in"
+ },
+ "ec8d4acbc6": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed event ticket"
+ },
+ "9f037920a4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Membership invoice with direct debit amount"
+ },
+ "10cf194095": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed payment notice"
+ },
+ "0de9fb46d3": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Facility service notice affecting member bookings"
+ },
+ "8305f44689": {
+  "channel": "general",
+  "also": [],
+  "why": "Investor personally asking reader for numbers"
+ },
+ "9994677779": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Promotional hotel offer on mailing list"
+ },
+ "045740c4dd": {
+  "channel": "general",
+  "also": [],
+  "why": "Person's personal reply about court booking, passed via app"
+ },
+ "35322bbf2d": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written for the reader"
+ },
+ "95b87b281f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Arrival details for an event already booked"
+ },
+ "9a8571022f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a friend"
+ },
+ "a9902a36b5": {
+  "channel": "general",
+  "also": [],
+  "why": "Real group exchange among people about workshop venue"
+ },
+ "709ed9bb8f": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Mass survey invitation sent to all customers, opt-out link"
+ },
+ "91b07dc39d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Claim payment sent to reader's account"
+ },
+ "1265d1c05c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips mailing"
+ },
+ "9cf3eca3f0": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request from colleague to review plan"
+ },
+ "2454188218": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Person writing to reader about their holding"
+ },
+ "74648f9390": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated feedback request after a booked journey"
+ },
+ "6ee0cfdbe8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated signature request reminder from portal"
+ },
+ "23e9a1b295": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Real exchange with investor ops person about wire"
+ },
+ "ee546ee2c0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed payment notice"
+ },
+ "2eb125cbdf": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying in project thread the reader is on"
+ },
+ "93b098de22": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund issued for cancelled booking"
+ },
+ "8973ccaed4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery confirmation for a parcel"
+ },
+ "adc8f5ef72": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security alert about new sign-in"
+ },
+ "16417cdf5e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Feedback request after a booked stay"
+ },
+ "9bb74018d9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Spending/usage limit reached is a notification"
+ },
+ "599bfa7f24": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product news newsletter"
+ },
+ "bbe2cb224a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed paid event ticket with order details"
+ },
+ "3634b3f7db": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Due premium invoice counts as receipts"
+ },
+ "b9d1dd3e49": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated password change security notice"
+ },
+ "8d97b03a8b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated investor outreach with Yes/No/Later buttons"
+ },
+ "00cb8d7054": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal question from a person to the reader"
+ },
+ "6ca8dabe83": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Post-event feedback request for attended event"
+ },
+ "e51a7f1aff": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal invitation written for this reader alone"
+ },
+ "03a4f9d867": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled weekly activity summary for the reader's own support workspace"
+ },
+ "77e8f4e2bf": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter written to the reader cancelling their plans"
+ },
+ "ef9053c9be": {
+  "channel": "general",
+  "also": [],
+  "why": "Real work exchange between colleagues about migration timeline"
+ },
+ "824c851620": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Membership renewal payment receipt with amount and receipt number"
+ },
+ "00556d97a6": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold investor outreach pitch, template-like despite personal tone"
+ },
+ "85bf9ff96c": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Price-drop promotion for a wish list item to drive a purchase"
+ },
+ "d824a42f92": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Terms and privacy changes affecting the reader's account"
+ },
+ "88e6e9bb94": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated usage limit warning for the reader's workspace"
+ },
+ "ae615e3670": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed course registration with payment made"
+ },
+ "97c7f9d8b3": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Unsolicited recruiting agency sales pitch"
+ },
+ "dad6aaf958": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund issued for a returned order"
+ },
+ "e8385188b5": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Delivery status update for the reader's order parcel"
+ },
+ "882343f29d": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent's answer written to the reader, passed on by ticket system"
+ },
+ "e6dd547e09": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Check-in details for an already booked stay"
+ },
+ "bb20990b43": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation with payment total"
+ },
+ "940aac28be": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled summary report about reader's own accounting workspace"
+ },
+ "e6b8296641": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Automated sales sequence follow-up, template cold pitch"
+ },
+ "d79f8cc4b8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Error alert about reader's own production code"
+ },
+ "c2fa869733": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal funding decision written by investor to the reader"
+ },
+ "56168a6272": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction email from a person"
+ },
+ "02f6523c15": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message about signing Series A documents"
+ },
+ "630f8ef421": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Mass customer survey invitation from a service"
+ },
+ "b5969d4d7f": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "App-sent workspace invitation, though carries Priya's personal note"
+ },
+ "4cf7929082": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold marketing pitch sent to many"
+ },
+ "4d630bc3c4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated storage usage alert about the reader's workspace"
+ },
+ "d1b0913055": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips sent to all account holders"
+ },
+ "7962d105fa": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool notice of a meeting with a particular person"
+ },
+ "1203a41733": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Ticket promotion for an event, sent to many"
+ },
+ "a8b180d216": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague's comment written to the assignee, relayed by the app"
+ },
+ "ee176a0ac9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly financial newsletter brief"
+ },
+ "b03c00a96a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Check-in details for an existing booking"
+ },
+ "8a5dbb0de6": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund issued for an order"
+ },
+ "da875e6d0e": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Recruiting blast sent to a founders list"
+ },
+ "bc932199f9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Webinar invitation sent to many"
+ },
+ "49c42451e1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Essay newsletter issue"
+ },
+ "2b211be4df": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally writing to reschedule plans"
+ },
+ "b833979703": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service maintenance notice affecting the reader's account"
+ },
+ "e902a39914": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a friend to the reader"
+ },
+ "22be871203": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Store gift guide promotion sent to a list"
+ },
+ "8a69f877fe": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Templated sales follow-up pushing a yearly plan discount"
+ },
+ "c738e9d5aa": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated club notice that the reader's certificate document is ready"
+ },
+ "89cf472429": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Post-event slides and feedback request for an attended event"
+ },
+ "4e646a6f91": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal reminder"
+ },
+ "986da368aa": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly product newsletter"
+ },
+ "9400269ed9": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Investor open call blast sent to many"
+ },
+ "66cddcfb49": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Date change for an event the reader holds a ticket for"
+ },
+ "adb3134d3a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly link digest newsletter"
+ },
+ "0c922557b4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Due invoice for membership counts as receipts"
+ },
+ "d5d660dabb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Plan limits and price changes affecting the account"
+ },
+ "900716ddec": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated acquisition outreach follow-up sent cold"
+ },
+ "b5fbf0b319": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Membership renewal payment receipt"
+ },
+ "b30812bcf5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool notice of moved meeting"
+ },
+ "d5477fc7af": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Payment receipt for subscription plan"
+ },
+ "73530291e9": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Post-event feedback request to attendees, with promotion"
+ },
+ "7866314fcd": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Price and limit changes to the reader's plan"
+ },
+ "528bcce0e1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that account export is ready"
+ },
+ "b66fb9fb10": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Newsletter issue with sponsor note"
+ },
+ "e9cbbecda9": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Unanswered investor outreach follow-up, cold pitch sequence"
+ },
+ "b38dc3c83a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed event ticket"
+ },
+ "8267265a6a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold advisory sales pitch with STOP opt-out"
+ },
+ "30b4f289d4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Security alert about a new API key on reader's account"
+ },
+ "74f10831c8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlisted for an event the reader signed up for"
+ },
+ "df268ee16c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Quarterly letter sent to an investor and founder list"
+ },
+ "52378c2d40": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a person about meeting Thursday"
+ },
+ "2725f31111": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Person's note written to reader, passed on by booking app"
+ },
+ "e239de2483": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Waitlist status for an event reader signed up for"
+ },
+ "c8183c673b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed payment notice for a subscription"
+ },
+ "98c2f3bed1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated domain-buying outreach with tracking and unsubscribe"
+ },
+ "ed126667fe": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Confirmed paid train booking"
+ },
+ "7442f109f5": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product announcement of new savings feature"
+ },
+ "a6ea2942db": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Cold acquisition pitch sent as a generic template"
+ },
+ "5f3c50b6ea": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation with paid total"
+ },
+ "640fc5a64b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar tool notice of a moved meeting"
+ },
+ "84b4c5b0de": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Spending limit reached is a usage limit alert"
+ },
+ "642fa21dd2": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund processed for a returned order"
+ },
+ "c7881eff48": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for paid membership renewal"
+ },
+ "fc3f0ee718": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace invitation from an app"
+ },
+ "9fca4f14d7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Low balance alert from bank app"
+ },
+ "5fef18ffc7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Upcoming domain renewal notice"
+ },
+ "bf5466f606": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Recruiting agency blast sent to directory addresses"
+ },
+ "f6d765b13d": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal question from a contact about invoicing"
+ },
+ "9a2c5cb13d": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request written to Alex alone"
+ },
+ "5dbbadd507": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Holiday product news newsletter sent to a list"
+ },
+ "8d0122c65d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "App digest of unread messages and tasks"
+ },
+ "015fcf0943": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to many subscribers"
+ },
+ "c3a029b19e": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal question from a colleague"
+ },
+ "e35d214897": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Front desk staff personally writing about reader's arrival at booked stay"
+ },
+ "082008e463": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Year-end newsletter issue sent to subscribers"
+ },
+ "057feaf822": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product feature announcement"
+ },
+ "0a5b06e799": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Booking tool reminder for upcoming meeting"
+ },
+ "7d979acf0c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Template-like cold sales pitch"
+ },
+ "2797f09d11": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Club newsletter to all members"
+ },
+ "d71e481690": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Scheduled report about reader's own workspace"
+ },
+ "63da2949b4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order shipped with tracking"
+ },
+ "6c894805de": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Usage limit alert for reader's database"
+ },
+ "a187a7380b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a person about splitting a cost"
+ },
+ "eefd8a7d31": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Customer care person writing to reader alone, asking a choice about their order"
+ },
+ "00b7e076f8": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Event invitation sent to the whole community list"
+ },
+ "da7cd1da3e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Failed premium payment notice"
+ },
+ "9d27d6da30": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about cancelling a shared weekend"
+ },
+ "8fdf89076b": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Guest post outreach pitch, template-like cold sales outreach"
+ },
+ "089fca2248": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a person to the reader"
+ },
+ "aee7f1746a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Club announces membership fee price change affecting reader's account"
+ },
+ "246a01e317": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you note following a meeting"
+ },
+ "5b95c6a30a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Service privacy policy and terms change"
+ },
+ "8c3b299bed": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Recruiting/staffing blast sent to many"
+ },
+ "e4fae11664": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Monthly finance tips newsletter"
+ },
+ "a8fb6ed05f": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Premium invoice due is a receipt"
+ },
+ "a36182eb6f": {
+  "channel": "newsletters",
+  "also": [
+   "general"
+  ],
+  "why": "Cold acquisition outreach from an advisor; a sales pitch, not a real exchange"
+ },
+ "b203782891": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Clinic's seasonal newsletter with news and tips"
+ },
+ "2f32fcdbc4": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Weekly event listing sent to a mailing list"
+ },
+ "6a9e4dbfe6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Templated guest-post link-building pitch, cold outreach"
+ },
+ "186ac3f8e8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated reminder for the reader's booked appointment"
+ },
+ "cc65504ea0": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Person writing directly to reader requesting reimbursement"
+ },
+ "36d1a167a0": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Club letter sent to all members, newsletter-style"
+ }
+}

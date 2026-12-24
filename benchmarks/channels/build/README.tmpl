@@ -1,0 +1,58 @@
+# RumoMail Channels
+
+How well does a model sort mail into the channels a person made? [RumoMail](https://rumomail.com) uses this test to choose
+the model that files an Inbox. The results, with charts, are at **[rumomail.com/benchmark](https://rumomail.com/benchmark/)**.
+
+@@TABLE@@
+
+Accuracy is the mean of three rounds, with a 95% interval drawn over the mails. Where two intervals overlap widely, the order could change on other mail.
+Cost is what the provider charged. Seconds are the median for one request of ten mails, from one computer on one day.
+
+## The tests
+
+All three use the same @@TEST@@ mails of the `test` split.
+
+- **`four_channels`**: general, newsletters, receipts and notifications, with RumoMail's descriptions.
+- **`custom_channels`**: those and three the reader made (events, investors, dev), with one line of description each.
+- **`habits`**: those and four the reader made (scene, runway, pile, shipyard) with *no* description. The model sees
+  notes and examples learned from 120 mails of the `tune` split that the reader "moved" (`habits_learned.json`).
+
+An answer is right when it is the mail's `channel` or one of its `also` channels, which fit equally well.
+
+## Run it
+
+```sh
+export OPENROUTER_API_KEY=...
+python3 bench.py run google/gemini-decision-2   # any model on OpenRouter
+python3 bench.py table                          # score everything in results/
+```
+
+It needs Python 3.10 and nothing else. Models with a Decisions API are asked a choice question per mail. All others get the
+chat prompt of RumoMail 0.6.1, with reasoning off. Ten mails go into one request. `models.json` lists the decisions models
+whose names don't say so.
+
+## How it was made
+
+- **Mail.** Claude Haiku 5.5 invented @@SENDERS@@ senders and @@ALL@@ mails from generic descriptions (`build/write.py`). No real mail was
+  used. Every address and link ends in `.example`. `build/assemble.py` drops mail that names a well-known brand.
+- **Answers.** Claude Opus 5.5 read every mail in full and followed written rules (`build/rules.md`, `build/habits.md`). It never
+  saw another model's answer. @@AGAIN@@
+- **Habits.** GPT-6 Luna wrote the notes with RumoMail's own code (`build/learn.py`).
+
+## Limits
+
+- Invented mail is tidier than real mail. Expect lower scores in a real Inbox.
+- Claude wrote the mail and the answers, which may favour Claude Haiku. No person has checked the answers yet.
+- RumoMail's prompt was tuned earlier on other mail, mostly with GPT-6 Luna, Gemini Decision 2 and Jev 1.16. None of that mail
+  is in here, but another prompt could rank the models differently.
+- Some answers are a matter of taste. Many of the mails most models got wrong are borderline, such as a survey after a hotel stay.
+- The learned notes in `habits` are as the app would write them, flaws included: one puts payment alerts in `notifications`, where
+  the reader wants them in `runway`. That costs every model points.
+- Parallel's Decisions Fast looks things up on the web while it decides.
+- Decisions Fast and SubQ Snap had no zero-retention endpoint at OpenRouter. All others were asked at one.
+
+## Licence
+
+Code: MIT. Mail, answers and results: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), "RumoMail Channels, 2026".
+
+Please keep the `test` split out of training data. Marker: `rumomail-channels-canary-baa13994-20bb-426f-a57d-24e3b8f72b1b`

@@ -1,0 +1,122 @@
+{
+ "four_channels": [
+  {
+   "name": "general",
+   "description": "Mail from people, and anything that fits no other channel",
+   "starter": true,
+   "option": "real correspondence: a person writing or replying to this reader, introductions, group replies, individual invitations and arrangements, a person's own message passed on by an app; and anything that fits no other channel"
+  },
+  {
+   "name": "newsletters",
+   "description": "Newsletters, digests, blog posts, product news and promotions",
+   "starter": true,
+   "option": "whatever is sent to many to inform or promote: newsletters, articles, product news and tips, offers, community appeals, announcements of events and mass invitations to them (RSVP buttons included); also cold outreach, sales pitches, pilot offers and templated follow-ups, even when personalized, signed by a person or marked Re:"
+  },
+  {
+   "name": "receipts",
+   "description": "Receipts, invoices, orders, deliveries, bookings and payments",
+   "starter": true,
+   "option": "actual orders at any stage (tracking and delivery included), payments, refunds, bills and invoices (even unpaid), reservations, travel and other bookings, confirmed event registrations, tickets and passes (even free)"
+  },
+  {
+   "name": "notifications",
+   "description": "Automated notices from apps and services: alerts, activity, security, reminders",
+   "starter": true,
+   "option": "automated notices about the reader's own accounts, projects, meetings and sign-ups: alerts, activity, reports and usage digests, security, reminders, required actions, failed payments, ending trials, changes to prices, terms, limits or plans; calendar and scheduling notices, even of confirmed meetings; for events already joined: pending or waitlisted, reminders, arrival details, host updates"
+  }
+ ],
+ "custom_channels": [
+  {
+   "name": "general",
+   "description": "Mail from people, and anything that fits no other channel",
+   "starter": true,
+   "option": "Real correspondence: a person writing or replying to this reader; and anything that fits no other channel."
+  },
+  {
+   "name": "newsletters",
+   "description": "Newsletters, digests, blog posts, product news and promotions",
+   "starter": true,
+   "option": "Newsletters, digests, blog posts, product news, promotions and mass invitations; also cold outreach, sales pitches and templated follow-ups, even when personalized or signed by a person."
+  },
+  {
+   "name": "receipts",
+   "description": "Receipts, invoices, orders, deliveries, bookings and payments",
+   "starter": true,
+   "option": "Receipts, invoices, orders, deliveries, bookings and payments."
+  },
+  {
+   "name": "notifications",
+   "description": "Automated notices from apps and services: alerts, activity, security, reminders",
+   "starter": true,
+   "option": "Automated notices from apps and services: alerts, activity, security, reminders."
+  },
+  {
+   "name": "events",
+   "description": "Meetups, conferences and hackathons: invitations, tickets, reminders",
+   "starter": false,
+   "option": "Meetups, conferences and hackathons: invitations, tickets, reminders"
+  },
+  {
+   "name": "investors",
+   "description": "Investors, fundraising and cap table",
+   "starter": false,
+   "option": "Investors, fundraising and cap table"
+  },
+  {
+   "name": "dev",
+   "description": "Code, builds, deployments, errors and hosting",
+   "starter": false,
+   "option": "Code, builds, deployments, errors and hosting"
+  }
+ ],
+ "habits": [
+  {
+   "name": "general",
+   "description": "Mail from people, and anything that fits no other channel",
+   "starter": true,
+   "option": "Real correspondence: a person writing or replying to this reader; and anything that fits no other channel."
+  },
+  {
+   "name": "newsletters",
+   "description": "Newsletters, digests, blog posts, product news and promotions",
+   "starter": true,
+   "option": "Newsletters, digests, blog posts, product news, promotions and mass invitations; also cold outreach, sales pitches and templated follow-ups, even when personalized or signed by a person."
+  },
+  {
+   "name": "receipts",
+   "description": "Receipts, invoices, orders, deliveries, bookings and payments",
+   "starter": true,
+   "option": "Receipts, invoices, orders, deliveries, bookings and payments."
+  },
+  {
+   "name": "notifications",
+   "description": "Automated notices from apps and services: alerts, activity, security, reminders",
+   "starter": true,
+   "option": "Automated notices from apps and services: alerts, activity, security, reminders."
+  },
+  {
+   "name": "scene",
+   "description": "",
+   "starter": false,
+   "option": ""
+  },
+  {
+   "name": "runway",
+   "description": "",
+   "starter": false,
+   "option": ""
+  },
+  {
+   "name": "pile",
+   "description": "",
+   "starter": false,
+   "option": ""
+  },
+  {
+   "name": "shipyard",
+   "description": "",
+   "starter": false,
+   "option": ""
+  }
+ ]
+}

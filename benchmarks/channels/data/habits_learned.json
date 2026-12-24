@@ -1,0 +1,972 @@
+{
+ "notes": {
+  "general": "Direct correspondence with people: personal or work discussions, forwarded opportunities, project feedback and one-to-one updates. Not newsletters, automated service notices, or the specialist topics in other channels.",
+  "notifications": "Automated service and account notices, reminders, invitations, surveys, policy updates, usage or payment alerts, and transaction updates. Also payment-related notices that report a status or transfer, not just receipts and invoices.",
+  "scene": "In-person or online community events: invitations, meetups, dinners, conferences, talks, workshops and related ticket offers, attendance follow-ups, speaker calls, waitlists and schedule changes. Event ticket receipts belong here too, rather than receipts.",
+  "runway": "Northwind Labs business and finance: fundraising and investor correspondence, company metrics requests, financial statements and tax documents, payment and billing records, and financing or business introductions. Also invoices and receipts from software suppliers, not receipts; general service alerts belong in notifications.",
+  "pile": "Unsolicited or promotional opportunities and pitches that do not fit a more specific channel: recruiting and candidate approaches, consulting or audit offers, partnership and acquisition proposals, guest-post requests, retail promotions, loyalty notices, and paid-content offers. Not ordinary newsletters or event mail.",
+  "shipyard": "Software engineering and infrastructure operations: deploys, builds, incidents, errors, uptime and usage reports, repository invitations, API deprecations, and technical release notes or developer essays. Also technical newsletters, not general newsletters."
+ },
+ "filed": [
+  {
+   "channel": "shipyard",
+   "id": "eb37b5048a",
+   "from_name": "Undercroft Dispatch",
+   "from_email": "hello@undercroftdispatch.example",
+   "subject": "Issue 57 (sponsor): Kestrel Ledger's import tool",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "45768013fa",
+   "from_name": "Pilgrim Yard Collective",
+   "from_email": "host@pilgrimyard.example",
+   "subject": "Doors 18:30 on Thursday, and please bring a badge",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "65f81371ec",
+   "from_name": "Yuzudo Content Team",
+   "from_email": "content@yuzudo.example",
+   "subject": "Guest article for the Northwind engineering blog?",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "85bf9ff96c",
+   "from_name": "Plumline Stationery",
+   "from_email": "news@plumline-stationery.example",
+   "subject": "A price reduction on an item in your wish list",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "6c9077595e",
+   "from_name": "Parhelion Hosting",
+   "from_email": "notify@parhelion.example",
+   "subject": "[deploy] web-frontend succeeded (production)",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "72dc0633cc",
+   "from_name": "Lirio Financiera Andina",
+   "from_email": "tarjetas@lirio-andina.example",
+   "subject": "Card ending 6630 - payment declined",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "de807a47e1",
+   "from_name": "Yondermark Cloud",
+   "from_email": "deploys@yondermarkcloud.example",
+   "subject": "Deploy succeeded: northwind-web (production)",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "31ae2c3265",
+   "from_name": "Jolterra Build",
+   "from_email": "incidents@status.jolterra.example",
+   "subject": "🔴 Incident resolved: elevated 5xx on edge-south (INC-2231)",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "d6522425a8",
+   "from_name": "Caskbridge Forms",
+   "from_email": "hello@caskbridge.example",
+   "subject": "Invoice CB-2027-01873 for Northwind Labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "notifications",
+   "id": "c9785ff8e9",
+   "from_name": "Torrazul Lisboa",
+   "from_email": "reply@torrazul-lisboa.example",
+   "subject": "How was your stay in Lisbon? Takes 30 seconds",
+   "mailing_list": true
+  },
+  {
+   "channel": "general",
+   "id": "51bd5d8a5b",
+   "from_name": "Noor Vos",
+   "from_email": "noor@undercroftdispatch.example",
+   "subject": "Re: Confirm how often you want mail from us",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "64c960c36b",
+   "from_name": "Asagiri Gatherings",
+   "from_email": "noreply@asagiri.example",
+   "subject": "Your request for Kitchen Code Dinner is waiting for host approval",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "b99f9e3043",
+   "from_name": "Ruvu Books",
+   "from_email": "notifications@ruvubooks.example",
+   "subject": "Dorcas Mwangi commented on invoice RB-20398",
+   "mailing_list": false
+  },
+  {
+   "channel": "notifications",
+   "id": "b555068d9b",
+   "from_name": "Sorrelwood Metrics Legal",
+   "from_email": "legal@sorrelwood.example",
+   "subject": "Updates to our Terms of Service and Privacy Notice",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "3054bd6eb5",
+   "from_name": "Elliot Brannigan",
+   "from_email": "elliot@eskdalegrowth.example",
+   "subject": "Growth capital for software teams in the north",
+   "mailing_list": false
+  },
+  {
+   "channel": "notifications",
+   "id": "8333dd1a29",
+   "from_name": "Maravilla Books Research",
+   "from_email": "research@maravillabooks.example",
+   "subject": "Help us make LedgerNest better: a five minute survey",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "976bd4a239",
+   "from_name": "Gralha Home Goods",
+   "from_email": "hello@gralha-home.example",
+   "subject": "Price drop: item on your wish list",
+   "mailing_list": true
+  },
+  {
+   "channel": "notifications",
+   "id": "00f2d12540",
+   "from_name": "Eyrie Desk",
+   "from_email": "survey@eyrie-desk.example",
+   "subject": "quick 2 min survey? 🙏",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "ce5ebf77ef",
+   "from_name": "Anvilpath",
+   "from_email": "notifications@mail.anvilpath.example",
+   "subject": "[northwind-labs/marlpit-api] Deploy key added",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "f4acff3b16",
+   "from_name": "Juniper Cove Partners",
+   "from_email": "jono@junipercove.example",
+   "subject": "Last one from me 👋",
+   "mailing_list": false
+  },
+  {
+   "channel": "notifications",
+   "id": "2983f8a4fa",
+   "from_name": "Upland Tern for Helena Roos",
+   "from_email": "invites-noreply@upland-tern.example",
+   "subject": "Invitation: Partner onboarding walkthrough, 3 Feb",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "267a5ca758",
+   "from_name": "Fernkloof Partners",
+   "from_email": "hello@fernkloofpartners.example",
+   "subject": "Quick hello from Fernkloof, and a thought about partners",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "fcb1e4c1c2",
+   "from_name": "Veyra Holdings",
+   "from_email": "corp.dev@veyra-holdings.example",
+   "subject": "Interest in acquiring northwind-labs.example",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "730aa33b79",
+   "from_name": "Gralha Home Goods",
+   "from_email": "hello@gralha-home.example",
+   "subject": "Your Gralha points expire on 31 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "8c6fe0aac3",
+   "from_name": "Dovecote Cloud",
+   "from_email": "releases@dovecote.example",
+   "subject": "Release notes 2027.01.12: container runner, replicas, monitoring alerts",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "73530291e9",
+   "from_name": "Sablewood Dev Meetups",
+   "from_email": "team@sablewood-events.example",
+   "subject": "Thanks for coming to Kilimani Data Night! Slides and a 2-minute survey inside",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "8305f44689",
+   "from_name": "Ostrander Field Ventures",
+   "from_email": "dana.hollis@ostranderfield.example",
+   "subject": "December numbers, when you can",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "02f6523c15",
+   "from_name": "Mizarka Vistula Partners",
+   "from_email": "marta@mizarkavp.example",
+   "subject": "Signature pages for the Series A closing - please review by 15 January",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "1203a41733",
+   "from_name": "Hearthwake Tickets",
+   "from_email": "tickets@hearthwake.example",
+   "subject": "EARLY BIRD ENDS 15 JAN | Hearthwake Forum 2027",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "7d979acf0c",
+   "from_name": "Jessamy Quarles",
+   "from_email": "jessamy@hallowellquarter.example",
+   "subject": "Proposal for Northwind Labs growth",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "a2e2709dfe",
+   "from_name": "Zolkern Dispatch",
+   "from_email": "dispatch@mail.zolkern.example",
+   "subject": "🚀 Dispatch #34: edge functions in 40 regions, faster cold starts 🛠️",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "21fe3b8d3a",
+   "from_name": "Fernhollow Usage",
+   "from_email": "usage@fernhollow.example",
+   "subject": "You have used 91% of your build minutes this month",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "d4f1c08fad",
+   "from_name": "Tomasz Brandt, Vantrose Hill Partners",
+   "from_email": "tomasz.brandt@vantrosehill.example",
+   "subject": "Re: Senior platform engineer, remote",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "58c99d5769",
+   "from_name": "Mallard Tasks Billing",
+   "from_email": "billing@mallardtasks.example",
+   "subject": "Receipt for invoice MT-2026-08841",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "a36182eb6f",
+   "from_name": "Fernkloof Partners",
+   "from_email": "deals@fernkloofpartners.example",
+   "subject": "Would you consider a sale of Northwind Labs or northwindlabs.example?",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "bb79cd282b",
+   "from_name": "Ingrid Haagsma, Anvilport Events",
+   "from_email": "ingrid@anvilport.example",
+   "subject": "Panel on Saturday afternoon, would you join us?",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "a0b2b7e65a",
+   "from_name": "Wilmer Ospina",
+   "from_email": "wilmer@ospinadev.example",
+   "subject": "Invoice 0031 for the export work",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "b874f1740b",
+   "from_name": "Lantern Quay Ventures",
+   "from_email": "ops@lanternquay.example",
+   "subject": "Monthly numbers for portfolio review please",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "7e2c2944e6",
+   "from_name": "Tidewrack Cloud",
+   "from_email": "noreply@tidewrack.example",
+   "subject": "Priya Raman invited you to the repository lantern-ingest",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "914ae326ed",
+   "from_name": "Enseada Pagamentos",
+   "from_email": "extratos@enseada-pagamentos.example",
+   "subject": "Statement ready - account 0042-7 - December 2026",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "659be2e45c",
+   "from_name": "Greywick Forms",
+   "from_email": "notices@greywickforms.example",
+   "subject": "Quick one: we could not renew your payment",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "af60ebd31a",
+   "from_name": "Vellorum Events",
+   "from_email": "events@vellorum.example",
+   "subject": "Tidewrack 2027: early tickets end 31 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "9a5760000b",
+   "from_name": "Ormsby Yard Events",
+   "from_email": "hello@ormsbyyard.example",
+   "subject": "🧾 Thanks! Your receipt for Open Data Supper",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "9dc2c2a625",
+   "from_name": "Pressoir Notes",
+   "from_email": "letters@pressoir-notes.example",
+   "subject": "Winter offer: a year of Pressoir Notes Plus for 40 euros",
+   "mailing_list": true
+  },
+  {
+   "channel": "notifications",
+   "id": "2d2472f950",
+   "from_name": "Bramblepost Digest",
+   "from_email": "digest@mail.bramblepost.example",
+   "subject": "41 unread messages and 12 open tasks this week",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "dff14e0c80",
+   "from_name": "Tamarind Collective",
+   "from_email": "jobs@tamarind-collective.example",
+   "subject": "Backend engineer for a Rotterdam client, remote OK",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "a431525191",
+   "from_name": "Wexcombe Talent Desk",
+   "from_email": "talent@wexcombe.example",
+   "subject": "Shortlist: Go backend x2, QA x1 (Dublin or remote)",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "bd76155686",
+   "from_name": "Lacustre Partners",
+   "from_email": "investments@lacustre-partners.example",
+   "subject": "Introduction: Alex Morgan (Northwind Labs) and Simone Ardant (Brisure Ventures)",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "bd056276c5",
+   "from_name": "Ferrule Talent Partners",
+   "from_email": "events@ferruletalent.example",
+   "subject": "Webinar for buyers: 5 signs your vendor shortlist is stale (27 Jan)",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "e239de2483",
+   "from_name": "Anvilport Events",
+   "from_email": "hello@anvilport.example",
+   "subject": "You're on the waiting list for Anvilport Forge Day 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "notifications",
+   "id": "7866314fcd",
+   "from_name": "Bramblepost",
+   "from_email": "hello@bramblepost.example",
+   "subject": "A few plan changes coming in February",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "bbe2cb224a",
+   "from_name": "Ankerplein Events",
+   "from_email": "hello@ankerplein.example",
+   "subject": "Thank you, your supper ticket is confirmed",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "1c73e90ea0",
+   "from_name": "Julian Pryce, Jarvelle Outreach",
+   "from_email": "julian@jarvelle-outreach.example",
+   "subject": "A free 30-minute pipeline audit for Northwind Labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "2ae719f133",
+   "from_name": "Sandveld Payments",
+   "from_email": "alerts@sandveld.example",
+   "subject": "You have been paid: R18,750.00 received",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "b66fb9fb10",
+   "from_name": "Prairie Forge Dispatch",
+   "from_email": "letters@prairieforge.example",
+   "subject": "Quick sponsor note before the good stuff",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "bf5466f606",
+   "from_name": "Vantrose Talent Desk",
+   "from_email": "talent@vantrosehill.example",
+   "subject": "Pre-vetted backend developers available from January",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "f692bcf334",
+   "from_name": "Priya Raman, Thistlewick Events",
+   "from_email": "priya@thistlewickcloud.example",
+   "subject": "Re: Group rates for Thistlewick Summit 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "da875e6d0e",
+   "from_name": "Mossgrove Partners",
+   "from_email": "talent@mossgrove.example",
+   "subject": "quick one about a role on our growth team",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "7c2dbb032c",
+   "from_name": "Cinderlake Capital, Founder Desk",
+   "from_email": "founders@cinderlake.example",
+   "subject": "Alex, Series A appetite is back. Our 2027 founder brief",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "a972de5638",
+   "from_name": "Enseada Pagamentos",
+   "from_email": "transferencias@enseada-pagamentos.example",
+   "subject": "Money sent to Marta Oliveira",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "1931309a77",
+   "from_name": "Pedro Vasconcelos",
+   "from_email": "pedro@caravela-growth.example",
+   "subject": "A note for the team at Northwind Labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "1148c44e68",
+   "from_name": "Umbelcode Events",
+   "from_email": "events@mail.umbelcode.example",
+   "subject": "Early bird tickets for Frontier 2027 are open (Rotterdam, 22-23 April)",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "b88015c222",
+   "from_name": "Harbourlight Platform",
+   "from_email": "deprecations@harbourlight.example",
+   "subject": "Action needed: Metrics API v1 will be turned off on 31 March 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "ee7c08b7eb",
+   "from_name": "Ivarsen Lakeside Bank",
+   "from_email": "tax-docs@ivarsenbank.example",
+   "subject": "Tax document available: 2026 interest statement",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "525119614c",
+   "from_name": "Zelkova Cloud Monitoring",
+   "from_email": "reports@zelkova-cloud.example",
+   "subject": "[Zelkova] Weekly report: northwind-prod, w/c 4 Jan 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "ea074ccd32",
+   "from_name": "Yuzudo Growth Studio",
+   "from_email": "audit@yuzudo.example",
+   "subject": "Free 14-day release audit for Northwind Labs",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "10cf194095",
+   "from_name": "Rustwick",
+   "from_email": "billing@rustwick.example",
+   "subject": "Payment failed for Northwind Labs workspace",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "d71e481690",
+   "from_name": "Drumlin Build",
+   "from_email": "notices@drumlinbuild.example",
+   "subject": "📊 Your week: 99.97% uptime across 6 services",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "9bb74018d9",
+   "from_name": "Parhelion Deploy",
+   "from_email": "notify@parheliondeploy.example",
+   "subject": "[Parhelion] Spending limit reached - workspace nw-labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "fd9c2e52a0",
+   "from_name": "Ruvu Books",
+   "from_email": "offers@ruvubooks.example",
+   "subject": "Save 20% when you move to yearly billing, Alex",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "7ccc72eafa",
+   "from_name": "Pressoir Notes",
+   "from_email": "billing@pressoir-notes.example",
+   "subject": "Receipt: Pressoir Notes Plus renewed",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "f6c79994c6",
+   "from_name": "Fernkloof Partners",
+   "from_email": "careers@fernkloofpartners.example",
+   "subject": "🌱 Head of Operations, fintech client in Cape Town (remote-friendly)",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "e241c20bbc",
+   "from_name": "Parhelion Deploy",
+   "from_email": "summit@parheliondeploy.example",
+   "subject": "Parhelion Summit 2027: early tickets, 40% off until 31 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "015fcf0943",
+   "from_name": "Asagiri Gatherings",
+   "from_email": "hello@asagiri.example",
+   "subject": "You're invited: Osaka Open Data Night, 23 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "46a994477d",
+   "from_name": "Eldarbyte Cloud Team Services",
+   "from_email": "teams@eldarbyte.example",
+   "subject": "Invitation to join northwind/ledgerkit-web as Maintainer",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "74f10831c8",
+   "from_name": "Doca Stack",
+   "from_email": "hello@docastack.example",
+   "subject": "You're on the waiting list 🙌 Data Sprint 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "b5969d4d7f",
+   "from_name": "Gloamwork Ledger (Priya Shah)",
+   "from_email": "invites@gloamwork.example",
+   "subject": "Priya Shah invited you to 'Q4 close - Northwind Labs'",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "5cb9943e18",
+   "from_name": "Wiktor Kaldma",
+   "from_email": "wiktor@kaldma-dev.example",
+   "subject": "Invoice 2026-031, November work (thanks for the patience!)",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "6cc456633e",
+   "from_name": "Calçada Collective",
+   "from_email": "hello@calcada-collective.example",
+   "subject": "You're invited: Lisbon Open Kitchen Night, 29 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "9dd9e4fe1f",
+   "from_name": "Seo-yeon Ryu, Rowanfield Partners",
+   "from_email": "seo-yeon.ryu@rowanfield.example",
+   "subject": "Re: Northwind Labs and the Series A extension 🙏",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "ae4e0bd392",
+   "from_name": "Elliot Brannigan",
+   "from_email": "elliot@eskdalegrowth.example",
+   "subject": "Guest article for the Northwind Labs blog?",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "a2af3a48f3",
+   "from_name": "Sol Nascente Dinners",
+   "from_email": "dinners@solnascente.example",
+   "subject": "Thanks for coming on Friday",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "9ca807764d",
+   "from_name": "Brackenhill Deccan Ventures",
+   "from_email": "ops@brackenhill-deccan.example",
+   "subject": "November numbers please",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "c180250818",
+   "from_name": "Evenwick Desk",
+   "from_email": "trial@evenwick.example",
+   "subject": "Your trial ends in 3 days",
+   "mailing_list": true
+  },
+  {
+   "channel": "general",
+   "id": "ecd47dbdcf",
+   "from_name": "Rin Abe at Corvane",
+   "from_email": "rin.abe@corvane.example",
+   "subject": "heads up on plan limits (sorry for the wall of text)",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "fe649c8a96",
+   "from_name": "Wattlebridge Partners",
+   "from_email": "proposals@wattlebridge-partners.example",
+   "subject": "Proposal: complimentary audit for Northwind Labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "da178752b0",
+   "from_name": "Harbourlight Platform",
+   "from_email": "billing@harbourlight.example",
+   "subject": "Good news, you have reached your monthly limit",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "9884f82ade",
+   "from_name": "Ivarsen Lakeside Bank",
+   "from_email": "statements@ivarsenbank.example",
+   "subject": "Your December statement is ready to see",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "66cddcfb49",
+   "from_name": "Doca Stack",
+   "from_email": "hello@docastack.example",
+   "subject": "Heads up: Data Sprint moves to 20 February",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "25ac4cb6a5",
+   "from_name": "Marisol Dunphy, Ferrule Talent Partners",
+   "from_email": "marisol@ferruletalent.example",
+   "subject": "Re: Developer shortlist for Northwind Labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "general",
+   "id": "4a57e1b7ad",
+   "from_name": "Hanne Dijkstra",
+   "from_email": "hanne@dijkstrakonsult.example",
+   "subject": "Fwd: Harbour Authority small tender",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "7e5bbecfb3",
+   "from_name": "Urdidura Events",
+   "from_email": "hello@urdidura-events.example",
+   "subject": "Your request to join Supper & Code is with the host",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "e14ef3e6f4",
+   "from_name": "Sablemist Leather Goods",
+   "from_email": "news@sablemist.example",
+   "subject": "Weekend only: 25% off all wallets and belts",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "ef9a71074f",
+   "from_name": "Zarnowick Notes",
+   "from_email": "offers@zarnowick.example",
+   "subject": "Save 20% when you switch to yearly billing",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "00b7e076f8",
+   "from_name": "Hearthwake Community",
+   "from_email": "community@hearthwake.example",
+   "subject": "hey! come hang out with us in March 🌿",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "cd13e4199f",
+   "from_name": "Kenji Mori",
+   "from_email": "kenji.mori@yuzudo.example",
+   "subject": "Re: Partnership idea for Northwind Labs",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "89530be810",
+   "from_name": "Prairie Forge Dispatch",
+   "from_email": "letters@prairieforge.example",
+   "subject": "Essay: Nobody reads the changelog anymore (Issue 113)",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "559c05e99d",
+   "from_name": "Pilgrim Yard Collective",
+   "from_email": "invites@pilgrimyard.example",
+   "subject": "You're invited: Winter Tooling Dinner, 28 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "8a6e8ff9d6",
+   "from_name": "Vlei Room News",
+   "from_email": "news@vleiroom.example",
+   "subject": "Early-bird prices end Sunday for the March series",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "74099875fe",
+   "from_name": "Ulmeiro Fiber Shop",
+   "from_email": "news@ulmeiro.example",
+   "subject": "Back in stock: Merino 4-ply, Ferrugem and three more colours",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "83efc8a101",
+   "from_name": "Min-ji Baek, Rowanfield Partners",
+   "from_email": "minji@rowanfield.example",
+   "subject": "Signature pages for the Series Seed closing: please sign by 29 January",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "7422fd5f3e",
+   "from_name": "Parhelion Hosting",
+   "from_email": "notify@parhelion.example",
+   "subject": "New issue in production: TypeError in checkout handler",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "e852dbe627",
+   "from_name": "Anvilport Events",
+   "from_email": "programme@anvilport.example",
+   "subject": "🔨 Call for speakers is OPEN for Forge Day 2027",
+   "mailing_list": true
+  },
+  {
+   "channel": "shipyard",
+   "id": "d335075a19",
+   "from_name": "Jolterra Build",
+   "from_email": "lifecycle@jolterra.example",
+   "subject": "Notice of deprecation: Builds API v2 to be switched off on 31 March 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "general",
+   "id": "b213bfbc49",
+   "from_name": "Bora Shin",
+   "from_email": "bora.shin@shinstudio.example",
+   "subject": "Re: Landing page copy v3",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "2ebba4d141",
+   "from_name": "Parhelion Deploy",
+   "from_email": "releases@parheliondeploy.example",
+   "subject": "Release notes: build runner 2.9 and cache changes",
+   "mailing_list": true
+  },
+  {
+   "channel": "runway",
+   "id": "d5477fc7af",
+   "from_name": "LedgerNest Billing",
+   "from_email": "billing@ledgernest.maravillabooks.example",
+   "subject": "🧾 Receipt for your LedgerNest Growth plan, December",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "516eebb14e",
+   "from_name": "Mariana Teixeira",
+   "from_email": "mariana.teixeira@marealtagrowth.example",
+   "subject": "Guest post idea for your blog?",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "ad779fef02",
+   "from_name": "Juniper Cove Partners",
+   "from_email": "hello@junipercove.example",
+   "subject": "Guest post idea for your blog (and a link if you like it)",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "f99590bdf7",
+   "from_name": "Naniwa Cinder Insurance Desk",
+   "from_email": "premium@naniwa-cinder.example",
+   "subject": "Invoice NCI-26-0457, premium due 31 Jan 2027",
+   "mailing_list": false
+  },
+  {
+   "channel": "scene",
+   "id": "c0c153d638",
+   "from_name": "Asagiri Gatherings",
+   "from_email": "speakers@asagiri.example",
+   "subject": "Call for speakers: Kansai Platform Talks, submissions close 31 January",
+   "mailing_list": true
+  },
+  {
+   "channel": "scene",
+   "id": "d9f72e84e2",
+   "from_name": "Ironwood Table Society",
+   "from_email": "hello@ironwood-table.example",
+   "subject": "Ferment Night has moved, sorry for the short notice",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "eb9d321092",
+   "from_name": "Sandveld Payments",
+   "from_email": "statements@sandveld.example",
+   "subject": "Your November statement is ready",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "f9f53a8a3d",
+   "from_name": "Corvane",
+   "from_email": "status@corvane.example",
+   "subject": "Incident report: degraded builds in eu-west, 9 Dec",
+   "mailing_list": true
+  },
+  {
+   "channel": "pile",
+   "id": "eb963fac26",
+   "from_name": "Julian Pryce",
+   "from_email": "julian@jarvelle-outreach.example",
+   "subject": "Re: An idea for Northwind Labs' outbound pipeline",
+   "mailing_list": false
+  },
+  {
+   "channel": "runway",
+   "id": "fd7ffca897",
+   "from_name": "Bramblepost Billing",
+   "from_email": "billing@bramblepost.example",
+   "subject": "Your trial ends on 2 February",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "a833943da3",
+   "from_name": "Vaultwick CI",
+   "from_email": "builds@vaultwick.example",
+   "subject": "Build failed: ledger-sync #3317 (main)",
+   "mailing_list": false
+  },
+  {
+   "channel": "shipyard",
+   "id": "dbaf80bcee",
+   "from_name": "Zarnow Hosting",
+   "from_email": "alerts@zarnow.example",
+   "subject": "Build minutes at 91 percent",
+   "mailing_list": false
+  },
+  {
+   "channel": "pile",
+   "id": "c08aa2e820",
+   "from_name": "Wrenlocker",
+   "from_email": "notices@wrenlocker.example",
+   "subject": "Psst. 20% off if you switch to yearly",
+   "mailing_list": true
+  },
+  {
+   "channel": "notifications",
+   "id": "91b07dc39d",
+   "from_name": "Noralys Assurances Claims",
+   "from_email": "sinistres@noralys-assur.example",
+   "subject": "Claim payment sent",
+   "mailing_list": false
+  }
+ ]
+}

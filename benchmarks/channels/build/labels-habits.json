@@ -1,0 +1,5486 @@
+{
+ "47a73b039f": {
+  "channel": "general",
+  "also": [],
+  "why": "A user writing personally about a bug in the export"
+ },
+ "4273f9b3c8": {
+  "channel": "scene",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Digest that only lists local events"
+ },
+ "1b74fedbd9": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a founders' supper event with an RSVP link"
+ },
+ "ded5bc71c4": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal catch-up letter from an acquaintance"
+ },
+ "e7d928fa40": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated helpdesk alert; the refund is a customer's, not company spending"
+ },
+ "9def72d4bc": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal follow-up after a meeting"
+ },
+ "cad9354bd6": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Housing co-op community newsletter, not a promotion"
+ },
+ "1ff59055b3": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message cancelling a call"
+ },
+ "866789a474": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar RSVP acceptance notice"
+ },
+ "41986e7292": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar cancellation notice"
+ },
+ "8f7c2cbffe": {
+  "channel": "notifications",
+  "also": [
+   "newsletters",
+   "pile"
+  ],
+  "why": "Product tips mail from a forms app, not a discount"
+ },
+ "eeae7ab1d2": {
+  "channel": "pile",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Shop's gift guide pushing products to buy"
+ },
+ "29fea4fdf6": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally sharing a checklist and tool comparison"
+ },
+ "516eebb14e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited guest post outreach"
+ },
+ "f7d3c57102": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Dependency security advisory for code projects"
+ },
+ "818ba4ff6f": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product tips mailing for helpdesk app, reading material, not developer"
+ },
+ "cfdf4fd8e8": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold unsolicited offer to buy domain and company"
+ },
+ "33f82f154b": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop pre-order promotion with discount"
+ },
+ "2ba2e59353": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Dependency vulnerability advisory for projects"
+ },
+ "5f917751a8": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Pull request review comment on code"
+ },
+ "24cca29d2d": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank account verification request"
+ },
+ "ce1a368811": {
+  "channel": "runway",
+  "also": [],
+  "why": "Supplier invoice billed to the company"
+ },
+ "7c5b8b1a26": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop rewards points expiry urging purchases, a promotion"
+ },
+ "c636b5c860": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent personally answering owner's ticket question"
+ },
+ "a863d8583a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "General-interest reading links newsletter, not for developers, not promotional."
+ },
+ "3cc9190bb1": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error alert from monitoring service, with internal debugging thread."
+ },
+ "65a8326ca5": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error tracking alert for the web app."
+ },
+ "62b25a7bd9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app digest of tasks and unread counts."
+ },
+ "d6d48c4ad0": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated podcast slot confirmation; not an event or meetup."
+ },
+ "28c23a9784": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter issue explicitly aimed at software builders, repos and changelogs."
+ },
+ "29c1803ef0": {
+  "channel": "general",
+  "also": [],
+  "why": "Author personally replying to the owner's question."
+ },
+ "afc9d4b762": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Cloud platform developer newsletter about build cache and regions."
+ },
+ "aed87972a1": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "Developer platform API key creation security notice."
+ },
+ "002a228595": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a founders' evening event."
+ },
+ "8dfe5cbad1": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket confirmation for a meetup supper."
+ },
+ "5b58c945d1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a friend."
+ },
+ "a2af3a48f3": {
+  "channel": "scene",
+  "also": [],
+  "why": "Feedback request and slides after a supper talk event"
+ },
+ "e97338d5f3": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank payment confirmation for equipment leasing"
+ },
+ "0d214f70da": {
+  "channel": "runway",
+  "also": [],
+  "why": "Subscription renewal receipt billed to the company, reverse charge business"
+ },
+ "f109fa338e": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about changed trip plans"
+ },
+ "ae9870b71e": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank statement ready"
+ },
+ "972ff7518b": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop gift guide pushing products with prices and shop link"
+ },
+ "bdc382f937": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting to a home supper"
+ },
+ "c180250818": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software trial ending, choose a paid plan"
+ },
+ "4ae55d40b2": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you from a person after a call"
+ },
+ "273040929c": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank notice on business account fee change"
+ },
+ "f7354bd27e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop pre-order promotion with discount"
+ },
+ "712504f43d": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier invoice for build minutes"
+ },
+ "11cc9727b9": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested cold sales pitch from an outreach agency"
+ },
+ "a5c6b1fa4a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private train travel booking confirmation and payment"
+ },
+ "16a1b24b2a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Call for speakers at a supper meetup event"
+ },
+ "034be1a332": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking for approval on a forwarded quote"
+ },
+ "45b6566ebd": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated club reminder for a child's swim assessment, not a meetup"
+ },
+ "3beb5ef584": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security notice from an app, not developer-specific"
+ },
+ "9cb36e8457": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Review request about a private household purchase delivery"
+ },
+ "6923ead1ef": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Supplier invoice for company work, which is company money"
+ },
+ "fb811deb6c": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally asking a question"
+ },
+ "84c4acf316": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product news from helpdesk software, not aimed at developers"
+ },
+ "7422fd5f3e": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error alert from monitoring"
+ },
+ "2969df1865": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Webinar invitation counts as an event"
+ },
+ "de5fd02bd1": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter interview on databases, on-call, schema changes: developer audience"
+ },
+ "923f1497b8": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cloud supplier billing spend limit and overage charge"
+ },
+ "1353c741ac": {
+  "channel": "runway",
+  "also": [],
+  "why": "Company payroll invoice payment receipt"
+ },
+ "b88015c222": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform API deprecation notice"
+ },
+ "7205e94995": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private shopping parcel delivery"
+ },
+ "4ba330255f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business card payment declined"
+ },
+ "338d16a78c": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing personally to owner"
+ },
+ "99cbeef6e8": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code hosting repository invitation"
+ },
+ "f27f77111d": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking owner for a call"
+ },
+ "eaf283c5a9": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank card decline alert; card 4821 is the business card"
+ },
+ "f67bfd6762": {
+  "channel": "scene",
+  "also": [],
+  "why": "Digest of local events and hack day ticket"
+ },
+ "3188a7f5d1": {
+  "channel": "general",
+  "also": [],
+  "why": "Club staff writing personally about daughter's swim group"
+ },
+ "16a5ba3c70": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discounted paid membership offer from a publication is a promotion"
+ },
+ "4037aa5b93": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop price-drop alert is a promotion"
+ },
+ "c0291cc9cc": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount offer for paid newsletter edition is a promotion"
+ },
+ "a431525191": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruiter candidate shortlist mailing is cold outreach"
+ },
+ "c3b32f1814": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated scheduler booking notice, calendar-type notification"
+ },
+ "523e015d58": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Mass cold investor pitch; unsolicited outreach though about fundraising"
+ },
+ "9c51065140": {
+  "channel": "pile",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Issue consists solely of sponsor ad with discount code"
+ },
+ "d335075a19": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform API deprecation notice"
+ },
+ "4a57051582": {
+  "channel": "runway",
+  "also": [],
+  "why": "Paused company payment to new payee, money matter"
+ },
+ "ebd4b4d634": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer personally replying about onboarding copy"
+ },
+ "78cf67a93d": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor's decision on seed extension is fundraising"
+ },
+ "1931309a77": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited consulting outreach with vague pitch"
+ },
+ "77c3884c5f": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Marketing promotion of a payments app's financing product, sent to marketing list"
+ },
+ "5545f7c968": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated booking-tool meeting cancellation, a calendar notice"
+ },
+ "1855627f59": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly calendar agenda digest"
+ },
+ "909df05051": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket sale; events go to scene even when developer-focused"
+ },
+ "6c996cc2c1": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited cold sales pitch for staffing services"
+ },
+ "d2f4d14448": {
+  "channel": "general",
+  "also": [],
+  "why": "Housing officer personally replying about a parking permit"
+ },
+ "b29fc2800d": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated notice of a personal family money transfer, not company money"
+ },
+ "72dc0633cc": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank card payment declined; cards and failed payments are runway"
+ },
+ "d8d938ad58": {
+  "channel": "scene",
+  "also": [],
+  "why": "Logistics for tomorrow's workshop event"
+ },
+ "c0d405ad22": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "A user personally writing to report a bug"
+ },
+ "90cfcc5b89": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking owner for an invoice copy"
+ },
+ "699074f14d": {
+  "channel": "runway",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Investor fund's quarterly letter to portfolio founders"
+ },
+ "4f7fce7bad": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar RSVP acceptance for an internal meeting, not an event."
+ },
+ "d16bc8f023": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket confirmation for a conference day."
+ },
+ "36f2a6c931": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Personal life insurance invoice reply; not company supplier, not listed private spending."
+ },
+ "f33b49b75a": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated subscription preference notice, not reading content."
+ },
+ "02d084005d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Non-developer essay newsletter to read."
+ },
+ "45bf8f410f": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Supplier invoice for company design work; company money."
+ },
+ "7ccc72eafa": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software subscription renewal receipt charged to card."
+ },
+ "12f115b5b9": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket early-bird deadline; event related."
+ },
+ "1bea89becd": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "Service API maintenance window, uptime notice for platform."
+ },
+ "fb11445f54": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated newsletter preference change confirmation."
+ },
+ "f90223ee57": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Personal shopping order confirmation for home goods."
+ },
+ "2d1a1cd1fb": {
+  "channel": "pile",
+  "also": [
+   "notifications"
+  ],
+  "why": "Shop loyalty points expiry nudging a purchase discount."
+ },
+ "33a0dd6c44": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a friend about meeting tonight"
+ },
+ "727ac12699": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Company domain renewal fee charged to card; supplier billing"
+ },
+ "a81aa182f1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Editorial gift guide from a subscribed journal, reading material, not a discount"
+ },
+ "00ef16ceb9": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software subscription receipt for the company"
+ },
+ "4f9ca0ab57": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally asking to meet about an order"
+ },
+ "8800acafe6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated customer survey from an app, fits no other category"
+ },
+ "070e9e48f4": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop discount promotion"
+ },
+ "6bbc15be56": {
+  "channel": "general",
+  "also": [],
+  "why": "Collaborator replying personally about onboarding copy"
+ },
+ "2ae719f133": {
+  "channel": "runway",
+  "also": [],
+  "why": "Incoming company payment notification from payments provider"
+ },
+ "4bd649e895": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket sale announcement"
+ },
+ "bc81035824": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited cold sales follow-up"
+ },
+ "ad5a8ec2c9": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Hosting uptime and latency report for production API"
+ },
+ "370a40434e": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer personally replying about onboarding screen design work."
+ },
+ "9c5c2ad34c": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Partner introducing a venture investor; fundraising topic."
+ },
+ "3d40e2a83e": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private ride receipt for a taxi trip."
+ },
+ "6ef3f85472": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference early bird ticket reminder; events go to scene."
+ },
+ "05297646c8": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Forms app monthly feature newsletter, not developer-focused, not a promotion."
+ },
+ "f3317320e0": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Person personally asking for repayment of a ticket she paid."
+ },
+ "c1a1a51e48": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally asking a product question."
+ },
+ "e5f2b6b3b7": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter about CI and build pipelines, written for developers."
+ },
+ "9b73ad67aa": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction between two people."
+ },
+ "6f485aaafe": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code hosting repository invitation."
+ },
+ "1c73e90ea0": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited cold sales offer of a pipeline audit."
+ },
+ "5f1fd9cbc8": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Shop staff member personally asking about a private order."
+ },
+ "79b8d94097": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Dana personally wrote to reschedule a call, via a scheduling tool"
+ },
+ "42309e4e22": {
+  "channel": "shipyard",
+  "also": [
+   "runway"
+  ],
+  "why": "Build minutes usage alert from CI platform, with a top-up upsell"
+ },
+ "5b07942d7a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private flight booking confirmation counts as travel spending"
+ },
+ "6b7dc5dd33": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed card payment for a software subscription"
+ },
+ "71f1dfef75": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount promotion from a travel booking app"
+ },
+ "9fe4983293": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Domain renewal charge to the company card from a cloud supplier"
+ },
+ "b998c06f58": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruiter outreach sent as a bulk mailing"
+ },
+ "0f50639ba8": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform security notice about a new deploy API key"
+ },
+ "8520727b68": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend replying personally about a Sunday hike"
+ },
+ "e404360d6d": {
+  "channel": "notifications",
+  "also": [
+   "pile"
+  ],
+  "why": "Automated feedback survey from a help desk app, not an event"
+ },
+ "1e67bf271d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform notice that a build API is being retired"
+ },
+ "b88121f9ce": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally sharing a study and offering a summary"
+ },
+ "9313acd617": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Digest of developer reading: allocators, maintainers, config naming, diff tool."
+ },
+ "6200107c28": {
+  "channel": "scene",
+  "also": [],
+  "why": "Guest approvals for a board game evening the owner hosts."
+ },
+ "68f3cd04f6": {
+  "channel": "general",
+  "also": [
+   "pile",
+   "notifications"
+  ],
+  "why": "Shop answering the owner's own restock request, a personal reply, not a promotion."
+ },
+ "ae2960fbdd": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to speak on a conference panel."
+ },
+ "843df8d6de": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated account security notice from a service."
+ },
+ "46527b7064": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer personally following up after a meeting."
+ },
+ "b3ec68b675": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruitment agency sales pitch."
+ },
+ "0cfefc58e7": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague asking the owner about demo presenter roles."
+ },
+ "6aa146d277": {
+  "channel": "scene",
+  "also": [],
+  "why": "Hackathon waiting list update."
+ },
+ "39b285cc2f": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Check-in for a personal train trip booking, which counts as travel."
+ },
+ "0aa89640c2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated notice that an analytics export is ready; no other channel fits."
+ },
+ "56047d68a5": {
+  "channel": "pile",
+  "also": [],
+  "why": "Retailer promoting a new product pre-order launch."
+ },
+ "37334b2f2f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a writer about an essay correction"
+ },
+ "60382562cf": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Customer writing personally about an import bug; person-written support request"
+ },
+ "af6d8e646c": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to speak on a meetup panel"
+ },
+ "88b1f93178": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruiting outreach follow-up"
+ },
+ "48f049e5a5": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Colleague forwarding invoice template with personal note"
+ },
+ "5009cb8930": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Train trip schedule change for private travel booking"
+ },
+ "9a95d6ac3a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Flight booking receipt, private travel spending"
+ },
+ "4f3c29b14a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket receipt for an event night"
+ },
+ "8af9932a81": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Person asking Alex to repay shared font license"
+ },
+ "86f07658cc": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction from a friend"
+ },
+ "e8da58f893": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms of service update from a service"
+ },
+ "f0f2326a4d": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited growth audit sales pitch"
+ },
+ "ed8cc99c37": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "General money newsletter from payments firm, not promotion or company finances."
+ },
+ "c1bdd687d7": {
+  "channel": "receipts",
+  "also": [
+   "runway"
+  ],
+  "why": "Personal subscription renewal receipt, unclear if business software supplier."
+ },
+ "0e71ea6740": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop price-drop alert is a promotion; quoted thread doesn't change that."
+ },
+ "1172fdf99c": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Pull request comment on code hosting platform."
+ },
+ "dff14e0c80": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Unsolicited recruiter outreach nobody asked for."
+ },
+ "848d10b01c": {
+  "channel": "scene",
+  "also": [],
+  "why": "Personal request but about speaking at a conference event."
+ },
+ "c56c2bccdf": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private co-op membership payment receipt, personal spending."
+ },
+ "559c05e99d": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a community dinner event."
+ },
+ "381cf4970d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "CI build failure notice."
+ },
+ "52bab5a8d0": {
+  "channel": "general",
+  "also": [],
+  "why": "A person writing personally with an introduction."
+ },
+ "eb963fac26": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold sales follow-up bump."
+ },
+ "f007893643": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "App's user research survey, not a promotion or event."
+ },
+ "5104fa7697": {
+  "channel": "scene",
+  "also": [],
+  "why": "Dinner event rescheduled to a new date"
+ },
+ "ebcc5a0914": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event venue and date change for ticket holder"
+ },
+ "c15b0bd502": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Cloud supplier spending limit and billing thread"
+ },
+ "539b58b1d6": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank transfer alert from account"
+ },
+ "c68c0ef472": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally asking to meet for coffee"
+ },
+ "6a0f815100": {
+  "channel": "runway",
+  "also": [],
+  "why": "Card fraud hold needing confirmation, card matter"
+ },
+ "9769100da5": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Shop staff personally asking a question about order"
+ },
+ "a1cddd2408": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated app notice of a form comment"
+ },
+ "e5e9523312": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production deployment succeeded notice"
+ },
+ "baf5dc7f5a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event ticket booking confirmation"
+ },
+ "ab62f2d6a6": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private hotel stay cancellation and refund"
+ },
+ "16fd106cd7": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank insurance premium invoice due"
+ },
+ "1eb95ce3c2": {
+  "channel": "scene",
+  "also": [],
+  "why": "Waitlist confirmation for a meetup dinner event."
+ },
+ "bfd0c1738f": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated preference-change confirmation from a newsletter, not reading content."
+ },
+ "e25085f694": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated meeting reminder from a scheduling app; calendar notice."
+ },
+ "11b252558c": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a freelance designer to the owner."
+ },
+ "2212a226f7": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited acquisition outreach from a firm, cold pitch."
+ },
+ "81c80091af": {
+  "channel": "runway",
+  "also": [],
+  "why": "Domain renewal fee charged to company card; supplier billing."
+ },
+ "df3830c843": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Non-developer reading newsletter; sponsor mention doesn't make it a shop promotion."
+ },
+ "b789f92594": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting owner to a private dinner, not a meetup."
+ },
+ "8887e898ca": {
+  "channel": "runway",
+  "also": [],
+  "why": "Payments provider requires KYC document to keep account open."
+ },
+ "86db5e9b83": {
+  "channel": "scene",
+  "also": [
+   "general"
+  ],
+  "why": "Thread organizing a meetup's venue and RSVP."
+ },
+ "7daaae6f1a": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal catch-up letter from a friend."
+ },
+ "42af4850a8": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor confirms seed extension wire receipt; fundraising."
+ },
+ "9518beced8": {
+  "channel": "scene",
+  "also": [
+   "notifications"
+  ],
+  "why": "Booking confirmation for a community sewing class with set dates"
+ },
+ "ad779fef02": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited guest post and link-building outreach"
+ },
+ "8edb7cce79": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Shipping notice for a personal yarn shop order"
+ },
+ "53f9ac9a40": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold outreach sequence follow-up nobody asked for"
+ },
+ "ef2bb96335": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited guest article pitch sent to a scraped business address"
+ },
+ "1bc50af7d3": {
+  "channel": "runway",
+  "also": [],
+  "why": "Payroll supplier fee changes affect company spending"
+ },
+ "5c4918547e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Product promotion from a banking app"
+ },
+ "73015f98e6": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel reservation arrival details for private travel"
+ },
+ "ca2ec65f18": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Missed delivery notice for a shop order"
+ },
+ "1745b9d770": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Discount offer for paid edition, despite answering owner's question"
+ },
+ "db1998b660": {
+  "channel": "notifications",
+  "also": [
+   "pile"
+  ],
+  "why": "Automated loyalty status change notice from hotel program"
+ },
+ "1f829d628d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Non-developer reading newsletter year-in-review"
+ },
+ "6de5e6a58d": {
+  "channel": "general",
+  "also": [],
+  "why": "A person replying in a group thread, asking Mwangi to confirm."
+ },
+ "62b1481a83": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated booking-system notice passing on a guest's note."
+ },
+ "7361304c07": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Club desk writing about a personal swim test; not an app notice."
+ },
+ "d9bcb7e2e3": {
+  "channel": "general",
+  "also": [],
+  "why": "A person asking for feedback on a project plan."
+ },
+ "2855e5b227": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-event thank-you with slides and feedback request."
+ },
+ "cef205b17f": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Supplier warns of quota limit and paid upgrade cost."
+ },
+ "82ebe370d2": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from the writer answering Alex's question."
+ },
+ "8a0bb546f3": {
+  "channel": "general",
+  "also": [],
+  "why": "A person proposing call times."
+ },
+ "9b5f90afde": {
+  "channel": "runway",
+  "also": [],
+  "why": "Card fraud alert from a payments provider: about cards."
+ },
+ "3ff3b715bf": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Calendar invitation sent by a calendar service."
+ },
+ "9380befb77": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend sharing trip links in person."
+ },
+ "a03d15f206": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for a returned shop purchase: private shopping."
+ },
+ "57c621ed69": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Uptime, latency, deploys and builds report for the org"
+ },
+ "74db1b2bb0": {
+  "channel": "scene",
+  "also": [],
+  "why": "Weekly list of meetups, talks and a hackathon"
+ },
+ "a79c9752fb": {
+  "channel": "scene",
+  "also": [],
+  "why": "Logistics update for a ticketed supper event"
+ },
+ "0aead17339": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Financial institution tax certificate for accounts; bank money matter"
+ },
+ "3202866250": {
+  "channel": "notifications",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Automated maintenance notice from a forms service, not a dev platform"
+ },
+ "45ab72ac49": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Bank marketing promotion with a free-fee offer"
+ },
+ "b9be1050d3": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Private flight travel check-in notice"
+ },
+ "665606df47": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "Automated payroll tax form notice for personal salary"
+ },
+ "dd691276c6": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount promotion from an app to switch billing"
+ },
+ "c86ee1a431": {
+  "channel": "shipyard",
+  "also": [
+   "pile"
+  ],
+  "why": "Developer newsletter issue, even though sponsored"
+ },
+ "db82940508": {
+  "channel": "general",
+  "also": [],
+  "why": "Support person replying personally to owner's question"
+ },
+ "8fe2f98a9d": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Personal invitation from Yuki to collaborate on a workspace"
+ },
+ "2aaf1a800f": {
+  "channel": "scene",
+  "also": [],
+  "why": "Practical details for a Saturday games meetup the owner attends."
+ },
+ "b0c258e767": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery update for a private tea order."
+ },
+ "6d587f38d3": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "A person replying to the owner about deploy practices."
+ },
+ "e6c1e29124": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software trial ending notice, so it's about company money."
+ },
+ "51ae9f0589": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "A person asking the owner to repay money she lent."
+ },
+ "7c25a7cd6d": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Writing newsletter for readers, not developers; the sponsor is secondary."
+ },
+ "f0aa230c44": {
+  "channel": "general",
+  "also": [],
+  "why": "A colleague asking the owner to review a draft document."
+ },
+ "5810f065ba": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for privately bought notebooks."
+ },
+ "f91c1660b7": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount offer to push a paid subscription."
+ },
+ "d0951f4f2b": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Guest's personal note about a demo meeting, sent through a booking tool."
+ },
+ "b0fb3af908": {
+  "channel": "runway",
+  "also": [],
+  "why": "Contractor invoice for company development work."
+ },
+ "70baf745e1": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "General-interest reading digest, mostly not for developers."
+ },
+ "920b341f1b": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery notice for a personal leather goods order"
+ },
+ "7e63bb0062": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Hosting supplier explaining the company's invoice amount"
+ },
+ "090258fae2": {
+  "channel": "pile",
+  "also": [
+   "notifications"
+  ],
+  "why": "Back-in-stock alert from a shop pushing a purchase"
+ },
+ "481166ec80": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank account balance alert"
+ },
+ "6a7c8150ef": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated booking/calendar notice from scheduling app"
+ },
+ "9e98b3ea24": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Investor outreach about backing the company with capital"
+ },
+ "bcb1dfaa49": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket confirmation for a ticketed supper event"
+ },
+ "9c6f622026": {
+  "channel": "newsletters",
+  "also": [
+   "runway"
+  ],
+  "why": "Market research letter to read, not a promotion"
+ },
+ "61ffb75f30": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting owner to dinner"
+ },
+ "1310750f63": {
+  "channel": "newsletters",
+  "also": [
+   "pile"
+  ],
+  "why": "Product tips letter from forms app, non-developer reading"
+ },
+ "9fa9ced3f5": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Person at order desk asking owner a question"
+ },
+ "ecd47dbdcf": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Supplier contact personally writing about plan limit changes"
+ },
+ "fc4b0ddc73": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated task-app comment notice, though a colleague's question is inside it"
+ },
+ "aa970cb853": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security sign-in alert from an app"
+ },
+ "157db64717": {
+  "channel": "general",
+  "also": [],
+  "why": "A person replying in a thread about job timing"
+ },
+ "d3e77200ba": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier trial is ending, which is company money"
+ },
+ "e007fb732a": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Cloud supplier spending limit reached; deployments are paused"
+ },
+ "34012cc2b1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a friend cancelling dinner"
+ },
+ "b658d53106": {
+  "channel": "general",
+  "also": [],
+  "why": "A person writing to introduce a contact"
+ },
+ "ca36d5e865": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested cold sales follow-up bump"
+ },
+ "963d60100d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private payment for a child's swim course booking"
+ },
+ "d44358991f": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Colleague writing personally to ask for an expense reimbursement"
+ },
+ "c9e5bdabdc": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform notice that an API key was created"
+ },
+ "c36eca218d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production database storage warning from a developer platform"
+ },
+ "019922b91c": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform API deprecation notice for builds"
+ },
+ "78a18bedd7": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "General-interest reading digest, not sponsored, not aimed at developers"
+ },
+ "0813f176c6": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software trial ending, so it's about company money"
+ },
+ "b555068d9b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms-of-service update from a service, fits no other category"
+ },
+ "4095b6b4e7": {
+  "channel": "scene",
+  "also": [],
+  "why": "Call for speakers at a meetup event"
+ },
+ "cee305ddc0": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace invitation from a notes app"
+ },
+ "7af8bb8dae": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated export-ready notice from a task app"
+ },
+ "89b8c623fa": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Uptime and build report for a web project"
+ },
+ "934183962a": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested hiring outreach mass mail with marketing links"
+ },
+ "5210913e56": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Incident postmortem about service errors that hit the org"
+ },
+ "8bec5e96be": {
+  "channel": "runway",
+  "also": [],
+  "why": "Low balance alert on the business bank account"
+ },
+ "0fcbc55565": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a collaborator asking for feedback"
+ },
+ "aa54197a17": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar invitation for an internal meeting, not an event"
+ },
+ "caa929e44f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a friend"
+ },
+ "a0b2b7e65a": {
+  "channel": "runway",
+  "also": [],
+  "why": "Contractor invoice for software work is company spending"
+ },
+ "bd056276c5": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Webinar invitation counts as an event"
+ },
+ "8334c3c9aa": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Investor follow-up asking for the deck, about fundraising"
+ },
+ "83efc8a101": {
+  "channel": "runway",
+  "also": [],
+  "why": "Series Seed closing signature pages, about investors and financing"
+ },
+ "f3fd22d021": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly calendar digest"
+ },
+ "1d833e430b": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter written for developers"
+ },
+ "f1673e9e41": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Person forwarding a grant funding round, could be company money"
+ },
+ "0e70d9dd1c": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited outreach from an advisory firm"
+ },
+ "5bb0c56fca": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform digest about build cache features"
+ },
+ "a6f51608ae": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed payment for a software subscription"
+ },
+ "be13630404": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Airline schedule change for a private trip; travel goes to receipts."
+ },
+ "e942fd28d3": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation for kitchen items is private shopping."
+ },
+ "ce5ebf77ef": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Deploy key added on a code hosting repository."
+ },
+ "4bacf87862": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about Midsummer plans."
+ },
+ "c17fd7f1eb": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Housing co-op letter about bin days; not an app notice or a read."
+ },
+ "8c6fe0aac3": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Cloud platform release notes meant for developers."
+ },
+ "e1d0623438": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Pull request review comment on code hosting."
+ },
+ "bf06071022": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited growth-programme outreach bump with an unsubscribe footer."
+ },
+ "bdafd1e284": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform API deprecation notice."
+ },
+ "19efb0e5f2": {
+  "channel": "general",
+  "also": [],
+  "why": "People arranging lunch with the owner."
+ },
+ "10526889dd": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Non-developer reading newsletter asking about how often to send."
+ },
+ "0700b985ee": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated account security notice from a shop; no promotion."
+ },
+ "a764670649": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Maya personally invites Alex to coffee, sent through a scheduler"
+ },
+ "f0d8bf82da": {
+  "channel": "general",
+  "also": [],
+  "why": "A friend writes personally to invite Alex to dinner at her flat"
+ },
+ "c9785ff8e9": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated hotel feedback survey after a private stay"
+ },
+ "ef48dfecc2": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated request to confirm newsletter mail settings"
+ },
+ "a6fd5cdf4d": {
+  "channel": "scene",
+  "also": [],
+  "why": "Reminder that conference early-bird tickets end soon"
+ },
+ "6cc456633e": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a ticketed supper event"
+ },
+ "cc0f755e52": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "Service maintenance and uptime notice from a software platform"
+ },
+ "43ff87eb7e": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Early-bird ticket push for an event weekend"
+ },
+ "ca0917be09": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Price and plan change from a paid software supplier"
+ },
+ "dee45304ac": {
+  "channel": "scene",
+  "also": [],
+  "why": "Venue update for a dinner meetup Alex RSVPd to"
+ },
+ "bd76155686": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor introducing Alex to a VC partner for fundraising"
+ },
+ "525119614c": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Automated uptime, latency and build report for production"
+ },
+ "0d1317c8e9": {
+  "channel": "general",
+  "also": [],
+  "why": "A friend writing personally to ask for taxi money back"
+ },
+ "fcb1e4c1c2": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Unsolicited cold outreach about buying the company or domain"
+ },
+ "f8dfe5f519": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Change notice for a private travel booking (airport transfer)"
+ },
+ "f1576eb86b": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for a cancelled private trip booking"
+ },
+ "733da6746b": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Release notes from a developer platform about builds and pipelines"
+ },
+ "bfe0e677cc": {
+  "channel": "scene",
+  "also": [],
+  "why": "Waiting list for a meetup event"
+ },
+ "7556072fa8": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Cold investor pitch nobody asked for"
+ },
+ "ebc018723f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Confirms an investment wire was received and updates the cap table"
+ },
+ "128f3867c6": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter for developers about test suites and build pipelines"
+ },
+ "3da2e6b833": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated invite to a helpdesk app workspace, not a dev tool"
+ },
+ "2f6b3255dc": {
+  "channel": "general",
+  "also": [],
+  "why": "A colleague replying in person about the release schedule"
+ },
+ "6001eeef4d": {
+  "channel": "general",
+  "also": [],
+  "why": "A person forwarding a supplier quote and asking for advice"
+ },
+ "4cc6673966": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer product changelog about builds, logs, deploy tokens."
+ },
+ "1b42f180c5": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cap table change and Series A round: company finances."
+ },
+ "79f8ac1b49": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel booking confirmation, private travel spending."
+ },
+ "e3c2374ebd": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Investor asking for financial reporting figures: investor relations."
+ },
+ "9a27d0bb10": {
+  "channel": "general",
+  "also": [],
+  "why": "Customer personally asking Alex to confirm export work."
+ },
+ "20fc926691": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated meeting reschedule notice, calendar notification."
+ },
+ "afe12513b0": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop loyalty points promotion urging redemption."
+ },
+ "41f742f13e": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security sign-in alert from an app."
+ },
+ "5ac9fd79be": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Cloud build incident report affecting production builds."
+ },
+ "cf7e08341b": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited sales partnership pitch."
+ },
+ "4b2c29cc16": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated new sign-in security alert."
+ },
+ "da4c4a0ea4": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank account terms change: company money."
+ },
+ "6e945af31f": {
+  "channel": "shipyard",
+  "also": [
+   "runway"
+  ],
+  "why": "Build minutes usage notice for dev platform, though overage billing mentioned"
+ },
+ "d4b99db48e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop discount code promotion"
+ },
+ "44ea84efd9": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated loyalty status change notice, not a discount offer"
+ },
+ "56f22ea670": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated appointment reminder from housing cooperative"
+ },
+ "ec8ad13ab9": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production deployment succeeded notice"
+ },
+ "133651e486": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket receipt for a workshop event"
+ },
+ "6d984594a4": {
+  "channel": "general",
+  "also": [],
+  "why": "Collaborator personally asking for feedback on draft"
+ },
+ "2a21d08661": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Person replying in a personal thread about parcel and hold request"
+ },
+ "b40f859808": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private travel booking cancellation and refund"
+ },
+ "b1a6f79531": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Host message about private travel stay, relayed by booking platform"
+ },
+ "f9b146df6e": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Unsolicited recruiter outreach"
+ },
+ "7bd3f68f2a": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop pre-order sales promotion"
+ },
+ "2bf2a4fd1d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter written for developers about databases and code"
+ },
+ "12c5726b36": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation for personal outdoor gear shopping"
+ },
+ "d25361745e": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter for people who ship software, about tests and logs"
+ },
+ "ee7c08b7eb": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank tax statement is about money and banking"
+ },
+ "540923698e": {
+  "channel": "general",
+  "also": [],
+  "why": "A person replying in a thread about fixing pricing links"
+ },
+ "9dc2c2a625": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount offer for a paid newsletter plan is a promotion"
+ },
+ "6f8588775c": {
+  "channel": "receipts",
+  "also": [
+   "runway"
+  ],
+  "why": "Receipt for a personal magazine membership, not a software supplier"
+ },
+ "86704eed16": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app digest of unread items and tasks"
+ },
+ "dd57c5c98d": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited growth agency pitch offering a free audit"
+ },
+ "25ac4cb6a5": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Recruiter following up on an unsolicited candidate shortlist pitch"
+ },
+ "67296492c0": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Uptime and error report for a production service"
+ },
+ "7aa7b06a76": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally to change weekend trip plans"
+ },
+ "46a994477d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Repository collaboration invitation on a code hosting platform"
+ },
+ "0ed9ba4756": {
+  "channel": "scene",
+  "also": [],
+  "why": "Waiting list for a ticketed supper event"
+ },
+ "c65867c1f8": {
+  "channel": "general",
+  "also": [
+   "pile"
+  ],
+  "why": "Friend personally writing, though content is a shop promo"
+ },
+ "464018b3a2": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Pull request comment notification from code hosting"
+ },
+ "08c48285aa": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a contact sharing an article"
+ },
+ "2f4528d075": {
+  "channel": "runway",
+  "also": [],
+  "why": "Subscription renewal receipt invoiced to the company"
+ },
+ "fe854225e9": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Dependency security advisory for a software project"
+ },
+ "45768013fa": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event logistics for a meetup on Thursday"
+ },
+ "9e1a45b6a3": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying in a conversation thread"
+ },
+ "e14ef3e6f4": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop discount promotion"
+ },
+ "d6522425a8": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier invoice billed to the company"
+ },
+ "87cd0cacc8": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about weekend plans"
+ },
+ "3054bd6eb5": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Growth investor pitching funding; about investors, though unsolicited outreach."
+ },
+ "8045a38da2": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal update from a friend."
+ },
+ "062bf7fc15": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal invitation to family birthday dinner, not a meetup or conference."
+ },
+ "79cb2e6ac7": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Repairs desk replying to owner's own request about flat survey."
+ },
+ "00f2d12540": {
+  "channel": "notifications",
+  "also": [
+   "pile"
+  ],
+  "why": "Automated app feedback survey; not event, not developer, not billing."
+ },
+ "18ae55cbdb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated scheduler notice of accepted meeting; calendar notice."
+ },
+ "c6db9b4c7e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop gift guide selling products; promotion from a shop."
+ },
+ "7a5c7e8d59": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited domain purchase offer; cold outreach."
+ },
+ "5e97ece749": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Editorial publication year review for general readers."
+ },
+ "beaebc5dda": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter about code review and engineering habits, aimed at developers."
+ },
+ "9f1a87c8b0": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier receipt for company Team plan."
+ },
+ "a39f4e702e": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Product feature announcement from scheduling app, not developer-oriented."
+ },
+ "8e2796708a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Year-in-review newsletter for general readers, not developers, not a promotion"
+ },
+ "f99590bdf7": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business insurance premium invoice for the company is company money"
+ },
+ "7c20977a10": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated scheduler reminder for an upcoming call is a calendar notice"
+ },
+ "9207b45d4c": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a hackhouse supper with lightning talks is an event"
+ },
+ "58c99d5769": {
+  "channel": "runway",
+  "also": [],
+  "why": "Receipt from a software supplier for the team plan"
+ },
+ "04d50e065c": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting the owner to a private dinner"
+ },
+ "8ba78c70b3": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Plan usage near its limit, with extra billing possible; about supplier spend"
+ },
+ "7290185de8": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing directly to arrange coffee or a call"
+ },
+ "31ae2c3265": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Hosting platform incident report about the deployed web app"
+ },
+ "65f81371ec": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested commercial guest-post pitch selling sponsored placements"
+ },
+ "71de5c04ad": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about changed travel plans"
+ },
+ "95f1ef78c7": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error alert from an error-tracking tool"
+ },
+ "8725b5e01a": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "A person writing directly about her client's site bug."
+ },
+ "314ea8af2b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly agenda, which counts as a calendar notice."
+ },
+ "74c92e4638": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Release notes for developers about builds and deploy tokens."
+ },
+ "5f99278d4c": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Shipping notice for a private spice order."
+ },
+ "921ee261ff": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Housing co-op maintenance notice; not from an app, so anything else."
+ },
+ "6f7c42e361": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated customer survey from an app, not about money."
+ },
+ "9884f82ade": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank statement for the account is company money."
+ },
+ "659be2e45c": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed subscription payment from a software supplier."
+ },
+ "21fe3b8d3a": {
+  "channel": "shipyard",
+  "also": [
+   "runway"
+  ],
+  "why": "Build-minute quota warning about CI builds; has billing upsell links."
+ },
+ "9c3c8cd410": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "API release notes and deprecation thread meant for developers."
+ },
+ "05b4523c02": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal update from a person writing to the owner."
+ },
+ "1cea43bc38": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague's reply about onboarding review notes and decisions."
+ },
+ "591f45c9ab": {
+  "channel": "newsletters",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Newsletter asking to confirm how often it is sent; not a promotion"
+ },
+ "f4acff3b16": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested follow-up sales outreach"
+ },
+ "31f4b1864d": {
+  "channel": "receipts",
+  "also": [
+   "runway"
+  ],
+  "why": "Renewal receipt for a reading subscription, probably paid privately"
+ },
+ "02c14c5a41": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Essay newsletter for general readers, not developers"
+ },
+ "c890bc63ea": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "Maintenance notice affecting the API and webhooks counts as uptime"
+ },
+ "f3d5162ac5": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier changing plan prices affects company spending"
+ },
+ "eb9d321092": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank account statement"
+ },
+ "2ebe7f4ecf": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Contractor invoice for company work, sent by a person"
+ },
+ "fd9c2e52a0": {
+  "channel": "pile",
+  "also": [],
+  "why": "App promotion offering a discount on yearly billing"
+ },
+ "ebf369385e": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank needs proof of address to keep account open"
+ },
+ "38c08b426e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested recruiter outreach"
+ },
+ "136531ab04": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Contractor invoice for company testing work, sent by a person"
+ },
+ "eacb10bf96": {
+  "channel": "pile",
+  "also": [],
+  "why": "Airline sales promotion with discounted fares"
+ },
+ "fab41a7f0c": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier trial ending, a company billing matter"
+ },
+ "acd17c60b1": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "A person writing directly about a design handoff"
+ },
+ "5f05ed55a4": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Pull request comment from code hosting"
+ },
+ "4d377fb96e": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter on flag debt and rollbacks, aimed at developers"
+ },
+ "55fb20da54": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop price-drop promotion"
+ },
+ "46c8dc62ee": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Scheduling app release news for users, not developers"
+ },
+ "dda6a61c96": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Club committee notice to members, not an app"
+ },
+ "14ab318160": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "App discount promotion for switching to yearly"
+ },
+ "69e1e8ef6f": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product feature news for users, not developers"
+ },
+ "6e52e44b20": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Personal reading-links letter, not for developers"
+ },
+ "4a57e1b7ad": {
+  "channel": "general",
+  "also": [],
+  "why": "Contact personally forwarding a tender opportunity"
+ },
+ "976bd4a239": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop price-drop alert is a promotion from a shop."
+ },
+ "ddbf40faa6": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-meetup thanks and feedback form: event follow-up."
+ },
+ "44e7ffa104": {
+  "channel": "general",
+  "also": [],
+  "why": "Author personally replying to the owner's note."
+ },
+ "9a5760000b": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket receipt for an event; events go to scene."
+ },
+ "8b8bd61b51": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery update for a private shopping order."
+ },
+ "3ff82e4ed6": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally."
+ },
+ "8e235e1e85": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend rescheduling dinner, personal message."
+ },
+ "2543f7168c": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer asking the owner a question directly."
+ },
+ "72edb4009d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar meeting cancellation notice."
+ },
+ "c74d73d3ed": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated export-ready notice from support desk app."
+ },
+ "21d044c103": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "CI build failure is about building software."
+ },
+ "24d9125e3b": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event seat request pending: about a meetup."
+ },
+ "ea074ccd32": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited cold sales pitch for an audit service, marked advertisement."
+ },
+ "43c660c55d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security notice from a shop account, no promotion."
+ },
+ "4e02240921": {
+  "channel": "scene",
+  "also": [],
+  "why": "Entry details for a Lightning Talks event tomorrow."
+ },
+ "290cab5062": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated password-change notice from a tea shop account."
+ },
+ "fa9b1631fa": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-meetup slides and feedback request."
+ },
+ "d4c04159de": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Dependency security alert for a code repository."
+ },
+ "1448c5f3a8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app digest of unread messages and tasks."
+ },
+ "ff345d32cc": {
+  "channel": "runway",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Investor newsletter about seed fundraising terms; fundraising goes to runway."
+ },
+ "37fa0a7bac": {
+  "channel": "pile",
+  "also": [
+   "notifications"
+  ],
+  "why": "Shop review request with a 10% discount offer."
+ },
+ "41bffcb89a": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Fund mailing inviting founders to apply for seed investment."
+ },
+ "c2a58f5217": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Investor asking about Northwind's fundraising plans."
+ },
+ "a14077d62d": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Unwanted repeated outreach to buy domain after owner refused."
+ },
+ "01b7d37c3f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cloud supplier invoice for company compute and storage"
+ },
+ "662137f08b": {
+  "channel": "scene",
+  "also": [],
+  "why": "Directions for entering a hackers' dinner event"
+ },
+ "024faa79ff": {
+  "channel": "scene",
+  "also": [],
+  "why": "Weekly meetup listings with sign-up links"
+ },
+ "bb89eb0a9f": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Contractor writing personally to ask for a company expense reimbursement"
+ },
+ "104598b259": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "CI build failure notice"
+ },
+ "0e25d7ac78": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app notice that a data export is ready"
+ },
+ "914ae326ed": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank account statement, about company banking"
+ },
+ "b508b27b5a": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Editorial interview newsletter, not for developers"
+ },
+ "051c249967": {
+  "channel": "general",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Personal update written by a friend to the owner"
+ },
+ "391f7af7de": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product news from a helpdesk app, not developer-focused, not a discount"
+ },
+ "c73ab29eaa": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier invoice paid by company card"
+ },
+ "af60ebd31a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket sale, so it goes with events"
+ },
+ "b824bfaf38": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "CI build failure notice for a code project"
+ },
+ "fbe5d750ab": {
+  "channel": "receipts",
+  "also": [
+   "runway"
+  ],
+  "why": "Shop order confirmation for notebooks; personal-style shopping receipt, though invoiced to company"
+ },
+ "7750855d3c": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to speak on an event panel"
+ },
+ "acfd45a6f5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms and privacy change notice from a service"
+ },
+ "11ae675dc6": {
+  "channel": "runway",
+  "also": [],
+  "why": "Domain renewal charge from supplier, company billing"
+ },
+ "b99f9e3043": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Colleague's comment on a company invoice in accounting app"
+ },
+ "28980d43b7": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code repository invitation about failing builds"
+ },
+ "7d7ecba4c1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal note from a person sharing an article"
+ },
+ "759720dcc9": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter about software teams shipping releases, developer-oriented"
+ },
+ "27f9bd06b0": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed subscription payment for software supplier"
+ },
+ "f7b0cf00cd": {
+  "channel": "runway",
+  "also": [],
+  "why": "Payroll provider account compliance, company finance account"
+ },
+ "333065e869": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform API key creation notice"
+ },
+ "ad8334ad94": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Essay newsletter about civic maintenance, not for developers, not promotional."
+ },
+ "04872637e7": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited agency outreach pitching an onboarding teardown and sales call."
+ },
+ "82f7e6ef04": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Delivery confirmation for a personal desk lamp shipped home."
+ },
+ "f7dbbf9f26": {
+  "channel": "general",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Personal update from a known contact, asks to discuss pricing."
+ },
+ "4ba6dc5cce": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer newsletter on CI costs and structured logging."
+ },
+ "84a98adcf4": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold offer of a free revenue audit, unsolicited."
+ },
+ "e29bddc7d8": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking to meet for coffee or a call."
+ },
+ "8695f7db4f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cloud supplier invoice charged to the company card."
+ },
+ "7394f3fbca": {
+  "channel": "scene",
+  "also": [],
+  "why": "Webinar invitation; events go to scene."
+ },
+ "e4091f6d95": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms and DPA update notice from a service."
+ },
+ "00207c77cc": {
+  "channel": "scene",
+  "also": [],
+  "why": "Webinar registration invite for software buyers."
+ },
+ "e89cc8a00b": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor follow-up about seed round and runway figures."
+ },
+ "5ce33ad4b7": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "A person writing to ask for a hotel cost to be paid back"
+ },
+ "3b30cbf322": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request from a colleague for a design export"
+ },
+ "a3d441ab3b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security notice about a new sign-in"
+ },
+ "00f3a1e2e9": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar notice that a meeting was moved"
+ },
+ "73747d8927": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated booking platform passing on a guest's note"
+ },
+ "ef9a71074f": {
+  "channel": "pile",
+  "also": [],
+  "why": "App promotion offering a discount on yearly billing"
+ },
+ "99bba75e46": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Feedback request after a private flight; personal travel"
+ },
+ "93d04c48f6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated host notice from a booking app about a guest note"
+ },
+ "ae4e853d44": {
+  "channel": "general",
+  "also": [],
+  "why": "Editor writing back personally to the owner's note"
+ },
+ "67c98c9ab1": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction e-mail from a contact"
+ },
+ "5a0f449cd1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated activity digest from a task app"
+ },
+ "02e377f2c3": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unrequested recruiting agency sales mailing"
+ },
+ "5e6a2f741b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar cancellation notice for an internal meeting"
+ },
+ "50550f8150": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Scheduling app announcing a settings change; automated service notice"
+ },
+ "aeb252710a": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Company's business bank announcing a cashflow tool; bank matters go to runway"
+ },
+ "e96ef7f3a9": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent personally replying about a helpdesk bug report"
+ },
+ "5dd6f88902": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Contractor asking about invoice number; it's company money"
+ },
+ "6f5d966f96": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally asking for feedback on her business plan"
+ },
+ "c934a3ab19": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated meeting reminder from booking tool, not an event"
+ },
+ "dd8b927386": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar response notice: invitee declined"
+ },
+ "9dbfe514cb": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking for honest feedback on her workshop plan"
+ },
+ "cd15705405": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cloud supplier invoice charged to company card"
+ },
+ "144e02ddcd": {
+  "channel": "newsletters",
+  "also": [
+   "shipyard"
+  ],
+  "why": "General-interest link digest, only partly about developer topics"
+ },
+ "b874f1740b": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor requesting monthly financial numbers for portfolio review"
+ },
+ "6646a9d869": {
+  "channel": "scene",
+  "also": [
+   "receipts"
+  ],
+  "why": "Ticket receipt for a supper club event; events go to scene"
+ },
+ "d687000874": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly support-desk stats from an app"
+ },
+ "4ca3d96895": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace invitation from a helpdesk app"
+ },
+ "4cf477417b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar booking notice from scheduling tool"
+ },
+ "a972de5638": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Bank transfer confirmation and balance: money matters"
+ },
+ "84fa4892a4": {
+  "channel": "scene",
+  "also": [],
+  "why": "Request to join a supper club gathering, an event"
+ },
+ "1148c44e68": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket sale announcement; events go to scene"
+ },
+ "c8ff9c400f": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product tips reading for support teams, not developer-focused"
+ },
+ "0b137170b1": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "Comment about release migration script and staging DB: software building"
+ },
+ "d146d0928e": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Hosting incident report about API errors: software operations"
+ },
+ "9ea1d394f3": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Unsolicited partnership pitch follow-up bump"
+ },
+ "f5687a030f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cap table change from investor seed extension"
+ },
+ "dfedadb4bd": {
+  "channel": "general",
+  "also": [],
+  "why": "Client personally following up on a meeting"
+ },
+ "4b891259c3": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event invitations: data supper and hackathon tickets"
+ },
+ "2ffae85852": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited partnership pitch from a stranger"
+ },
+ "da178752b0": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cloud supplier billing spending limit reached"
+ },
+ "bd204cea10": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Non-developer essay newsletter to read"
+ },
+ "266d20e563": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Software supplier price changes affect company spending"
+ },
+ "9ffdd86a24": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly form stats digest from an app"
+ },
+ "9dd9e4fe1f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor declining Series A extension: fundraising"
+ },
+ "4e4c8a5723": {
+  "channel": "scene",
+  "also": [],
+  "why": "Meetup session cancellation and ticket refund"
+ },
+ "b15d9e8704": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Hotel arrival note about a travel booking"
+ },
+ "ae4e0bd392": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold guest-article outreach with tracking links"
+ },
+ "6c9077595e": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production deploy notification"
+ },
+ "cd13e4199f": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited partnership sales pitch from a growth agency"
+ },
+ "0d226c7e57": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold sales outreach flattering the company"
+ },
+ "a8d2c3a21d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace activity summary from a notes app"
+ },
+ "d964496364": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount subscription offer from a publication"
+ },
+ "d5861dbb54": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated airline loyalty status notice, not a purchase"
+ },
+ "7aa1fcd9e8": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting owner to a private dinner"
+ },
+ "841e53f900": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "Automated storage limit warning from helpdesk app"
+ },
+ "54b1a9cf0e": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor seed extension closing documents to sign"
+ },
+ "d9f72e84e2": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticketed event rescheduled, ticket and refund details"
+ },
+ "ff0e49c0be": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor fundraising conversation about a round"
+ },
+ "d60a050d05": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Subscribed non-developer interview newsletter"
+ },
+ "8f7f047196": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated post-flight feedback survey, not a receipt"
+ },
+ "34186c7c41": {
+  "channel": "scene",
+  "also": [],
+  "why": "Call for speakers at a conference is event-related."
+ },
+ "81034e8462": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product news update from a booking app, not developer-focused, not a discount."
+ },
+ "52d2fb675b": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "General finance market digest to read, not about company's own money."
+ },
+ "2b71f1b220": {
+  "channel": "scene",
+  "also": [],
+  "why": "Hack day reminder with ticket and venue details."
+ },
+ "b251d3b41f": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop back-in-stock promotion."
+ },
+ "f68536ed8b": {
+  "channel": "pile",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Entirely sponsored promotion for a vendor's product, though developer-themed."
+ },
+ "7c2dbb032c": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Investor fundraising content, though unsolicited from a public directory listing."
+ },
+ "c4e17f0036": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business bank transfer paying a supplier invoice."
+ },
+ "620a7e4dd9": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank account low balance alert concerns company money."
+ },
+ "67bc11e199": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly calendar agenda notice."
+ },
+ "95007ab9ca": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Editorial year-in-review newsletter, non-developer reading."
+ },
+ "68e59e39ee": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "A person personally writing to report an issue."
+ },
+ "ed8dd3ad1b": {
+  "channel": "pile",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Whole issue is a sponsor ad for a deploy app with a discount code"
+ },
+ "fc65b0d1a1": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Recruiter outreach nobody asked for; the job isn't about company money"
+ },
+ "bd0db8a726": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production deployment notice from the cloud host"
+ },
+ "63b8213d0e": {
+  "channel": "newsletters",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Interview newsletter to read; borderline developer topic"
+ },
+ "e2b646ecb4": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product news from a forms app, not for developers, not a discount"
+ },
+ "f9f53a8a3d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Build incident report from the CI platform"
+ },
+ "b5dfd89bbb": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated maintenance notice from a non-developer app"
+ },
+ "6128c26f96": {
+  "channel": "general",
+  "also": [],
+  "why": "A person replying about meeting times"
+ },
+ "a2e2709dfe": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Release notes for developers from a hosting platform"
+ },
+ "02af5758f1": {
+  "channel": "scene",
+  "also": [],
+  "why": "Call for speakers at a meetup"
+ },
+ "ea895e73e7": {
+  "channel": "newsletters",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Essay newsletter about team practices, general reading"
+ },
+ "0a0b461f7b": {
+  "channel": "newsletters",
+  "also": [
+   "pile"
+  ],
+  "why": "Tips newsletter from an app, no discount offered"
+ },
+ "08102cf21f": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop restock promotion pushing purchases"
+ },
+ "0ccb5d9b02": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private airline seat purchase receipt"
+ },
+ "8805b9b3a2": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for a private tea purchase from a shop"
+ },
+ "2bbc0e9b2d": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally sharing an article for Thursday's discussion"
+ },
+ "6690e50fa3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly store analytics summary from a service"
+ },
+ "730aa33b79": {
+  "channel": "pile",
+  "also": [],
+  "why": "Loyalty points expiry nudge to shop, a promotion"
+ },
+ "bf8d94e155": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated booking app notice of a scheduled call"
+ },
+ "00577a3783": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking owner for feedback and budget decision"
+ },
+ "baf6c456c9": {
+  "channel": "scene",
+  "also": [],
+  "why": "Reminder for a board game evening event"
+ },
+ "a7db5881af": {
+  "channel": "runway",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Investor firm's quarterly letter, investor-related reading"
+ },
+ "0b0d48d618": {
+  "channel": "scene",
+  "also": [
+   "receipts"
+  ],
+  "why": "Ticket receipt for a supper club event"
+ },
+ "d0630ac388": {
+  "channel": "runway",
+  "also": [],
+  "why": "Company software plan upgrade receipt"
+ },
+ "2983f8a4fa": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Calendar invitation to an internal business meeting, not an event"
+ },
+ "5ef6ba9afb": {
+  "channel": "scene",
+  "also": [],
+  "why": "Hackathon registration status"
+ },
+ "a248ca87a4": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague writing personally about stock sheet"
+ },
+ "c9b672932b": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction from a friend"
+ },
+ "c096b3b35b": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Bulk notice to residents from housing co-op office"
+ },
+ "d40ebf8e2f": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying about meeting notes"
+ },
+ "33de65b4b4": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a salon event with tickets"
+ },
+ "6f9e7f6258": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar reschedule notice"
+ },
+ "1826ea0768": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking for a design file"
+ },
+ "f3937cd2c8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly summary from task app"
+ },
+ "3f58fa39c2": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Person writing directly, though about a software bug"
+ },
+ "5909d4dea0": {
+  "channel": "general",
+  "also": [],
+  "why": "A person writing personally to thank Alex for a meeting."
+ },
+ "71b6ced7dc": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel stay receipt is private travel spending."
+ },
+ "bf70619370": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated physio appointment reminder; not an event, purchase or company money."
+ },
+ "90d424b96e": {
+  "channel": "scene",
+  "also": [],
+  "why": "Meetup entry details and ticket code."
+ },
+ "ec53dc7c87": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Helpdesk app maintenance notice, not a developer platform."
+ },
+ "f1515df550": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar cancellation notice."
+ },
+ "fd7ffca897": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software trial ending, payment method needed: company money."
+ },
+ "a0251933ce": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference call for speakers."
+ },
+ "7be870aeaa": {
+  "channel": "general",
+  "also": [],
+  "why": "A person writing directly about their work together."
+ },
+ "e645872427": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product news from an app to read, not a promotion or dev-focused."
+ },
+ "4a9abc8b40": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop announcing products for pre-order is a promotion."
+ },
+ "da1cb25166": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop loyalty points nudge to buy is a promotion."
+ },
+ "e803cde665": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Missed parcel delivery notice; deliveries are private spending."
+ },
+ "b06b4a4967": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Bank account balance alert concerns money/bank."
+ },
+ "17899789c8": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Investor requesting monthly financial reporting."
+ },
+ "ecde916ad8": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited acquisition advisory outreach follow-up."
+ },
+ "dafce71b28": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Train ticket receipt, private travel."
+ },
+ "4547f716f7": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform release notes and changelog."
+ },
+ "67105890c2": {
+  "channel": "runway",
+  "also": [],
+  "why": "Payment institution annual tax summary for business account."
+ },
+ "7e2c2944e6": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code repository collaboration invite."
+ },
+ "c942306d38": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Lodging booking confirmation, private travel."
+ },
+ "1ccd21d31f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal message from a person to the group."
+ },
+ "a3d5691afe": {
+  "channel": "runway",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Investor quarterly letter; investor relations fall under company money."
+ },
+ "508c4bd426": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly calendar summary."
+ },
+ "fe90bdb2cd": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Personal link digest, mostly engineering topics like code deletion, cron, incident reviews"
+ },
+ "f5382214e5": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank notice of incoming company payment"
+ },
+ "d106a5b133": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor wanting to discuss seed extension: fundraising"
+ },
+ "485cc5c6f7": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop gift guide with offers: promotion"
+ },
+ "521b504243": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to founders' supper event"
+ },
+ "e852dbe627": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference call for speakers"
+ },
+ "36444c9f4e": {
+  "channel": "runway",
+  "also": [],
+  "why": "Domain renewal charge from cloud supplier"
+ },
+ "82c862dbd9": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid personal swim course booking: private spending"
+ },
+ "73cc2cb5f4": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Dependency vulnerability advisory for code projects"
+ },
+ "9ffeb2ada1": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket receipt; events go to scene"
+ },
+ "dbaf80bcee": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Build minutes quota alert from hosting"
+ },
+ "2ebba4d141": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform release notes"
+ },
+ "c87440ed66": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Author personally replying to the owner's question about the chapter"
+ },
+ "6a6c7dc765": {
+  "channel": "newsletters",
+  "also": [
+   "runway"
+  ],
+  "why": "VC market newsletter to read, not about the company's own money"
+ },
+ "74dd574b44": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Early bird ticket for a conference; events go to scene"
+ },
+ "e02ee2b241": {
+  "channel": "scene",
+  "also": [],
+  "why": "Meetup waiting list notice"
+ },
+ "e07cca3c16": {
+  "channel": "scene",
+  "also": [],
+  "why": "Seat request for a hosted dinner event"
+ },
+ "6afb5dc458": {
+  "channel": "runway",
+  "also": [],
+  "why": "Supplier invoice to the company"
+ },
+ "fc136b51e0": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production deployment notice"
+ },
+ "f6c79994c6": {
+  "channel": "pile",
+  "also": [],
+  "why": "Recruiter outreach nobody asked for"
+ },
+ "64c960c36b": {
+  "channel": "scene",
+  "also": [],
+  "why": "Dinner event request awaiting host approval"
+ },
+ "8fe4db96d9": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally proposing coffee"
+ },
+ "a833943da3": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "CI build failure"
+ },
+ "4c7ca4a9f7": {
+  "channel": "runway",
+  "also": [
+   "receipts"
+  ],
+  "why": "Subscription renewal receipt billed to the company"
+ },
+ "d2493e6c9b": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting to a small private dinner, not a meetup"
+ },
+ "1e034d9b79": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference call for speakers is about an event"
+ },
+ "8163d75221": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Library mailing-list announcement to read, not a promotion or developer content"
+ },
+ "6598b5e042": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop loyalty points reminder pushing purchases is a promotion"
+ },
+ "0b73345b5b": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Investor seeking seed founders concerns fundraising, though unsolicited"
+ },
+ "782adcc0dc": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking personally to schedule a call"
+ },
+ "c3baa3a411": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Customer personally writing to the owner to report a product bug"
+ },
+ "6e66e44323": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar decline notice from scheduling app"
+ },
+ "6b67f9f08a": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Uptime, builds and error-rate report for software projects"
+ },
+ "51bd5d8a5b": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying to owner's own question about subscription"
+ },
+ "e91c8c3b57": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer personally asking for feedback on drafts"
+ },
+ "ecec0e4c54": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms-of-service change notice from a service"
+ },
+ "c267600080": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated facility closure notice from sports club, fits no other channel"
+ },
+ "be25750a75": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Investor partner following up on company metrics and meeting"
+ },
+ "be68e6ffee": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event day logistics for Forge Day"
+ },
+ "c0c153d638": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference call for speakers"
+ },
+ "5005990913": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally asking owner to repay money"
+ },
+ "a419ea621c": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount promotion for paid newsletter edition"
+ },
+ "8623024c28": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Hotel stay arrival details, private travel"
+ },
+ "04a8cb22ed": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated shop review request, not a promotion or receipt"
+ },
+ "896fc15b3b": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Person writing about a broken export, user bug report"
+ },
+ "51006d7fae": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to founders' evening event"
+ },
+ "a6ff58a96a": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Unsolicited cold outreach from fund to public list"
+ },
+ "1775c11f4c": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software trial ending notice"
+ },
+ "89ff96c163": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar acceptance notice from a booking app"
+ },
+ "e30128673e": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Webinar invitation; events go to scene even if unsolicited"
+ },
+ "a9d69d508f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor partner following up about further funding talks"
+ },
+ "3dad3e5d7a": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally sharing an article"
+ },
+ "a7b0b492a2": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Software supplier plan price changes affect company spending"
+ },
+ "ecc9bbce48": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated facility outage notice from the library"
+ },
+ "42a46d8e65": {
+  "channel": "runway",
+  "also": [],
+  "why": "Declined payment on company card is a money matter"
+ },
+ "196e57315b": {
+  "channel": "scene",
+  "also": [],
+  "why": "Host's note about a Sunday dinner event"
+ },
+ "c7642bf0f4": {
+  "channel": "runway",
+  "also": [],
+  "why": "VC partner arranging diligence follow-up"
+ },
+ "890aa489c4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar meeting reminder"
+ },
+ "13a98fc4e3": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Discount promotion from an app, though about supplier billing"
+ },
+ "267a5ca758": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited cold partnership sales outreach"
+ },
+ "9512989981": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a builders meetup event"
+ },
+ "503f45aaab": {
+  "channel": "scene",
+  "also": [],
+  "why": "Date change for a registered lab night event"
+ },
+ "de439dfbec": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "App discount promotion for switching to yearly plan"
+ },
+ "e21f545f42": {
+  "channel": "shipyard",
+  "also": [
+   "runway"
+  ],
+  "why": "Build minutes quota warning from cloud build platform, possible charges"
+ },
+ "88805d75f4": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter about retry logic, queues, databases: developer reading"
+ },
+ "e95571f8e0": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying about personal sports club membership pause"
+ },
+ "76969e46e1": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Helpdesk product feature update, not developer-oriented, not a promo"
+ },
+ "5cb9943e18": {
+  "channel": "runway",
+  "also": [],
+  "why": "Contractor invoice for company work: company money"
+ },
+ "9ca807764d": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor requesting monthly financial numbers"
+ },
+ "79abe3a2a8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace invitation notice from file-sharing app"
+ },
+ "834da99bc3": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to speak on a panel at an event"
+ },
+ "e075ff9d21": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Shop staff personally asking decision on private yarn order"
+ },
+ "add8f497a7": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Card fraud alert from payment provider; cards count as company money"
+ },
+ "deddfdf06f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated helpdesk app digest of unread items and tasks"
+ },
+ "559eb4256d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated class booking confirmation, not an event or purchase receipt"
+ },
+ "3c71c494f1": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Dependency security advisory for code repositories"
+ },
+ "57837de7d3": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated personal insurance statement notice, not company money"
+ },
+ "65a0a972d5": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter for developers about connection pooling"
+ },
+ "f7eff9db43": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a friend"
+ },
+ "961865547c": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code repository invitation from a code hosting platform"
+ },
+ "0eb650c90f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a friend"
+ },
+ "d951d62f96": {
+  "channel": "scene",
+  "also": [],
+  "why": "Schedule update for a registered event"
+ },
+ "198a40e698": {
+  "channel": "scene",
+  "also": [],
+  "why": "Listing of meetups and a hackathon"
+ },
+ "dfa5815b38": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor update on cap table after SAFE conversion"
+ },
+ "f150186f8a": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "CI build failure notice for code project"
+ },
+ "5dc9ec77b7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated club notice that fitness report is ready; no spending"
+ },
+ "d7d0e611c7": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Maintenance notice from helpdesk app, not a developer platform"
+ },
+ "f692bcf334": {
+  "channel": "scene",
+  "also": [],
+  "why": "About tickets and group rates for a summit"
+ },
+ "dd50b868b6": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Colleague personally forwarding an article with his own comment"
+ },
+ "da8350d717": {
+  "channel": "runway",
+  "also": [],
+  "why": "Client payment received into business account"
+ },
+ "7e5bbecfb3": {
+  "channel": "scene",
+  "also": [],
+  "why": "Request to join a dinner meetup event"
+ },
+ "d8331c53cc": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing a personal introduction"
+ },
+ "556011a101": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event registration and ticket confirmation"
+ },
+ "15f3f4e021": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank support answering about business account fees"
+ },
+ "67d8813050": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app invitation to a workspace, fits no other category"
+ },
+ "2528b7bb5a": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor confirming investment wire received"
+ },
+ "8a69598afc": {
+  "channel": "general",
+  "also": [],
+  "why": "A person asking which quote tier to use for the migration"
+ },
+ "ee7fe06962": {
+  "channel": "general",
+  "also": [],
+  "why": "A friend writing personally to share a useful link"
+ },
+ "15ae269733": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor confirms the seed investment wire arrived"
+ },
+ "bd4fbbec4a": {
+  "channel": "runway",
+  "also": [],
+  "why": "Supplier invoice for company work, payable by bank transfer"
+ },
+ "e241c20bbc": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket sale; event mail goes to scene even with a discount"
+ },
+ "527f8dac76": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "App notice about a staging server restore and a disk alert"
+ },
+ "fbbf5ce51d": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for a personal sports club membership"
+ },
+ "d12aad7228": {
+  "channel": "general",
+  "also": [],
+  "why": "A person replying about the mockups and the meeting"
+ },
+ "b8df678228": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Hosting incident report about uptime and DNS"
+ },
+ "b213bfbc49": {
+  "channel": "general",
+  "also": [],
+  "why": "A collaborator writing personally about landing page copy"
+ },
+ "d4f1c08fad": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unwanted recruiter outreach, still following up after being turned down"
+ },
+ "c76ad6c04b": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code hosting comment on a pull request"
+ },
+ "8df89afdb6": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Club mass notice about holiday opening hours; automated service notice."
+ },
+ "315e01585b": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited offer of a free pilot; cold sales."
+ },
+ "9fbdd0c4a2": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold introduction from a growth advisory firm."
+ },
+ "bf8af4ee9d": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Fund cold-reaching out; unsolicited outreach though about investors."
+ },
+ "f4a04ed4b7": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you from a collaborator."
+ },
+ "3bc8d978d9": {
+  "channel": "general",
+  "also": [],
+  "why": "Person sharing an article directly with the owner."
+ },
+ "fb7db8cbdc": {
+  "channel": "general",
+  "also": [],
+  "why": "Designer replying personally about handoff work."
+ },
+ "78f084b4b5": {
+  "channel": "runway",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Investor fund quarterly LP update; investor money matters."
+ },
+ "c8a8b9bc6a": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend's personal dinner invitation, not a public event."
+ },
+ "18d52ef855": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter interview about developing a compiler plugin; for developers."
+ },
+ "8a6e8ff9d6": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Workshop and dinner series ticket pricing; event-related."
+ },
+ "c994cb850b": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Insurer's automated document request for client file."
+ },
+ "06f25a0212": {
+  "channel": "newsletters",
+  "also": [
+   "runway"
+  ],
+  "why": "VC market newsletter to read; not about the company's own money"
+ },
+ "2b041f7686": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited offer to buy domain/company: cold outreach"
+ },
+ "fe649c8a96": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold business-development pitch for a free audit"
+ },
+ "41d72ecf17": {
+  "channel": "newsletters",
+  "also": [
+   "runway"
+  ],
+  "why": "Market notes newsletter for general reading, not company finances"
+ },
+ "d0e741075a": {
+  "channel": "runway",
+  "also": [],
+  "why": "Business payment transfer confirmation to supplier from payment account"
+ },
+ "83fa6bc2d0": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Clinic's notice about new opening hours, fits no other category"
+ },
+ "a673dcfd9e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop sale promotion with discount"
+ },
+ "90eca396c7": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to founders' supper event"
+ },
+ "74099875fe": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop restock alert promoting products"
+ },
+ "c68a7826d4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel booking confirmation: private travel spending"
+ },
+ "b08d9f4ef5": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Rail ticket cancellation refund: private travel"
+ },
+ "81089635f6": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms and privacy update from app"
+ },
+ "6c28507e45": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor introduction about fundraising and the next raise"
+ },
+ "89530be810": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter for developers about changelogs and profiling tools"
+ },
+ "a202b01ba7": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a person"
+ },
+ "6b084a0baf": {
+  "channel": "runway",
+  "also": [],
+  "why": "Invoice from a cloud hosting supplier"
+ },
+ "7cd489f435": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Shipping notice for a private stationery purchase"
+ },
+ "2d2472f950": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly digest from an app"
+ },
+ "6ec7ec9391": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing personally about club membership"
+ },
+ "5d1c30d968": {
+  "channel": "runway",
+  "also": [],
+  "why": "Card fraud hold on card also used for company bills"
+ },
+ "8333dd1a29": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated customer survey from a software vendor, not a promotion"
+ },
+ "6a930424dc": {
+  "channel": "scene",
+  "also": [],
+  "why": "Application to host at a builders' event"
+ },
+ "61c824511d": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Notice about a private train trip already booked"
+ },
+ "1f97e80e3c": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar invitation notice"
+ },
+ "720c97db8f": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "A person personally sending the owner an accessibility audit they promised"
+ },
+ "c08aa2e820": {
+  "channel": "pile",
+  "also": [],
+  "why": "App promotion offering a discount for switching to yearly billing"
+ },
+ "18ba72091d": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Library overdue fees: automated statement, not company money or private purchase"
+ },
+ "d72852d896": {
+  "channel": "scene",
+  "also": [],
+  "why": "Reminder for a Supper & Code event tomorrow"
+ },
+ "7321681083": {
+  "channel": "scene",
+  "also": [],
+  "why": "Panel invitation for an event, so event-related"
+ },
+ "5b4b75009e": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Payment provider tax form concerns the company's payouts and money"
+ },
+ "9952b5de08": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter interview about running a compiler team, aimed at developers"
+ },
+ "ac0925fc9a": {
+  "channel": "notifications",
+  "also": [
+   "pile"
+  ],
+  "why": "Loyalty status notice from rail club, partly marketing"
+ },
+ "8f48429648": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app notice that a data export is ready"
+ },
+ "0e5398cabe": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor declining to fund in this round: fundraising"
+ },
+ "a66fb17e75": {
+  "channel": "pile",
+  "also": [],
+  "why": "Rail fare promotion with discount code"
+ },
+ "43877c0264": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Newsletter issue explicitly written for developers"
+ },
+ "0463b84d81": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor declining to invest in the round: fundraising matter."
+ },
+ "1a5de92154": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally writing to owner about a sync problem."
+ },
+ "55ebdedcb9": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited guest post outreach with link swap."
+ },
+ "fc3833c575": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event early-bird tickets and hackathon announcements."
+ },
+ "2d4bf63ab5": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel stay receipt, private travel spending."
+ },
+ "02361d0662": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Contact personally forwarding a grant opportunity; funding related."
+ },
+ "eb37b5048a": {
+  "channel": "shipyard",
+  "also": [
+   "pile"
+  ],
+  "why": "Developer newsletter issue about a bookkeeping API, sponsored."
+ },
+ "dd8f4861f7": {
+  "channel": "runway",
+  "also": [],
+  "why": "Receipt for software supplier team plan subscription."
+ },
+ "29db98647c": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Code repository invitation from hosting platform."
+ },
+ "fd988d5f5d": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Colleague writing about hosting plan choice for discussion."
+ },
+ "bb79cd282b": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to speak on a conference panel."
+ },
+ "34f98cdcf4": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold sales pitch asking for a call."
+ },
+ "f66494ae86": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error alert from error-tracking service"
+ },
+ "3e54e5c255": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Helpdesk product feature news for support teams, not developers"
+ },
+ "d7eaaa043b": {
+  "channel": "notifications",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Automated newsletter subscription preference confirmation"
+ },
+ "246670984b": {
+  "channel": "general",
+  "also": [],
+  "why": "Person personally asking to meet for coffee"
+ },
+ "7abba0e6c3": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-event slides and feedback survey"
+ },
+ "cd72804b62": {
+  "channel": "scene",
+  "also": [
+   "runway"
+  ],
+  "why": "Workshop ticket receipt; events go to scene"
+ },
+ "d1d343f1e9": {
+  "channel": "general",
+  "also": [],
+  "why": "Person asking to reschedule a call"
+ },
+ "fed2db1f6c": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Customer personally writing about a sync bug"
+ },
+ "34a4ded40b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar meeting cancellation"
+ },
+ "3c52e81b03": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cap table update after fundraising round"
+ },
+ "a0e5dafc61": {
+  "channel": "pile",
+  "also": [
+   "notifications"
+  ],
+  "why": "Shop's unsolicited review request after purchase"
+ },
+ "8bf2b1a16a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Weekly digest listing local events and meetups"
+ },
+ "8774eb74de": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally rescheduling a dinner"
+ },
+ "c861247f25": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor signature pages for seed extension round"
+ },
+ "3e61ef2d87": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Private train journey booking change, travel"
+ },
+ "de807a47e1": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production deploy notification"
+ },
+ "7f505fae36": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited growth advisory sales outreach"
+ },
+ "38f347d40d": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform API deprecation notice"
+ },
+ "81fabd0323": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated clinic notice, fits no other category"
+ },
+ "22491451cc": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally inviting to private dinner"
+ },
+ "6c736f26e9": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Software supplier plan usage nearing overage billing"
+ },
+ "a721a6cd59": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Supplier invoice resent with PO number, company money"
+ },
+ "1ee1afa4d5": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Private shopping order question about gift wrap"
+ },
+ "20c107de52": {
+  "channel": "pile",
+  "also": [],
+  "why": "Discount offer promotion for paid newsletter subscription"
+ },
+ "163bc84c5e": {
+  "channel": "general",
+  "also": [],
+  "why": "Support agent personally answering the owner's question."
+ },
+ "e9371e0c78": {
+  "channel": "scene",
+  "also": [],
+  "why": "Workshop venue change for a ticket holder."
+ },
+ "f9f04d9750": {
+  "channel": "newsletters",
+  "also": [
+   "scene"
+  ],
+  "why": "Library newsletter listing community programme events."
+ },
+ "fb03ffe03d": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop sale promotion."
+ },
+ "c8ac57a320": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error alert from error tracking."
+ },
+ "530857faea": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated club notice about water maintenance."
+ },
+ "43d375aa35": {
+  "channel": "receipts",
+  "also": [
+   "runway"
+  ],
+  "why": "Personal publication membership charge, not software supplier."
+ },
+ "e2dabb3e28": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar booking notice."
+ },
+ "16e27b2dea": {
+  "channel": "general",
+  "also": [],
+  "why": "Support person replying to owner's question."
+ },
+ "6596bf9e4b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated loyalty status update from rail club."
+ },
+ "680861b719": {
+  "channel": "runway",
+  "also": [],
+  "why": "Accounting software trial ending, choose paid plan."
+ },
+ "48895ab24e": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "API deprecation notice for developer projects."
+ },
+ "00fc24dfcd": {
+  "channel": "scene",
+  "also": [],
+  "why": "Waiting list for a dinner event"
+ },
+ "628e69e5ba": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security sign-in alert from an app"
+ },
+ "ec8d4acbc6": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event ticket confirmation"
+ },
+ "9f037920a4": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Personal swim club membership charge, private spending"
+ },
+ "10cf194095": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed card payment for company software workspace"
+ },
+ "0de9fb46d3": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Bulk facilities notice from a sports club"
+ },
+ "8305f44689": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor requesting financial numbers for board pack"
+ },
+ "9994677779": {
+  "channel": "pile",
+  "also": [],
+  "why": "Hotel promotional discount offer"
+ },
+ "045740c4dd": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying personally about court booking"
+ },
+ "35322bbf2d": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor introduction for fundraising"
+ },
+ "95b87b281f": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event entry details reminder"
+ },
+ "9a8571022f": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal update from a friend"
+ },
+ "a9902a36b5": {
+  "channel": "scene",
+  "also": [
+   "general"
+  ],
+  "why": "People arranging the venue for a Saturday workshop, which counts as an event."
+ },
+ "709ed9bb8f": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated survey invitation from a service, not a promotion or an event."
+ },
+ "91b07dc39d": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "Automated notice that an insurance claim was paid; not company money, not spending."
+ },
+ "1265d1c05c": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Product tips article for support teams, written for reading, not for developers."
+ },
+ "9cf3eca3f0": {
+  "channel": "general",
+  "also": [],
+  "why": "Colleague personally asking Alex to review a plan."
+ },
+ "2454188218": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cap table update after SAFE conversion: investor and equity matter."
+ },
+ "74648f9390": {
+  "channel": "notifications",
+  "also": [
+   "receipts"
+  ],
+  "why": "Automated feedback survey after a private train trip."
+ },
+ "6ee0cfdbe8": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor closing documents for the seed extension waiting for signature."
+ },
+ "23e9a1b295": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor confirms the SAFE fundraising wire arrived."
+ },
+ "ee546ee2c0": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed payment for a software subscription."
+ },
+ "2eb125cbdf": {
+  "channel": "general",
+  "also": [],
+  "why": "Person replying in a project planning thread."
+ },
+ "93b098de22": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for a private train booking counts as travel spending."
+ },
+ "8973ccaed4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private parcel delivery notice from yarn shop"
+ },
+ "adc8f5ef72": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated security sign-in alert from an app"
+ },
+ "16417cdf5e": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Hotel stay feedback request follows private travel"
+ },
+ "9bb74018d9": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Cloud supplier spending limit and billing on company card"
+ },
+ "599bfa7f24": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Product newsletter aimed at developers about builds and databases"
+ },
+ "bbe2cb224a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticket confirmation for supper club event"
+ },
+ "3634b3f7db": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Insurance premium invoice, not software supplier or listed private spending"
+ },
+ "b9d1dd3e49": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated password change notice"
+ },
+ "8d97b03a8b": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Investor outreach about funding counts as fundraising"
+ },
+ "00cb8d7054": {
+  "channel": "general",
+  "also": [],
+  "why": "A person writing with a question"
+ },
+ "6ca8dabe83": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-event slides and feedback request"
+ },
+ "e51a7f1aff": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to speak on meetup panel"
+ },
+ "03a4f9d867": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated weekly helpdesk usage summary from an app"
+ },
+ "77e8f4e2bf": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal letter from a person cancelling plans"
+ },
+ "ef9053c9be": {
+  "channel": "general",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Colleague replying in a human thread about the migration cutover"
+ },
+ "824c851620": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Receipt for a private household library membership payment"
+ },
+ "00556d97a6": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Approach about the company's next fundraising round, may be unsolicited"
+ },
+ "85bf9ff96c": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop's price-drop promotion on a wish-list item"
+ },
+ "d824a42f92": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated terms and privacy update from a service"
+ },
+ "88e6e9bb94": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "Accounting software plan usage limit, possible plan upgrade cost"
+ },
+ "ae615e3670": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Paid private swimming course confirmation"
+ },
+ "97c7f9d8b3": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruiting agency sales pitch"
+ },
+ "dad6aaf958": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for a private shopping return"
+ },
+ "e8385188b5": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Missed delivery of a private shop parcel"
+ },
+ "882343f29d": {
+  "channel": "general",
+  "also": [
+   "notifications"
+  ],
+  "why": "Support agent personally answering the owner's ticket"
+ },
+ "e6dd547e09": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel stay check-in is private travel"
+ },
+ "bb20990b43": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Order confirmation for shop purchase of homeware"
+ },
+ "940aac28be": {
+  "channel": "runway",
+  "also": [],
+  "why": "Company cash, invoices and bills summary"
+ },
+ "e6b8296641": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited sales follow-up sequence"
+ },
+ "d79f8cc4b8": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Production error alert from error tracker"
+ },
+ "c2fa869733": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor's decision on fundraising application"
+ },
+ "56168a6272": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Investor introduction to another fund, fundraising"
+ },
+ "02f6523c15": {
+  "channel": "runway",
+  "also": [],
+  "why": "Series A closing signature pages from investor"
+ },
+ "630f8ef421": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated customer satisfaction survey from software vendor"
+ },
+ "b5969d4d7f": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Accountant invite for Q4 ledger close, company finances"
+ },
+ "4cf7929082": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold outreach offering a free audit"
+ },
+ "30b4f289d4": {
+  "channel": "shipyard",
+  "also": [
+   "notifications"
+  ],
+  "why": "Security notice about deploy API key on a developer platform"
+ },
+ "74f10831c8": {
+  "channel": "scene",
+  "also": [],
+  "why": "Waiting list for a data sprint event"
+ },
+ "df268ee16c": {
+  "channel": "runway",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Investor letter from VC fund about portfolio and fundraising"
+ },
+ "52378c2d40": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal reply from a person about meeting"
+ },
+ "2725f31111": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Automated scheduling/calendar booking notice relaying a note"
+ },
+ "e239de2483": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference waiting list notice"
+ },
+ "c8183c673b": {
+  "channel": "runway",
+  "also": [],
+  "why": "Failed payment for software subscription"
+ },
+ "98c2f3bed1": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited domain purchase outreach"
+ },
+ "ed126667fe": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private train travel booking"
+ },
+ "7442f109f5": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Product promotion from business bank app"
+ },
+ "a6ea2942db": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold acquisition outreach nobody asked for"
+ },
+ "5f3c50b6ea": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Private shopping order confirmation for stationery"
+ },
+ "d5d660dabb": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "Automated plan-limit and price change notice from a helpdesk app"
+ },
+ "900716ddec": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Unsolicited acquisition outreach follow-up from an advisory firm"
+ },
+ "b5fbf0b319": {
+  "channel": "receipts",
+  "also": [
+   "runway"
+  ],
+  "why": "Personal family sports club membership renewal receipt: private spending"
+ },
+ "b30812bcf5": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Calendar event moved notice"
+ },
+ "d5477fc7af": {
+  "channel": "runway",
+  "also": [],
+  "why": "Software supplier subscription receipt for company workspace"
+ },
+ "73530291e9": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-meetup thanks, slides and feedback survey"
+ },
+ "7866314fcd": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "App pricing and plan change announcement"
+ },
+ "528bcce0e1": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated app notice that data export is ready"
+ },
+ "b66fb9fb10": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer newsletter issue about on-call, logs, databases"
+ },
+ "e9cbbecda9": {
+  "channel": "pile",
+  "also": [
+   "runway"
+  ],
+  "why": "Unanswered cold advisory outreach about funding round support"
+ },
+ "b38dc3c83a": {
+  "channel": "scene",
+  "also": [],
+  "why": "Event ticket confirmation for lightning talks"
+ },
+ "8267265a6a": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold consulting sales pitch asking for a call"
+ },
+ "b833979703": {
+  "channel": "notifications",
+  "also": [
+   "runway"
+  ],
+  "why": "Accounting tool maintenance notice, no money event or action"
+ },
+ "e902a39914": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction written by a friend"
+ },
+ "22be871203": {
+  "channel": "pile",
+  "also": [],
+  "why": "Shop gift guide with prices and sale, a promotion"
+ },
+ "8a69f877fe": {
+  "channel": "runway",
+  "also": [
+   "pile"
+  ],
+  "why": "Software supplier billing plan and trial ending, which Alex asked about"
+ },
+ "c738e9d5aa": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Club notice that a personal certificate is ready"
+ },
+ "89cf472429": {
+  "channel": "scene",
+  "also": [],
+  "why": "Post-event slides and feedback request"
+ },
+ "4e646a6f91": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Domain renewal charge to company card from supplier"
+ },
+ "986da368aa": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform newsletter for builders"
+ },
+ "9400269ed9": {
+  "channel": "runway",
+  "also": [],
+  "why": "Investor open call for seed fundraising"
+ },
+ "66cddcfb49": {
+  "channel": "scene",
+  "also": [],
+  "why": "Ticketed event date change"
+ },
+ "adb3134d3a": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Digest of mostly developer topics: ORM, scheduler, backups"
+ },
+ "0c922557b4": {
+  "channel": "receipts",
+  "also": [
+   "notifications"
+  ],
+  "why": "Personal sports club membership invoice, private spending"
+ },
+ "4d630bc3c4": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated storage usage alert from an app, not billing or code."
+ },
+ "d1b0913055": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Product tips newsletter from bookkeeping app; reading material, not a promotion."
+ },
+ "7962d105fa": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated booking/calendar notice from scheduling service."
+ },
+ "1203a41733": {
+  "channel": "scene",
+  "also": [],
+  "why": "Conference ticket early-bird offer; events go to scene."
+ },
+ "a8b180d216": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Helpdesk ticket comment about app login bug and fix branch."
+ },
+ "ee176a0ac9": {
+  "channel": "newsletters",
+  "also": [
+   "runway"
+  ],
+  "why": "Bank's general economic newsletter, informational reading, not account activity."
+ },
+ "b03c00a96a": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Hotel check-in for a stay; private travel."
+ },
+ "8a5dbb0de6": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for personal shopping order of a pen holder."
+ },
+ "da875e6d0e": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruiting blast sent to a founders list."
+ },
+ "bc932199f9": {
+  "channel": "scene",
+  "also": [
+   "pile"
+  ],
+  "why": "Webinar invitation; events go to scene even if cold."
+ },
+ "49c42451e1": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Essay newsletter aimed at developers about builds and dependencies."
+ },
+ "2b211be4df": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend personally writing to reschedule Saturday plans."
+ },
+ "a36182eb6f": {
+  "channel": "pile",
+  "also": [
+   "general"
+  ],
+  "why": "Unsolicited acquisition outreach from an advisory firm; cold outreach nobody asked for."
+ },
+ "b203782891": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Clinic's seasonal newsletter for reading, not a promotion, not for developers."
+ },
+ "2f32fcdbc4": {
+  "channel": "scene",
+  "also": [],
+  "why": "Weekly listing of meetups and a hackathon."
+ },
+ "6a9e4dbfe6": {
+  "channel": "pile",
+  "also": [],
+  "why": "Cold guest-post link-building pitch."
+ },
+ "186ac3f8e8": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated appointment reminder from a clinic service."
+ },
+ "cc65504ea0": {
+  "channel": "runway",
+  "also": [
+   "general"
+  ],
+  "why": "Reimbursement request for company sprint expenses; company money owed."
+ },
+ "36d1a167a0": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Club member letter to read, not a promotion."
+ },
+ "640fc5a64b": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar notice that a meeting was moved"
+ },
+ "84b4c5b0de": {
+  "channel": "runway",
+  "also": [],
+  "why": "Cloud supplier billing spending limit for company account"
+ },
+ "642fa21dd2": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Refund for a personal teacup purchase, private shopping"
+ },
+ "c7881eff48": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Receipt for a personal health membership, private spending"
+ },
+ "fc3f0ee718": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated helpdesk app workspace invitation, no other category fits"
+ },
+ "9fca4f14d7": {
+  "channel": "runway",
+  "also": [],
+  "why": "Bank low balance alert on company operating account"
+ },
+ "5fef18ffc7": {
+  "channel": "runway",
+  "also": [
+   "shipyard"
+  ],
+  "why": "Domain renewal charge to card from hosting supplier"
+ },
+ "bf5466f606": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited recruitment agency sales outreach"
+ },
+ "f6d765b13d": {
+  "channel": "general",
+  "also": [],
+  "why": "Person writing directly with a question about invoicing"
+ },
+ "9a2c5cb13d": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal request from a person to review her plan"
+ },
+ "5dbbadd507": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Developer platform newsletter about builds, deploys, error tracking"
+ },
+ "8d0122c65d": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated workspace app digest of unread messages and tasks"
+ },
+ "eefd8a7d31": {
+  "channel": "general",
+  "also": [
+   "receipts"
+  ],
+  "why": "Shop staff personally asks owner to choose replacement for private order"
+ },
+ "00b7e076f8": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to community spring meetup with RSVP"
+ },
+ "da7cd1da3e": {
+  "channel": "runway",
+  "also": [
+   "notifications"
+  ],
+  "why": "Failed premium payment, declined card"
+ },
+ "9d27d6da30": {
+  "channel": "general",
+  "also": [],
+  "why": "Friend writing personally about cancelled weekend trip"
+ },
+ "8fdf89076b": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited guest post pitch for backlinks, cold outreach"
+ },
+ "089fca2248": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal introduction from a contact"
+ },
+ "aee7f1746a": {
+  "channel": "notifications",
+  "also": [
+   "general"
+  ],
+  "why": "Club board's formal fee schedule notice to all members"
+ },
+ "246a01e317": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal thank-you from a contact after meeting"
+ },
+ "5b95c6a30a": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated privacy policy update notice from service"
+ },
+ "8c3b299bed": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited staffing agency developer offer, cold sales"
+ },
+ "e4fae11664": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Personal finance reading newsletter, not developer, not discount"
+ },
+ "a8fb6ed05f": {
+  "channel": "runway",
+  "also": [],
+  "why": "Company cyber insurance premium invoice for Northwind Labs"
+ },
+ "015fcf0943": {
+  "channel": "scene",
+  "also": [],
+  "why": "Invitation to a meetup and build session"
+ },
+ "c3a029b19e": {
+  "channel": "general",
+  "also": [],
+  "why": "Personal colleague question about a contract draft"
+ },
+ "e35d214897": {
+  "channel": "receipts",
+  "also": [
+   "general"
+  ],
+  "why": "Hotel stay arrival details, private travel"
+ },
+ "082008e463": {
+  "channel": "shipyard",
+  "also": [
+   "newsletters"
+  ],
+  "why": "Newsletter about tools and maintainers, developer-oriented reading"
+ },
+ "057feaf822": {
+  "channel": "newsletters",
+  "also": [
+   "notifications"
+  ],
+  "why": "Scheduling app product news, not for developers, not a discount"
+ },
+ "0a5b06e799": {
+  "channel": "notifications",
+  "also": [],
+  "why": "Automated calendar call reminder"
+ },
+ "7d979acf0c": {
+  "channel": "pile",
+  "also": [],
+  "why": "Unsolicited growth consulting sales pitch"
+ },
+ "2797f09d11": {
+  "channel": "newsletters",
+  "also": [],
+  "why": "Club newsletter to read, not developer or promotion"
+ },
+ "d71e481690": {
+  "channel": "shipyard",
+  "also": [],
+  "why": "Uptime, errors, builds report for production workspace"
+ },
+ "63da2949b4": {
+  "channel": "receipts",
+  "also": [],
+  "why": "Shipping notice for private teaware purchase"
+ },
+ "6c894805de": {
+  "channel": "shipyard",
+  "also": [
+   "runway"
+  ],
+  "why": "Production database storage quota warning, infrastructure operations"
+ },
+ "a187a7380b": {
+  "channel": "general",
+  "also": [
+   "runway"
+  ],
+  "why": "Person writing to settle shared storage cost"
+ }
+}
