@@ -112,7 +112,8 @@ the mail already in your Inbox too. Right-click a channel and choose
 - Channels live on this Mac. They add no Gmail labels, and archiving a
   conversation takes it out of its channel.
 
-Sorting uses `gpt-6-luna` through Roder and your own AI account. It sends the
+Sorting uses your own AI account and a quick model of the AI you chose:
+Claude Haiku 5.5 with Claude, `gpt-6-luna` with ChatGPT. It sends the
 sender, subject and text of the Inbox mail it sorts to the model provider: at
 most 20,000 tokens of a message, without quoted replies, pictures, attachments
 or full link addresses. Mail RumoMail recognises as carrying a one-time code

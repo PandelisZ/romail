@@ -512,8 +512,8 @@ impl Onboarding {
                 ]
             }
             Step::Channels => {
-                let model = AppState::get(cx).config.channels.model.clone();
-                let (model, company) = rumomail_ai::models::sorter_name(model.as_deref());
+                let model = rumomail_ai::models::sorter(&AppState::get(cx).config);
+                let (model, company) = rumomail_ai::models::sorter_name(Some(&model));
                 let sorts = self.render_sorts(theme, cx);
                 let note = div()
                     .w_full()

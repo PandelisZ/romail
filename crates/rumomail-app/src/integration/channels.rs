@@ -156,13 +156,19 @@ impl ChannelSorter {
             self.service.ensure_starter_channels()?;
         }
         while self.enabled() && !self.stop.load(Ordering::SeqCst) {
-            let config = self.config.read().channels.clone();
+            let (config, model) = {
+                let config = self.config.read();
+                (
+                    config.channels.clone(),
+                    rumomail_ai::models::sorter(&config),
+                )
+            };
             let read = |m: &Message| self.read_text(m);
             let sorted = sort_batch(&Sorter {
                 mail: self.store.as_ref(),
                 scanner: self.scanner.as_ref(),
                 engine: self.engine.as_ref(),
-                model: config.model.unwrap_or_else(default_model),
+                model,
                 read: config.read_text.then_some(&read as &ReadText<'_>),
                 since: config.since,
                 window: (!config.read_text).then_some(UNASKED_WINDOW),
@@ -202,12 +208,6 @@ impl ChannelSorter {
             self.service.channels_changed(Vec::new());
         }
     }
-}
-
-fn default_model() -> String {
-    let provider =
-        rumomail_ai::sandbox::RoderHome::from_env().and_then(|home| home.configured_provider());
-    rumomail_ai::models::channel_sorter_model(provider.as_deref())
 }
 
 /// Stands in for the model in `--demo`, which never asks the real Roder:

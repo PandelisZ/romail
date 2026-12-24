@@ -132,7 +132,8 @@ pub struct ChannelsConfig {
     /// Sort only conversations with mail since then; `None` = all of the
     /// Inbox (while `read_text` is off, only its newest conversations).
     pub since: Option<Timestamp>,
-    /// Roder model reference; `None` = `gpt-6-luna` at the user's provider.
+    /// Roder model reference; `None` = the quick model of the AI in
+    /// use (`rumomail_ai::models::sorter`).
     pub model: Option<String>,
 }
 

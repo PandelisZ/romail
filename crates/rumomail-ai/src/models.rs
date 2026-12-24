@@ -23,6 +23,7 @@
 use crate::process::{self, Flow, RunEnd, RunSpec};
 use crate::sandbox::{RoderHome, Sandbox, SandboxOptions};
 use rumomail_core::CancelToken;
+use rumomail_core::config::AppConfig;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -500,15 +501,50 @@ pub fn load_catalog(roder: Option<&Path>, home: Option<&RoderHome>) -> Catalog {
     catalog
 }
 
-/// The model that sorts mail into channels for an AI chosen in RumoMail: the
-/// quick one of each provider.
+/// The model that sorts mail into channels for someone who uses `provider`:
+/// its quick one. A provider without one, or none at all: GPT-6 Luna at ChatGPT.
 pub fn sorter_for(provider: &str) -> String {
     match provider {
         "claude-code" | "anthropic" => format!("roder/{provider}/claude-haiku-5-5"),
         "gemini" => "roder/gemini/gemini-3.8-flash".into(),
         "xai" | "supergrok" => format!("roder/{provider}/grok-4.7"),
-        other => channel_sorter_model(Some(other)),
+        "openrouter" => "roder/openrouter/openai/gpt-6-luna".into(),
+        "openai" | "opencode" | "opencode-go" => format!("roder/{provider}/gpt-6-luna"),
+        _ => "roder/codex/gpt-6-luna".into(),
     }
+}
+
+/// The model that sorts mail into channels: the one set for it, else the quick
+/// one of the AI in use. That is the model chosen in Settings, else what the
+/// user's Roder is set to.
+pub fn sorter(config: &AppConfig) -> String {
+    if let Some(model) = &config.channels.model {
+        return model.clone();
+    }
+    let chosen = config.ai.model.as_deref().and_then(parse_reference);
+    let provider = match chosen {
+        Some((_, provider, _)) => Some(provider.to_owned()),
+        // The demo and tests know nothing of this computer.
+        None if config.demo => None,
+        None => RoderHome::from_env().and_then(|home| home.configured_provider()),
+    };
+    sorter_for(provider.as_deref().unwrap_or(rumomail_roder::PROVIDER))
+}
+
+/// Use `model` for the assistant. Sorting follows to the quick model of the
+/// new provider, unless the user set a sorter of their own.
+pub fn set_model(config: &mut AppConfig, model: Option<String>) {
+    let provider = |model: &Option<String>| {
+        let (_, provider, _) = parse_reference(model.as_deref()?)?;
+        Some(provider.to_owned())
+    };
+    if let Some(before) = provider(&config.ai.model)
+        && provider(&model).as_ref() != Some(&before)
+        && config.channels.model == Some(sorter_for(&before))
+    {
+        config.channels.model = None;
+    }
+    config.ai.model = model;
 }
 
 /// The model that writes summaries for someone who uses `provider`, asked
@@ -534,19 +570,43 @@ pub fn sorter_name(reference: Option<&str>) -> (&'static str, &'static str) {
     }
 }
 
-/// The model that sorts mail into channels: GPT-6 Luna, at the provider the
-/// user's Roder is set to when that one offers it, else at ChatGPT (codex).
-pub fn channel_sorter_model(provider: Option<&str>) -> String {
-    match provider {
-        Some("openrouter") => "roder/openrouter/openai/gpt-6-luna".into(),
-        Some(p @ ("openai" | "opencode" | "opencode-go")) => format!("roder/{p}/gpt-6-luna"),
-        _ => "roder/codex/gpt-6-luna".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sorter_is_the_quick_model_of_the_ai_in_use() {
+        let mut config = AppConfig {
+            demo: true,
+            ..AppConfig::default()
+        };
+        assert_eq!(sorter(&config), "roder/codex/gpt-6-luna");
+        // Chosen in Settings, not in "Choose your AI…".
+        set_model(
+            &mut config,
+            Some("roder/claude-code/claude-opus-5-6".into()),
+        );
+        assert_eq!(sorter(&config), "roder/claude-code/claude-haiku-5-5");
+        set_model(
+            &mut config,
+            Some("roder/anthropic/claude-sonnet-5-6".into()),
+        );
+        assert_eq!(sorter(&config), "roder/anthropic/claude-haiku-5-5");
+
+        // RumoMail 0.6.0 wrote the sorter down: it follows all the same.
+        config.ai.model = Some("roder/codex/gpt-6.3-astra".into());
+        config.channels.model = Some("roder/codex/gpt-6-luna".into());
+        set_model(
+            &mut config,
+            Some("roder/claude-code/claude-sonnet-5-6".into()),
+        );
+        assert_eq!(sorter(&config), "roder/claude-code/claude-haiku-5-5");
+
+        // One of the user's own stays.
+        config.channels.model = Some("roder/openrouter/mine".into());
+        set_model(&mut config, None);
+        assert_eq!(sorter(&config), "roder/openrouter/mine");
+    }
 
     #[test]
     fn references_keep_slashes_in_the_model_id() {
