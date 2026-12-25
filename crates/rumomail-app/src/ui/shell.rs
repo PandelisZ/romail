@@ -1530,7 +1530,7 @@ impl Shell {
         self.close_canvas(cx);
         self.mailbox
             .update(cx, |mailbox, cx| mailbox.go_to_label(label, cx));
-        if self.overlay.is_none() && self.focused_pane(window, cx) != Some(Pane::Sidebar) {
+        if self.overlay.is_none() {
             self.focus_pane(Pane::ThreadList, window, cx);
         }
     }

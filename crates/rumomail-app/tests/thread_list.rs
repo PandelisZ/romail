@@ -426,6 +426,44 @@ fn l_opens_the_label_picker_and_applies_a_shared_label(cx: &mut TestAppContext) 
     assert_eq!(has_shared(&provider, &undone, travel), had);
 }
 
+/// A name no label has yet offers to create it, on the spot.
+#[gpui::test]
+fn the_label_picker_creates_the_label_typed(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let thread = cursor_thread(&shell, cx);
+    keys(cx, "l");
+    let picker = list(&shell, cx)
+        .read_with(cx, |list, _| list.label_picker().cloned())
+        .expect("`l` opens the picker");
+    type_text(cx, "Taxes 2027");
+    let visible = picker.read_with(cx, |picker, cx| picker.picker().read(cx).visible_titles());
+    assert_eq!(visible, ["Create label “Taxes 2027”"]);
+    keys(cx, "enter");
+    let labels = provider.list_labels(thread.key.account_id).unwrap();
+    let made = labels.iter().find(|label| label.name == "Taxes 2027");
+    let made = made.expect("the label exists").id.clone();
+    let has = |provider: &DemoProvider| summary(provider, &thread.key).has_label(made.as_str());
+    assert!(has(&provider), "and is on the conversation");
+    keys(cx, "z");
+    assert!(!has(&provider), "`z` takes it off again");
+}
+
+/// A click reads the mail; the cursor keys only look.
+#[gpui::test]
+fn a_click_marks_the_conversation_read(cx: &mut TestAppContext) {
+    let (shell, provider, cx) = open_shell(cx);
+    let unread: Vec<usize> = (1..8).filter(|ix| row(&shell, cx, *ix).unread).collect();
+    let ix = unread[0];
+    let key = row(&shell, cx, ix).key;
+    keys(cx, &vec!["j"; ix].join(" "));
+    assert!(summary(&provider, &key).unread, "`j` leaves it unread");
+    let at = row_centre(cx, format!("thread-row-{ix}").leak());
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!summary(&provider, &key).unread);
+    assert_eq!(focused_pane(&shell, cx), Some(Pane::ThreadList));
+}
+
 #[gpui::test]
 fn the_label_picker_stays_open_with_cmd_enter_and_closes_with_escape(cx: &mut TestAppContext) {
     let (shell, provider, cx) = open_shell(cx);

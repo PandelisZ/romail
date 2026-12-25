@@ -1339,7 +1339,7 @@ impl Settings {
             .as_ref()
             .or_else(|| self.mailbox.read(cx).ai_status());
         let info = self.roder_info.clone().unwrap_or_default();
-        let signed_in = info.sign_in_text();
+        let signed_in = info.sign_in_text(config.ai.model.as_deref());
         let status = if self.ai_checking {
             "Checking…".to_owned()
         } else {

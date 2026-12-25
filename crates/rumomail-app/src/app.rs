@@ -409,6 +409,9 @@ pub fn run(options: LaunchOptions) {
         };
         persist::install(state_file, saved, cx);
         AppState::install(backend.services(), cx);
+        if !options.offline {
+            crate::ui::canvas::expect(cx);
+        }
         crate::startup::mark("state_installed");
         init(&options, cx);
         // Remote images of mail shown as designed (full HTML), with their

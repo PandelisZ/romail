@@ -20,7 +20,7 @@ use rumomail_core::learn::{LearnedRule, Suggestion, SuggestionKind, SuggestionOr
 use rumomail_learn::feedback::{self, Undo};
 
 /// Suggestions shown at once; the rest wait in Settings › Learning.
-pub const SHOWN: usize = 4;
+pub const SHOWN: usize = 3;
 
 fn icon(kind: SuggestionKind) -> IconName {
     match kind {

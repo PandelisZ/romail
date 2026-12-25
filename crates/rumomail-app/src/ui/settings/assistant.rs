@@ -133,12 +133,21 @@ impl RoderInfo {
     }
 
     /// "Signed in with Codex", "Codex: signed out", "" when unknown.
-    pub fn sign_in_text(&self) -> String {
-        let Some(provider) = &self.provider else {
+    /// `model` is the reference RumoMail uses; without one, Roder's default.
+    pub fn sign_in_text(&self, model: Option<&str>) -> String {
+        let chosen = model
+            .and_then(parse_reference)
+            .map(|(_, provider, _)| provider);
+        let Some(provider) = chosen.or(self.provider.as_deref()) else {
             return String::new();
         };
+        let signed_in = if self.provider.as_deref() == Some(provider) {
+            self.signed_in
+        } else {
+            self.catalog.provider(provider).and_then(|p| p.signed_in)
+        };
         let name = provider_name(provider);
-        match self.signed_in {
+        match signed_in {
             Some(true) => format!("Signed in with {name}"),
             Some(false) => format!("{name}: signed out"),
             None => format!("Uses {name}"),
@@ -760,8 +769,8 @@ mod tests {
             signed_in: Some(true),
             ..RoderInfo::default()
         };
-        assert_eq!(info.sign_in_text(), "Signed in with Codex");
-        assert!(!info.sign_in_text().contains("acct"));
+        assert_eq!(info.sign_in_text(None), "Signed in with Codex");
+        assert!(!info.sign_in_text(None).contains("acct"));
     }
 
     #[test]

@@ -651,6 +651,28 @@ fn a_sent_message_can_be_taken_back(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| send::pending_undo(cx)).is_none());
 }
 
+/// `z` undoes the last thing done, and that includes sending.
+#[gpui::test]
+fn z_takes_back_a_sent_message_before_anything_older(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    keys(cx, "s");
+    let starred = cursor_thread(&shell, cx).starred;
+    keys(cx, "c");
+    type_text(cx, "someone@example.com");
+    keys(cx, "tab");
+    type_text(cx, "Plans");
+    keys(cx, "cmd-enter");
+    keys(cx, "z");
+    assert!(toasts(&shell, cx).contains(&"Sending cancelled".to_owned()));
+    assert_eq!(draft_of(&composer(cx), cx).subject, "Plans");
+    assert_eq!(cursor_thread(&shell, cx).starred, starred);
+
+    // Taken back once: the next `z` is for the star.
+    keys(cx, "escape");
+    keys(cx, "z");
+    assert_ne!(cursor_thread(&shell, cx).starred, starred);
+}
+
 #[gpui::test]
 fn discard_throws_the_draft_away(cx: &mut TestAppContext) {
     let (shell, provider, cx) = open_shell(cx);

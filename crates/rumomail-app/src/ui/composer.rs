@@ -424,6 +424,9 @@ pub struct Composer {
     /// The time a reopened scheduled message was due. While it is being
     /// edited it is off the schedule; closing puts it back.
     was_scheduled: Option<Timestamp>,
+    /// What an AI draft left to fill in ("[by when]"); asked about once
+    /// before the message goes out with it.
+    blanks: Vec<String>,
     /// The send-later popover, while it is open.
     send_later: Option<(Entity<SendLaterPicker>, Vec<Subscription>)>,
     /// The link popover, while it is open.
@@ -579,6 +582,7 @@ impl Composer {
             from_bounds: Default::default(),
             rewriting: false,
             was_scheduled: None,
+            blanks: Vec::new(),
             send_later: None,
             link: None,
             format,
@@ -1018,13 +1022,27 @@ impl Composer {
             .current_draft(cx)
             .and_then(|draft| validate_for_send(&draft).map(|()| draft))
         {
-            Ok(draft) => Some(draft),
+            Ok(draft) => {
+                let body = self.body.read(cx).text();
+                let blanks = std::mem::take(&mut self.blanks);
+                if let Some(blank) = blanks.into_iter().find(|blank| body.contains(blank)) {
+                    self.error = Some(format!("Still to fill in: {blank}. Send again to send it."));
+                    cx.notify();
+                    return None;
+                }
+                Some(draft)
+            }
             Err(message) => {
                 self.error = Some(message);
                 cx.notify();
                 None
             }
         }
+    }
+
+    /// An AI draft was written into the body with these blanks in it.
+    pub fn expect_filled(&mut self, blanks: Vec<String>) {
+        self.blanks = blanks;
     }
 
     /// Queue the message: now (with the undo window) or for `at`.
@@ -2377,17 +2395,6 @@ impl Composer {
                                 .child(format!("{} attached", format::file_size(total))),
                         ),
                 )
-            })
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .px(space::S4)
-                        .pb(space::S2)
-                        .text_size(text::SM)
-                        .text_color(theme.danger)
-                        .child(error),
-                )
             });
         let column = match self.layout {
             // The modal keeps one size while the text grows; it gives way
@@ -2420,6 +2427,20 @@ impl Composer {
             .children(header.into_iter().map(|row| div().flex_none().child(row)))
             .child(div().flex_none().child(self.render_toolbar(&theme, cx)))
             .child(column)
+            // Never in the scrolling part: under a long message it would be
+            // out of sight, and Send would seem to do nothing.
+            .when_some(self.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .debug_selector(|| "composer-error".into())
+                        .flex_none()
+                        .px(space::S4)
+                        .py(space::S1)
+                        .text_size(text::SM)
+                        .text_color(theme.danger)
+                        .child(crate::ui::a11y::text("composer-error", error)),
+                )
+            })
     }
 
     /// The quoted original under the body. Formatted: the attribution, then

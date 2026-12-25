@@ -124,6 +124,16 @@ pub fn install(canvas: Arc<dyn Canvas>, cx: &mut App) {
     cx.set_global(HubGlobal(hub));
 }
 
+/// The engine is on its way (it opens after the window). Its row has its
+/// place in the sidebar from the first frame, so nothing moves under the
+/// pointer when it arrives.
+pub fn expect(cx: &mut App) {
+    cx.set_global(CanvasExpected);
+}
+
+struct CanvasExpected;
+impl Global for CanvasExpected {}
+
 /// The engine, if installed.
 pub fn canvas(cx: &App) -> Option<Arc<dyn Canvas>> {
     cx.try_global::<CanvasGlobal>().map(|g| g.0.clone())
@@ -392,12 +402,18 @@ pub struct SidebarEntry {
 }
 
 pub fn sidebar_entry(cx: &App) -> Option<SidebarEntry> {
-    let hub = hub(cx)?;
-    let hub = hub.read(cx);
-    hub.enabled().then(|| SidebarEntry {
+    let hub = hub(cx);
+    let hub = hub.as_ref().map(|hub| hub.read(cx));
+    let enabled = match hub {
+        Some(hub) => hub.enabled(),
+        None => cx.has_global::<CanvasExpected>() && AppState::get(cx).config.canvas.enabled,
+    };
+    enabled.then(|| SidebarEntry {
         title: "Canvas".into(),
-        badge: hub.badge().map(|b| SharedString::from(b.to_owned())),
-        running: hub.is_running(),
+        badge: hub
+            .and_then(CanvasHub::badge)
+            .map(|b| SharedString::from(b.to_owned())),
+        running: hub.is_some_and(CanvasHub::is_running),
         key: km::display_keys_for("rumomail::GoToCanvas")
             .unwrap_or_else(|| km::display_keys("g b"))
             .into(),

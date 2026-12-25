@@ -28,12 +28,13 @@ use crate::ui::components::motion::Flourish;
 use crate::ui::components::toast::{self, Toast};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use rumomail_core::ai::{AiEngine, AiStatus};
+use rumomail_core::backend::LabelSpec;
 use rumomail_core::channels::{Channel, ChannelSpec, FiledBy};
 use rumomail_core::config::AppConfig;
 use rumomail_core::identity::{Identity, Me};
 use rumomail_core::mutation::{ActionReceipt, MailAction};
 use rumomail_core::query::{AccountScope, MailboxView, ThreadQuery};
-use rumomail_core::service::{ContactBlock, MailService};
+use rumomail_core::service::{ContactBlock, MailService, SendReceipt};
 use rumomail_core::shared::SharedLabel;
 use rumomail_core::store::{ChangeSet, MailStore};
 use rumomail_core::{
@@ -300,6 +301,8 @@ enum UndoEntry {
     },
     /// "Block sender" (`B`) on several conversations at once: one step.
     Blocks(Vec<ContactBlock>),
+    /// A message was sent; it can be taken back for a few seconds.
+    Sent(SendReceipt),
 }
 
 impl UndoEntry {
@@ -309,6 +312,7 @@ impl UndoEntry {
             UndoEntry::Block(block) => format!("Blocked {}", block.email),
             UndoEntry::Filed { title, .. } => format!("Moved to {title}"),
             UndoEntry::Blocks(blocks) => format!("Blocked {} senders", blocks.len()),
+            UndoEntry::Sent(_) => "Message sent".to_owned(),
         }
     }
 }
@@ -1159,6 +1163,38 @@ impl Mailbox {
         self.dispatch(action, cx);
     }
 
+    /// Create a label, then do `then` with it.
+    pub fn create_label(
+        &mut self,
+        account: AccountId,
+        name: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, LabelId, &mut Context<Self>) + 'static,
+    ) {
+        let service = self.service.clone();
+        let spec = LabelSpec {
+            name,
+            color: None,
+            show_in_sidebar: true,
+        };
+        cx.spawn(async move |this, cx| {
+            let created = cx
+                .background_spawn(async move { service.create_label(account, &spec) })
+                .await;
+            this.update(cx, |this, cx| match created {
+                Ok(label) => then(this, label.id, cx),
+                Err(error) => {
+                    toast::show(
+                        Toast::error(format!("Could not create the label: {error}")),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
@@ -1176,6 +1212,17 @@ impl Mailbox {
         self.push_undo(UndoEntry::Block(block));
     }
 
+    /// A sent message: `z` takes it back while that is possible.
+    pub fn push_send_undo(&mut self, receipt: SendReceipt) {
+        self.push_undo(UndoEntry::Sent(receipt));
+    }
+
+    /// The message was taken back another way (the toast, its own key).
+    pub fn forget_send_undo(&mut self, receipt: &SendReceipt) {
+        self.undo_stack
+            .retain(|entry| !matches!(entry, UndoEntry::Sent(sent) if sent == receipt));
+    }
+
     /// "Block sender" (`B`): one Undo step for every sender it blocked.
     pub fn push_blocks_undo(&mut self, mut blocks: Vec<ContactBlock>) {
         match blocks.len() {
@@ -1191,6 +1238,10 @@ impl Mailbox {
             toast::show(Toast::new("Nothing to undo"), cx);
             return;
         };
+        if let UndoEntry::Sent(receipt) = entry {
+            crate::ui::composer::send::undo_send(receipt, cx);
+            return;
+        }
         let service = self.service.clone();
         // Where the user is now: if they go elsewhere before the undo is
         // applied, the cursor is not pulled back to what it restores.
@@ -1201,7 +1252,7 @@ impl Mailbox {
             let description = entry.description();
             let restored = match &entry {
                 UndoEntry::Action(_, restored) => restored.clone(),
-                UndoEntry::Block(_) | UndoEntry::Blocks(_) | UndoEntry::Filed { .. } => None,
+                _ => None,
             };
             let result = cx
                 .background_spawn(async move {
@@ -1211,6 +1262,8 @@ impl Mailbox {
                         UndoEntry::Filed { before, .. } => {
                             service.file_threads(before, FiledBy::User)
                         }
+                        // Taken back above.
+                        UndoEntry::Sent(_) => Ok(()),
                         UndoEntry::Blocks(blocks) => {
                             // Every one, even after a failure; the first
                             // failure is reported.

@@ -856,13 +856,15 @@ impl AssistantSetup {
                         "assistant-privacy",
                         format!(
                             "Mail it works on is sent to {} under your own account, never to us. \
-                             It has no tools: it reads and writes text, nothing else.{}",
+                             For summaries, drafts and sorting it has no tools: it only reads \
+                             and writes text.{}",
                             which.company(),
                             if canvas {
                                 " Canvas, the agent that acts on your mail, needs ChatGPT or \
                                  Claude Code."
                             } else {
-                                ""
+                                " Canvas, the agent, can also look through your mail, and act on \
+                                 it when you ask."
                             }
                         ),
                     )),

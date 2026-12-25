@@ -471,6 +471,45 @@ fn a_reply_streams_into_the_composer_and_can_be_kept_redone_or_discarded(cx: &mu
     assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
 }
 
+/// The mouse, too: after a click on Keep the composer still has the
+/// keyboard, and a blank the draft left is asked about once.
+#[gpui::test]
+fn a_reply_kept_with_the_mouse_can_be_sent(cx: &mut TestAppContext) {
+    let ai = TestAi::new();
+    ai.set_hold(true);
+    let (shell, _provider, cx) = open_with_ai(&ai, cx);
+    keys(cx, "cmd-j");
+    keys(cx, "cmd-shift-r");
+    ai.last_held().send(AiEvent::Done {
+        output: AiOutput::Draft {
+            subject: None,
+            body: "I will be there [by when].".to_owned(),
+        },
+    });
+    cx.run_until_parked();
+    let keep = cx.debug_bounds("ai-keep-label").expect("Keep").center();
+    cx.simulate_click(keep, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let send = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds("composer-send-label").expect("Send");
+        cx.simulate_click(at.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    send(cx);
+    assert_eq!(overlay(&shell, cx), Some(OverlayKind::Composer));
+    let composer = draft(&shell, cx).read_with(cx, |view, _| view.composer().clone());
+    let error = composer.read_with(cx, |composer, _| composer.error().map(str::to_owned));
+    assert_eq!(
+        error.as_deref(),
+        Some("Still to fill in: [by when]. Send again to send it.")
+    );
+    let shown = cx.debug_bounds("composer-error").expect("the reason shows");
+    let button = cx.debug_bounds("composer-send-label").expect("Send");
+    assert!(shown.bottom() <= button.top(), "above the buttons");
+    send(cx);
+    assert_eq!(overlay(&shell, cx), None, "it was sent");
+}
+
 #[gpui::test]
 fn stopping_a_streaming_reply_removes_the_partial_text(cx: &mut TestAppContext) {
     let ai = TestAi::new();
