@@ -5348,7 +5348,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-ai"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "libc",
@@ -5365,7 +5365,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-app"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5406,7 +5406,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-avatars"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5433,7 +5433,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-canvas"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5455,7 +5455,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-core"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "dirs 7.0.0",
@@ -5471,7 +5471,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-gmail"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5501,7 +5501,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-html"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "litehtml",
  "litehtml-sys",
@@ -5511,7 +5511,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-imap"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5539,7 +5539,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-learn"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
@@ -5553,7 +5553,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-mcp"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -5575,7 +5575,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-platform"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -5603,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-roder"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5621,7 +5621,7 @@ dependencies = [
 
 [[package]]
 name = "rumomail-store"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "criterion",
  "parking_lot 0.13.0",
