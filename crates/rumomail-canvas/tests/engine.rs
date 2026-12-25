@@ -98,6 +98,9 @@ fn briefing_streams_blocks_logs_actions_and_undo_goes_through_the_outbox() {
         }
     ));
     assert!(d.generated_at.is_some());
+    // The user's `none`, which their model may refuse, went out as `low`.
+    let started = rig.fake.requests_named("thread/start");
+    assert_eq!(started[0]["params"]["reasoning"], "low");
     match &d.blocks[2].block {
         Block::ThreadEmbed {
             thread,

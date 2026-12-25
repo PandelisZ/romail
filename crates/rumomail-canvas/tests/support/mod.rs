@@ -77,7 +77,7 @@ impl Rig {
         std::fs::create_dir_all(&roder_home).unwrap();
         std::fs::write(
             roder_home.join("config.toml"),
-            "provider = \"codex\"\nmodel = \"roder/codex/test-model\"\n[policy_modes]\ndefault = \"bypass\"\n",
+            "provider = \"codex\"\nmodel = \"roder/codex/test-model\"\nreasoning = \"none\"\n[policy_modes]\ndefault = \"bypass\"\n",
         )
         .unwrap();
         // Something secret-looking in RumoMail's data dir (the mail cache).

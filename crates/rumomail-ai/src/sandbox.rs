@@ -147,6 +147,16 @@ impl RoderHome {
     pub fn reasoning(&self) -> Option<String> {
         self.setting("reasoning")
     }
+
+    /// The user's reasoning effort as `model` takes it (`None`: the model of
+    /// the config). The user set it for another model perhaps, and OpenAI
+    /// refuses a request with an effort its model does not have.
+    pub fn reasoning_for(&self, model: Option<&str>) -> Option<String> {
+        let effort = self.reasoning()?;
+        let reference = model.map(str::to_owned).or_else(|| self.model());
+        let refused = effort == "none" && !crate::models::can_skip_reasoning(reference.as_deref());
+        Some(if refused { "low".to_owned() } else { effort })
+    }
 }
 
 /// Build the hardened `config.toml` for the sandbox from the user's config
