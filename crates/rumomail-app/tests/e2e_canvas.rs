@@ -419,7 +419,16 @@ fn a_briefing_from_mock_mail_with_actions_that_reach_the_server_and_undo() {
             _ => None,
         })
         .expect("an actions-taken block for the run");
-    assert_eq!(log.len(), actions.len());
+    // The card lists what was done, not what was read on the way.
+    let reads = actions
+        .iter()
+        .filter(|a| {
+            matches!(&a.record, ActionRecord::Mail(m) if m.tool.starts_with("get_")
+            || m.tool.starts_with("search_") || m.tool.starts_with("list_"))
+        })
+        .count();
+    assert!(reads > 0);
+    assert_eq!(log.len(), actions.len() - reads);
 
     // ---- the shell command: in the canvas workspace ----
     let workspace =

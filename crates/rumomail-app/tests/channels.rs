@@ -180,7 +180,13 @@ fn a_second_click_on_a_channel_goes_to_all_mail(cx: &mut TestAppContext) {
     };
     click(cx);
     assert_eq!(title(&shell, cx), "#general");
+    // The mail it shows has the keyboard.
+    let pane = cx.update(|window, cx| shell.read(cx).focused_pane(window, cx));
+    assert_eq!(pane, Some(Pane::ThreadList));
     // The keyboard only ever opens it.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.focus_pane(Pane::Sidebar, window, cx))
+    });
     keys(cx, "enter");
     assert_eq!(title(&shell, cx), "#general");
     click(cx);

@@ -290,6 +290,18 @@ pub trait Canvas: Send + Sync + 'static {
     fn shutdown(&self);
 }
 
+/// A time of day as the user reads it, in local time.
+fn clock_label(at: Timestamp, format: &str) -> String {
+    let local = Local.timestamp_millis_opt(at.0).earliest();
+    local.map_or_else(String::new, |d| d.format(format).to_string())
+}
+
+/// A mail tool that changes nothing.
+fn only_reads(tool: &str) -> bool {
+    let reads = ["get_", "list_", "search_", "sync_"];
+    reads.iter().any(|prefix| tool.starts_with(prefix))
+}
+
 /// The clock (tests move it).
 pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> Timestamp;
@@ -1233,9 +1245,14 @@ impl Inner {
                 prompt::briefing_prompt(&nonce, &now_label, &digest, None)
             }
             RunKind::Refresh { .. } => {
-                let digest = self.gather(self.since_for(info, &doc))?;
+                let since = self.since_for(info, &doc);
+                let digest = self.gather(since)?;
                 let outline = crate::briefing::outline(&doc, context::MAX_OUTLINE_CHARS);
-                prompt::briefing_prompt(&nonce, &now_label, &digest, Some(&outline))
+                let update = prompt::Update {
+                    since: &clock_label(since, "%H:%M"),
+                    outline: &outline,
+                };
+                prompt::briefing_prompt(&nonce, &now_label, &digest, Some(update))
             }
             RunKind::Ask {
                 prompt: request,
@@ -1341,11 +1358,7 @@ impl Inner {
                     .unwrap_or_else(|| day.to_string()),
                 DocKind::Page => doc.title.clone(),
             };
-            let since_label = Local
-                .timestamp_millis_opt(since.0)
-                .earliest()
-                .map(|d| d.format("%a %H:%M").to_string())
-                .unwrap_or_default();
+            let since_label = clock_label(since, "%a %H:%M");
             let blocks: Vec<Block> =
                 crate::briefing::basic_blocks(&digest, &title, &since_label, message)
                     .into_iter()
@@ -1567,6 +1580,7 @@ impl Inner {
             .or_else(|| state.run_docs.get(run).cloned())
             .ok_or_else(|| Error::not_found(format!("canvas run {}", run.0)))?;
         let id = self.store.append_action(run, &doc_id, now, &record)?;
+        let read_only = matches!(&record, ActionRecord::Mail(a) if only_reads(&a.tool));
         let entry = action_entry(
             &StoredAction {
                 id,
@@ -1578,7 +1592,8 @@ impl Inner {
             },
             &accounts,
         );
-        if let Ok(mut doc) = self.load_locked(&mut state, &doc_id) {
+        // The card is what changed. What was only read stays in the store.
+        if !read_only && let Ok(mut doc) = self.load_locked(&mut state, &doc_id) {
             let existing = doc.blocks.iter().find_map(|n| match &n.block {
                 Block::ActionLog { run: r, entries } if r == run => {
                     Some((n.id.clone(), entries.clone()))

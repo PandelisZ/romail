@@ -855,6 +855,11 @@ impl ThreadList {
                             Some(loaded) => (loaded.display.clone(), loaded.built_at),
                             None => (Arc::new(this.build_displays(&rows, cx)), this.now),
                         };
+                        let next = if was_stale {
+                            this.rows_after_cursor(page)
+                        } else {
+                            Vec::new()
+                        };
                         this.pages.insert(
                             page,
                             Page {
@@ -866,7 +871,7 @@ impl ThreadList {
                         this.remeasure_page(page);
                         this.evict_far_pages(page);
                         if was_stale && page == this.selected / PAGE_SIZE {
-                            this.follow_cursor();
+                            this.follow_cursor(&next);
                         }
                         this.apply_range(cx);
                     }
@@ -952,7 +957,8 @@ impl ThreadList {
     /// stays at the top instead, so the newest conversation is the one
     /// selected. A cursor thread that is gone leaves the cursor where it is:
     /// the next conversation has moved up into its place.
-    fn follow_cursor(&mut self) {
+    /// When it is gone, the cursor goes to the first of `next` still listed.
+    fn follow_cursor(&mut self, next: &[ThreadKey]) {
         let Some(key) = self.cursor_key.clone() else {
             return;
         };
@@ -962,21 +968,38 @@ impl ThreadList {
         if self.was_focused && self.selected == 0 {
             return;
         }
-        let found = self
-            .pages
-            .iter()
-            .filter(|(page, _)| !self.stale.contains(page))
-            .find_map(|(page, loaded)| {
-                loaded
-                    .rows
-                    .iter()
-                    .position(|row| row.key == key)
-                    .map(|offset| page * PAGE_SIZE + offset)
-            });
-        if let Some(index) = found {
+        let find = |key: &ThreadKey| {
+            self.pages
+                .iter()
+                .filter(|(page, _)| !self.stale.contains(page))
+                .find_map(|(page, loaded)| {
+                    loaded
+                        .rows
+                        .iter()
+                        .position(|row| row.key == *key)
+                        .map(|offset| page * PAGE_SIZE + offset)
+                })
+        };
+        if let Some(index) = find(&key).or_else(|| next.iter().find_map(find)) {
             self.selected = index;
             self.reveal = Some(index);
         }
+    }
+
+    /// The rows of `page` below the cursor, as they are before a refresh:
+    /// where the cursor goes when its own row, and others with it, are gone.
+    fn rows_after_cursor(&self, page: usize) -> Vec<ThreadKey> {
+        let Some(loaded) = self.pages.get(&page) else {
+            return Vec::new();
+        };
+        let at = loaded
+            .rows
+            .iter()
+            .position(|row| Some(&row.key) == self.cursor_key.as_ref());
+        at.map_or(Vec::new(), |at| {
+            let below = loaded.rows[at + 1..].iter();
+            below.map(|row| row.key.clone()).collect()
+        })
     }
 
     fn on_mailbox_event(
@@ -2402,6 +2425,17 @@ impl ThreadList {
                     this.select(ix, cx);
                     if event.click_count() > 1 {
                         this.open(ix, cx);
+                    } else if let Some(row) = this.row(ix).filter(|row| row.unread) {
+                        // A click shows the mail to read it. (`j` and `k`
+                        // only look: they leave it unread until `enter`.)
+                        let threads = vec![row.key.clone()];
+                        this.mailbox.update(cx, |mailbox, cx| {
+                            let read = MailAction::SetRead {
+                                threads,
+                                read: true,
+                            };
+                            mailbox.dispatch_quiet(read, cx);
+                        });
                     }
                 }
             }))

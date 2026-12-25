@@ -694,10 +694,10 @@ impl Shared {
                         let phase = item.get("phase").and_then(Value::as_str);
                         let final_answer = phase.is_none_or(|p| p == "final_answer");
                         if final_answer && !text.trim().is_empty() {
-                            if !route.final_text.is_empty() {
-                                route.final_text.push_str("\n\n");
-                            }
-                            route.final_text.push_str(&text);
+                            // The last message is the answer. Some agents
+                            // mark what they say between tools ("Loading the
+                            // mail tools first.") as final too.
+                            route.final_text.clone_from(&text);
                         }
                         (route.sink)(AgentEvent::Message {
                             run,

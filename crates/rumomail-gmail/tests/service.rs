@@ -1296,7 +1296,21 @@ fn replies_forwards_and_sending() {
         quoted.ends_with("> Here is the plan.\n> Thoughts?"),
         "{quoted}"
     );
+    // Uploaded and synced back, it is part of the conversation. Discarding
+    // takes it out at once, before the server is asked.
+    app.service.save_draft(&reply).unwrap();
+    let messages = || {
+        let thread = app.store.get_thread(&thread_key).unwrap().unwrap();
+        thread.messages.len()
+    };
+    assert!(wait_until(WAIT, || !app.mock.drafts(EMAIL).is_empty()
+        && app.outbox_empty()));
+    app.service.sync_now(Some(id));
+    assert!(wait_until(WAIT, || messages() == 2));
     app.service.discard_draft(id, &reply.id).unwrap();
+    assert_eq!(messages(), 1);
+    assert!(wait_until(WAIT, || app.mock.drafts(EMAIL).is_empty()
+        && app.outbox_empty()));
 
     // Forward: new conversation, original quoted with its headers.
     let forward = app

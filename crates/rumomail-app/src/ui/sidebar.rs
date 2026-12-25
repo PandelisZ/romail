@@ -489,6 +489,19 @@ impl SidebarRow {
         !matches!(self, SidebarRow::Header { folded: false, .. })
     }
 
+    /// Whether choosing it puts a list of mail (or contacts) on screen.
+    fn shows_mail(&self) -> bool {
+        !matches!(
+            self,
+            SidebarRow::Header { .. }
+                | SidebarRow::Canvas { .. }
+                | SidebarRow::ShowHidden { .. }
+                | SidebarRow::ChannelNote(_)
+                | SidebarRow::AccountGroup { .. }
+                | SidebarRow::Folder { .. }
+        )
+    }
+
     /// What the row stands for, whatever its counts and position are.
     fn identity(&self) -> Option<RowId> {
         Some(match self {
@@ -1429,8 +1442,11 @@ impl Sidebar {
         let has_menu = !self.menu_entries(row, cx).is_empty();
         let (toggled, for_menu, for_cog) = (row.clone(), row.clone(), row.clone());
         div()
+            .w_full()
             .px(space::S2)
             .pt(space::S3)
+            .flex()
+            .items_center()
             .child(
                 div()
                     .a11y_heading(("sidebar-header", ix), 2, title.clone())
@@ -1442,9 +1458,10 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .gap(space::S1)
+                    .flex_1()
+                    .min_w_0()
                     .h(px(24.))
                     .pl(space::S3)
-                    .pr(space::S1)
                     .rounded(radius::MD)
                     .when(on_cursor, |el| el.bg(theme.selection))
                     .cursor_pointer()
@@ -1473,23 +1490,25 @@ impl Sidebar {
                         })
                         .size(px(12.))
                         .color(theme.text_faint),
-                    )
-                    .child(div().flex_1())
-                    .when(has_menu, |el| {
-                        el.child(
-                            IconButton::new(("sidebar-section-settings", ix), IconName::Gear)
-                                .small()
-                                .label("Channel settings")
-                                .tooltip("Channel settings", None)
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.open_row_menu(&for_cog, event.position(), window, cx);
-                                    },
-                                )),
-                        )
-                    }),
+                    ),
             )
+            // Beside the heading, not in it: assistive technology presses the
+            // outermost control.
+            .when(has_menu, |el| {
+                el.child(
+                    div().pr(space::S1).child(
+                        IconButton::new(("sidebar-section-settings", ix), IconName::Gear)
+                            .small()
+                            .label("Channel settings")
+                            .tooltip("Channel settings", None)
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.open_row_menu(&for_cog, event.position(), window, cx);
+                                },
+                            )),
+                    ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1551,9 +1570,14 @@ impl Sidebar {
                         this.mailbox.update(cx, |mailbox, cx| {
                             mailbox.go_to_label(system_labels::ALL_MAIL, cx)
                         });
-                        return;
+                    } else {
+                        this.activate(&row, cx);
                     }
-                    this.activate(&row, cx);
+                    // Next come the keys for the mail this shows: `j`, `e`,
+                    // `r`. (Opened from the keyboard, the sidebar keeps it.)
+                    if row.shows_mail() {
+                        window.dispatch_action(Box::new(crate::keymap::BackToList), cx);
+                    }
                 }
             }));
         match row {

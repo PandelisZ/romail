@@ -130,6 +130,24 @@ pub fn open_reply(
     view
 }
 
+/// What an AI draft leaves for the user to fill in: "[by when]".
+fn blanks(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        rest = &rest[start..];
+        let Some(end) = rest.find(']') else { break };
+        let blank = &rest[..=end];
+        // Not a link, a footnote or an empty tick box.
+        let words = blank.chars().any(char::is_alphabetic) && !blank.contains('\n');
+        if words && !rest[end + 1..].starts_with('(') {
+            found.push(blank.to_owned());
+        }
+        rest = &rest[end + 1..];
+    }
+    found
+}
+
 impl AiComposer {
     /// Add the AI strip to an existing composer. `thread` is the thread it
     /// replies to, if any (needed for "draft reply").
@@ -445,6 +463,9 @@ impl AiComposer {
                 let caret = suggestion.range.start + final_text.trim_end().len();
                 self.body
                     .update(cx, |input, cx| input.set_selection(caret..caret, cx));
+                let blanks = blanks(&final_text);
+                self.composer
+                    .update(cx, |composer, _| composer.expect_filled(blanks));
             }
             AiEvent::Failed { .. } | AiEvent::Cancelled => {}
         }
@@ -580,8 +601,12 @@ impl AiComposer {
             .debug_selector(|| "ai-assist-strip".into())
             // Never squeezed: the composer below gives up height instead.
             .flex_none()
-            .track_focus(&self.menu_focus)
-            .on_key_down(cx.listener(Self::on_menu_key))
+            // Only the style menu takes keys. Otherwise a click here would
+            // leave the composer's own keys and buttons with nobody.
+            .when(self.phase == AssistPhase::StyleMenu, |el| {
+                el.track_focus(&self.menu_focus)
+                    .on_key_down(cx.listener(Self::on_menu_key))
+            })
             .flex()
             .items_center()
             .gap(space::S2)
@@ -625,21 +650,28 @@ impl AiComposer {
                             .small()
                             .primary()
                             .key(display_keys("alt-enter"))
-                            .on_click(cx.listener(|this, _, _, cx| this.accept(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.accept(cx);
+                                this.focus_body(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("ai-again", "Again")
                             .small()
                             .key(display_keys("cmd-shift-r"))
-                            .on_click(cx.listener(|this, _, _, cx| this.regenerate(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.regenerate(cx);
+                                this.focus_body(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("ai-discard", "Discard")
                             .small()
                             .ghost()
                             .key(display_keys("escape"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.discard(cx);
+                                this.focus_body(window, cx);
                             })),
                     )
             }

@@ -150,16 +150,13 @@ pub(super) fn sent(receipt: SendReceipt, cx: &mut App) {
         .sends_at
         .since(Timestamp::now())
         .clamp(UNDO_TOAST_RANGE.0, UNDO_TOAST_RANGE.1);
-    cx.global_mut::<ComposerGlobal>().last_send = Some(receipt);
+    cx.global_mut::<ComposerGlobal>().last_send = Some(receipt.clone());
+    AppState::mailbox(cx).update(cx, |mailbox, _| mailbox.push_send_undo(receipt));
     toast::show(
         Toast::success("Message sent")
             .icon(Flourish::Send.icon())
             .flourish(Flourish::Send)
-            .action(
-                "Undo",
-                crate::keymap::display_keys(keys::UNDO_SEND),
-                Box::new(UndoSend),
-            )
+            .action("Undo", "z", Box::new(UndoSend))
             .duration(window),
         cx,
     );
@@ -172,6 +169,15 @@ pub fn undo_last_send(cx: &mut App) {
         toast::show(Toast::new("There is no sent message to undo"), cx);
         return;
     };
+    AppState::mailbox(cx).update(cx, |mailbox, _| mailbox.forget_send_undo(&receipt));
+    undo_send(receipt, cx);
+}
+
+/// Cancel this send if it has not left yet and reopen its draft.
+pub fn undo_send(receipt: SendReceipt, cx: &mut App) {
+    init(cx);
+    let last = &mut cx.global_mut::<ComposerGlobal>().last_send;
+    last.take_if(|last| *last == receipt);
     let service = AppState::service(cx);
     cx.spawn(async move |cx| {
         let pending = receipt.clone();

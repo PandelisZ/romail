@@ -359,6 +359,32 @@ impl Inner {
         current
     }
 
+    /// Take the server's copy of a discarded draft out of its conversation
+    /// now, not when the next sync finds it deleted.
+    fn forget_uploaded_copy(&self, draft: &Draft) -> Result<()> {
+        let (Some(thread), Some(marker)) = (&draft.thread_id, &draft.upload_message_id) else {
+            return Ok(());
+        };
+        let key = ThreadKey::new(draft.account_id, thread.clone());
+        let Some(detail) = self.store.get_thread(&key)? else {
+            return Ok(());
+        };
+        let copies = detail.messages.iter().filter(|message| {
+            let id = message.message.rfc822_message_id.as_deref();
+            let id = id.unwrap_or_default();
+            id.trim_matches(['<', '>']) == marker
+        });
+        let batch = RemoteBatch {
+            deleted_messages: copies.map(|copy| copy.message.id.clone()).collect(),
+            ..Default::default()
+        };
+        if !batch.deleted_messages.is_empty() {
+            let changes = self.store.apply_remote_batch(draft.account_id, &batch)?;
+            self.publish_changes(changes);
+        }
+        Ok(())
+    }
+
     /// Cancel pending outbox entries of a draft that match `pick`.
     fn cancel_draft_mutations(
         &self,
@@ -1963,6 +1989,7 @@ impl MailService for GmailService {
 
     fn discard_draft(&self, account: AccountId, id: &DraftId) -> Result<()> {
         let id = self.inner.resolve_draft_id(account, id);
+        let discarded = self.inner.store.get_draft(account, &id)?;
         self.inner.store.delete_draft(account, &id)?;
         self.inner.cancel_draft_mutations(account, &id, |m| {
             matches!(m, Mutation::SaveDraft { .. }) || m.is_send()
@@ -1976,6 +2003,9 @@ impl MailService for GmailService {
                 Timestamp::now(),
             )?;
             self.inner.wake_outbox(account);
+            if let Some(draft) = discarded {
+                self.inner.forget_uploaded_copy(&draft)?;
+            }
         }
         self.inner.publish(ServiceEvent::DraftsChanged {
             account_id: account,

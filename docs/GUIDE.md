@@ -206,7 +206,7 @@ which also shows them. The essentials:
 
 | Keys | Action |
 | --- | --- |
-| `j` / `k`, `enter` or `o`, `u` | Next / previous, open, back to the list |
+| `j` / `k`, `enter` or `o`, `u` | Next / previous, open, back to the list. Opening marks as read, and so does a click; `j` and `k` do not |
 | `e`, `#`, `s`, `shift-u` | Archive, trash, star, mark unread |
 | `l`, `v` | Label as…, move to… |
 | `shift-c` | Move to a channel… |

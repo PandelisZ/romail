@@ -126,23 +126,30 @@ pub fn now_line(now_label: &str) -> String {
     format!("Local date and time: {now_label}.\n")
 }
 
+/// What a refresh adds to: today's briefing as it is.
+pub struct Update<'a> {
+    /// When it was last written ("12:30").
+    pub since: &'a str,
+    pub outline: &'a str,
+}
+
 /// The turn prompt of a briefing (or refresh) run.
 pub fn briefing_prompt(
     nonce: &str,
     now_label: &str,
     digest: &BriefingDigest,
-    refresh_outline: Option<&str>,
+    update: Option<Update<'_>>,
 ) -> String {
     let mut out = now_line(now_label);
-    match refresh_outline {
+    match update {
         None => {
             out.push_str(BRIEFING_TEMPLATE);
             out.push_str("\n\n");
         }
-        Some(outline) => {
-            out.push_str(
-                "Update today's briefing with what changed since it was written: append a level-2 heading \"Since <time>\" and blocks for the new items only, following the same structure. Do not repeat what the canvas already shows.\n\n",
-            );
+        Some(Update { since, outline }) => {
+            out.push_str(&format!(
+                "Update today's briefing with what changed since it was written: append a level-2 heading \"Since {since}\" and blocks for the new items only, following the same structure. Do not repeat what the canvas already shows.\n\n",
+            ));
             out.push_str(&untrusted(nonce, "Current canvas outline", outline));
             out.push('\n');
         }

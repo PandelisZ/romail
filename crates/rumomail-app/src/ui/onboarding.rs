@@ -585,6 +585,8 @@ impl Onboarding {
             setup.form().is_some(),
         );
         let choosing = self.step == Step::Assistant && !connected;
+        // Nothing to use before the accounts are listed.
+        let looking = choosing && setup.cards().is_empty();
         let label = match self.step {
             Step::Welcome => "Get started",
             Step::Assistant if !connected => "Use this one",
@@ -667,19 +669,23 @@ impl Onboarding {
                                     })),
                             )
                         })
-                        .child(if choosing && busy {
-                            Button::new("onboarding-stop", "Stop")
-                                .key(display_keys("escape"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.assistant.update(cx, |setup, cx| {
-                                        setup.back(window, cx);
-                                    });
-                                }))
-                        } else {
-                            Button::new("onboarding-next", label)
-                                .primary()
-                                .key(display_keys("enter"))
-                                .on_click(cx.listener(|this, _, window, cx| this.act(window, cx)))
+                        .when(!looking, |el| {
+                            el.child(if choosing && busy {
+                                Button::new("onboarding-stop", "Stop")
+                                    .key(display_keys("escape"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.assistant.update(cx, |setup, cx| {
+                                            setup.back(window, cx);
+                                        });
+                                    }))
+                            } else {
+                                Button::new("onboarding-next", label)
+                                    .primary()
+                                    .key(display_keys("enter"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.act(window, cx)),
+                                    )
+                            })
                         }),
                 )
             })

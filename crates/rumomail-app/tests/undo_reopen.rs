@@ -211,3 +211,13 @@ fn a_late_restore_does_not_pull_the_cursor_back(cx: &mut TestAppContext) {
         "the conversation is back in the list"
     );
 }
+
+/// The cursor goes to the conversation after the ones archived, not past it.
+#[gpui::test]
+fn a_bulk_archive_moves_on_to_the_next_conversation(cx: &mut TestAppContext) {
+    let (shell, _provider, cx) = open_shell(cx);
+    let next = key_at(&shell, cx, 4);
+    keys(cx, "j x j x j x");
+    keys(cx, "e");
+    assert_back_on(&shell, cx, &next);
+}
