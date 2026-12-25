@@ -6,6 +6,22 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.6.3</title>
+      <pubDate>Fri, 25 Dec 2026 23:46:52 GMT</pubDate>
+      <sparkle:version>191</sparkle:version>
+      <sparkle:shortVersionString>0.6.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;ChatGPT works whatever your Roder settings say.&lt;/strong&gt; If Roder was set to use no reasoning, ChatGPT&amp;#x27;s default model refused every request, so the assistant and Canvas failed. RumoMail now asks at the lowest level that model accepts.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.6.3.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later. RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;02b3223a694c5a6b5855a5de45a648c3e77adb3edbcc84ec65ec63bb2dce6a0e  RumoMail-0.6.3.zip 88174caa8ef7a1660d5892f792ff5a1377253d3131aa5a0f69a30825b2676761  RumoMail-0.6.3.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.6.3</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.6.3/RumoMail-0.6.3.zip" length="68583191" type="application/octet-stream" sparkle:edSignature="DbxmLE1GGM6gZhCgCEUusg+ocmxuAR2CFKSXxeumhAAEYIhIneubXyx7arSA00ZkSXsjt9IB4zT/DgiiffQdBA==" />
+    </item>
+    <item>
       <title>Version 0.6.2</title>
       <pubDate>Fri, 25 Dec 2026 23:18:48 GMT</pubDate>
       <sparkle:version>188</sparkle:version>
