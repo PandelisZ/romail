@@ -456,6 +456,25 @@ fn model_selection_is_passed_through() {
 }
 
 #[test]
+fn an_effort_the_model_refuses_becomes_the_lowest_it_takes() {
+    let fake = Fake::new(&answer("ok"));
+    let home = fake.path().join("home/config.toml");
+    let user = std::fs::read_to_string(&home).unwrap();
+    std::fs::write(&home, format!("reasoning = \"none\"\n{user}")).unwrap();
+    for (model, effort) in [
+        ("roder/codex/gpt-6.1-sol", "low"),
+        ("roder/codex/gpt-6-luna", "none"),
+        ("roder/openrouter/haiku", "none"),
+    ] {
+        let mut request = draft();
+        request.model = Some(model.into());
+        fake.engine().start(request).unwrap().wait().unwrap();
+        let config: toml::Table = fake.read("config.toml").parse().unwrap();
+        assert_eq!(config["reasoning"].as_str(), Some(effort), "{model}");
+    }
+}
+
+#[test]
 fn a_file_written_in_the_working_directory_fails_the_request() {
     let fake = Fake::new(&format!("echo pwned > PWNED.txt\n{}", answer("all good")));
     let events = drain(&fake.engine().start(summarize()).unwrap());

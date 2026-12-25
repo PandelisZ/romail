@@ -1311,6 +1311,13 @@ impl AgentRuntime for RoderAppServer {
             params["modelProvider"] = json!(provider);
             params["model"] = json!(model);
         }
+        let home = self.launch.lock().roder_home.clone();
+        if let Some(effort) = home
+            .or_else(RoderHome::from_env)
+            .and_then(|home| home.reasoning_for(request.model.as_deref()))
+        {
+            params["reasoning"] = json!(effort);
+        }
         let started = proc
             .shared
             .request(method::THREAD_START, params, REQUEST_TIMEOUT)?;

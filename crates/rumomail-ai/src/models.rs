@@ -547,6 +547,18 @@ pub fn set_model(config: &mut AppConfig, model: Option<String>) {
     config.ai.model = model;
 }
 
+/// Whether a model answers at the reasoning effort `none` (`None`: Roder's
+/// default model). OpenAI refuses it for GPT-6.1 Sol and takes it for Luna and
+/// Terra, whatever Roder's catalogue says (asked on 2026-12-25). An OpenAI
+/// model not known to take it counts as one that does not: all take `low`.
+pub fn can_skip_reasoning(reference: Option<&str>) -> bool {
+    match reference.map(parse_reference) {
+        Some(Some((_, "codex" | "openai", id))) => id.contains("luna") || id.contains("terra"),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 /// The model that writes summaries for someone who uses `provider`, asked
 /// without reasoning: as good at it as the provider's best and much quicker.
 /// `None`: the user's own model.

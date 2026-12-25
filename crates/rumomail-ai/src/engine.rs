@@ -500,10 +500,9 @@ impl Inner {
         mut emit: impl FnMut(AiEvent),
     ) -> (RawOutcome, Usage) {
         let (system, input) = prompt::split(prompt);
-        let own = RoderHome::from_env().and_then(|home| home.reasoning());
         let ask = rumomail_roder::Ask {
             model,
-            reasoning: reasoning.or(own.as_deref()),
+            reasoning,
             system,
             input,
             timeout: self.timeout(),
@@ -555,6 +554,10 @@ impl Inner {
             };
             return claude::ask(&ask, cancel, emit);
         }
+        let own = self
+            .roder_home()
+            .and_then(|home| home.reasoning_for(model.or(self.config.model.as_deref())));
+        let reasoning = reasoning.or(own.as_deref());
         if let Some(id) = self.linked_model(model) {
             return self.run_linked(prompt, &id, reasoning, cancel, emit);
         }

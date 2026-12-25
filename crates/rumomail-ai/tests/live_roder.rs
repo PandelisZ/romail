@@ -42,6 +42,13 @@ fn config() -> AiConfig {
     }
 }
 
+fn claude_answers() -> bool {
+    config()
+        .model
+        .or_else(|| rumomail_ai::RoderHome::from_env()?.model())
+        .is_some_and(|model| model.contains("/claude-code/"))
+}
+
 fn engine() -> RoderEngine {
     RoderEngine::new(config())
 }
@@ -446,7 +453,8 @@ impl Canary {
                 "expected Roder's thread store inside the sandbox"
             );
         }
-        assert!(sandboxes >= 1, "no sandbox was created");
+        // Claude Code is asked directly, without Roder and its sandbox.
+        assert!(sandboxes >= 1 || claude_answers(), "no sandbox was created");
     }
 }
 
