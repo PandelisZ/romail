@@ -6,6 +6,31 @@
     <description>Updates for RumoMail</description>
     <language>en</language>
     <item>
+      <title>Version 0.6.2</title>
+      <pubDate>Fri, 25 Dec 2026 23:18:48 GMT</pubDate>
+      <sparkle:version>188</sparkle:version>
+      <sparkle:shortVersionString>0.6.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Canvas works with Claude.&lt;/strong&gt; If you use Claude, Canvas can now read your mail and write its page. Before, it could only apologise.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Send works after an AI draft.&lt;/strong&gt; Clicking Keep, Again or Discard on a draft no longer leaves the Send button and its shortcut dead.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Press z to take back a message you just sent.&lt;/strong&gt; It used to undo the action before it, and the message still went out.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Fewer half-finished mails.&lt;/strong&gt; Send asks once when an AI draft still has a blank such as [by when]. If a message can&amp;#x27;t be sent, the reason now shows above the buttons.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Discarded replies disappear at once&lt;/strong&gt; from their conversation.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Clicking a mail marks it as read.&lt;/strong&gt; Moving with j and k still doesn&amp;#x27;t.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Shortcuts work right after a click in the sidebar&lt;/strong&gt;, and archiving several mails no longer skips the next one.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Make a label as you go.&lt;/strong&gt; Type a new name in the label picker to create it.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A calmer Canvas.&lt;/strong&gt; &amp;quot;Actions taken&amp;quot; lists only what changed, and at most three suggestions show above the page.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Clearer setup and Settings.&lt;/strong&gt; Settings names the AI you chose, and the welcome tour says exactly what the assistant can do with your mail.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Install&lt;/h4&gt;
+&lt;p&gt;Download RumoMail-0.6.2.dmg, open it and drag RumoMail to Applications. Requires macOS 13 or later. RumoMail updates itself (Sparkle 2, EdDSA-signed updates).&lt;/p&gt;
+&lt;p&gt;SHA-256:&lt;/p&gt;
+&lt;p&gt;01219ce2e83ea1a8184dd64143ba2e22549c73e138fda45c65c85470d6a586fe  RumoMail-0.6.2.zip 4fdf4682acef9088de25a7c9a88d993509d8bfb04d71600a74588f72798581bb  RumoMail-0.6.2.dmg&lt;/p&gt;</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/PandelisZ/rumomail/releases/tag/v0.6.2</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/PandelisZ/rumomail/releases/download/v0.6.2/RumoMail-0.6.2.zip" length="68580426" type="application/octet-stream" sparkle:edSignature="ibKm/6Mz4Dkpycj0ycnrr8vmsOF9yKiM4gz19sISgnTyleWBrkHmPXZAPn5JL2VxcVx35CigmIWN2DP/ucwTAQ==" />
+    </item>
+    <item>
       <title>Version 0.6.1</title>
       <pubDate>Thu, 24 Dec 2026 15:41:56 GMT</pubDate>
       <sparkle:version>184</sparkle:version>
