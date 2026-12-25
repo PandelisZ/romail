@@ -17,8 +17,8 @@
 # Roder publishes no Intel Mac build, so an x86_64 bundle has none.
 set -euo pipefail
 
-RODER_VERSION="0.7.51"
-RODER_SHA256="783066442e154635e982d8897bfddcc8f321478fd16d0db3591063ebb3851f21"
+RODER_VERSION="0.7.78"
+RODER_SHA256="a70f11211326ea343faf33a30e155c69f28c1f23e5548f745f8f7f60236b4939"
 RODER_TEAM_ID="7UNZ734ZYN"
 
 [[ $# == 1 ]] || { echo "usage: fetch-roder.sh <file>" >&2; exit 2; }
