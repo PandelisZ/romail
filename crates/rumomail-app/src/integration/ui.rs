@@ -114,6 +114,7 @@ pub fn install(backend: Arc<Backend>, cx: &mut App) {
 pub fn install_core(backend: Arc<Backend>, cx: &mut App) {
     prefs::install(cx);
     super::connect::install(backend.connect(), cx);
+    super::cloud::install(backend.account(), backend.cloud_settings.clone(), cx);
 
     // Mail text sent to the assistant is scanned and codes are cut out.
     set_code_guard(
@@ -247,6 +248,7 @@ pub fn main_window_ready(window: WindowHandle<Shell>, cx: &mut App) {
     let focus = window.update(cx, |_, window, cx| {
         cx.observe_window_activation(window, |_, window, cx| {
             let event = if window.is_window_active() {
+                super::cloud::look(cx);
                 rumomail_core::syncpolicy::ActivityEvent::Focused
             } else {
                 rumomail_core::syncpolicy::ActivityEvent::Unfocused

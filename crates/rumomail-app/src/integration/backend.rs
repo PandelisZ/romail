@@ -678,6 +678,10 @@ pub struct Backend {
     pub learning: Arc<LearningStack>,
     /// Sorts new mail into channels.
     pub channels: Arc<ChannelSorter>,
+    /// The rumomail.com account (`None` in the demo).
+    pub cloud: Option<Arc<rumomail_cloud::worker::Worker>>,
+    /// The account's sync asking for the settings, answered on the UI thread.
+    pub cloud_settings: async_channel::Receiver<super::cloud::Request>,
     pub demo: Option<Arc<Demo>>,
     /// Which canvas `--demo` shows (ignored outside the demo).
     pub demo_canvas: DemoCanvas,
@@ -816,6 +820,21 @@ impl Backend {
             scanner.clone(),
         ));
         mcp.set_activity_sink(Some(learning.sink()));
+        let (settings, cloud_settings) = super::cloud::UiSettings::new();
+        let cloud = secret_stores.as_ref().map(|(_, secrets)| {
+            use rumomail_cloud::client::{Client, ENV_ORIGIN, origin};
+            let wanted = rumomail_core::config::env::var(ENV_ORIGIN);
+            Arc::new(rumomail_cloud::worker::Worker::new(
+                rumomail_cloud::device::Device {
+                    store: store.clone(),
+                    service: Arc::new(service.clone()),
+                    secrets: secrets.clone(),
+                    settings: Arc::new(settings),
+                    themes: shared.read().paths.themes_dir(),
+                },
+                Client::new(origin(wanted.as_deref()), secrets.clone()),
+            ))
+        });
         Ok(Backend {
             store,
             service,
@@ -825,6 +844,8 @@ impl Backend {
             mcp,
             learning,
             channels,
+            cloud,
+            cloud_settings,
             demo,
             demo_canvas: DemoCanvas::default(),
             canvas: parking_lot::Mutex::new(None),
@@ -868,6 +889,11 @@ impl Backend {
         self.channels
             .spawn()
             .map_err(|e| Error::Internal(format!("cannot start the channel sorter: {e}")))?;
+        if let Some(cloud) = &self.cloud {
+            cloud
+                .spawn()
+                .map_err(|e| Error::Internal(format!("cannot start the account sync: {e}")))?;
+        }
         // The listener first: the canvas agent's endpoint has to be known
         // before the engine's schedule can start a briefing.
         self.mcp.apply();
@@ -984,6 +1010,14 @@ impl Backend {
                 secrets: secrets.clone(),
             }),
             None => Arc::new(super::connect::Scripted::demo()),
+        }
+    }
+
+    /// The rumomail.com account, or in the demo something that acts like it.
+    pub fn account(&self) -> Arc<dyn rumomail_cloud::worker::Cloud> {
+        match &self.cloud {
+            Some(cloud) => cloud.clone(),
+            None => Arc::new(super::cloud::Scripted::demo()),
         }
     }
 
@@ -1119,6 +1153,9 @@ impl Backend {
         self.ai.reconfigure(&config.ai);
         self.learning.reconfigure();
         self.channels.retry();
+        if let Some(cloud) = &self.cloud {
+            rumomail_cloud::worker::Cloud::changed(cloud.as_ref());
+        }
         let canvas = self.canvas();
         if let Some(engine) = canvas.as_ref().and_then(CanvasHandle::engine)
             && let Err(error) =
@@ -1141,6 +1178,9 @@ impl Backend {
         self.mcp.stop();
         self.pipeline.stop();
         self.channels.stop();
+        if let Some(cloud) = &self.cloud {
+            cloud.stop();
+        }
         self.service.shutdown();
         if let Some(demo) = &self.demo {
             demo.mock.shutdown();

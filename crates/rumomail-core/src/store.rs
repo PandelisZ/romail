@@ -33,7 +33,7 @@
 use crate::account::SyncCursor;
 use crate::backend::{RemoteLabel, RemoteMessage, RemoteThread};
 use crate::cancel::CancelToken;
-use crate::channels::{Channel, ChannelExample, ChannelSpec, FiledBy};
+use crate::channels::{Channel, ChannelExample, ChannelSpec, FiledBy, Filing};
 use crate::contacts::{
     Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
 };
@@ -388,6 +388,43 @@ pub trait MailStore: Send + Sync + 'static {
     ) -> Result<Vec<ChangeSet>> {
         let _ = (threads, by);
         Err(Error::unimplemented("MailStore::file_threads"))
+    }
+
+    /// What the rumomail.com sync remembers, as opaque rows.
+    fn cloud_rows(&self) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+
+    /// Write rows of [`Self::cloud_rows`] (`None`: delete), all or none.
+    fn save_cloud_rows(&self, rows: &[(String, Option<String>)]) -> Result<()> {
+        let _ = rows;
+        Err(Error::unimplemented("MailStore::save_cloud_rows"))
+    }
+
+    /// Every filing of `account`, also of threads that are not cached.
+    fn channel_filings(&self, account: AccountId) -> Result<Vec<Filing>> {
+        let _ = account;
+        Ok(Vec::new())
+    }
+
+    /// Take over filings made on another computer, whoever filed the thread
+    /// here before. A channel that is gone is skipped.
+    fn put_channel_filings(&self, filings: &[Filing]) -> Result<Vec<ChangeSet>> {
+        let _ = filings;
+        Err(Error::unimplemented("MailStore::put_channel_filings"))
+    }
+
+    /// Every channel with its place, without counts.
+    fn channel_places(&self) -> Result<Vec<(ChannelSpec, u32)>> {
+        Ok(Vec::new())
+    }
+
+    /// Create the channel called `spec.name`, or give it this description
+    /// and place. Unlike [`Self::create_channel`] it brings no starter
+    /// channels, only `#general`.
+    fn put_channel(&self, spec: &ChannelSpec, position: u32) -> Result<()> {
+        let _ = (spec, position);
+        Err(Error::unimplemented("MailStore::put_channel"))
     }
 
     /// The channel of each thread that is filed.

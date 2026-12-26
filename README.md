@@ -65,6 +65,8 @@ RumoMail connects directly to Gmail, stores your app password in macOS Keychain 
 
 **AI is optional.** [Roder](https://roder.sh) powers summaries, draft replies and the [Canvas daily briefing](docs/GUIDE.md#the-canvas). These features can send mail content to your chosen model provider. Canvas can change mail and run shell commands without asking each time. Review [how Canvas works](docs/CANVAS.md) before enabling it. The separate [MCP server](docs/GUIDE.md#agents-mcp) is off by default.
 
+**An account is optional too.** Sign in under **Settings → Sync** on each computer and your mail accounts, settings, labels and channels are the same on all of them. Your mail and passwords are never synced: each computer asks for the password of a mail account once.
+
 ## Limitations
 
 - **Gmail compatibility.** Sign-in, sync, sending and search have automated coverage against local test servers. We haven’t verified those flows with a live Gmail account for 0.2.1.

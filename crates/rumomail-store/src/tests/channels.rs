@@ -1,6 +1,7 @@
 //! Channels: filing, listing and counts (`rumomail_core::channels`).
 
-use rumomail_core::channels::{Channel, ChannelSpec, FiledBy, STARTERS};
+use rumomail_core::channels::{Channel, ChannelSpec, FiledBy, Filing, GENERAL, STARTERS};
+use rumomail_core::syncpolicy::BackfillPolicy;
 
 use super::*;
 
@@ -189,4 +190,71 @@ fn filing_survives_a_resync_but_not_the_account() {
     s.delete_account(a).unwrap();
     assert_eq!(channel(&s, "receipts").threads_total, 0);
     assert!(s.channel_examples(5).unwrap().is_empty());
+}
+
+#[test]
+fn filings_from_another_computer_wait_for_their_mail() {
+    let s = store();
+    let a = account(&s, "a@x.com");
+    s.put_channel(&spec("garden"), 3).unwrap();
+    s.put_channel(&spec("garden"), 1).unwrap();
+    let places: Vec<_> = s
+        .channel_places()
+        .unwrap()
+        .into_iter()
+        .map(|(spec, at)| (spec.name, at))
+        .collect();
+    assert!(places.contains(&("garden".into(), 1)));
+    assert_eq!(places.len(), 2, "with {GENERAL}, without the starters");
+
+    let garden = channel(&s, "garden").id;
+    let filing = |thread: &str, channel| Filing {
+        thread: ThreadKey::new(a, thread),
+        channel,
+        by: FiledBy::User,
+        at: Timestamp(7),
+    };
+    apply(&s, a, vec![mail(a, "m1", "t1", T0, &["INBOX", "UNREAD"])]);
+    let changes = s
+        .put_channel_filings(&[
+            filing("t1", Some(garden)),
+            filing("later", Some(garden)),
+            filing("nowhere", Some(ChannelId(999))),
+        ])
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(channel(&s, "garden").threads_total, 1);
+    assert_eq!(s.channel_filings(a).unwrap().len(), 2);
+    // Other mail does not disturb the one that waits.
+    apply(&s, a, vec![mail(a, "m2", "t2", T0, &["INBOX"])]);
+    apply(&s, a, vec![mail(a, "m3", "later", T0 + 1, &["INBOX"])]);
+    assert_eq!(listed(&s, AccountScope::All, garden), ["later", "t1"]);
+
+    s.put_channel_filings(&[filing("t1", None)]).unwrap();
+    assert_eq!(listed(&s, AccountScope::All, garden), ["later"]);
+    assert_eq!(channel(&s, "garden").threads_total, 1);
+}
+
+#[test]
+fn mail_dropped_from_this_computer_only_stays_in_its_channel() {
+    let s = store();
+    let a = account(&s, "a@x.com");
+    s.ensure_starter_channels().unwrap();
+    let id = channel(&s, "newsletters").id;
+    apply(&s, a, vec![mail(a, "m1", "old", 1, &["INBOX"])]);
+    s.file_threads(&[(ThreadKey::new(a, "old"), id)], FiledBy::User)
+        .unwrap();
+    let day = 86_400_000;
+    s.prune_mailbox(a, BackfillPolicy::Months(1), Timestamp(400 * day))
+        .unwrap();
+    assert_eq!(listed(&s, AccountScope::All, id), [] as [&str; 0]);
+    assert_eq!(s.channel_filings(a).unwrap().len(), 1);
+    // Gone from the server is gone.
+    apply(&s, a, vec![mail(a, "m1", "old", 1, &["INBOX"])]);
+    let gone = RemoteBatch {
+        deleted_messages: vec![MessageId::new("m1")],
+        ..RemoteBatch::default()
+    };
+    s.apply_remote_batch(a, &gone).unwrap();
+    assert_eq!(s.channel_filings(a).unwrap(), []);
 }

@@ -43,6 +43,7 @@ pub mod prefs;
 pub mod rows;
 pub mod theme_builder;
 
+use crate::integration::cloud;
 use crate::keymap::{self, AddAccount, Cancel, Confirm, SelectNext, SelectPrev, display_keys};
 use crate::persist;
 use crate::state::{AppState, Mailbox, MailboxEvent};
@@ -157,6 +158,7 @@ pub fn default_mail_app_text(cx: &App) -> String {
 pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
     Theme::set_mode(mode, cx);
     persist::update(cx, |state| state.theme = Some(mode.as_config().to_owned()));
+    prefs::update_config(cx, |config| config.ui.theme = mode.as_config().to_owned());
     cx.refresh_windows();
 }
 
@@ -221,6 +223,8 @@ pub enum Page {
     #[default]
     General,
     Accounts,
+    /// The rumomail.com account: the same on every computer.
+    Sync,
     /// The order of the sidebar's entries and which are hidden.
     Sidebar,
     Labels,
@@ -236,9 +240,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 11] = [
+    pub const ALL: [Page; 12] = [
         Page::General,
         Page::Accounts,
+        Page::Sync,
         Page::Sidebar,
         Page::Labels,
         Page::Rules,
@@ -254,6 +259,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Accounts => "Accounts",
+            Page::Sync => "Sync",
             Page::Sidebar => "Sidebar",
             Page::Labels => "Labels",
             Page::Rules => "Rules",
@@ -270,6 +276,7 @@ impl Page {
         match self {
             Page::General => IconName::Settings,
             Page::Accounts => IconName::User,
+            Page::Sync => IconName::Refresh,
             Page::Sidebar => IconName::Sidebar,
             Page::Labels => IconName::Tag,
             Page::Rules => IconName::Layers,
@@ -1446,6 +1453,18 @@ impl Settings {
             (R::GoogleClientSecret, V::Text(value)) => self.config(cx, |c| {
                 c.google.client_secret = Some(value.trim().to_owned()).filter(|v| !v.is_empty());
             }),
+
+            // ---- rumomail.com ----
+            (R::SyncSignIn, V::Press) => cloud::sign_in(cx),
+            (R::SyncCancel, V::Press) => cloud::cancel(cx),
+            (R::SyncNow, V::Press) => cloud::sync_now(cx),
+            (R::SyncManage, V::Press) => cx.open_url(&cloud::get(cx).account_url()),
+            (R::SyncSignOut, V::Press) => {
+                if self.confirmed(&R::SyncSignOut, cx) {
+                    self.cursor = None;
+                    cloud::sign_out(cx);
+                }
+            }
 
             // ---- labels ----
             (R::LabelsAccount, V::Index(i)) => {

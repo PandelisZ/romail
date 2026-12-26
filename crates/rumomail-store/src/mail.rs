@@ -286,6 +286,14 @@ pub(crate) fn prune_step(
         victims
     };
     let more = victims.len() >= PRUNE_BATCH;
+    // Mail that is only dropped from this computer stays in its channel: the
+    // user's other computers may keep it.
+    let gone: std::collections::HashSet<&str> = victims.iter().map(String::as_str).collect();
+    let mut filings = Vec::new();
+    if !gone.is_empty() {
+        filings = crate::channels::channel_filings(conn, account)?;
+        filings.retain(|f| gone.contains(f.thread.thread_id.as_str()));
+    }
     let mut tracker = Tracker::new(account);
     for thread in &victims {
         for (rowid, _) in crate::write::thread_message_ids(conn, account, thread)? {
@@ -293,7 +301,9 @@ pub(crate) fn prune_step(
         }
         tracker.touch(thread);
     }
-    Ok((tracker.finish(conn)?, more))
+    let changes = tracker.finish(conn)?;
+    crate::channels::put_channel_filings(conn, &filings)?;
+    Ok((changes, more))
 }
 
 /// After a prune removed threads: make the backfill bookkeeping describe

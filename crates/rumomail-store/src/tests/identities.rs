@@ -238,7 +238,7 @@ fn upgrading_a_v10_database_adds_identities_and_delivered_to() {
     }
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, 14);
     // Old mail reads back without envelope recipients.
     let old = s.get_message(a, &MessageId::new("r1")).unwrap().unwrap();
     assert!(old.delivered_to.is_empty());

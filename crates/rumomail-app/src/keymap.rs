@@ -145,6 +145,8 @@ actions!(
         ManageSharedLabels,
         NewSharedLabel,
         EditAccountTag,
+        /// The rumomail.com account: sign in, or its settings.
+        SyncSettings,
         // ---- MCP server, notifications, one-time codes ----
         OpenMcpSettings,
         CopyMcpToken,
@@ -1004,6 +1006,13 @@ pub fn palette_commands() -> Vec<Shortcut> {
             None,
             CustomizeSidebar,
             "Customise sidebar…",
+            Application
+        ),
+        shortcut!(
+            "",
+            None,
+            SyncSettings,
+            "Sync with your other computers…",
             Application
         ),
         shortcut!("", None, MailToKeep, "How much mail to keep…", Application),

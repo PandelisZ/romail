@@ -1429,6 +1429,29 @@ impl AddAccountFlow {
                     .label(password_label)
                     .invalid(warning.is_some()),
             );
+        // The servers may have come from another computer: say who gets the
+        // password.
+        if updating && !self.advanced && provider == MailProvider::Other {
+            let (imap, smtp) = (
+                self.servers.imap_host.read(cx),
+                self.servers.smtp_host.read(cx),
+            );
+            let (imap, smtp) = (imap.text().trim(), smtp.text().trim());
+            let servers = if imap == smtp {
+                imap.to_owned()
+            } else {
+                format!("{imap} and {smtp}")
+            };
+            form = form.child(
+                div()
+                    .text_size(text::SM)
+                    .text_color(theme.text_muted)
+                    .child(a11y::text(
+                        "add-account-servers",
+                        format!("The password is sent to {servers}. Change them under Advanced."),
+                    )),
+            );
+        }
         if self.auth == AuthMethod::XOAuth2 {
             form = form.child(
                 div()

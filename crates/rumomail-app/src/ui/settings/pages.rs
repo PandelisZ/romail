@@ -6,6 +6,7 @@ use super::rows::{Row, RowId, TextKind, ThemeOption};
 use super::{Page, Settings};
 use crate::brand::Illustration;
 use crate::format;
+use crate::integration::cloud;
 use crate::keymap::display_keys;
 use crate::state::AppState;
 use crate::theme::{Theme, ThemeMode};
@@ -61,6 +62,15 @@ pub fn label_swatches(current: Option<&str>) -> (Vec<Option<String>>, Option<usi
         }
     };
     (colors, selected)
+}
+
+/// "just now", "4 min ago", "2 h ago".
+fn ago(at: Timestamp, now: Timestamp) -> String {
+    match (now.0 - at.0).max(0) / 60_000 {
+        0 => "just now".to_owned(),
+        minutes @ 1..60 => format!("{minutes} min ago"),
+        minutes => format!("{} h ago", minutes / 60),
+    }
 }
 
 /// One line describing an account's sync worker.
@@ -150,6 +160,7 @@ impl Settings {
         match self.page {
             Page::General => self.general_rows(cx),
             Page::Accounts => self.account_rows(cx),
+            Page::Sync => self.sync_rows(cx),
             Page::Sidebar => self.sidebar_rows(cx),
             Page::Labels => self.label_rows(cx),
             Page::Rules => self.rules_rows(cx),
@@ -160,6 +171,66 @@ impl Settings {
             Page::Shortcuts => self.shortcut_rows(),
             Page::Data => self.data_rows(cx),
         }
+    }
+
+    fn sync_rows(&self, cx: &App) -> Vec<Row> {
+        let status = cloud::status(cx);
+        let mut rows = vec![
+            Row::header("RumoMail account"),
+            Row::note(
+                "Sign in on each computer and your mail accounts, settings, labels and channels \
+                 are the same on all of them. It is optional: RumoMail works without it.",
+            ),
+        ];
+        if cloud::signing_in(cx) {
+            rows.push(Row::info("Signing in", "Go on in your browser"));
+            rows.push(Row::button(RowId::SyncCancel, "Cancel"));
+        } else if let Some(email) = &status.email {
+            rows.push(Row::info("Signed in as", email.clone()));
+            let state = match (&status.problem, status.synced_at) {
+                (Some(problem), _) => problem.clone(),
+                (None, _) if status.syncing => "Syncing…".to_owned(),
+                (None, Some(at)) => format!("Synced {}", ago(at, Timestamp::now())),
+                (None, None) => "Not synced yet".to_owned(),
+            };
+            rows.push(Row::info("Status", state));
+            rows.push(if status.sign_in_again {
+                Row::button(RowId::SyncSignIn, "Sign in again…")
+            } else {
+                Row::button(RowId::SyncNow, "Sync now")
+            });
+            rows.push(
+                Row::button(RowId::SyncManage, "Manage account…")
+                    .help("Your computers and everything that is synced, on rumomail.com."),
+            );
+            rows.push(
+                Row::danger(
+                    RowId::SyncSignOut,
+                    if self.confirm == Some(RowId::SyncSignOut) {
+                        "Press again to sign out"
+                    } else {
+                        "Sign out…"
+                    },
+                )
+                .help("Everything stays on this computer. It only stops syncing."),
+            );
+        } else {
+            rows.push(
+                Row::button(RowId::SyncSignIn, "Sign in…")
+                    .help("Opens rumomail.com in your browser. A new address gets an account."),
+            );
+        }
+        rows.push(Row::header("What is synced"));
+        rows.push(Row::info(
+            "Synced",
+            "Accounts, settings, themes, labels, channels",
+        ));
+        rows.push(Row::info("Never synced", "Mail and passwords"));
+        rows.push(Row::note(
+            "Each computer asks for the password of a mail account once. For a conversation in a \
+             channel only its number and the channel are synced, not who wrote or what about.",
+        ));
+        rows
     }
 
     fn general_rows(&self, cx: &App) -> Vec<Row> {
@@ -826,9 +897,15 @@ impl Settings {
                     Row::danger(
                         RowId::AccountRemove(id),
                         if self.confirm == Some(RowId::AccountRemove(id)) {
+                            let everywhere = cloud::status(cx).email.is_some();
                             format!(
-                                "Press again to remove {} and its cached mail",
-                                account.email
+                                "Press again to remove {} {}",
+                                account.email,
+                                if everywhere {
+                                    "here and on your other computers"
+                                } else {
+                                    "and its cached mail"
+                                }
                             )
                         } else {
                             "Remove account…".to_owned()

@@ -1,0 +1,29 @@
+[package]
+name = "rumomail-cloud"
+description = "The optional rumomail.com account: sign-in, and accounts, settings and labelling on every computer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The computer's name, for the list of devices. Already in the lock file.
+gethostname = "1.1"
+rumomail-core.workspace = true
+# The loopback listener, PKCE and the HTTP layer its Google sign-in uses.
+rumomail-gmail.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+rumomail-store.workspace = true
+rumomail-gmail = { workspace = true, features = ["mock"] }
+tempfile.workspace = true

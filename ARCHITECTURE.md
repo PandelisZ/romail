@@ -2416,7 +2416,8 @@ overlays and menu items.
 ### 21.8 Channels
 
 The Inbox sorted into rooms (`#general`, `#newsletters`, the user's own).
-Local to this Mac: filing writes no Gmail label and moves no mail.
+Filing writes no Gmail label and moves no mail. It reaches other computers
+only through the RumoMail account (21.9).
 
 - **Membership.** `channel_threads` (store v12) says where a conversation is
   filed, one channel at most; a channel *lists* the filed conversations that
@@ -2443,6 +2444,38 @@ Local to this Mac: filing writes no Gmail label and moves no mail.
   and it is an example for the mail that follows.
 - **Opt-in** (`[channels] enabled`), because sorting sends mail headers and
   snippets to the model provider. `--demo` sorts with a local stand-in.
+
+### 21.9 The RumoMail account and sync
+
+Optional. Someone signed in at rumomail.com has the same mail accounts,
+settings, themes, labels, shared labels, channels and filings on every
+computer. Mail, passwords and tokens never leave a computer. The service's
+contract is `docs/API.md` in its own repository.
+
+- **`rumomail-cloud`** (no GPUI) has the engine, the client and the worker.
+  `integration::cloud` connects it to the UI; `Settings > Sync` and the
+  introduction show it.
+- **Merging** (`engine`, `merge`). Level-triggered: each round reads what is
+  here, pulls, merges and pushes. Per item the store keeps the server's
+  revision and data and the `base`, what was here then (`cloud_items`, store
+  v14); the edits made here are the difference between `base` and now. They
+  win over the server field by field. The first time two computers meet, the
+  server wins and what only this one has is added. Fields a newer version
+  wrote are kept, and items that can't be applied here wait.
+- **Names, not ids.** Account ids and label ids differ between computers, so
+  everything goes by address and name. Filings are split over 64 items per
+  account, so that filing one conversation doesn't send all of them.
+- **Never move a password.** A synced server is taken only for an account that
+  isn't signed in here, and any password stored for it is deleted first. A
+  known provider must have that provider's own hosts. The password form names
+  the servers of any other.
+- **An account from another computer** arrives signed out and asks for its
+  password once. One removed elsewhere is removed here when nothing is unsent.
+- **When.** At start, two seconds after a change, when the window comes to the
+  front, every two minutes, and 30 seconds to 30 minutes after a failure.
+- **Testing.** `RUMOMAIL_ACCOUNT_URL=http://localhost:5173` points a build at a
+  local service, and nothing else; `live_two_computers_and_the_platform` runs
+  two computers against it.
 
 ## 22. Ownership for round 4
 

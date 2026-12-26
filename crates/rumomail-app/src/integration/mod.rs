@@ -5,6 +5,8 @@
 //!   engine + platform pipeline + MCP server, for real accounts and for
 //!   `--demo` (in-process mock Gmail server).
 //! * [`channels`] the thread that sorts new mail into channels.
+//! * [`cloud`]    the optional rumomail.com account: signing in, and the
+//!   settings that sync.
 //! * [`drafts`]   continuing a Gmail draft written in another client.
 //! * [`learning`] the activity log, the heartbeat, suggestions and learned
 //!   rules (`rumomail-learn`) on the backend's store and service.
@@ -23,6 +25,7 @@ pub mod avatars;
 pub mod backend;
 pub mod canvas;
 pub mod channels;
+pub mod cloud;
 pub mod connect;
 pub mod drafts;
 pub mod learning;

@@ -2235,7 +2235,7 @@ fn a_v4_database_is_upgraded_with_its_mail_search_index_and_snippets() {
 
     let s = SqliteStore::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, 14);
     // Mail, order, outbox and labels are untouched.
     assert_eq!(listed(&s, a, "INBOX"), inbox_before);
     assert_eq!(s.list_mutations(AccountScope::All).unwrap().len(), 1);

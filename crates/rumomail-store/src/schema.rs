@@ -538,3 +538,15 @@ CREATE TABLE IF NOT EXISTS channel_threads (
 CREATE INDEX IF NOT EXISTS channel_threads_channel
     ON channel_threads (channel_id, by_user, filed_at);
 ";
+
+/// v14: what the rumomail.com sync knows about each item
+/// (`rumomail_cloud::engine::State`). In this database, because losing the
+/// accounts without this would look like deleting them.
+///
+/// Idempotent (a test may rewind `user_version`).
+pub(crate) const V14_CLOUD: &str = "
+CREATE TABLE IF NOT EXISTS cloud_items (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+";

@@ -87,6 +87,17 @@ pub enum FiledBy {
     Sorter,
 }
 
+/// A conversation in a channel, as it goes to the user's other computers.
+/// The conversation need not be in the cache here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filing {
+    pub thread: ThreadKey,
+    /// `None` takes it out of its channel.
+    pub channel: Option<ChannelId>,
+    pub by: FiledBy,
+    pub at: Timestamp,
+}
+
 /// A conversation the user filed: what the sorter learns from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelExample {

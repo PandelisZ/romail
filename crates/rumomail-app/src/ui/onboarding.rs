@@ -16,6 +16,7 @@
 //! Entry point: [`Onboarding::new`].
 
 use crate::brand;
+use crate::integration::cloud;
 use crate::keymap::{self, AddAccount, context, display_keys};
 use crate::state::AppState;
 use crate::theme::{Theme, radius, space, text};
@@ -82,8 +83,8 @@ impl Step {
             Step::Keyboard => "Go on, try these three on this little inbox.",
             Step::Connect => {
                 "Your address and an app password are all it takes. RumoMail keeps the password \
-                 in your system's keychain and talks to your mail server over an encrypted \
-                 connection. The next screen shows where to get one."
+                 in your system's keychain; the next screen shows where to get one. Already use \
+                 RumoMail on another computer? Sign in and bring your setup along."
             }
         }
     }
@@ -358,7 +359,38 @@ impl Onboarding {
                 cx.notify();
                 true
             }
-            Step::Welcome | Step::Connect => false,
+            // `s` signs in to RumoMail, `escape` stops waiting for it.
+            Step::Connect => match key {
+                "s" => {
+                    cloud::sign_in(cx);
+                    true
+                }
+                "escape" if cloud::signing_in(cx) => {
+                    cloud::cancel(cx);
+                    true
+                }
+                _ => false,
+            },
+            Step::Welcome => false,
+        }
+    }
+
+    /// The text of the page, which follows the RumoMail account on the last.
+    fn body(&self, cx: &App) -> String {
+        if self.step != Step::Connect {
+            return self.step.body().to_owned();
+        }
+        if cloud::signing_in(cx) {
+            return "Go on in your browser. Your mail accounts, settings, labels and channels \
+                    come from your other computer; each account then needs its password once."
+                .to_owned();
+        }
+        match cloud::status(cx).email {
+            Some(email) => format!(
+                "You are signed in as {email}. Mail accounts from your other computers show up \
+                 here; if there are none yet, add your first one."
+            ),
+            None => self.step.body().to_owned(),
         }
     }
 }
@@ -388,7 +420,12 @@ fn layout(step: Step, height: f32) -> (envelope::Pose, f32) {
 }
 
 impl Onboarding {
-    fn render_text(&self, arrive: &dyn Fn(usize) -> (f32, f32), theme: &Theme) -> [AnyElement; 2] {
+    fn render_text(
+        &self,
+        arrive: &dyn Fn(usize) -> (f32, f32),
+        theme: &Theme,
+        cx: &App,
+    ) -> [AnyElement; 2] {
         let step = self.step;
         let (title, title_x) = arrive(0);
         let (body, body_x) = arrive(1);
@@ -414,7 +451,7 @@ impl Onboarding {
                 .text_size(text::BODY)
                 .line_height(px(20.))
                 .text_color(theme.text_muted)
-                .child(a11y::text("onboarding-body", step.body()))
+                .child(a11y::text("onboarding-body", self.body(cx)))
                 .into_any_element(),
         ]
     }
@@ -501,7 +538,7 @@ impl Onboarding {
                 .child(el)
                 .into_any_element()
         };
-        let [title, body] = self.render_text(&arrive, theme);
+        let [title, body] = self.render_text(&arrive, theme, cx);
         match self.step {
             Step::Welcome | Step::Connect => vec![title, body],
             Step::Assistant => {
@@ -659,6 +696,25 @@ impl Onboarding {
                                         this.go(Step::Connect, window, cx);
                                     })),
                             )
+                        })
+                        .when(self.step == Step::Connect, |el| {
+                            if cloud::signing_in(cx) {
+                                el.child(
+                                    Button::new("onboarding-sync-stop", "Stop waiting")
+                                        .ghost()
+                                        .key(display_keys("escape"))
+                                        .on_click(cx.listener(|_, _, _, cx| cloud::cancel(cx))),
+                                )
+                            } else if cloud::status(cx).email.is_none() {
+                                el.child(
+                                    Button::new("onboarding-sync", "Sign in to RumoMail")
+                                        .ghost()
+                                        .key(display_keys("s"))
+                                        .on_click(cx.listener(|_, _, _, cx| cloud::sign_in(cx))),
+                                )
+                            } else {
+                                el
+                            }
                         })
                         .when(choosing && !busy, |el| {
                             el.child(

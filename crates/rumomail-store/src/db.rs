@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// Bump when adding a migration to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// One schema step: SQL, then an optional Rust half for work SQL cannot
 /// express, both inside the same transaction.
@@ -67,6 +67,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         sql: "",
         then: Some(v13_channel_notes),
     },
+    // v14: what the rumomail.com sync knows.
+    sql(crate::schema::V14_CLOUD),
 ];
 
 /// v13: `channels.learned` (the note) and `learned_upto` (the newest filing by

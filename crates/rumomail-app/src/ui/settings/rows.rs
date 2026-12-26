@@ -99,6 +99,13 @@ pub enum RowId {
     AllAccounts,
     GoogleClientId,
     GoogleClientSecret,
+    // ---- rumomail.com ----
+    SyncSignIn,
+    SyncCancel,
+    SyncNow,
+    /// Devices and synced data, on the website.
+    SyncManage,
+    SyncSignOut,
     // ---- labels ----
     LabelsAccount,
     NewLabel,

@@ -4,7 +4,7 @@
 use rumomail_core::Result;
 use rumomail_core::backend::RemoteLabel;
 use rumomail_core::cancel::CancelToken;
-use rumomail_core::channels::{Channel, ChannelExample, ChannelSpec, FiledBy};
+use rumomail_core::channels::{Channel, ChannelExample, ChannelSpec, FiledBy, Filing};
 use rumomail_core::contacts::{
     Contact, ContactAttachment, ContactMeta, ContactQuery, ContactStats, CrmEntry, PersonContext,
 };
@@ -181,6 +181,49 @@ impl MailStore for SqliteStore {
         by: FiledBy,
     ) -> Result<Vec<ChangeSet>> {
         self.write(|c| channels::file_threads(c, threads, by))
+    }
+
+    fn cloud_rows(&self) -> Result<Vec<(String, String)>> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached("SELECT key, value FROM cloud_items")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn save_cloud_rows(&self, rows: &[(String, Option<String>)]) -> Result<()> {
+        self.write(|c| {
+            for (key, value) in rows {
+                match value {
+                    Some(value) => c
+                        .prepare_cached(
+                            "INSERT INTO cloud_items (key, value) VALUES (?1, ?2)
+                             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                        )?
+                        .execute([key, value])?,
+                    None => c
+                        .prepare_cached("DELETE FROM cloud_items WHERE key = ?1")?
+                        .execute([key])?,
+                };
+            }
+            Ok(())
+        })
+    }
+
+    fn channel_filings(&self, account: AccountId) -> Result<Vec<Filing>> {
+        self.read(|c| channels::channel_filings(c, account))
+    }
+
+    fn put_channel_filings(&self, filings: &[Filing]) -> Result<Vec<ChangeSet>> {
+        self.write(|c| channels::put_channel_filings(c, filings))
+    }
+
+    fn channel_places(&self) -> Result<Vec<(ChannelSpec, u32)>> {
+        self.read(channels::channel_places)
+    }
+
+    fn put_channel(&self, spec: &ChannelSpec, position: u32) -> Result<()> {
+        self.write(|c| channels::put_channel(c, spec, position))
     }
 
     fn channels_of(&self, threads: &[ThreadKey]) -> Result<Vec<(ThreadKey, ChannelId)>> {

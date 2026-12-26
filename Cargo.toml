@@ -9,6 +9,7 @@ members = [
     "crates/rumomail-mcp",
     "crates/rumomail-platform",
     "crates/rumomail-canvas",
+    "crates/rumomail-cloud",
     "crates/rumomail-learn",
     "crates/rumomail-avatars",
     "crates/rumomail-html",
@@ -41,6 +42,8 @@ rumomail-avatars = { path = "crates/rumomail-avatars" }
 rumomail-html = { path = "crates/rumomail-html" }
 # The activity log, the heartbeat and what RumoMail learns from them.
 rumomail-learn = { path = "crates/rumomail-learn" }
+# The optional rumomail.com account: sign-in and sync between computers.
+rumomail-cloud = { path = "crates/rumomail-cloud" }
 
 # ---- UI ---------------------------------------------------------------------
 # GPUI is pinned to ONE exact rev. Bump both lines together, then re-verify the
