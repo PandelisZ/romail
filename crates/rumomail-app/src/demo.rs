@@ -143,11 +143,13 @@ impl DemoProvider {
     /// third, smaller account gets a quarter). Deterministic apart from
     /// timestamps, which are relative to now.
     pub fn with_size(threads_per_account: usize) -> Self {
+        Self::with_size_at(threads_per_account, Timestamp::now())
+    }
+
+    /// [`Self::with_size`], with timestamps relative to `now`.
+    pub fn with_size_at(threads_per_account: usize, now: Timestamp) -> Self {
         let provider = Self::empty();
-        {
-            let mut data = provider.inner.data.lock();
-            seed(&mut data, threads_per_account, Timestamp::now());
-        }
+        seed(&mut provider.inner.data.lock(), threads_per_account, now);
         provider
     }
 

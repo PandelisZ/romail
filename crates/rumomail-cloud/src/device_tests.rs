@@ -563,6 +563,151 @@ fn signing_out_keeps_everything_and_another_user_starts_afresh() {
     assert!(theirs.get(&Key::new(Collection::Account, ADA)).is_some());
 }
 
+/// A Keychain that notes whose sync state is here when a sign-in is kept.
+struct Watched {
+    secrets: MemorySecretStore,
+    store: Arc<SqliteStore>,
+    seen: Mutex<Vec<(String, usize)>>,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl SecretStore for Watched {
+    fn get(&self, name: &str) -> Result<Option<String>> {
+        self.secrets.get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<()> {
+        let user = self.store.get_setting("cloud.user")?.unwrap_or_default();
+        let user: Value = serde_json::from_str(&user).unwrap_or_default();
+        let user = user["id"].as_str().unwrap_or("nobody").to_owned();
+        let rows = self.store.cloud_rows()?.len();
+        self.seen.lock().push((user, rows));
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(rumomail_core::Error::internal("the Keychain is locked"));
+        }
+        self.secrets.set(name, value)
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        self.secrets.delete(name)
+    }
+}
+
+/// The sign-in part of the platform. Whoever's name is the code signs in.
+fn sign_in_server() -> String {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let (mut head, mut length) = (Vec::new(), 0);
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                let line = line.trim_end().to_owned();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push(line);
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            let answer = if head[0].starts_with("POST /oauth/token") {
+                let (_, user) = url::form_urlencoded::parse(&body)
+                    .find(|(name, _)| name == "code")
+                    .unwrap();
+                json!({ "access_token": *user, "refresh_token": *user, "expires_in": 3600 })
+            } else {
+                assert!(head[0].starts_with("GET /v1/me"), "{}", head[0]);
+                let user = head
+                    .iter()
+                    .find(|line| line.to_lowercase().starts_with("authorization:"))
+                    .and_then(|line| line.rsplit(' ').next())
+                    .unwrap();
+                json!({ "id": user, "email": format!("{user}@example.org") })
+            }
+            .to_string();
+            write!(
+                stream.get_mut(),
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        }
+    });
+    origin
+}
+
+#[test]
+fn a_sign_in_never_meets_the_sync_state_of_somebody_else() {
+    use crate::client::Client;
+    use crate::worker::{Cloud as _, Worker};
+    use rumomail_core::CancelToken;
+    use std::sync::atomic::Ordering;
+    let a = Computer::new();
+    a.add_account(ADA, Connection::default());
+    let store = a.store.clone();
+    let secrets = Arc::new(Watched {
+        secrets: MemorySecretStore::default(),
+        store: store.clone(),
+        seen: Mutex::default(),
+        broken: false.into(),
+    });
+    let worker = Worker::new(a.device, Client::new(sign_in_server(), secrets.clone()));
+    let sign_in = |user: &str| {
+        // The browser: it goes straight back to the app.
+        let open = |page: &str| {
+            let page = url::Url::parse(page).unwrap();
+            let of = |name: &str| {
+                let mut pairs = page.query_pairs();
+                pairs.find(|(n, _)| n == name).unwrap().1.into_owned()
+            };
+            let mut back = url::Url::parse(&of("redirect_uri")).unwrap();
+            back.query_pairs_mut()
+                .append_pair("code", user)
+                .append_pair("state", &of("state"));
+            std::thread::spawn(move || {
+                use std::io::{Read as _, Write as _};
+                let at = back.socket_addrs(|| None).unwrap();
+                let mut stream = std::net::TcpStream::connect(&*at).unwrap();
+                let path = &back[url::Position::BeforePath..];
+                write!(stream, "GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n").unwrap();
+                let _ = stream.read_to_end(&mut Vec::new());
+            });
+        };
+        worker.sign_in(&open, &CancelToken::new())
+    };
+    let seen = || std::mem::take(&mut *secrets.seen.lock());
+
+    assert_eq!(sign_in("ada").unwrap(), "ada@example.org");
+    assert_eq!(seen(), [("ada".to_owned(), 0)]);
+    worker.sync_with(&Server::default()).unwrap();
+    let rows = store.cloud_rows().unwrap().len();
+    assert!(rows > 0);
+
+    // The same user goes on where they were.
+    sign_in("ada").unwrap();
+    assert_eq!(seen(), [("ada".to_owned(), rows)]);
+
+    // Somebody else starts afresh, before their sign-in is kept.
+    sign_in("bob").unwrap();
+    assert_eq!(seen(), [("bob".to_owned(), 0)]);
+    let theirs = Server::default();
+    worker.sync_with(&theirs).unwrap();
+    assert!(theirs.get(&Key::new(Collection::Account, ADA)).is_some());
+
+    // One that cannot be kept leaves nobody's tokens behind.
+    secrets.broken.store(true, Ordering::SeqCst);
+    assert!(sign_in("eve").is_err());
+    assert_eq!(seen(), [("eve".to_owned(), 0)]);
+    assert_eq!(secrets.get("rumomail-account").unwrap(), None);
+    assert_eq!(store.cloud_rows().unwrap(), []);
+}
+
 #[test]
 fn a_waiting_shared_label_does_not_keep_announcing_itself() {
     let (server, a, b) = (Server::default(), Computer::new(), Computer::new());

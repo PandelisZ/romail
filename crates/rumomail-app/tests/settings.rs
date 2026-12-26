@@ -22,7 +22,7 @@ use rumomail_app::ui::settings::prefs::{self, Density, McpHooks};
 use rumomail_app::ui::settings::rows::{Control, Row, RowId};
 use rumomail_app::ui::settings::{Page, Settings};
 use rumomail_app::ui::shell::{OverlayKind, Shell};
-use rumomail_cloud::settings::PREFERENCES;
+use rumomail_cloud::settings::{PREFERENCES, Settings as _};
 use rumomail_cloud::worker::Status;
 use rumomail_core::config::AppConfig;
 use rumomail_core::mcp::ActionPolicy;
@@ -2701,6 +2701,53 @@ fn settings_from_another_computer_show_at_once(cx: &mut TestAppContext) {
         assert!(cloud::write_settings(&new, &was, cx).unwrap().is_empty());
         assert_eq!(cloud::read_settings(cx).unwrap()["ui"]["theme"], "dark");
     });
+}
+
+#[gpui::test]
+fn the_sync_hears_of_settings_only_once_they_are_saved(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing can be saved in a folder that is a file.
+    let data_dir = dir.path().join("data");
+    std::fs::write(&data_dir, "").unwrap();
+    let (_shell, _provider, cx) = open_shell_with(DemoProvider::with_size(5), cx, |config| {
+        config.demo = false;
+        config.paths.data_dir = data_dir.clone();
+    });
+    let (settings, requests) = cloud::UiSettings::new();
+    cx.update(|_, cx| cloud::install(Arc::new(cloud::Scripted::default()), requests, cx));
+    let settings = Arc::new(settings);
+    let was = cx.update(|_, cx| cloud::read_settings(cx)).unwrap();
+    let mut new = was.clone();
+    new.get_mut("ui").unwrap()["font_size"] = 17.into();
+
+    // The sync asks from a thread of its own.
+    let write = {
+        let (settings, new) = (settings.clone(), new.clone());
+        std::thread::spawn(move || settings.write(&new, &was))
+    };
+    assert!(answer(write, cx).is_err(), "it was not saved");
+    let read = {
+        let settings = settings.clone();
+        std::thread::spawn(move || settings.read())
+    };
+    assert!(answer(read, cx).is_err(), "it is still not saved");
+
+    // Once it can be, asking again saves it.
+    std::fs::remove_file(&data_dir).unwrap();
+    let read = std::thread::spawn(move || settings.read());
+    assert_eq!(answer(read, cx).unwrap()["ui"], new["ui"]);
+    let text = std::fs::read_to_string(data_dir.join("config.toml")).unwrap();
+    assert!(text.contains("font_size = 17"), "{text}");
+}
+
+/// What `asking` hears from the UI thread, which runs meanwhile.
+fn answer<T>(asking: std::thread::JoinHandle<T>, cx: &mut VisualTestContext) -> T {
+    while !asking.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    asking.join().unwrap()
 }
 
 #[gpui::test]
