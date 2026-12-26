@@ -2453,6 +2453,9 @@ impl Render for Shell {
                     None => this.open_settings_page(SettingsPage::Accounts, window, cx),
                 }
             }))
+            .on_action(cx.listener(|this, _: &km::SyncSettings, window, cx| {
+                this.open_settings_page(SettingsPage::Sync, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &km::OpenMcpSettings, window, cx| {
                 this.open_settings_page(SettingsPage::Agents, window, cx);
             }))

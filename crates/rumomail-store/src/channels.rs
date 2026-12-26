@@ -7,7 +7,8 @@
 
 use rumomail_core::Error;
 use rumomail_core::channels::{
-    Channel, ChannelExample, ChannelSpec, DESCRIPTION_MAX_CHARS, FiledBy, STARTERS, normalize_name,
+    Channel, ChannelExample, ChannelSpec, DESCRIPTION_MAX_CHARS, FiledBy, Filing, GENERAL,
+    STARTERS, normalize_name,
 };
 use rumomail_core::ids::{AccountId, ChannelId, ThreadId, ThreadKey};
 use rumomail_core::model::system_labels;
@@ -222,6 +223,97 @@ pub(crate) fn file_threads(
         }
     }
     recompute(conn, touched)
+}
+
+pub(crate) fn channel_filings(conn: &Connection, account: AccountId) -> R<Vec<Filing>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT account_id, thread_id, channel_id, by_user, filed_at FROM channel_threads
+         WHERE account_id = ?1",
+    )?;
+    let rows = stmt.query_map([account.0], |r| {
+        Ok(Filing {
+            thread: key_at(r)?,
+            channel: Some(ChannelId(r.get(2)?)),
+            by: if r.get(3)? {
+                FiledBy::User
+            } else {
+                FiledBy::Sorter
+            },
+            at: Timestamp(r.get(4)?),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn put_channel_filings(conn: &Connection, filings: &[Filing]) -> R<Vec<ChangeSet>> {
+    let mut touched: BTreeMap<AccountId, Vec<String>> = BTreeMap::new();
+    for filing in filings {
+        let account = filing.thread.account_id;
+        let thread = filing.thread.thread_id.as_str();
+        match filing.channel {
+            Some(channel) => conn
+                .prepare_cached(
+                    "INSERT INTO channel_threads (account_id, thread_id, channel_id, by_user, filed_at)
+                     SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM channels WHERE id = ?3)
+                     ON CONFLICT (account_id, thread_id) DO UPDATE SET
+                         channel_id = excluded.channel_id, by_user = excluded.by_user,
+                         filed_at = excluded.filed_at",
+                )?
+                .execute(params![
+                    account.0,
+                    thread,
+                    channel.0,
+                    filing.by == FiledBy::User,
+                    filing.at.0
+                ])?,
+            None => conn
+                .prepare_cached(
+                    "DELETE FROM channel_threads WHERE account_id = ?1 AND thread_id = ?2",
+                )?
+                .execute(params![account.0, thread])?,
+        };
+        // Recomputing a thread that is not cached would forget its filing;
+        // it is listed in the channel when its mail arrives.
+        let cached = conn
+            .prepare_cached("SELECT 1 FROM threads WHERE account_id = ?1 AND id = ?2")?
+            .exists(params![account.0, thread])?;
+        if cached {
+            touched.entry(account).or_default().push(thread.to_owned());
+        }
+    }
+    recompute(conn, touched)
+}
+
+pub(crate) fn channel_places(conn: &Connection) -> R<Vec<(ChannelSpec, u32)>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT name, description, position FROM channels ORDER BY position, id")?;
+    let rows = stmt.query_map([], |r| {
+        let name = r.get(0)?;
+        let description = r.get(1)?;
+        Ok((ChannelSpec { name, description }, r.get(2)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn put_channel(conn: &Connection, spec: &ChannelSpec, position: u32) -> R<()> {
+    let own: Option<i64> = conn
+        .prepare_cached("SELECT id FROM channels WHERE name = ?1")?
+        .query_row([&spec.name], |r| r.get(0))
+        .optional()?;
+    let (name, description) = checked(conn, spec, own.map(ChannelId))?;
+    let id = match own {
+        Some(id) => ChannelId(id),
+        None => insert(conn, &name, &description, name == GENERAL)?,
+    };
+    conn.prepare_cached("UPDATE channels SET description = ?2, position = ?3 WHERE id = ?1")?
+        .execute(params![id.0, description, position])?;
+    if !conn
+        .prepare_cached("SELECT 1 FROM channels WHERE fallback = 1")?
+        .exists([])?
+    {
+        insert(conn, GENERAL, STARTERS[0].1, true)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn channels_of(

@@ -10,6 +10,7 @@ use gpui::{
 use rumomail_ai::connect::Assistant;
 use rumomail_app::app::{self, LaunchOptions};
 use rumomail_app::demo::{DemoAi, DemoProvider};
+use rumomail_app::integration::cloud;
 use rumomail_app::integration::connect::{self, Scripted};
 use rumomail_app::keymap;
 use rumomail_app::state::{AppState, Services};
@@ -21,6 +22,8 @@ use rumomail_app::ui::settings::prefs::{self, Density, McpHooks};
 use rumomail_app::ui::settings::rows::{Control, Row, RowId};
 use rumomail_app::ui::settings::{Page, Settings};
 use rumomail_app::ui::shell::{OverlayKind, Shell};
+use rumomail_cloud::settings::{PREFERENCES, Settings as _};
+use rumomail_cloud::worker::Status;
 use rumomail_core::config::AppConfig;
 use rumomail_core::mcp::ActionPolicy;
 use rumomail_core::notify::NotifyRule;
@@ -2586,4 +2589,179 @@ fn custom_theme_builder_creates_edits_saves_and_deletes_and_fonts_change(cx: &mu
     keys(cx, "enter"); // second press deletes it and returns to Default
     assert!(!dir.path().join("themes/espresso.toml").exists());
     assert_eq!(cx.update(|_, cx| Theme::get(cx).id.to_string()), "default");
+}
+
+// ---------------------------------------------------------------------------
+// The rumomail.com account
+// ---------------------------------------------------------------------------
+
+fn install_account(account: cloud::Scripted, cx: &mut VisualTestContext) -> Arc<cloud::Scripted> {
+    let account = Arc::new(account);
+    let (_settings, requests) = cloud::UiSettings::new();
+    cx.update(|_, cx| cloud::install(account.clone(), requests, cx));
+    cx.run_until_parked();
+    account
+}
+
+fn spoken(settings: &Entity<Settings>, cx: &mut VisualTestContext) -> String {
+    settings.read_with(cx, |settings, cx| {
+        let rows = settings.rows(cx);
+        let rows: Vec<String> = rows.iter().map(Row::spoken).collect();
+        rows.join("\n")
+    })
+}
+
+#[gpui::test]
+fn signing_in_and_out_of_the_account(cx: &mut TestAppContext) {
+    let (settings, provider, cx) = open_settings(Page::Sync, cx);
+    let account = install_account(cloud::Scripted::default(), cx);
+    assert!(spoken(&settings, cx).contains("optional"));
+    select(&settings, RowId::SyncSignIn, cx);
+    keys(cx, "enter");
+    cx.run_until_parked();
+    let text = spoken(&settings, cx);
+    assert!(
+        text.contains("Signed in as, alex.morgan@example.com"),
+        "{text}"
+    );
+    assert!(text.contains("Synced just now"), "{text}");
+
+    account.set_status(Status {
+        problem: Some("This computer has been signed out.".into()),
+        sign_in_again: true,
+        ..account_status(cx)
+    });
+    cx.run_until_parked();
+    assert!(row(&settings, &RowId::SyncNow, cx).is_none());
+    assert_eq!(
+        row(&settings, &RowId::SyncSignIn, cx).unwrap().label,
+        "Sign in again…"
+    );
+
+    // Removing a mail account says where.
+    let first = first_account(&provider);
+    settings.update(cx, |settings, cx| settings.show_page(Page::Accounts, cx));
+    select(&settings, RowId::Account(first.id), cx);
+    keys(cx, "enter");
+    select(&settings, RowId::AccountRemove(first.id), cx);
+    keys(cx, "enter");
+    let remove = row(&settings, &RowId::AccountRemove(first.id), cx).unwrap();
+    assert!(
+        remove.label.contains("on your other computers"),
+        "{remove:?}"
+    );
+
+    settings.update(cx, |settings, cx| settings.show_page(Page::Sync, cx));
+    select(&settings, RowId::SyncSignOut, cx);
+    keys(cx, "enter");
+    assert!(account_status(cx).email.is_some(), "asks first");
+    keys(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(account_status(cx), Status::default());
+    assert!(row(&settings, &RowId::SyncSignIn, cx).is_some());
+}
+
+fn account_status(cx: &mut VisualTestContext) -> Status {
+    cx.update(|_, cx| cloud::status(cx))
+}
+
+#[gpui::test]
+fn settings_from_another_computer_show_at_once(cx: &mut TestAppContext) {
+    let (_settings, _provider, cx) = open_settings(Page::General, cx);
+    let before = cx.update(|_, cx| cloud::read_settings(cx)).unwrap();
+    let mut other = before.clone();
+    let ui = other.get_mut("ui").unwrap();
+    ui["theme"] = "light".into();
+    ui["theme_name"] = "nord".into();
+    ui["font_size"] = 17.into();
+    other.get_mut(PREFERENCES).unwrap()["density"] = "compact".into();
+    other.get_mut("otp").unwrap()["post_action"] = "teleport".into();
+    let taken = cx
+        .update(|_, cx| cloud::write_settings(&other, &before, cx))
+        .unwrap();
+    assert!(!taken.contains_key("otp"), "only a newer version knows it");
+    assert_eq!(taken["ui"], other["ui"]);
+    assert_eq!(taken[PREFERENCES], other[PREFERENCES]);
+    cx.update(|_, cx| {
+        let theme = Theme::get(cx);
+        assert_eq!(theme.mode, ThemeMode::Light);
+        assert_eq!(theme.id.as_ref(), "nord");
+        assert_eq!(prefs::density(cx), Density::Compact);
+        // A theme that is not here is not replaced in everybody's settings.
+        let mut ui = other["ui"].clone();
+        ui["theme_name"] = "midnight".into();
+        let new = [("ui".to_owned(), ui.clone())].into_iter().collect();
+        let was = cloud::read_settings(cx).unwrap();
+        assert_eq!(cloud::write_settings(&new, &was, cx).unwrap()["ui"], ui);
+        assert_eq!(cloud::read_settings(cx).unwrap()["ui"], ui);
+        // Changing the theme here is an edit like any other.
+        rumomail_app::ui::settings::set_theme_mode(ThemeMode::Dark, cx);
+        assert_eq!(cloud::read_settings(cx).unwrap()["ui"]["theme"], "dark");
+        // One made since the sync read the settings stays.
+        assert!(cloud::write_settings(&new, &was, cx).unwrap().is_empty());
+        assert_eq!(cloud::read_settings(cx).unwrap()["ui"]["theme"], "dark");
+    });
+}
+
+#[gpui::test]
+fn the_sync_hears_of_settings_only_once_they_are_saved(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing can be saved in a folder that is a file.
+    let data_dir = dir.path().join("data");
+    std::fs::write(&data_dir, "").unwrap();
+    let (_shell, _provider, cx) = open_shell_with(DemoProvider::with_size(5), cx, |config| {
+        config.demo = false;
+        config.paths.data_dir = data_dir.clone();
+    });
+    let (settings, requests) = cloud::UiSettings::new();
+    cx.update(|_, cx| cloud::install(Arc::new(cloud::Scripted::default()), requests, cx));
+    let settings = Arc::new(settings);
+    let was = cx.update(|_, cx| cloud::read_settings(cx)).unwrap();
+    let mut new = was.clone();
+    new.get_mut("ui").unwrap()["font_size"] = 17.into();
+
+    // The sync asks from a thread of its own.
+    let write = {
+        let (settings, new) = (settings.clone(), new.clone());
+        std::thread::spawn(move || settings.write(&new, &was))
+    };
+    assert!(answer(write, cx).is_err(), "it was not saved");
+    let read = {
+        let settings = settings.clone();
+        std::thread::spawn(move || settings.read())
+    };
+    assert!(answer(read, cx).is_err(), "it is still not saved");
+
+    // Once it can be, asking again saves it.
+    std::fs::remove_file(&data_dir).unwrap();
+    let read = std::thread::spawn(move || settings.read());
+    assert_eq!(answer(read, cx).unwrap()["ui"], new["ui"]);
+    let text = std::fs::read_to_string(data_dir.join("config.toml")).unwrap();
+    assert!(text.contains("font_size = 17"), "{text}");
+}
+
+/// What `asking` hears from the UI thread, which runs meanwhile.
+fn answer<T>(asking: std::thread::JoinHandle<T>, cx: &mut VisualTestContext) -> T {
+    while !asking.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    asking.join().unwrap()
+}
+
+#[gpui::test]
+fn the_introduction_offers_the_account(cx: &mut TestAppContext) {
+    let (screen, cx) = open_onboarding(Scripted::default(), cx);
+    let account = install_account(cloud::Scripted::default(), cx);
+    keys(cx, "s");
+    cx.run_until_parked();
+    assert_eq!(account_status(cx), Status::default(), "only on its page");
+    keys(cx, "right right right");
+    assert_eq!(step(&screen, cx), Step::Connect);
+    keys(cx, "s");
+    cx.run_until_parked();
+    assert!(account_status(cx).email.is_some());
+    account.deliver(&["ada@example.com"]);
+    cx.run_until_parked();
 }

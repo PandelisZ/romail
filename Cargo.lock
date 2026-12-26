@@ -5381,6 +5381,7 @@ dependencies = [
  "rumomail-ai",
  "rumomail-avatars",
  "rumomail-canvas",
+ "rumomail-cloud",
  "rumomail-core",
  "rumomail-gmail",
  "rumomail-html",
@@ -5451,6 +5452,24 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "rumomail-cloud"
+version = "0.6.3"
+dependencies = [
+ "gethostname",
+ "parking_lot 0.13.0",
+ "rand 0.10.5",
+ "rumomail-core",
+ "rumomail-gmail",
+ "rumomail-store",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tracing",
+ "url",
 ]
 
 [[package]]

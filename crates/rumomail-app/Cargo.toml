@@ -39,6 +39,8 @@ rumomail-imap = { workspace = true, features = ["mock"] }
 rumomail-ai.workspace = true
 rumomail-mcp.workspace = true
 rumomail-learn.workspace = true
+# The optional rumomail.com account.
+rumomail-cloud.workspace = true
 rumomail-platform.workspace = true
 # Round 4: the canvas engine (ui/canvas) and avatars (ui/components/avatar*).
 rumomail-canvas.workspace = true

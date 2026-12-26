@@ -14,11 +14,13 @@
 
 use crate::state::AppState;
 use crate::theme::Theme;
-use gpui::{App, AppContext as _, Global, Pixels, Subscription, px};
+use gpui::{App, AppContext as _, Global, Pixels, Subscription, Task, px};
+use parking_lot::Mutex;
 use rumomail_core::config::AppConfig;
 use rumomail_core::mcp::McpServerStatus;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Store settings key for [`Density`].
 pub const DENSITY_KEY: &str = "ui.density";
@@ -131,7 +133,31 @@ struct Prefs {
     send_later: SendLaterTimes,
     listeners: Vec<ConfigListener>,
     mcp: McpHooks,
+    file: Arc<ConfigFile>,
     _theme: Subscription,
+}
+
+/// What `config.toml` has of the changes made to the configuration.
+#[derive(Default)]
+struct ConfigFile {
+    changes: AtomicU64,
+    /// The last change that is saved.
+    saved: Mutex<u64>,
+}
+
+impl ConfigFile {
+    /// Save `config`, as it is after change `number`, unless a later one is
+    /// saved.
+    fn save(&self, number: u64, config: &AppConfig) -> rumomail_core::Result<()> {
+        let mut saved = self.saved.lock();
+        if *saved < number {
+            config
+                .save()
+                .inspect_err(|error| tracing::warn!(%error, "could not save config.toml"))?;
+            *saved = number;
+        }
+        Ok(())
+    }
 }
 
 impl Global for Prefs {}
@@ -151,6 +177,7 @@ pub fn install(cx: &mut App) {
         send_later: SendLaterTimes::default(),
         listeners: Vec::new(),
         mcp: McpHooks::default(),
+        file: Arc::default(),
         _theme: theme,
     });
     if !cx.has_global::<AppState>() {
@@ -294,15 +321,28 @@ pub fn update_config(cx: &mut App, change: impl FnOnce(&mut AppConfig)) -> bool 
         listener(&config, cx);
     }
     if !config.demo {
+        let file = cx.global::<Prefs>().file.clone();
+        let number = file.changes.fetch_add(1, Ordering::SeqCst) + 1;
         cx.background_spawn(async move {
-            if let Err(error) = config.save() {
-                tracing::warn!(%error, "could not save config.toml");
-            }
+            // Said in the log; `saved` tries again.
+            let _ = file.save(number, &config);
         })
         .detach();
     }
     cx.refresh_windows();
     true
+}
+
+/// Done when `config.toml` has every change made so far. Tries again what
+/// could not be saved.
+pub fn saved(cx: &App) -> Task<rumomail_core::Result<()>> {
+    let config = AppState::get(cx).config.clone();
+    let file = cx.try_global::<Prefs>().map(|prefs| prefs.file.clone());
+    let Some(file) = file.filter(|_| !config.demo) else {
+        return Task::ready(Ok(()));
+    };
+    let number = file.changes.load(Ordering::SeqCst);
+    cx.background_spawn(async move { file.save(number, &config) })
 }
 
 pub fn set_mcp_hooks(hooks: McpHooks, cx: &mut App) {

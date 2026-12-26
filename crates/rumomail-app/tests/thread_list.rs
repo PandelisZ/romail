@@ -2702,6 +2702,21 @@ fn the_palette_toggles_vip_for_the_person_on_screen(cx: &mut TestAppContext) {
 
 use rumomail_app::ui::thread_list::days::{self, DayGroup};
 
+/// The shell, with the newest demo mail from around noon today. Relative to
+/// the real time there would be none from "Today" just after midnight.
+fn open_at_noon(
+    threads_per_account: usize,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, DemoProvider, &mut VisualTestContext) {
+    let noon = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(12, 0, 0)
+        .and_then(|noon| noon.and_local_timezone(chrono::Local).earliest())
+        .expect("noon exists");
+    let noon = Timestamp::from_millis(noon.timestamp_millis());
+    open_with(DemoProvider::with_size_at(threads_per_account, noon), cx)
+}
+
 /// The headers the list draws over its loaded first rows, as `(row,
 /// label)`.
 fn day_headers(list: &Entity<ThreadList>, cx: &mut VisualTestContext) -> Vec<(usize, String)> {
@@ -2738,7 +2753,7 @@ fn assert_headers_match_rows(list: &Entity<ThreadList>, cx: &mut VisualTestConte
 
 #[gpui::test]
 fn the_inbox_is_split_into_day_sections(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let headers = day_headers(&list, cx);
     assert_eq!(
@@ -2771,7 +2786,7 @@ fn the_inbox_is_split_into_day_sections(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn j_and_k_step_over_headers_and_indices_stay_the_threads(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let (start, _) = day_headers(&list, cx)[1].clone();
     let above = row(&shell, cx, start - 1);
@@ -2817,7 +2832,7 @@ fn j_and_k_step_over_headers_and_indices_stay_the_threads(cx: &mut TestAppContex
 
 #[gpui::test]
 fn archiving_a_whole_section_takes_its_header_away(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let headers = day_headers(&list, cx);
     let at = headers
@@ -2866,7 +2881,7 @@ fn archiving_a_whole_section_takes_its_header_away(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_outbox_contacts_and_the_setting_have_no_headers(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     // An auxiliary view is not in date order of conversations.
     show_view(&shell, SideView::Contacts, cx);
@@ -2925,7 +2940,7 @@ fn the_outbox_contacts_and_the_setting_have_no_headers(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn the_section_header_sticks_and_never_covers_the_cursor(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_with(DemoProvider::with_size(200), cx);
+    let (shell, _provider, cx) = open_at_noon(200, cx);
     let list = list(&shell, cx);
     // Down the list: the top row's section sticks at the top.
     list.update(cx, |list, cx| list.select(60, cx));
@@ -3028,7 +3043,7 @@ fn click(cx: &mut VisualTestContext, selector: String) {
 
 #[gpui::test]
 fn hovering_a_day_header_shows_its_buttons_in_its_own_height(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let (yesterday, _) = day_headers(&list, cx)[1].clone();
     list.update(cx, |list, cx| list.select(yesterday, cx));
@@ -3077,7 +3092,7 @@ fn hovering_a_day_header_shows_its_buttons_in_its_own_height(cx: &mut TestAppCon
 
 #[gpui::test]
 fn archive_all_archives_exactly_that_day_and_undo_brings_it_back(cx: &mut TestAppContext) {
-    let (shell, provider, cx) = open_shell(cx);
+    let (shell, provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let headers = day_headers(&list, cx);
     let at = headers
@@ -3118,7 +3133,7 @@ fn archive_all_archives_exactly_that_day_and_undo_brings_it_back(cx: &mut TestAp
 
 #[gpui::test]
 fn mark_all_read_reads_the_day_and_then_offers_unread(cx: &mut TestAppContext) {
-    let (shell, provider, cx) = open_shell(cx);
+    let (shell, provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let end = day_headers(&list, cx)[1].0;
     let today: Vec<ThreadKey> = (0..end).map(|ix| row(&shell, cx, ix).key).collect();
@@ -3140,7 +3155,7 @@ fn mark_all_read_reads_the_day_and_then_offers_unread(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_right_click_on_a_day_header_opens_its_menu(cx: &mut TestAppContext) {
-    let (shell, provider, cx) = open_shell(cx);
+    let (shell, provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let (start, _) = day_headers(&list, cx)[1].clone();
     list.update(cx, |list, cx| list.select(start, cx));
@@ -3213,7 +3228,7 @@ fn a_right_click_on_a_day_header_opens_its_menu(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_sticky_header_acts_on_the_day_it_shows(cx: &mut TestAppContext) {
-    let (shell, provider, cx) = open_with(DemoProvider::with_size(200), cx);
+    let (shell, provider, cx) = open_at_noon(200, cx);
     let list = list(&shell, cx);
     list.update(cx, |list, cx| list.select(60, cx));
     cx.run_until_parked();
@@ -3239,7 +3254,7 @@ fn the_sticky_header_acts_on_the_day_it_shows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_day_reaching_past_the_loaded_pages_is_acted_on_whole(cx: &mut TestAppContext) {
-    let (shell, provider, cx) = open_with(DemoProvider::with_size(600), cx);
+    let (shell, provider, cx) = open_at_noon(600, cx);
     let list = list(&shell, cx);
     // A section that starts in the first page and goes on past it.
     let now = Timestamp::now();
@@ -3317,7 +3332,7 @@ fn a_day_reaching_past_the_loaded_pages_is_acted_on_whole(cx: &mut TestAppContex
 
 #[gpui::test]
 fn the_palette_selects_the_cursors_day(cx: &mut TestAppContext) {
-    let (shell, provider, cx) = open_shell(cx);
+    let (shell, provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     let (start, _) = day_headers(&list, cx)[1].clone();
     list.update(cx, |list, cx| list.select(start + 1, cx));
@@ -3337,7 +3352,7 @@ fn the_palette_selects_the_cursors_day(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn with_day_headers_off_there_are_no_day_actions(cx: &mut TestAppContext) {
-    let (shell, _provider, cx) = open_shell(cx);
+    let (shell, _provider, cx) = open_at_noon(60, cx);
     let list = list(&shell, cx);
     cx.update(|_, cx| {
         rumomail_app::ui::settings::prefs::update_config(cx, |config| {
