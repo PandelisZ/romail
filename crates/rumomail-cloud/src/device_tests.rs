@@ -1,7 +1,7 @@
 //! Two computers with real mail stores and one account.
 
 use crate::device::Device;
-use crate::engine::{Collection, Key, Local, Report, State, sync};
+use crate::engine::{Collection, Edit, Key, Local, Report, State, has_pending, sync};
 use crate::engine_tests::Server;
 use crate::settings::{PREFERENCES, Sections, Settings, sections, set_section};
 use parking_lot::Mutex;
@@ -12,7 +12,9 @@ use rumomail_core::backend::RemoteLabel;
 use rumomail_core::channels::{ChannelSpec, FiledBy};
 use rumomail_core::config::AppConfig;
 use rumomail_core::identity::Identity;
+use rumomail_core::ids::DraftId;
 use rumomail_core::mcp::{MemorySecretStore, SecretStore};
+use rumomail_core::model::Draft;
 use rumomail_core::model::{Account, LabelColor, LabelKind, LabelPrefs, NewAccount};
 use rumomail_core::notify::NotifyRule;
 use rumomail_core::query::AccountScope;
@@ -43,7 +45,7 @@ impl Settings for Config {
         Ok(all)
     }
 
-    fn write(&self, new: &Sections) -> Result<Sections> {
+    fn write(&self, new: &Sections, _was: &Sections) -> Result<Sections> {
         let mut taken = Vec::new();
         for (name, value) in new {
             if name == PREFERENCES {
@@ -85,6 +87,7 @@ impl Computer {
                 service: Arc::new(service),
                 secrets: secrets.clone(),
                 settings: config.clone(),
+                config: dir.path().join("config.toml"),
                 themes: dir.path().join("themes"),
             },
             store,
@@ -558,6 +561,144 @@ fn signing_out_keeps_everything_and_another_user_starts_afresh() {
     worker.signed_in(&me("bob")).unwrap();
     worker.sync_with(&theirs).unwrap();
     assert!(theirs.get(&Key::new(Collection::Account, ADA)).is_some());
+}
+
+#[test]
+fn a_waiting_shared_label_does_not_keep_announcing_itself() {
+    let (server, a, b) = (Server::default(), Computer::new(), Computer::new());
+    let account = a.add_account(ADA, Connection::default()).id;
+    a.labels(ADA, &["Travel"]);
+    let spec = SharedLabelSpec {
+        name: "Trips".into(),
+        color: None,
+    };
+    let shared = a.store.create_shared_label(&spec).unwrap().id;
+    let label = a.label(ADA, "Travel").id;
+    a.store.link_shared_label(shared, account, &label).unwrap();
+    a.sync(&server);
+    b.sync(&server);
+    assert!(has_pending(&b.state.borrow()), "its label is not here yet");
+    let events = b.service().subscribe();
+    b.sync(&server);
+    assert!(events.try_recv().is_err(), "nothing changed");
+    b.labels(ADA, &["Travel"]);
+    b.sync(&server);
+    assert!(!has_pending(&b.state.borrow()));
+    assert_eq!(b.store.list_shared_labels().unwrap()[0].links.len(), 1);
+}
+
+#[test]
+fn an_account_with_something_unsent_is_not_removed_from_afar() {
+    let (server, a, b) = (Server::default(), Computer::new(), Computer::new());
+    a.add_account(ADA, Connection::default());
+    a.sync(&server);
+    b.sync(&server);
+    let account = b.account(ADA);
+    assert!(!account.authenticated);
+    let draft = Draft::new(DraftId::new("local:d1"), account.id);
+    b.store.save_draft(&draft).unwrap();
+    a.service().remove_account(a.account(ADA).id).unwrap();
+    a.sync(&server);
+    b.sync(&server);
+    assert!(b.store.find_account_by_email(ADA).unwrap().is_some());
+    b.store.delete_draft(account.id, &draft.id).unwrap();
+    b.sync(&server);
+    assert!(b.store.find_account_by_email(ADA).unwrap().is_none());
+    assert_settled(&server, &[&a, &b]);
+}
+
+#[test]
+fn a_first_sign_in_deletes_no_channel_the_user_made_something_of() {
+    let (server, a, b) = (Server::default(), Computer::new(), Computer::new());
+    a.add_account(ADA, Connection::default());
+    a.store.ensure_starter_channels().unwrap();
+    a.sync(&server);
+    for name in ["receipts", "newsletters"] {
+        let all = a.store.list_channels(AccountScope::All).unwrap();
+        let id = all.iter().find(|c| c.name == name).unwrap().id;
+        a.store.delete_channel(id).unwrap();
+    }
+    a.sync(&server);
+
+    b.add_account(ADA, Connection::default());
+    b.store.ensure_starter_channels().unwrap();
+    let thread = b.mail(ADA, "18c2f0a9b1d4e6f7");
+    b.file(&thread, "receipts", FiledBy::User);
+    b.sync(&server);
+    assert_eq!(b.channel_of(&thread).as_deref(), Some("receipts"));
+    assert!(!b.channel_names().contains(&"newsletters".into()));
+    a.sync(&server);
+    assert!(a.channel_names().contains(&"receipts".into()));
+}
+
+#[test]
+fn what_the_user_changes_during_a_sync_stays_and_is_sent() {
+    let a = Computer::new();
+    a.add_account(ADA, Connection::default());
+    a.store.ensure_starter_channels().unwrap();
+    let key = Key::new(Collection::Filing, {
+        let probe = a.mail(ADA, "18c2f0a9b1d4e6f7");
+        a.file(&probe, "receipts", FiledBy::User);
+        let items = a.device.snapshot().unwrap();
+        let filed = items.keys().find(|k| k.collection == Collection::Filing);
+        filed.unwrap().id.clone()
+    });
+    // Filed after the snapshot: it is in neither `was` nor `to`.
+    let edit = Edit {
+        key: key.clone(),
+        was: None,
+        to: None,
+    };
+    let outcome = a.device.apply(&[edit]).unwrap().remove(0);
+    assert_eq!(outcome.value, None, "so it counts as an edit");
+    assert!(a.device.snapshot().unwrap().contains_key(&key));
+
+    // An account renamed after the snapshot.
+    let key = Key::new(Collection::Account, ADA);
+    let was = a.device.snapshot().unwrap().remove(&key);
+    let mut account = a.account(ADA);
+    account.alias = Some("Mine".into());
+    a.service().update_account(&account).unwrap();
+    let mut to = was.clone().unwrap();
+    to["alias"] = "Theirs".into();
+    let edit = Edit {
+        key,
+        was: was.clone(),
+        to: Some(to),
+    };
+    let outcome = a.device.apply(&[edit]).unwrap().remove(0);
+    assert_eq!((outcome.value, outcome.complete), (was, false));
+    assert_eq!(a.account(ADA).alias.as_deref(), Some("Mine"));
+}
+
+#[test]
+fn a_theme_that_cannot_be_read_or_a_lost_folder_deletes_nothing() {
+    let (server, a) = (Server::default(), Computer::new());
+    let file = a.device.themes.join("midnight.toml");
+    let key = Key::new(Collection::Theme, "midnight");
+    std::fs::create_dir_all(&a.device.themes).unwrap();
+    std::fs::write(&file, "name = \"M\"").unwrap();
+    a.sync(&server);
+    for text in [String::new(), "x".repeat(60_000)] {
+        std::fs::write(&file, text).unwrap();
+        a.sync(&server);
+        assert_eq!(server.get(&key).unwrap()["toml"], "name = \"M\"");
+    }
+
+    let themes = a.device.themes.clone();
+    std::fs::write(&file, "name = \"N\"").unwrap();
+    let client = crate::client::Client::new("http://127.0.0.1:9".into(), a.secrets.clone());
+    let worker = crate::worker::Worker::new(a.device, client);
+    let me = crate::client::Me {
+        id: "ada".into(),
+        email: ADA.into(),
+    };
+    worker.signed_in(&me).unwrap();
+    worker.sync_with(&server).unwrap();
+    std::fs::remove_dir_all(&themes).unwrap();
+    worker.sync_with(&server).unwrap();
+    assert_eq!(server.get(&key).unwrap()["toml"], "name = \"M\"");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "name = \"M\"");
 }
 
 /// The same against a real server: the platform's `pnpm dev`.

@@ -45,15 +45,6 @@ impl Collection {
             user_first: self == Collection::Filing,
         }
     }
-
-    /// An item that was deleted in the account goes here too when this device
-    /// first signs in. An account or a theme does not: it may be the only copy.
-    fn first_sync_deletes(self) -> bool {
-        matches!(
-            self,
-            Collection::Label | Collection::SharedLabel | Collection::Channel
-        )
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -116,24 +107,40 @@ pub trait Remote {
     fn push(&self, changes: &[Change]) -> Result<Vec<Pushed>>;
 }
 
-/// What became of a [`Local::apply`].
+/// An item to change on this device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub key: Key,
+    /// This device's copy in the snapshot the edit was made from.
+    pub was: Option<Value>,
+    /// `None`: delete.
+    pub to: Option<Value>,
+}
+
+/// What became of an [`Edit`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
-    /// This device's copy now.
+    /// This device's copy with what was applied, and without what the user
+    /// changed meanwhile: that is an edit still to be sent.
     pub value: Option<Value>,
-    /// False when part of it has to wait (a label that is not here yet): it is
-    /// applied again next time.
+    /// False when part of it has to wait (a label that is not here yet, or an
+    /// item the user changed meanwhile): it is applied again next time.
     pub complete: bool,
 }
 
 /// This device's side.
 pub trait Local {
     /// Every item, as it is now. An error rather than a partial answer: an
-    /// item that is missing here counts as deleted.
+    /// item that is missing here counts as deleted. `null` for one that is
+    /// here and can't be synced now: it is left alone.
     fn snapshot(&self) -> Result<Items>;
-    /// Make the items what they are given as (`None`: delete). One outcome per
-    /// item, in order.
-    fn apply(&self, items: &[(Key, Option<Value>)]) -> Result<Vec<Outcome>>;
+    /// Make the edits. One outcome each, in order.
+    fn apply(&self, edits: &[Edit]) -> Result<Vec<Outcome>>;
+    /// The account deleted this item before this device first signed in. True
+    /// if it can go here too without losing anything the user made.
+    fn expendable(&self, _key: &Key, _copy: &Value) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// What is known about one item.
@@ -203,6 +210,24 @@ pub struct State {
 const CURSOR: &str = "cursor";
 
 impl State {
+    /// Meet the items of a kind anew. For when this device lost its copies:
+    /// they must not count as deleted.
+    pub fn forget(&mut self, collection: Collection) {
+        let before = self.items.len();
+        self.items.retain(|key, _| key.collection != collection);
+        if self.items.len() != before {
+            // They come again only from the start.
+            self.cursor = 0;
+        }
+    }
+
+    /// Whether this device had items of this kind.
+    pub fn has(&self, collection: Collection) -> bool {
+        self.items
+            .iter()
+            .any(|(key, known)| key.collection == collection && known.base.is_some())
+    }
+
     /// The state from the rows [`Self::rows_since`] made.
     pub fn from_rows(rows: Vec<(String, String)>) -> Result<Self> {
         let bad = |e: serde_json::Error| Error::Invalid(format!("sync state: {e}"));
@@ -264,9 +289,10 @@ pub struct Report {
 pub fn has_edits(state: &State, local: &Items) -> bool {
     let known = &state.items;
     local.iter().any(|(key, value)| {
-        known
-            .get(key)
-            .is_none_or(|k| k.base.as_ref() != Some(value) && k.refused.as_ref() != Some(value))
+        !value.is_null()
+            && known
+                .get(key)
+                .is_none_or(|k| k.base.as_ref() != Some(value) && k.refused.as_ref() != Some(value))
     }) || known
         .iter()
         .any(|(key, k)| k.base.is_some() && !local.contains_key(key))
@@ -375,6 +401,15 @@ fn reconcile(
             let news = fresh
                 .get(&key)
                 .filter(|f| was.as_ref().is_none_or(|k| f.rev > k.rev));
+            if copy.as_ref().is_some_and(Value::is_null) {
+                if let Some(news) = news {
+                    let known = known.entry(key).or_default();
+                    known.rev = news.rev;
+                    known.data = news.data.clone();
+                    known.pending = true;
+                }
+                continue;
+            }
             let (rev, server) = match (news, &was) {
                 (Some(news), _) => (news.rev, news.data.clone()),
                 (None, Some(was)) => (was.rev, was.data.clone()),
@@ -386,9 +421,7 @@ fn reconcile(
                 (None, Some(copy), Some(server)) => {
                     Some(merge(None, copy, server, key.collection.rule()))
                 }
-                (None, Some(_), None) if deleted_first && key.collection.first_sync_deletes() => {
-                    None
-                }
+                (None, Some(copy), None) if deleted_first && local.expendable(&key, copy)? => None,
                 (Some(was), copy, server) if was.base == *copy => server.clone(),
                 // Deleted here.
                 (Some(_), None, Some(_)) => None,
@@ -415,14 +448,18 @@ fn reconcile(
         let (mut apply, rest): (Vec<Plan>, Vec<Plan>) = plans.into_iter().partition(|p| p.apply);
         // Deleting a channel goes after moving its mail out of it.
         apply.sort_by_key(|p| p.target.is_none());
-        let items: Vec<(Key, Option<Value>)> = apply
+        let edits: Vec<Edit> = apply
             .iter()
-            .map(|p| (p.key.clone(), p.target.clone()))
+            .map(|p| Edit {
+                key: p.key.clone(),
+                was: p.copy.clone(),
+                to: p.target.clone(),
+            })
             .collect();
-        let outcomes = if items.is_empty() {
+        let outcomes = if edits.is_empty() {
             Vec::new()
         } else {
-            local.apply(&items)?
+            local.apply(&edits)?
         };
         if outcomes.len() != apply.len() {
             return Err(Error::internal("apply answered for other items"));

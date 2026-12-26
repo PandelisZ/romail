@@ -24,7 +24,12 @@ use std::time::{Duration, Instant};
 /// The sync wants the settings, or has new ones.
 pub enum Request {
     Read(async_channel::Sender<Result<Sections>>),
-    Write(Sections, async_channel::Sender<Result<Sections>>),
+    Write {
+        new: Sections,
+        /// What `new` was made from.
+        was: Sections,
+        reply: async_channel::Sender<Result<Sections>>,
+    },
 }
 
 /// The app's settings, for the sync's thread.
@@ -52,8 +57,12 @@ impl Settings for UiSettings {
         self.ask(Request::Read)
     }
 
-    fn write(&self, new: &Sections) -> Result<Sections> {
-        self.ask(|reply| Request::Write(new.clone(), reply))
+    fn write(&self, new: &Sections, was: &Sections) -> Result<Sections> {
+        self.ask(|reply| Request::Write {
+            new: new.clone(),
+            was: was.clone(),
+            reply,
+        })
     }
 }
 
@@ -78,11 +87,16 @@ pub fn read_settings(cx: &App) -> Result<Sections> {
 }
 
 /// Take over settings from another computer, as if they had been changed in
-/// Settings. Returns those that could be, as they are now.
-pub fn write_settings(new: &Sections, cx: &mut App) -> Result<Sections> {
+/// Settings. Returns those that could be, as they are now. A section that is
+/// no longer as it `was` has been changed here since, and stays.
+pub fn write_settings(new: &Sections, was: &Sections, cx: &mut App) -> Result<Sections> {
     let mut config = AppState::get(cx).config.clone();
+    let here = read_settings(cx)?;
     let mut taken = Vec::new();
     for (name, value) in new {
+        if here.contains_key(name) && here.get(name) != was.get(name) {
+            continue;
+        }
         let result = if name == PREFERENCES {
             write_preferences(value, cx)
         } else {
@@ -95,7 +109,7 @@ pub fn write_settings(new: &Sections, cx: &mut App) -> Result<Sections> {
     }
     let ui = config.ui.clone();
     prefs::update_config(cx, move |current| *current = config);
-    if new.contains_key("ui") {
+    if taken.iter().any(|name| *name == "ui") {
         show_theme(&ui, cx);
     }
     let mut now = read_settings(cx)?;
@@ -166,13 +180,25 @@ pub fn install(cloud: Arc<dyn Cloud>, requests: async_channel::Receiver<Request>
     });
     let settings = cx.spawn(async move |cx| {
         while let Ok(request) = requests.recv().await {
-            cx.update(|cx| {
+            // The sync takes what it is told for what the next launch finds,
+            // so the files have it first. Otherwise old settings would come
+            // back then as edits, and go to every computer.
+            let (answer, reply, saved) = cx.update(|cx| {
                 let (answer, reply) = match request {
                     Request::Read(reply) => (read_settings(cx), reply),
-                    Request::Write(new, reply) => (write_settings(&new, cx), reply),
+                    Request::Write { new, was, reply } => {
+                        let answer = write_settings(&new, &was, cx);
+                        persist::flush(cx);
+                        (answer, reply)
+                    }
                 };
-                let _ = reply.try_send(answer);
+                (answer, reply, prefs::saved(cx))
             });
+            let answer = match saved.await {
+                Ok(()) => answer,
+                Err(error) => Err(error),
+            };
+            let _ = reply.try_send(answer);
         }
     });
     cx.set_global(Handle {

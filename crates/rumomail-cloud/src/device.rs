@@ -1,10 +1,10 @@
 //! This computer's side of the sync: the mail store, the settings and the
 //! theme files, as items.
 
-use crate::engine::{Collection, Items, Key, Local, Outcome};
+use crate::engine::{Collection, Edit, Items, Key, Local, Outcome};
 use crate::settings::{Sections, Settings};
 use rumomail_core::account::{Connection, ServerSettings, password_secret_name};
-use rumomail_core::channels::{ChannelSpec, FiledBy, Filing, GENERAL, normalize_name};
+use rumomail_core::channels::{ChannelSpec, FiledBy, Filing, GENERAL, STARTERS, normalize_name};
 use rumomail_core::identity::{Identity, IdentitySource, default_identity_key};
 use rumomail_core::ids::{AccountId, ChannelId, ThreadId, ThreadKey};
 use rumomail_core::labels::label_names_match;
@@ -29,13 +29,16 @@ use std::sync::Arc;
 const BUCKETS: u8 = 64;
 
 /// Largest theme file that syncs.
-const THEME_MAX_BYTES: u64 = 48_000;
+const THEME_MAX_BYTES: usize = 48_000;
 
 pub struct Device {
     pub store: Arc<dyn MailStore>,
     pub service: Arc<dyn MailService>,
     pub secrets: Arc<dyn SecretStore>,
     pub settings: Arc<dyn Settings>,
+    /// `config.toml`. When it is gone, the defaults the app starts with are
+    /// not the user's choice.
+    pub config: PathBuf,
     /// Where custom themes are kept.
     pub themes: PathBuf,
 }
@@ -124,40 +127,20 @@ impl Local for Device {
         self.themes_into(&mut items)?;
 
         let accounts = self.store.list_accounts()?;
-        let mut names: BTreeMap<(AccountId, String), String> = BTreeMap::new();
         for account in &accounts {
             let key = Key::new(Collection::Account, account.email.clone());
             items.insert(key, self.account_value(account)?);
             for label in self.store.list_labels(account.id)? {
-                if label.local != LabelPrefs::default() {
-                    let value = SyncedLabel {
-                        color: colors(label.local.color_override.as_ref()),
-                        notify: label.local.notify,
-                    };
+                if let Some(value) = label_value(&label)? {
                     let id = format!("{}/{}", account.email, label.name);
-                    items.insert(Key::new(Collection::Label, id), json(value)?);
+                    items.insert(Key::new(Collection::Label, id), value);
                 }
-                names.insert((account.id, label.id.as_str().to_owned()), label.name);
             }
         }
-
-        let email = |id: AccountId| accounts.iter().find(|a| a.id == id).map(|a| &a.email);
         for shared in self.store.list_shared_labels()? {
-            let linked = shared.links.iter().filter_map(|link| {
-                let name = names.get(&(link.account_id, link.label_id.as_str().to_owned()))?;
-                Some((email(link.account_id)?.clone(), name.clone()))
-            });
-            let value = SyncedShared {
-                accounts: linked.collect(),
-                color: colors(shared.color.as_ref()),
-                position: shared.position,
-                show_in_sidebar: shared.show_in_sidebar,
-                name: shared.name.clone(),
-            };
             let key = Key::new(Collection::SharedLabel, shared.name.trim().to_lowercase());
-            items.insert(key, json(value)?);
+            items.insert(key, self.shared_value(&shared, &accounts)?);
         }
-
         for (spec, position) in self.store.channel_places()? {
             let value = SyncedChannel {
                 description: spec.description,
@@ -165,23 +148,18 @@ impl Local for Device {
             };
             items.insert(Key::new(Collection::Channel, spec.name), json(value)?);
         }
-        let channels: BTreeMap<ChannelId, String> = self.channels()?;
+        let channels = self.channels()?;
         for account in &accounts {
             let mut buckets: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
             for filing in self.store.channel_filings(account.id)? {
-                let Some(channel) = filing.channel.and_then(|c| channels.get(&c)) else {
+                let Some(value) = filing_value(&filing, &channels)? else {
                     continue;
                 };
                 let thread = filing.thread.thread_id.as_str();
-                let value = SyncedFiling {
-                    channel: channel.clone(),
-                    by_user: filing.by == FiledBy::User,
-                    at: filing.at.0.max(0),
-                };
                 buckets
                     .entry(bucket(&account.email, thread))
                     .or_default()
-                    .insert(thread.to_owned(), json(value)?);
+                    .insert(thread.to_owned(), value);
             }
             for (id, filings) in buckets {
                 items.insert(Key::new(Collection::Filing, id), Value::Object(filings));
@@ -190,80 +168,230 @@ impl Local for Device {
         Ok(items)
     }
 
-    fn apply(&self, items: &[(Key, Option<Value>)]) -> Result<Vec<Outcome>> {
-        let mut complete = vec![true; items.len()];
-        let mut sections = Sections::new();
-        let mut changes = Vec::new();
-        for (ix, (key, value)) in items.iter().enumerate() {
-            let id = key.id.as_str();
-            let done = match (key.collection, value) {
-                (Collection::Settings, Some(value)) => {
-                    sections.insert(id.to_owned(), value.clone());
-                    continue;
-                }
-                (Collection::Settings, None) => Ok(true),
-                (Collection::Account, Some(value)) => self.put_account(id, value),
-                (Collection::Account, None) => self.remove_account(id),
-                (Collection::Theme, value) => self.put_theme(id, value.as_ref()),
-                (Collection::Label, value) => self.put_label(id, value.as_ref()),
-                (Collection::SharedLabel, Some(value)) => self.put_shared(value),
-                (Collection::SharedLabel, None) => self.remove_shared(id),
-                (Collection::Channel, Some(value)) => self.put_channel(id, value),
-                (Collection::Channel, None) => self.remove_channel(id, &mut changes),
-                (Collection::Filing, value) => self.put_filings(id, value.as_ref(), &mut changes),
-            };
-            complete[ix] = done.unwrap_or_else(|error| {
+    fn apply(&self, edits: &[Edit]) -> Result<Vec<Outcome>> {
+        let touched =
+            |wanted: &[Collection]| edits.iter().any(|e| wanted.contains(&e.key.collection));
+        let shared_before = self.store.list_shared_labels()?;
+        let channels_before = self.store.channel_places()?;
+        let mut changes = Changes::default();
+        let mut outcomes = Vec::new();
+        for edit in edits {
+            let done = self.apply_one(edit, &mut changes);
+            outcomes.push(done.unwrap_or_else(|error| {
                 // One item that cannot be used must not hold up the others.
-                tracing::warn!(collection = ?key.collection, %error, "account sync: an item waits");
-                false
-            });
+                tracing::warn!(collection = ?edit.key.collection, %error, "account sync: an item waits");
+                Applied::Read(false)
+            }));
         }
         // Themes are there by now.
-        let written = if sections.is_empty() {
+        let (mut new, mut old) = (Sections::new(), Sections::new());
+        for edit in edits
+            .iter()
+            .filter(|e| e.key.collection == Collection::Settings)
+        {
+            if let Some(to) = &edit.to {
+                new.insert(edit.key.id.clone(), to.clone());
+                old.extend(edit.was.clone().map(|was| (edit.key.id.clone(), was)));
+            }
+        }
+        let written = if new.is_empty() {
             Sections::new()
         } else {
-            self.settings.write(&sections)?
+            self.settings.write(&new, &old)?
         };
-        let touched =
-            |wanted: &[Collection]| items.iter().any(|(k, _)| wanted.contains(&k.collection));
         if touched(&[Collection::Account]) {
             self.close_gaps()?;
         }
+        // Nothing is announced that did not change: whoever hears of a change
+        // syncs again.
         if touched(&[Collection::SharedLabel]) {
-            // Tells the app that shared labels changed.
-            let all = self.store.list_shared_labels()?;
-            let order: Vec<_> = all.iter().map(|s| s.id).collect();
-            self.service.reorder_shared_labels(&order)?;
+            self.order_shared(edits, &shared_before)?;
         }
-        if touched(&[Collection::Channel, Collection::Filing]) {
-            self.service.channels_changed(changes);
+        if changes.filed
+            || !changes.sets.is_empty()
+            || self.store.channel_places()? != channels_before
+        {
+            self.service.channels_changed(changes.sets);
         }
 
-        let mut now = self.snapshot()?;
-        Ok(items
+        edits
             .iter()
-            .zip(complete)
-            .map(|((key, _), complete)| {
-                // The settings answered for themselves: a change the user made
-                // since is an edit, not part of this.
-                let own = now.remove(key);
-                if key.collection != Collection::Settings {
-                    return Outcome {
-                        value: own,
-                        complete,
-                    };
-                }
-                let taken = written.get(&key.id).cloned();
-                Outcome {
-                    complete: taken.is_some() || !sections.contains_key(&key.id),
-                    value: taken.or(own),
-                }
+            .zip(outcomes)
+            .map(|(edit, applied)| {
+                let (value, complete) = match applied {
+                    Applied::As(value, complete) => (value, complete),
+                    Applied::Changed => (edit.was.clone(), false),
+                    Applied::Read(complete) => (self.current(&edit.key)?, complete),
+                    Applied::Settings => match written.get(&edit.key.id) {
+                        Some(taken) => (Some(taken.clone()), true),
+                        None => (edit.was.clone(), edit.to.is_none()),
+                    },
+                };
+                Ok(Outcome { value, complete })
             })
-            .collect())
+            .collect()
+    }
+
+    /// Only a channel, which may be one every new setup starts with, and only
+    /// while it is as it came: a channel the user described or filed mail in
+    /// may be the only copy.
+    fn expendable(&self, key: &Key, copy: &Value) -> Result<bool> {
+        let id = key.id.as_str();
+        let starter = |(name, about): &(&str, &str)| *name == id && copy["description"] == *about;
+        if key.collection != Collection::Channel || !STARTERS.iter().any(starter) {
+            return Ok(false);
+        }
+        let channel = self.channel(id)?;
+        for account in self.store.list_accounts()? {
+            let filings = self.store.channel_filings(account.id)?;
+            if filings
+                .iter()
+                .any(|f| f.by == FiledBy::User && f.channel == channel)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
+/// How one edit went.
+enum Applied {
+    /// This device's copy is now this; whether that is all of it.
+    As(Option<Value>, bool),
+    /// Its copy is to be read when all are done; whether that is all of it.
+    Read(bool),
+    /// The user changed the item since the snapshot: it waits.
+    Changed,
+    /// The settings are written together.
+    Settings,
+}
+
+/// What the app has to be told of.
+#[derive(Default)]
+struct Changes {
+    sets: Vec<ChangeSet>,
+    filed: bool,
+}
+
+fn label_value(label: &Label) -> Result<Option<Value>> {
+    if label.local == LabelPrefs::default() {
+        return Ok(None);
+    }
+    let value = SyncedLabel {
+        color: colors(label.local.color_override.as_ref()),
+        notify: label.local.notify,
+    };
+    json(value).map(Some)
+}
+
+fn filing_value(filing: &Filing, channels: &BTreeMap<ChannelId, String>) -> Result<Option<Value>> {
+    let Some(channel) = filing.channel.and_then(|c| channels.get(&c)) else {
+        return Ok(None);
+    };
+    let value = SyncedFiling {
+        channel: channel.clone(),
+        by_user: filing.by == FiledBy::User,
+        at: filing.at.0.max(0),
+    };
+    json(value).map(Some)
+}
+
+/// The same but for its place in the list, which moves when others do.
+fn same_shared(a: Option<&Value>, b: Option<&Value>) -> bool {
+    let placeless = |value: Option<&Value>| {
+        let mut value = value.cloned();
+        if let Some(fields) = value.as_mut().and_then(Value::as_object_mut) {
+            fields.remove("position");
+        }
+        value
+    };
+    placeless(a) == placeless(b)
+}
+
 impl Device {
+    fn apply_one(&self, edit: &Edit, changes: &mut Changes) -> Result<Applied> {
+        let (key, id) = (&edit.key, edit.key.id.as_str());
+        match key.collection {
+            Collection::Settings => return Ok(Applied::Settings),
+            // These check conversation by conversation.
+            Collection::Filing => return self.put_filings(edit, changes),
+            _ => {}
+        }
+        let now = self.current(key)?;
+        let as_it_was = match key.collection {
+            Collection::SharedLabel => same_shared(now.as_ref(), edit.was.as_ref()),
+            // It comes with the first channel.
+            Collection::Channel if id == GENERAL && edit.was.is_none() => true,
+            _ => now == edit.was,
+        };
+        if !as_it_was && now != edit.to {
+            return Ok(Applied::Changed);
+        }
+        let complete = match (key.collection, &edit.to) {
+            (Collection::Account, Some(value)) => self.put_account(id, value)?,
+            (Collection::Account, None) => self.remove_account(id)?,
+            (Collection::Theme, value) => self.put_theme(id, value.as_ref())?,
+            (Collection::Label, value) => self.put_label(id, value.as_ref())?,
+            (Collection::SharedLabel, Some(value)) => self.put_shared(value)?,
+            (Collection::SharedLabel, None) => self.remove_shared(id)?,
+            (Collection::Channel, Some(value)) => self.put_channel(id, value)?,
+            (Collection::Channel, None) => self.remove_channel(id, &mut changes.sets)?,
+            (Collection::Settings | Collection::Filing, _) => true,
+        };
+        Ok(match key.collection {
+            // Their places settle when all are done.
+            Collection::Account | Collection::SharedLabel => Applied::Read(complete),
+            _ => Applied::As(self.current(key)?, complete),
+        })
+    }
+
+    /// This device's copy of one item, as in a snapshot.
+    fn current(&self, key: &Key) -> Result<Option<Value>> {
+        let id = key.id.as_str();
+        match key.collection {
+            Collection::Account => match self.account(id)? {
+                Some(account) => self.account_value(&account).map(Some),
+                None => Ok(None),
+            },
+            Collection::Theme if is_theme_id(id) => self.theme(id),
+            Collection::Label => {
+                let Some((email, name)) = id.split_once('/') else {
+                    return Ok(None);
+                };
+                let Some(account) = self.account(email)? else {
+                    return Ok(None);
+                };
+                let labels = self.store.list_labels(account.id)?;
+                match labels.iter().find(|l| l.name == name) {
+                    Some(label) => label_value(label),
+                    None => Ok(None),
+                }
+            }
+            Collection::SharedLabel => {
+                let all = self.store.list_shared_labels()?;
+                match all.iter().find(|s| s.name.trim().to_lowercase() == id) {
+                    Some(shared) => self
+                        .shared_value(shared, &self.store.list_accounts()?)
+                        .map(Some),
+                    None => Ok(None),
+                }
+            }
+            Collection::Channel => {
+                let all = self.store.channel_places()?;
+                let own = all.into_iter().find(|(spec, _)| spec.name == id);
+                own.map(|(spec, position)| {
+                    json(SyncedChannel {
+                        description: spec.description,
+                        position,
+                    })
+                })
+                .transpose()
+            }
+            Collection::Theme | Collection::Settings | Collection::Filing => Ok(None),
+        }
+    }
+
     // ----- accounts ---------------------------------------------------------
 
     fn account_value(&self, account: &Account) -> Result<Value> {
@@ -385,12 +513,17 @@ impl Device {
         let Some(account) = self.account(email)? else {
             return Ok(true);
         };
-        // Mail that is still to leave leaves first.
-        let unsent = !self
-            .store
-            .list_mutations(AccountScope::One(account.id))?
-            .is_empty();
-        if unsent && account.authenticated {
+        // What is only on this computer goes nowhere: mail still to leave
+        // leaves first, and a draft is sent or discarded by the user.
+        let scope = AccountScope::One(account.id);
+        let unsent = !self.store.list_mutations(scope)?.is_empty();
+        if unsent
+            || self
+                .store
+                .list_drafts(scope)?
+                .iter()
+                .any(|d| d.id.is_local())
+        {
             return Ok(false);
         }
         self.service.remove_account(account.id)?;
@@ -424,16 +557,28 @@ impl Device {
             let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".toml")) else {
                 continue;
             };
-            let size = file.metadata()?.len();
-            if !is_theme_id(id) || size == 0 || size > THEME_MAX_BYTES {
-                continue;
+            if is_theme_id(id)
+                && let Some(value) = self.theme(id)?
+            {
+                items.insert(Key::new(Collection::Theme, id), value);
             }
-            let toml = std::fs::read_to_string(file.path())?;
-            let mut value = Map::new();
-            value.insert("toml".into(), toml.into());
-            items.insert(Key::new(Collection::Theme, id), Value::Object(value));
         }
         Ok(())
+    }
+
+    /// A theme file. `null` if it is there and can't be synced: too large, not
+    /// text, or empty because it is being written.
+    fn theme(&self, id: &str) -> Result<Option<Value>> {
+        let bytes = match std::fs::read(self.themes.join(format!("{id}.toml"))) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let usable = !bytes.is_empty() && bytes.len() <= THEME_MAX_BYTES;
+        Ok(Some(match String::from_utf8(bytes) {
+            Ok(toml) if usable => serde_json::json!({ "toml": toml }),
+            _ => Value::Null,
+        }))
     }
 
     fn put_theme(&self, id: &str, value: Option<&Value>) -> Result<bool> {
@@ -499,6 +644,46 @@ impl Device {
     fn shared(&self, name: &str) -> Result<Option<SharedLabel>> {
         let all = self.store.list_shared_labels()?;
         Ok(all.into_iter().find(|s| label_names_match(&s.name, name)))
+    }
+
+    fn shared_value(&self, shared: &SharedLabel, accounts: &[Account]) -> Result<Value> {
+        let mut linked = BTreeMap::new();
+        for link in &shared.links {
+            let Some(account) = accounts.iter().find(|a| a.id == link.account_id) else {
+                continue;
+            };
+            let labels = self.store.list_labels(account.id)?;
+            if let Some(label) = labels.into_iter().find(|l| l.id == link.label_id) {
+                linked.insert(account.email.clone(), label.name);
+            }
+        }
+        json(SyncedShared {
+            accounts: linked,
+            color: colors(shared.color.as_ref()),
+            position: shared.position,
+            show_in_sidebar: shared.show_in_sidebar,
+            name: shared.name.clone(),
+        })
+    }
+
+    /// Put the shared labels where the account has them, and tell the app if
+    /// any of them changed.
+    fn order_shared(&self, edits: &[Edit], before: &[SharedLabel]) -> Result<()> {
+        let mut all = self.store.list_shared_labels()?;
+        if all == before {
+            return Ok(());
+        }
+        let place = |shared: &SharedLabel| {
+            let id = shared.name.trim().to_lowercase();
+            let edit = edits
+                .iter()
+                .find(|e| e.key.collection == Collection::SharedLabel && e.key.id == id);
+            let place = edit.and_then(|e| e.to.as_ref()?["position"].as_u64());
+            place.unwrap_or(shared.position.into())
+        };
+        all.sort_by_key(|shared| (place(shared), shared.position));
+        let order: Vec<_> = all.iter().map(|s| s.id).collect();
+        self.service.reorder_shared_labels(&order)
     }
 
     /// Writes to the store, not through the service: that would create and
@@ -585,66 +770,74 @@ impl Device {
         Ok(true)
     }
 
-    fn put_filings(
-        &self,
-        id: &str,
-        value: Option<&Value>,
-        changes: &mut Vec<ChangeSet>,
-    ) -> Result<bool> {
+    /// Conversation by conversation: one that was filed here since the snapshot
+    /// is an edit, and stays.
+    fn put_filings(&self, edit: &Edit, changes: &mut Changes) -> Result<Applied> {
+        let id = edit.key.id.as_str();
         let email = id.split_once('/').map_or(id, |(email, _)| email);
         let Some(account) = self.account(email)? else {
-            return Ok(value.is_none());
+            return Ok(Applied::As(None, edit.to.is_none()));
         };
-        let mut wanted: BTreeMap<String, SyncedFiling> = match value {
+        let wanted: BTreeMap<String, SyncedFiling> = match &edit.to {
             Some(value) => parse(value)?,
             None => BTreeMap::new(),
         };
-        let channels: BTreeMap<String, ChannelId> = self
-            .channels()?
-            .into_iter()
-            .map(|(id, name)| (name, id))
-            .collect();
-        let mut complete = true;
-        let mut filings = Vec::new();
-        for mine in self.store.channel_filings(account.id)? {
-            let thread = mine.thread.thread_id.as_str().to_owned();
-            if bucket(email, &thread) != id {
-                continue;
-            }
-            match wanted.get(&thread) {
-                Some(theirs)
-                    if channels.get(&theirs.channel) == mine.channel.as_ref()
-                        && theirs.by_user == (mine.by == FiledBy::User)
-                        && theirs.at == mine.at.0 =>
-                {
-                    wanted.remove(&thread);
-                }
-                Some(_) => {}
-                None => filings.push(Filing {
-                    channel: None,
-                    ..mine
-                }),
+        let names = self.channels()?;
+        let ids: BTreeMap<&str, ChannelId> =
+            names.iter().map(|(id, n)| (n.as_str(), *id)).collect();
+        // What each conversation is filed as now.
+        let mut mine: BTreeMap<String, Value> = BTreeMap::new();
+        for filing in self.store.channel_filings(account.id)? {
+            let thread = filing.thread.thread_id.as_str();
+            if bucket(email, thread) == id
+                && let Some(value) = filing_value(&filing, &names)?
+            {
+                mine.insert(thread.to_owned(), value);
             }
         }
-        for (thread, filing) in wanted {
-            let Some(channel) = channels.get(&filing.channel) else {
+        let was = |thread: &str| edit.was.as_ref().and_then(|was| was.get(thread));
+
+        let mut complete = true;
+        let mut applied = Map::new();
+        let mut filings = Vec::new();
+        for (thread, filing) in &wanted {
+            let Some(channel) = ids.get(filing.channel.as_str()) else {
                 complete = false;
                 continue;
             };
-            filings.push(Filing {
-                thread: ThreadKey::new(account.id, ThreadId::new(thread)),
-                channel: Some(*channel),
-                by: if filing.by_user {
-                    FiledBy::User
-                } else {
-                    FiledBy::Sorter
-                },
-                at: Timestamp(filing.at),
-            });
+            let value = json(filing)?;
+            let now = mine.get(thread);
+            if now == was(thread) && now != Some(&value) {
+                filings.push(Filing {
+                    thread: ThreadKey::new(account.id, ThreadId::new(thread.as_str())),
+                    channel: Some(*channel),
+                    by: if filing.by_user {
+                        FiledBy::User
+                    } else {
+                        FiledBy::Sorter
+                    },
+                    at: Timestamp(filing.at),
+                });
+            }
+            applied.insert(thread.clone(), value);
+        }
+        for (thread, now) in &mine {
+            if !wanted.contains_key(thread) && was(thread) == Some(now) {
+                filings.push(Filing {
+                    thread: ThreadKey::new(account.id, ThreadId::new(thread.as_str())),
+                    channel: None,
+                    by: FiledBy::Sorter,
+                    at: Timestamp(0),
+                });
+            }
         }
         if !filings.is_empty() {
-            changes.extend(self.store.put_channel_filings(&filings)?);
+            changes.filed = true;
+            changes
+                .sets
+                .extend(self.store.put_channel_filings(&filings)?);
         }
-        Ok(complete)
+        let applied = (!applied.is_empty()).then_some(Value::Object(applied));
+        Ok(Applied::As(applied, complete))
     }
 }

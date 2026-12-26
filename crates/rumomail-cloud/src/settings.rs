@@ -36,9 +36,10 @@ pub type Sections = BTreeMap<String, Value>;
 pub trait Settings: Send + Sync {
     /// Every synced section.
     fn read(&self) -> Result<Sections>;
-    /// Take these over. Returns them as they are now; one that could not be
-    /// taken over is missing.
-    fn write(&self, sections: &Sections) -> Result<Sections>;
+    /// Take these over, and return only once they are saved. `was` is what
+    /// they were made from: a section the user changed since is left alone.
+    /// Returns them as they are now; one that was not taken over is missing.
+    fn write(&self, sections: &Sections, was: &Sections) -> Result<Sections>;
 }
 
 /// The synced sections of `config`.

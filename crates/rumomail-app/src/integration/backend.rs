@@ -830,6 +830,7 @@ impl Backend {
                     service: Arc::new(service.clone()),
                     secrets: secrets.clone(),
                     settings: Arc::new(settings),
+                    config: shared.read().paths.config_file(),
                     themes: shared.read().paths.themes_dir(),
                 },
                 Client::new(origin(wanted.as_deref()), secrets.clone()),

@@ -2668,7 +2668,8 @@ fn account_status(cx: &mut VisualTestContext) -> Status {
 #[gpui::test]
 fn settings_from_another_computer_show_at_once(cx: &mut TestAppContext) {
     let (_settings, _provider, cx) = open_settings(Page::General, cx);
-    let mut other = cx.update(|_, cx| cloud::read_settings(cx)).unwrap();
+    let before = cx.update(|_, cx| cloud::read_settings(cx)).unwrap();
+    let mut other = before.clone();
     let ui = other.get_mut("ui").unwrap();
     ui["theme"] = "light".into();
     ui["theme_name"] = "nord".into();
@@ -2676,7 +2677,7 @@ fn settings_from_another_computer_show_at_once(cx: &mut TestAppContext) {
     other.get_mut(PREFERENCES).unwrap()["density"] = "compact".into();
     other.get_mut("otp").unwrap()["post_action"] = "teleport".into();
     let taken = cx
-        .update(|_, cx| cloud::write_settings(&other, cx))
+        .update(|_, cx| cloud::write_settings(&other, &before, cx))
         .unwrap();
     assert!(!taken.contains_key("otp"), "only a newer version knows it");
     assert_eq!(taken["ui"], other["ui"]);
@@ -2690,10 +2691,14 @@ fn settings_from_another_computer_show_at_once(cx: &mut TestAppContext) {
         let mut ui = other["ui"].clone();
         ui["theme_name"] = "midnight".into();
         let new = [("ui".to_owned(), ui.clone())].into_iter().collect();
-        assert_eq!(cloud::write_settings(&new, cx).unwrap()["ui"], ui);
+        let was = cloud::read_settings(cx).unwrap();
+        assert_eq!(cloud::write_settings(&new, &was, cx).unwrap()["ui"], ui);
         assert_eq!(cloud::read_settings(cx).unwrap()["ui"], ui);
         // Changing the theme here is an edit like any other.
         rumomail_app::ui::settings::set_theme_mode(ThemeMode::Dark, cx);
+        assert_eq!(cloud::read_settings(cx).unwrap()["ui"]["theme"], "dark");
+        // One made since the sync read the settings stays.
+        assert!(cloud::write_settings(&new, &was, cx).unwrap().is_empty());
         assert_eq!(cloud::read_settings(cx).unwrap()["ui"]["theme"], "dark");
     });
 }

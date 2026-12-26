@@ -111,11 +111,15 @@ impl Local for Device {
         Ok(self.items.borrow().clone())
     }
 
-    fn apply(&self, items: &[(Key, Option<Value>)]) -> Result<Vec<Outcome>> {
+    fn expendable(&self, key: &Key, copy: &Value) -> Result<bool> {
+        Ok(key.collection == Collection::Channel && copy["starter"] == true)
+    }
+
+    fn apply(&self, edits: &[Edit]) -> Result<Vec<Outcome>> {
         let mut mine = self.items.borrow_mut();
-        Ok(items
+        Ok(edits
             .iter()
-            .map(|(key, value)| {
+            .map(|Edit { key, to: value, .. }| {
                 if self.waiting.borrow().contains(key) {
                     return Outcome {
                         value: mine.get(key).cloned(),
@@ -283,16 +287,19 @@ fn signing_in_on_a_computer_already_in_use_adds_and_never_removes() {
         (account(), json!({"alias": "Work"})),
         (ui(), json!({"theme": "dark"})),
         (channel("old"), json!({"position": 0})),
+        (channel("own"), json!({"position": 1})),
     ]);
     a.delete(&account());
     a.delete(&channel("old"));
+    a.delete(&channel("own"));
     a.sync(&server);
 
     let c = Device::default();
     let own = Key::new(Collection::Account, "own@example.com");
     c.set(&own, json!({"alias": "Own"}));
     c.set(&account(), json!({"alias": "Mine"}));
-    c.set(&channel("old"), json!({"position": 3}));
+    c.set(&channel("old"), json!({"position": 3, "starter": true}));
+    c.set(&channel("own"), json!({"position": 4}));
     c.set(&ui(), json!({"theme": "light", "size": 12}));
     c.sync(&server);
     assert_eq!(c.get(&own), Some(json!({"alias": "Own"})));
@@ -302,9 +309,41 @@ fn signing_in_on_a_computer_already_in_use_adds_and_never_removes() {
         "an account is never removed by signing in"
     );
     assert_eq!(c.get(&channel("old")), None, "a deleted channel stays so");
+    assert!(c.get(&channel("own")).is_some(), "it may be the only copy");
     assert_eq!(c.get(&ui()), Some(json!({"theme": "dark", "size": 12})));
     a.sync(&server);
     assert_eq!(a.items, c.items);
+}
+
+#[test]
+fn an_item_that_cannot_be_read_now_is_left_alone() {
+    let (server, a, b) = two_devices(&[(channel("a"), json!({"position": 0}))]);
+    let key = channel("a");
+    a.set(&key, Value::Null);
+    assert!(!has_edits(&a.state.borrow(), &a.items.borrow()));
+    assert_eq!(a.sync(&server), Report::default());
+    b.set(&key, json!({"position": 5}));
+    b.sync(&server);
+    a.sync(&server);
+    assert_eq!(a.get(&key), Some(Value::Null));
+    // Readable again: the news that came meanwhile is there.
+    a.set(&key, json!({"position": 0}));
+    a.sync(&server);
+    assert_eq!(a.get(&key), Some(json!({"position": 5})));
+    assert_eq!(server.get(&key), a.get(&key));
+}
+
+#[test]
+fn a_device_that_lost_its_copies_gets_them_again() {
+    let (server, a, _) = two_devices(&[
+        (ui(), json!({"theme": "light"})),
+        (channel("a"), json!({"position": 0})),
+    ]);
+    a.set(&ui(), json!({"theme": "default"}));
+    a.state.borrow_mut().forget(Collection::Settings);
+    a.sync(&server);
+    assert_eq!(a.get(&ui()), Some(json!({"theme": "light"})));
+    assert_eq!(server.get(&ui()), a.get(&ui()));
 }
 
 #[test]

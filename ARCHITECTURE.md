@@ -2470,7 +2470,12 @@ contract is `docs/API.md` in its own repository.
   known provider must have that provider's own hosts. The password form names
   the servers of any other.
 - **An account from another computer** arrives signed out and asks for its
-  password once. One removed elsewhere is removed here when nothing is unsent.
+  password once. One removed elsewhere is removed here when it has no unsent
+  mail and no draft that is only here.
+- **Edits during a sync.** Each write compares the item with the snapshot
+  first; what the user changed since waits for the next round. An item that is
+  there and can't be read is `null` in the snapshot, not missing: missing means
+  deleted. Settings are on disk before the sync counts them as taken over.
 - **When.** At start, two seconds after a change, when the window comes to the
   front, every two minutes, and 30 seconds to 30 minutes after a failure.
 - **Testing.** `RUMOMAIL_ACCOUNT_URL=http://localhost:5173` points a build at a

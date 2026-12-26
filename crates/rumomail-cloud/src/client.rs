@@ -75,8 +75,15 @@ impl Client {
     }
 
     /// Sign in in the browser, which `open` opens. Blocking, until the user
-    /// is back or `cancel`.
-    pub fn sign_in(&self, device: &str, open: &dyn Fn(&str), cancel: &CancelToken) -> Result<Me> {
+    /// is back or `cancel`. `accept` hears who it is before the sign-in is
+    /// kept: nothing of the user before may meet the tokens of this one.
+    pub fn sign_in(
+        &self,
+        device: &str,
+        open: &dyn Fn(&str),
+        cancel: &CancelToken,
+        accept: &dyn Fn(&Me) -> Result<()>,
+    ) -> Result<Me> {
         let listener = LoopbackListener::bind()?;
         let pkce = Pkce::generate();
         let mut bytes = [0u8; 24];
@@ -95,17 +102,33 @@ impl Client {
             .append_pair("device_name", device);
         open(url.as_str());
         let code = listener.wait_for_code(&state, SIGN_IN_TIMEOUT, cancel)?;
-        let mut access = self.access.lock();
-        *access = None;
-        *access = Some(self.token(&[
+        let (access, refresh) = self.token(&[
             ("grant_type", "authorization_code"),
             ("client_id", CLIENT_ID),
             ("code", &code),
             ("code_verifier", &pkce.verifier),
             ("redirect_uri", &redirect),
-        ])?);
-        drop(access);
-        self.me()
+        ])?;
+        let url = format!("{}/v1/me", self.origin);
+        let answer = self
+            .http
+            .send(Method::Get, &url, Some(&access.token), Payload::None)?;
+        if !answer.is_success() {
+            return Err(failure(&answer));
+        }
+        let me: Me =
+            serde_json::from_value(answer.json()?).map_err(|e| Error::Invalid(e.to_string()))?;
+        // Stopping anywhere in between leaves nobody signed in.
+        self.forget()?;
+        accept(&me)?;
+        self.secrets.set(SECRET, &refresh)?;
+        *self.access.lock() = Some(access);
+        Ok(me)
+    }
+
+    fn forget(&self) -> Result<()> {
+        *self.access.lock() = None;
+        self.secrets.delete(SECRET)
     }
 
     /// Forget the sign-in here, and at the server if it can be reached.
@@ -113,13 +136,7 @@ impl Client {
         if let Err(error) = self.call(Method::Delete, "/v1/sessions/current", None) {
             tracing::warn!(%error, "rumomail.com was not told about signing out");
         }
-        *self.access.lock() = None;
-        self.secrets.delete(SECRET)
-    }
-
-    pub fn me(&self) -> Result<Me> {
-        let answer = self.call(Method::Get, "/v1/me", None)?;
-        serde_json::from_value(answer).map_err(|e| Error::Invalid(e.to_string()))
+        self.forget()
     }
 
     /// A token for the API, valid for a while. New ones are made as needed.
@@ -132,19 +149,20 @@ impl Client {
             return Ok(access.token.clone());
         }
         let refresh = self.secrets.get(SECRET)?.ok_or_else(signed_out)?;
-        let new = self.token(&[
+        let (new, refresh) = self.token(&[
             ("grant_type", "refresh_token"),
             ("client_id", CLIENT_ID),
             ("refresh_token", &refresh),
         ])?;
+        // Before anything uses the other: the old one is spent by then.
+        self.secrets.set(SECRET, &refresh)?;
         let token = new.token.clone();
         *access = Some(new);
         Ok(token)
     }
 
-    /// Ask for tokens. The refresh token is stored before anything uses the
-    /// other: the old one is spent by now.
-    fn token(&self, form: &[(&str, &str)]) -> Result<Access> {
+    /// Ask for an access token and the refresh token that goes with it.
+    fn token(&self, form: &[(&str, &str)]) -> Result<(Access, String)> {
         #[derive(Deserialize)]
         struct Tokens {
             access_token: String,
@@ -167,12 +185,12 @@ impl Client {
         }
         let tokens: Tokens = serde_json::from_slice(&answer.body)
             .map_err(|_| Error::Invalid("the sign-in answer was not understood".into()))?;
-        self.secrets.set(SECRET, &tokens.refresh_token)?;
         let lasts = Duration::from_secs(tokens.expires_in.saturating_sub(60));
-        Ok(Access {
+        let access = Access {
             token: tokens.access_token,
             until: Instant::now() + lasts,
-        })
+        };
+        Ok((access, tokens.refresh_token))
     }
 
     fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {

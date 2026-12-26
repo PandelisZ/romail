@@ -6,7 +6,7 @@
 
 use crate::client::{Client, Me};
 use crate::device::Device;
-use crate::engine::{Local as _, Remote, State, has_edits, has_pending, sync};
+use crate::engine::{Collection, Local as _, Remote, State, has_edits, has_pending, sync};
 use parking_lot::Mutex;
 use rumomail_core::event::{EventBus, ServiceEvent};
 use rumomail_core::time::Timestamp;
@@ -74,6 +74,14 @@ enum Wake {
     Changed,
     Look,
     Now,
+}
+
+/// What a change here calls for.
+enum ToDo {
+    Send,
+    /// Nothing to send, but something received is waiting.
+    Retry,
+    Nothing,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -195,8 +203,22 @@ impl Worker {
                 Ok(Wake::Changed) => {
                     let now = self.settle(rx);
                     // After a failure an edit waits for the next try.
-                    if !now && (failures > 0 || !self.anything_to_send()) {
+                    if !now && failures > 0 {
                         continue;
+                    }
+                    let to_do = if now { ToDo::Send } else { self.to_do() };
+                    match to_do {
+                        ToDo::Send => {}
+                        // What an item waits for may be here, but this must
+                        // not run as fast as things change.
+                        ToDo::Retry => {
+                            let next = last_try.map_or_else(Instant::now, |at| at + FRESH);
+                            if next > Instant::now() {
+                                due = due.min(next);
+                                continue;
+                            }
+                        }
+                        ToDo::Nothing => continue,
                     }
                 }
                 Ok(Wake::Look) if last_try.is_some_and(|at| at.elapsed() < FRESH) => continue,
@@ -237,18 +259,27 @@ impl Worker {
     }
 
     /// Compares only; most changes in the mail are nothing to the account.
-    fn anything_to_send(&self) -> bool {
+    fn to_do(&self) -> ToDo {
         let mut session = self.session.lock();
-        let result = self
-            .state(&mut session)
-            .and_then(|state| Ok(has_pending(state) || has_edits(state, &self.device.snapshot()?)));
-        result.unwrap_or(true)
+        let result = self.state(&mut session).and_then(|state| {
+            Ok(if has_edits(state, &self.device.snapshot()?) {
+                ToDo::Send
+            } else if has_pending(state) {
+                ToDo::Retry
+            } else {
+                ToDo::Nothing
+            })
+        });
+        result.unwrap_or(ToDo::Send)
     }
 
     fn state<'a>(&self, session: &'a mut Option<State>) -> Result<&'a mut State> {
         if session.is_none() {
             // Unreadable: meet the account like a new computer would.
-            let state = State::from_rows(self.device.store.cloud_rows()?).unwrap_or_default();
+            let mut state = State::from_rows(self.device.store.cloud_rows()?).unwrap_or_default();
+            if !self.device.config.exists() {
+                state.forget(Collection::Settings);
+            }
             *session = Some(state);
         }
         session
@@ -273,7 +304,11 @@ impl Worker {
         let result: Result<_> = (|| {
             let before = known(&self.device)?;
             let state = self.state(&mut session)?;
+            // Everything saved so far, which `forget` below changes.
             let saved = Mutex::new(state.clone());
+            if state.has(Collection::Theme) && !self.device.themes.exists() {
+                state.forget(Collection::Theme);
+            }
             let result = sync(&self.device, remote, state, &|state| {
                 let mut saved = saved.lock();
                 let rows = state.rows_since(&saved)?;
@@ -391,11 +426,8 @@ impl Cloud for Worker {
         drop(self.session.lock());
         let result = self
             .client
-            .sign_in(&device_name(), open, cancel)
-            .and_then(|me| {
-                self.signed_in(&me)?;
-                Ok(me.email)
-            });
+            .sign_in(&device_name(), open, cancel, &|me| self.signed_in(me))
+            .map(|me| me.email);
         self.signing_in.store(false, Ordering::SeqCst);
         self.sync_now();
         result
